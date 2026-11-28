@@ -19,7 +19,8 @@ properties:
     gate the release runs. The service provides each level ready-made, so an
     owner gets the accountability they choose without designing and building
     it. The owner can change or remove any check, in the workflows or in the
-    service.
+    service. The service secures what it runs: its own Workers, its GitHub
+    App, the actions its templates use, and the release state it holds.
   release-workflow-chain: >-
     The set of GitHub workflows a repository releases with, one per step. Each
     is rendered into the repository by a Toha template. A workflow starts on
@@ -46,6 +47,11 @@ properties:
     workflow, sent as a GitHub `repository_dispatch` through the Intentional
     GitHub App. The generated workflow checks that a dispatch came from the
     service, at the level of accountability the owner chose.
+  dispatch-verification: >-
+    The check a workflow makes before it acts on a dispatch: it calls the
+    service with its own GitHub Actions OIDC token and the dispatch's
+    release and step, and the service confirms that it sent that dispatch.
+    It uses the same sign-in the workflow uses to publish events.
   release-saga: >-
     The service's long-running record of one release, from its Release
     Started event to its completion. A saga is identified by the repository
@@ -106,31 +112,26 @@ open-questions:
   Q01: >-
     What levels of accountability does the service offer an owner, and what
     does each add? Candidates are no check on dispatches, a check that the
-    dispatch's sender is the Intentional GitHub App's bot account, a verified
-    dispatch, and approval gates. How do the levels relate to the tiers and
+    dispatch's sender is the Intentional GitHub App's bot account, dispatch
+    verification, and approval gates. How do the levels relate to the tiers and
     maturity rungs of the earlier delivery-standard design?
   Q02: >-
-    How does a workflow verify a dispatch at the level that verifies it: by a
-    signature from the service over the dispatch payload, checked with the
-    service's published public key, or by calling the service back with the
-    workflow's own OIDC token? Both show the dispatch came from the service.
-  Q03: >-
     Which workflows may a person also start by hand, and does a gate apply
     when they do?
-  Q04: >-
+  Q03: >-
     Does a saga run as a Durable Object that handles messages and alarms
     directly, or as a Cloudflare Workflow that waits for events and sleeps
     between checks?
-  Q05: >-
+  Q04: >-
     Where does a person approve a gate, and how does the service know who
     may approve for a repository?
-  Q06: >-
+  Q05: >-
     Which publisher indexes does the service update, and with what
     credentials does it write to them?
-  Q07: >-
+  Q06: >-
     What does a saga do when a step fails or a gate times out: notify,
     wait for a re-run, or close the release as failed?
-  Q08: >-
+  Q07: >-
     Which OIDC claims beyond the repository does the service check, such as
     the repository's numeric ID, the workflow file, and the ref it ran from?
 exclusions:
