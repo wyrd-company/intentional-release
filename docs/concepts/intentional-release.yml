@@ -7,9 +7,19 @@ description: >-
   step finishes, its workflow publishes an event to Intentional Release. The
   service tracks each release as a saga, holds the gates between steps,
   verifies that published packages are available, and starts the next
-  workflow. It carries the Intentional name and is a separate service from the
-  Intentional command line, which versions, tags and records releases.
+  workflow. A repository's owner opts in, and chooses how much accountability
+  and provenance the release carries. It carries the Intentional name and is a
+  separate service from the Intentional command line, which versions, tags and
+  records releases.
 properties:
+  opt-in-accountability: >-
+    The owner's choice of how much accountability and provenance a
+    repository's releases carry. Adopting the templates and installing the
+    Intentional GitHub App are the owner's decisions, and so is each check and
+    gate the release runs. The service provides each level ready-made, so an
+    owner gets the accountability they choose without designing and building
+    it. The owner can change or remove any check, in the workflows or in the
+    service.
   release-workflow-chain: >-
     The set of GitHub workflows a repository releases with, one per step. Each
     is rendered into the repository by a Toha template. A workflow starts on
@@ -19,9 +29,13 @@ properties:
   adoption-interview: >-
     The Toha template's questions about what the repository releases: its
     publish targets, its deployment environments, and the gates it uses. The
-    answers render into the workflows as data, and the workflows send that
-    data in their events, so the service learns what a release contains from
-    the release itself.
+    answers render into the workflows as data, and the release workflow sends
+    that data as the release's plan.
+  release-started: >-
+    The event that opens a release. The release workflow publishes it after
+    the version tag is verified, and it carries the release's plan: the
+    release units, their version tag, the publish targets, the deployment
+    environments, and the gates. The saga knows from it which steps to expect.
   release-event: >-
     A message a workflow publishes when it finishes a step, such as Staged,
     Published, Smoked or Deployed. It names the repository, the release and
@@ -30,15 +44,15 @@ properties:
   dispatch: >-
     A command from Intentional Release to a repository to run its next
     workflow, sent as a GitHub `repository_dispatch` through the Intentional
-    GitHub App. The generated workflow validates that a dispatch came from
-    the service before it runs.
+    GitHub App. The generated workflow checks that a dispatch came from the
+    service, at the level of accountability the owner chose.
   release-saga: >-
-    The service's long-running record of one release, from its first event to
-    its completion. A saga is identified by the repository and the release's
-    version tag. It holds which steps the release expects and which have
-    reported, and decides what to dispatch next. Each saga lives in its own
-    Cloudflare Durable Object, which processes one message at a time against
-    its own stored state.
+    The service's long-running record of one release, from its Release
+    Started event to its completion. A saga is identified by the repository
+    and the release's version tag. It holds the steps the plan expects and
+    the ones that have reported, and decides what to dispatch next. Each saga
+    lives in its own Cloudflare Durable Object, which processes one message at
+    a time against its own stored state.
   gate: >-
     A condition a saga waits on before it dispatches the next step. The gates
     are all-staged (every staging environment has reported), approval (a
@@ -60,26 +74,24 @@ properties:
     Every handler in the service gives the same result when it receives the
     same message again. A saga records each event it has applied and ignores
     a repeat.
-  registration: >-
-    A user registers with Intentional Release and registers each repository
-    that releases through it. The service accepts events only from registered
-    repositories.
+  intentional-github-app: >-
+    The Intentional-branded GitHub App that connects a repository to the
+    service in both directions. Installing it on a repository, signed in
+    through GitHub, registers the repository: the service accepts events from
+    the repositories the App is installed on, and sends its dispatches
+    through the App.
   inbound-trust: >-
     A workflow authenticates each event with its GitHub Actions OIDC token, in
     the manner of trusted publishing on package registries. The service
-    accepts an event when the token is valid and its claims name a registered
-    repository.
-  intentional-github-app: >-
-    The Intentional-branded GitHub App a user installs on each repository
-    that releases through the service. The service sends dispatches through
-    it.
+    accepts an event when the token is valid and its claims name a repository
+    the Intentional GitHub App is installed on.
 features:
   accept-release-events: >-
     Receives an event from a workflow, checks its OIDC token against the
     registered repositories, and queues it for the release's saga.
   track-a-release: >-
-    Applies each event to the release's saga and records which expected steps
-    have reported.
+    Opens a saga from a Release Started event, applies each later event to
+    it, and records which expected steps have reported.
   hold-a-gate: >-
     Waits for a gate's condition before dispatching the step behind it, and
     notifies the person whose approval a gate needs.
@@ -92,38 +104,33 @@ features:
     Sends the repository the dispatch that runs its next workflow.
 open-questions:
   Q01: >-
-    Which event opens a saga and carries the release's plan: the first
-    Staged event, or a Release Started event published by the release
-    workflow? A saga needs to know which steps to expect before the first of
-    them reports, and a release that publishes without staging sends no
-    Staged event.
+    What levels of accountability does the service offer an owner, and what
+    does each add? Candidates are no check on dispatches, a check that the
+    dispatch's sender is the Intentional GitHub App's bot account, a verified
+    dispatch, and approval gates. How do the levels relate to the tiers and
+    maturity rungs of the earlier delivery-standard design?
   Q02: >-
-    How does a workflow validate a dispatch: by checking that the sender is
-    the Intentional GitHub App's bot account, by verifying a signature from
-    the service over the dispatch payload with a published public key, or by
-    calling the service back with its own OIDC token to confirm the
-    dispatch?
+    How does a workflow verify a dispatch at the level that verifies it: by a
+    signature from the service over the dispatch payload, checked with the
+    service's published public key, or by calling the service back with the
+    workflow's own OIDC token? Both show the dispatch came from the service.
   Q03: >-
     Which workflows may a person also start by hand, and does a gate apply
     when they do?
   Q04: >-
-    Is installing the Intentional GitHub App on a repository the act that
-    registers it, with the user signed in through GitHub, or are registration
-    and installation separate steps?
-  Q05: >-
     Does a saga run as a Durable Object that handles messages and alarms
     directly, or as a Cloudflare Workflow that waits for events and sleeps
     between checks?
-  Q06: >-
+  Q05: >-
     Where does a person approve a gate, and how does the service know who
     may approve for a repository?
-  Q07: >-
+  Q06: >-
     Which publisher indexes does the service update, and with what
     credentials does it write to them?
-  Q08: >-
+  Q07: >-
     What does a saga do when a step fails or a gate times out: notify,
     wait for a re-run, or close the release as failed?
-  Q09: >-
+  Q08: >-
     Which OIDC claims beyond the repository does the service check, such as
     the repository's numeric ID, the workflow file, and the ref it ran from?
 exclusions:
@@ -133,3 +140,5 @@ exclusions:
     Intentional command line does.
   - Rendering and updating the workflows, which Toha does from the
     templates.
+  - Defending a repository's release process against its owner, or against
+    anyone the owner gives write access to the repository.
