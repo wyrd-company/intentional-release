@@ -1,0 +1,22 @@
+$schema: https://refinery.systems/ontology/persona
+relationships:
+  related-to:
+    - maintainer
+    - approve-a-gate
+description: >-
+  A person a maintainer names to approve a release at a gate, such as
+  deploying to production. The approver has a GitHub account and may not
+  work on the repository day to day. They are asked to approve when the
+  release reaches the gate, and decide from what the release contains and
+  how its earlier steps went.
+goals:
+  - Learn promptly that a release is waiting for their approval.
+  - See what they are approving, including the version, its changes, and the
+    result of every earlier step.
+  - Approve or decline with one decision, signed in with their GitHub
+    account.
+frustrations:
+  - An approval request arrives with no context, so approving means digging
+    through workflow runs to find what changed.
+  - Approving through repository settings requires access to the repository
+    they do not otherwise need.

@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+title: Accountability ladder
+description: >-
+  The levels of accountability and provenance an owner chooses from, each
+  adding to the one below: Versioned, Tracked, Proven and Gated. The
+  adoption interview suggests a level from what a bad release of the
+  repository can reach, and the owner picks it.

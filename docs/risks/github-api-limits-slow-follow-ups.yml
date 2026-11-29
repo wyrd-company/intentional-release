@@ -1,0 +1,25 @@
+$schema: https://refinery.systems/ontology/risk
+relationships:
+  references:
+    - release-orchestration
+    - repository-trust
+slug: github-api-limits-slow-follow-ups
+title: GitHub's API rate limits delay dispatches and follow-ups
+description: >-
+  Intentional Release calls GitHub's API through the Intentional GitHub App
+  to dispatch steps, to re-run them and to read the state of runs that have
+  not reported. GitHub limits the requests an App installation makes per
+  hour. When many releases are in flight on one installation, or reminders
+  follow up on many runs at once, requests are refused until the limit
+  resets, and dispatches and follow-ups wait.
+categories:
+  - availability
+  - operations
+likelihood: 2
+impact: 2
+response: >-
+  A refused request is retried by a reminder after the limit resets, and the
+  saga's state does not change until the request succeeds, so a limit delays
+  a release and does not fail it. Open: how reminders are spread across
+  releases on one installation.
+status: open

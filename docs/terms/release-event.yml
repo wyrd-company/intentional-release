@@ -1,0 +1,10 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+title: Release event
+description: >-
+  A message a workflow publishes to Intentional Release when it finishes a
+  step, such as Staged, Published, Smoked or Deployed. It names the
+  repository, the release and the step, and carries the step's result. An
+  event states a fact about something that happened.

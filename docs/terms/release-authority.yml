@@ -1,0 +1,10 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - repository-trust
+    - release-workflow-templates
+title: Release authority
+description: >-
+  The GitHub App that creates a repository's release commit and tag at the
+  Proven level, and the only App on the repository with write access to its
+  contents. It is the Intentional Release App or an App the owner provides.

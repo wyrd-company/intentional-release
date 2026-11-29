@@ -1,195 +1,88 @@
 $schema: https://refinery.systems/ontology/concept
+relationships:
+  related-to:
+    - release-with-chosen-accountability
+    - maintainer
+    - approver
+  references:
+    - release-orchestration
+    - repository-trust
+    - release-workflow-templates
 description: >-
-  Intentional Release is the service that joins a repository's release
-  workflows into one release. A repository on the delivery standard releases
-  through a chain of small GitHub workflows, each doing one step: version and
-  tag, build, publish, stage, deploy, smoke test, promote, announce. When a
-  step finishes, its workflow publishes an event to Intentional Release. The
-  service tracks each release as a saga, holds the gates between steps,
-  verifies that published packages are available, and starts the next
-  workflow. A repository's owner opts in, and chooses how much accountability
-  and provenance the release carries. It carries the Intentional name and is a
-  separate service from the Intentional command line, which versions, tags and
-  records releases.
+  Intentional Release takes a version from tag to everywhere your users get
+  it, with as much accountability as you choose. You adopt a set of small,
+  ready-made release workflows for your repository and connect it to the
+  Intentional Release service. The service follows each release from the
+  moment it is tagged, through publishing, staging, deploying and smoke
+  testing, to the moment it is complete. It waits until each package is
+  available, asks a person to approve when you want one, and starts each
+  next step for you. You decide how much proof and ceremony your releases
+  carry, and the service provides it, so you do not have to design and
+  build your own release glue.
 properties:
-  opt-in-accountability: >-
-    The owner's choice of how much accountability and provenance a
-    repository's releases carry. Adopting the templates and installing the
-    Intentional GitHub App are the owner's decisions, and so is each check and
-    gate the release runs. The service provides each level ready-made, so an
-    owner gets the accountability they choose without designing and building
-    it. The owner can change or remove any check, in the workflows or in the
-    service. The service secures what it runs: its own Workers, its GitHub
-    Apps, the actions its templates use, and the release state it holds.
+  small-release-workflows: >-
+    A chain of short workflows, one for each step of a release, that you
+    adopt by answering a few questions about what you release and where.
+  release-service: >-
+    A service that follows every release from start to finish, and knows at
+    each moment what it is waiting on.
   accountability-ladder: >-
-    The levels an owner chooses from, each adding to the one below. Versioned:
-    Intentional versions and tags the release, the workflow chain runs, and a
-    workflow checks that a dispatch's sender is the Intentional GitHub App's
-    bot account. Tracked: the service opens a saga from Release Started,
-    verifies each publication, and a workflow verifies each dispatch with the
-    service. Proven: a release authority App creates the release commit and
-    tag, provenance is checked on the published release, a clean install of
-    it is smoke tested, and an evidence file is attached to the release
-    record. Gated: a person approves each production deployment, and a person
-    reviews each template update. The adoption interview asks what a bad
-    release of the repository can reach and suggests a level from the
-    answers; the owner picks the level, and the applied record holds it.
-  release-workflow-chain: >-
-    The set of GitHub workflows a repository releases with, one per step. Each
-    is rendered into the repository by a Toha template. A workflow starts on
-    a push, a tag, or a dispatch from Intentional Release, and ends by
-    publishing the event that names the step it finished. A person can start a
-    workflow by hand through `workflow_dispatch`.
-  adoption-interview: >-
-    The Toha template's questions about what the repository releases: its
-    publish targets, its deployment environments, its gates, its level, and
-    its release authority App. The answers render into the workflows as data,
-    and the release workflow sends that data as the release's plan.
-  adoption-setup: >-
-    What the owner sets up beyond committing the rendered files: installing
-    the Intentional GitHub App, installing or providing the release authority
-    App at the Proven level, the credentials each publish target and package
-    index needs, and the approvers file when the release has an approval
-    gate. The interview lists the setup its answers call for.
-  release-started: >-
-    The event that opens a release. The release workflow publishes it after
-    the version tag is verified, and it carries the release's plan: the
-    release units, their version tag, the publish targets, the deployment
-    environments, and the gates. The saga knows from it which steps to expect.
-  release-event: >-
-    A message a workflow publishes when it finishes a step, such as Staged,
-    Published, Smoked or Deployed. It names the repository, the release and
-    the step, and carries the step's result. A workflow publishes an event as
-    an action of its own: the event is a fact about something that happened.
-  dispatch: >-
-    A command from Intentional Release to a repository to run its next
-    workflow, sent as a GitHub `workflow_dispatch` through the Intentional
-    GitHub App, naming the release and the step. The generated workflow checks
-    that a dispatch came from the service, at the level of accountability the
-    owner chose.
-  dispatch-verification: >-
-    The check a workflow makes before it acts on a dispatch: it calls the
-    service with its own GitHub Actions OIDC token and the dispatch's
-    release and step, and the service confirms that it sent that dispatch.
-    It uses the same sign-in the workflow uses to publish events.
-  release-saga: >-
-    The service's long-running record of one release, from its Release
-    Started event to its end. A saga is identified by the repository and the
-    release's version tag. It holds the steps the plan expects and the ones
-    that have reported, and decides what to dispatch next. Each saga lives in
-    its own Cloudflare Durable Object, which processes one message at a time
-    against its own stored state. A release ends when every expected step
-    has reported, when a person abandons it, or when a newer release of the
-    same release unit supersedes it.
-  gate: >-
-    A condition a saga waits on before it dispatches the next step. The gates
-    are all-staged (every staging environment has reported), approval (a
-    person approves production), publish verification (each publish target
-    serves the released version), and release-complete (every deployment and
-    smoke test has reported, so the release is promoted). An approval gate
-    waits until a person decides.
-  reminder: >-
-    A message the saga sends back to the queue with a delay, so that it looks
-    again later. A reminder rechecks a publish target that does not yet serve
-    the released version, with a longer delay each time, up to the queue's
-    limit of 24 hours. A reminder also follows up on a dispatched step that
-    has not reported: the service asks GitHub, through the Intentional GitHub
-    App, for the state of the step's run. A reminder never fails a step.
-  step-failure: >-
-    A step fails on evidence: its workflow reports a failure, or GitHub
-    reports its run as failed or never started. The saga records the failure
-    and holds the release at that step until the step is retried or the
-    release ends.
-  publish-verification: >-
-    The check that a published package is available where its consumers get
-    it, through the same path a consumer uses. Registries and package indexes
-    take time to show a new version, so the saga sends itself a reminder
-    until the version appears.
-  publisher-index-update: >-
-    A publish step in the workflow chain that updates a package index that
-    points at a release, such as a Homebrew tap or the WinGet manifest
-    repository, with the release's version, download URL and checksum. The
-    repository's workflow makes the update with credentials the owner sets
-    up, and the service verifies the index like any other publish target.
-  transport: >-
-    Cloudflare Queues carries messages between the service's Workers. Delivery
-    is at least once, so a message can arrive more than once.
-  idempotency: >-
-    Every handler in the service gives the same result when it receives the
-    same message again. A saga records each event it has applied and ignores
-    a repeat.
-  intentional-github-app: >-
-    The Intentional-branded GitHub App that connects a repository to the
-    service in both directions. Installing it on a repository, signed in
-    through GitHub, registers the repository: the service accepts events from
-    the repositories the App is installed on. The App holds write access to
-    the repository's Actions, with which it starts, re-runs and reads the
-    state of workflow runs, and holds no access to the repository's contents.
-  release-authority: >-
-    The GitHub App that creates the release commit and tag at the Proven
-    level, and the only App on the repository with write access to its
-    contents. The owner chooses either the Intentional Release App, which the
-    service provides with only that access, or an App the owner provides. The
-    release workflow uses the credential of the App the interview names.
+    Four levels of accountability, from versioned releases to releases a
+    person approves, and you choose the one each repository climbs to.
   approval-site: >-
-    The service's website, a Cloudflare Worker, where a person signs in with
-    GitHub and approves a gate. The repository's `.intentional/approvers.yml`
-    on its default branch names, by GitHub user, who may approve each gate.
-    The service reads the file when a person approves, and accepts the
-    approval when it names the signed-in person for that gate.
-  inbound-trust: >-
-    A workflow authenticates each event with its GitHub Actions OIDC token, in
-    the manner of trusted publishing on package registries. The service
-    accepts an event when the token is valid and its repository and owner
-    numeric IDs name a repository the Intentional GitHub App is installed on.
-    The service records the token's workflow file, commit and run with the
-    event, as provenance.
+    A website where the people you name sign in with GitHub to approve a
+    release, and where you see and retry your releases.
+  two-github-apps: >-
+    One GitHub App that connects your repository to the service, and an
+    optional second one that makes your release tags, or your own App in its
+    place.
+  intentional-versions: >-
+    Versions, changelogs and tags from Intentional's intents, the same ones
+    the Intentional command line gives you.
 features:
-  accept-release-events: >-
-    Receives an event from a workflow, checks its OIDC token against the
-    registered repositories, and queues it for the release's saga.
-  track-a-release: >-
-    Opens a saga from a Release Started event, applies each later event to
-    it, and records which expected steps have reported.
-  hold-a-gate: >-
-    Waits for a gate's condition before dispatching the step behind it, and
-    notifies the person whose approval a gate needs.
-  verify-a-publication: >-
-    Checks each publish target for the released version until it appears,
-    then records the release as published there.
-  follow-up-on-a-step: >-
-    Asks GitHub for the state of a dispatched step that has not reported, and
-    records the step as failed when GitHub reports its run as failed or never
-    started.
-  dispatch-the-next-step: >-
-    Sends the repository the dispatch that runs its next workflow.
-  retry-a-step: >-
-    Dispatches a failed step of a release again, from the website, and
-    continues the release from it when it succeeds.
-  abandon-a-release: >-
-    Ends a release from the website, at a person's request.
+  release-everywhere-from-one-tag: >-
+    Takes one tagged version to every registry, package index and
+    environment the repository releases to.
+  wait-for-packages-to-appear: >-
+    Confirms that each published package is really available to the people
+    who install it, however long the registry takes.
+  hold-production-for-approval: >-
+    Holds a release until everything is staged and the right person
+    approves production.
+  recover-from-a-failed-step: >-
+    Shows which step failed and runs it again, without starting the release
+    over.
+  prove-what-was-released: >-
+    Records who made each release, from which commit and workflow, and what
+    was checked along the way.
+  adopt-from-an-interview: >-
+    Sets a repository up from an interview, and lists the setup its answers
+    call for.
+benefits:
+  no-release-glue-to-build: >-
+    The waiting, checking, approving and handing off between release steps
+    is done for you, rather than written into every repository.
+  accountability-on-your-terms: >-
+    Each repository carries the proof and ceremony its owner wants, from
+    none to a person approving every production release.
+  releases-that-recover: >-
+    A slow registry or a failed step holds a release in place, where it can
+    be seen and retried.
+  approval-without-a-paid-plan: >-
+    Approval gates work for private repositories on any GitHub plan.
 open-questions:
   Q01: >-
-    When does a person need or want to run a workflow by hand, such as to
-    troubleshoot or retry a step? Does a run by hand ask the service whether
-    the step may run for the release, as a dispatched run does, so that
-    gates apply to it?
+    Who is Intentional Release for beyond the organization's own
+    repositories, and is it offered to others as a hosted service?
   Q02: >-
-    How does the release workflow obtain a credential for the Intentional
-    Release App, whose key the service holds?
+    Does the approval site show every release's progress to the people who
+    work on the repository, or only to the people who approve?
   Q03: >-
-    When the owner provides the release authority App, where is its key held
-    and what signs with it?
+    How does the service tell an approver that a release is waiting for
+    them?
 exclusions:
-  - Building, signing, scanning and uploading artifacts, which the
-    repository's own workflows do.
-  - Computing versions, writing changelogs and creating tags, which the
-    Intentional command line does.
-  - Rendering and updating the workflows, which Toha does from the
-    templates.
-  - Writing to package indexes, which the repository's publish workflows
+  - Building, signing and uploading your software, which your own workflows
     do.
-  - Defending a repository's release process against its owner, or against
-    anyone the owner gives write access to the repository.
-  - Choosing or changing a level from the repository's maturity, which is
+  - Protecting a repository's release process from its own owner.
+  - Changing a repository's accountability level as it matures, which is
     the owner's own practice.

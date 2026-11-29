@@ -1,0 +1,21 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-orchestration
+    - repository-trust
+description: >-
+  After Intentional Release dispatches a step with `workflow_dispatch`, it
+  finds the workflow run that dispatch started, so that a reminder can ask
+  GitHub for that run's state and a step that never started is recorded as
+  failed. The dispatch carries the release and step as inputs, the workflow
+  names its run from them, and the service lists the workflow's runs and
+  matches the name.
+end-descendant-type: spike
+evidence:
+  - GitHub's workflow dispatch endpoint has returned `204 No Content` with no
+    run ID. Whether it now returns the run's details is not verified.
+  - GitHub's `run-name` sets a run's name from its inputs, and the runs API
+    lists a workflow's runs with their names and the event that started them
+    (believed; not verified).
+  - A spike dispatches a workflow, finds its run by name, and measures how
+    long after the dispatch the run appears in the list.

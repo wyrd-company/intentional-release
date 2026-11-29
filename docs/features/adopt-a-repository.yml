@@ -1,0 +1,102 @@
+$schema: https://refinery.systems/ontology/feature
+relationships:
+  related-to:
+    - intentional-release
+    - release-with-chosen-accountability
+    - maintainer
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - adoption-setup
+    - accountability-ladder
+    - intentional-github-app
+    - release-authority
+world-schema:
+  repository: >-
+    A GitHub repository the maintainer owns, with or without release
+    workflows of its own.
+  interview: >-
+    The questions the release template asks about the repository, and the
+    maintainer's answers.
+  level: >-
+    The repository's chosen level on the accountability ladder, one of
+    Versioned, Tracked, Proven and Gated.
+  rendered-files: >-
+    The release workflows and records the template writes into the
+    repository from the answers.
+  setup-list: >-
+    The setup the answers call for beyond committing the rendered files.
+  registration: >-
+    Whether the Intentional GitHub App is installed on the repository.
+background:
+  - The maintainer owns a repository on GitHub and has a GitHub account.
+  - The repository uses Intentional to version its releases.
+rules:
+  owner-picks-the-level: >-
+    The interview suggests a level from what a bad release of the repository
+    can reach, and the maintainer picks any level, above or below the
+    suggestion.
+  installing-registers: >-
+    Installing the Intentional GitHub App on a repository registers it with
+    Intentional Release. There is no separate registration.
+  setup-follows-answers: >-
+    The setup list holds only what the answers call for. A release authority
+    App appears at Proven and above, and an approvers file appears when the
+    release has an approval gate.
+  release-authority-choice: >-
+    At Proven and above the maintainer chooses the Intentional Release App or
+    an App they provide, and for their own App where its key is held, in
+    Azure Key Vault, in environment secrets, or in repository or
+    organization secrets.
+scenarios:
+  adopt-at-versioned:
+    given:
+      - The maintainer runs the release template on the repository.
+    when:
+      - The maintainer names the publish targets and deployment environments.
+      - The maintainer picks the Versioned level.
+    then:
+      - The template writes one workflow for each release step into the
+        repository.
+      - The setup list names the Intentional GitHub App and the credentials
+        each publish target needs.
+      - The setup list names no release authority App and no approvers file.
+  level-is-suggested-and-overridden:
+    given:
+      - The maintainer runs the release template on a repository that people
+        sign in through.
+    when:
+      - The interview suggests the Gated level.
+      - The maintainer picks the Tracked level.
+    then:
+      - The repository's records hold the Tracked level.
+      - The rendered workflows carry the checks of the Tracked level.
+  adopt-at-proven-with-own-app:
+    given:
+      - The maintainer runs the release template and picks the Proven level.
+    when:
+      - The maintainer chooses to provide their own release authority App
+        with its key held in Azure Key Vault.
+    then:
+      - The release workflow uses that App's credential to create the
+        release commit and tag.
+      - The setup list names the App, its installation on the repository,
+        and its key in Azure Key Vault.
+  adopt-at-gated:
+    given:
+      - The maintainer runs the release template and picks the Gated level.
+    when:
+      - The maintainer names a production environment.
+    then:
+      - The setup list names the approvers file and the gate it needs
+        approvers for.
+  registration-by-installation:
+    given:
+      - The maintainer has committed the rendered files.
+    when:
+      - The maintainer signs in to Intentional Release with GitHub and
+        installs the Intentional GitHub App on the repository.
+    then:
+      - Intentional Release accepts the repository's release events.
+      - The repository appears in the maintainer's list of registered
+        repositories.

@@ -1,0 +1,12 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+title: Adoption setup
+description: >-
+  What an owner sets up to adopt the workflows beyond committing the
+  rendered files: installing the Intentional GitHub App, the release
+  authority at the Proven level, the credentials each publish target and
+  package index needs, and the approvers file when a release has an
+  approval gate. The adoption interview lists the setup its answers call
+  for.

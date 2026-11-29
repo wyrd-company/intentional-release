@@ -1,0 +1,85 @@
+$schema: https://refinery.systems/ontology/feature
+relationships:
+  related-to:
+    - intentional-release
+    - maintainer
+    - release-with-chosen-accountability
+  references:
+    - release-orchestration
+    - approval-site
+    - step
+    - supersession
+world-schema:
+  release: >-
+    One version of a release unit, and the state of each of its steps.
+  failed-step: >-
+    A step that reported a failure, or whose workflow run GitHub reports as
+    failed or never started.
+  release-page: >-
+    The release's page on the approval site, with the actions to retry a
+    failed step and to abandon the release.
+background:
+  - The repository is at the Tracked level or above.
+  - A release has started and some of its steps have succeeded.
+rules:
+  fails-on-evidence: >-
+    A step fails only when its workflow reports a failure or GitHub reports
+    its run as failed or never started. Waiting does not fail a step.
+  release-holds: >-
+    A release with a failed step holds at that step. The steps that depend
+    on it do not start.
+  retry-continues: >-
+    Retrying a step runs it again for the same release. When it succeeds,
+    the release continues from it, and the steps that already succeeded do
+    not run again.
+  abandon-ends: >-
+    Abandoning a release ends it. No further step starts for it.
+  newer-release-ends-older: >-
+    A newer release of the same release unit ends a held release as
+    superseded.
+scenarios:
+  retry-after-a-failure:
+    given:
+      - The publish step failed because a registry was unavailable.
+    when:
+      - The maintainer opens the release page and retries the publish step.
+    then:
+      - The publish step runs again for the same release.
+      - When it succeeds, the release continues with the steps after it.
+      - The build step does not run again.
+  release-holds-at-the-failure:
+    given:
+      - The staging deployment failed.
+    when:
+      - No one retries it.
+    then:
+      - Production deployment does not start.
+      - The release page shows the release held at the staging deployment,
+        with the failure.
+  slow-is-not-failed:
+    given:
+      - A publish target has not yet served the released version after
+        several hours.
+    when:
+      - The maintainer opens the release page.
+    then:
+      - The release page shows the release as waiting for that target, not
+        as failed.
+  abandon-a-release:
+    given:
+      - A step has failed and the maintainer decides the release should not
+        ship.
+    when:
+      - The maintainer abandons the release on the release page.
+    then:
+      - The release ends as abandoned.
+      - No further step starts for it.
+  fix-forward-with-a-newer-release:
+    given:
+      - A step has failed because of a defect in the release.
+    when:
+      - The maintainer merges a fix and a newer release reports Release
+        Started.
+    then:
+      - The failed release ends as superseded.
+      - The newer release proceeds through its steps.

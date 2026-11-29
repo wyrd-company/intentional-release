@@ -1,0 +1,10 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+title: Release
+description: >-
+  One version of one or more release units of a repository, identified by
+  the repository and its version tag, from the tag's creation to the end of
+  its saga. A release ends when every step in its release plan has
+  reported, when a person abandons it, or by supersession.

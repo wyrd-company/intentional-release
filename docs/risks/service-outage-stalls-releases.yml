@@ -1,0 +1,29 @@
+$schema: https://refinery.systems/ontology/risk
+relationships:
+  references:
+    - intentional-release
+    - release-orchestration
+    - repository-trust
+slug: service-outage-stalls-releases
+title: An outage of Intentional Release stalls every release that depends on it
+description: >-
+  At the Tracked level and above, a release moves from one step to the next
+  only when Intentional Release receives the step's event and dispatches the
+  next one, and every run checks with the service before it acts. While the
+  service, Cloudflare Workers, Queues or Durable Objects are unavailable, a
+  workflow cannot publish its event, a run cannot pass dispatch verification,
+  and no gate opens, so releases in flight stop and new releases do not start
+  their sagas. A fault in the service's own code that corrupts a saga's
+  state stops that release in the same way.
+categories:
+  - availability
+likelihood: 2
+impact: 3
+response: >-
+  A release saga is durable state in its Durable Object, and every handler is
+  idempotent, so when the service returns, reminders resume follow-ups and a
+  person retries any step whose event was lost, without repeating work that
+  completed. Open: whether a workflow retries publishing its event, and for
+  how long, before it reports a failure; and how an owner releases while the
+  service is down.
+status: open

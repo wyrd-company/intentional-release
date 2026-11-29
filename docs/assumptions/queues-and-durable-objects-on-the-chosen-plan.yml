@@ -1,0 +1,16 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-orchestration
+description: >-
+  Cloudflare Queues and Durable Objects are both available on the Workers
+  plan Intentional Release runs on, within limits that hold one Durable
+  Object per release and the queue traffic of every release in flight.
+end-descendant-type: spike
+evidence:
+  - The operator states that Queues is available on the free and paid
+    plans. Not verified against Cloudflare's pricing.
+  - Durable Objects' availability on the free plan, and each plan's limits
+    on requests, storage and queue operations, are not verified.
+  - Proven by reading Cloudflare's current plan limits and deploying the
+    service's Workers to the chosen plan.

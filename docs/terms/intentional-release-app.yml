@@ -1,0 +1,10 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - repository-trust
+title: Intentional Release App
+description: >-
+  The release authority App that Intentional Release provides. It holds
+  write access to a repository's contents and nothing else. The service
+  holds its key, and a release workflow gets a short-lived token for it by
+  presenting its GitHub Actions OIDC token to the service.

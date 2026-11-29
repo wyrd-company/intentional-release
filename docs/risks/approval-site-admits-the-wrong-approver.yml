@@ -1,0 +1,28 @@
+$schema: https://refinery.systems/ontology/risk
+relationships:
+  references:
+    - repository-trust
+    - release-orchestration
+    - approval-site
+    - approvers-file
+slug: approval-site-admits-the-wrong-approver
+title: The approval site accepts an approval from a person the approvers file does not name
+description: >-
+  An approval gate opens when the approval site accepts a person's approval.
+  A fault in the site's GitHub sign-in, in its session handling, in how it
+  reads the approvers file, or in how it matches the signed-in person to the
+  file's entries opens the gate for someone the owner did not name, and the
+  release reaches production without the approval the owner chose.
+categories:
+  - security
+likelihood: 2
+impact: 4
+response: >-
+  The site identifies the person by their GitHub sign-in, and reads the
+  approvers file from the default branch when the person approves, so the
+  file in force is the one the owner last committed. Open: whether the site
+  matches a file's GitHub user to the signed-in person by login or by
+  numeric user ID, whether the saga records who approved with the release,
+  and the site's session lifetime and protection against cross-site
+  requests.
+status: open

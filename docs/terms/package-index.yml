@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+title: Package index
+description: >-
+  A publish target that holds a manifest pointing at a release rather than
+  the package itself, such as a Homebrew tap, the WinGet manifest
+  repository, a Scoop bucket or the AUR. A publish step in the repository's
+  workflows writes the manifest with the release's version, download URL
+  and checksum.

@@ -1,0 +1,23 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - repository-trust
+    - intentional-github-app
+description: >-
+  An installation token of a GitHub App that holds Actions write and no
+  Contents permission starts a workflow run with
+  `POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches`,
+  re-runs a run, and reads the state of runs, and cannot create a
+  `repository_dispatch` event or push to the repository.
+end-descendant-type: spike
+evidence:
+  - GitHub's "Permissions required for GitHub Apps" lists the workflow
+    dispatch endpoint under Actions with write access, and
+    `POST /repos/{owner}/{repo}/dispatches` under Contents with write
+    access (read 2026-11-29).
+  - A `workflow_dispatch` accepts at most 25 input properties; a
+    `repository_dispatch` payload accepts at most 10 top-level properties
+    and less than 64 KB.
+  - Not yet run against GitHub. A spike installs an App with Actions write
+    only on a test repository, dispatches, re-runs and reads a run, and
+    confirms that a repository dispatch and a push are refused.

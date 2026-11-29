@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+    - release-workflow-templates
+title: Step
+description: >-
+  One unit of a release's work that one workflow performs, such as
+  versioning and tagging, building, publishing to a target, staging,
+  deploying, smoke testing, promoting or announcing. A step ends with a
+  release event, and a failed step can be retried.

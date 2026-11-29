@@ -1,0 +1,16 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - repository-trust
+description: >-
+  A GitHub Actions OIDC token requested with the service's audience carries
+  the claims `repository_id` and `repository_owner_id`, the numeric IDs that
+  stay the same when a repository or owner is renamed, beside
+  `workflow_ref`, `sha` and `run_id`, which the service records as
+  provenance. A token is available to a job with `id-token: write`.
+end-descendant-type: specification
+evidence:
+  - GitHub's documentation of the Actions OIDC token lists these claims
+    (believed; not read for this design).
+  - npm, PyPI and crates.io trusted publishing rely on the same token.
+  - Proven by decoding a token from a test workflow and checking each claim.

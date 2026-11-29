@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - repository-trust
+title: Dispatch verification
+description: >-
+  The check a workflow makes before it runs a step: it calls Intentional
+  Release with its own GitHub Actions OIDC token, the release and the step,
+  and the service answers whether the step may run for that release. A
+  dispatched run and a run started by hand make the same check, so gates
+  apply to both.

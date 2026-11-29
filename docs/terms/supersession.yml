@@ -1,0 +1,8 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+title: Supersession
+description: >-
+  The end of a release that a newer release of the same release unit
+  replaces. The superseded release's saga dispatches no further steps.

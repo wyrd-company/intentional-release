@@ -1,0 +1,9 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+title: Release Started
+description: >-
+  The release event that opens a release. The release workflow publishes it
+  after the version tag is verified, and it carries the release plan, from
+  which the saga knows which steps to expect.

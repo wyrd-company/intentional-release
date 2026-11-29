@@ -1,0 +1,9 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+title: Gate
+description: >-
+  A condition a release saga waits on before it dispatches the step behind
+  it. The gates are all-staged, approval, publish verification and
+  release-complete. An approval gate waits until a person decides.

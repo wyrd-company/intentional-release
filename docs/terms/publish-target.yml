@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+    - release-workflow-templates
+title: Publish target
+description: >-
+  A place a release's packages are published to and consumers get them
+  from, such as a package registry, a container registry, GitHub Releases
+  or a package index. Intentional Release verifies each publish target
+  through the path a consumer uses.

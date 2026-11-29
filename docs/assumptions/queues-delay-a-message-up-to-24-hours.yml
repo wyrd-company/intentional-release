@@ -1,0 +1,17 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-orchestration
+    - reminder
+description: >-
+  A Cloudflare Queues producer sends a message with a delay of up to 24
+  hours, and a consumer retries a message with a delay of up to 24 hours, so
+  a reminder is a delayed message to the service's own queue, and a reminder
+  that waits longer is sent again when it arrives.
+end-descendant-type: spike
+evidence:
+  - Cloudflare's Queues documentation on batching and retries states
+    "Messages can be delayed by up to 24 hours", for delaying on send and on
+    retry (read 2026-11-29).
+  - Not yet run. A spike sends a delayed message and a delayed retry and
+    observes their delivery times.

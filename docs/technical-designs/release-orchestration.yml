@@ -1,0 +1,216 @@
+$schema: https://refinery.systems/ontology/technical-design
+relationships:
+  related-to:
+    - intentional-release
+    - repository-trust
+    - release-workflow-templates
+  references:
+    - release-with-chosen-accountability
+    - release-through-the-chain
+    - approve-a-gate
+    - retry-a-failed-step
+    - release
+    - release-plan
+    - release-event
+    - release-started
+    - release-saga
+    - step
+    - gate
+    - reminder
+    - dispatch
+    - approval-site
+    - publish-target
+    - package-index
+    - supersession
+  assumes:
+    - queues-delay-a-message-up-to-24-hours
+    - queues-and-durable-objects-on-the-chosen-plan
+    - service-finds-the-run-a-dispatch-started
+    - publish-targets-are-checkable-from-a-worker
+  mitigates:
+    - service-outage-stalls-releases
+    - github-api-limits-slow-follow-ups
+objective: >-
+  Define how Intentional Release carries one release from its Release Started
+  event to its end: the messages the service accepts and sends, how they
+  travel through Cloudflare Queues to the release's saga, the state each saga
+  holds in its Durable Object, the step and gate rules that decide what the
+  saga dispatches next, the reminders that make it look again, and the
+  retries, abandonments and supersessions that a person or a newer release
+  brings.
+background:
+  current-design: >-
+    Intentional 0.5.0 is a command line. It computes versions from intents,
+    writes the release model `.intentional/release-model.json`, writes
+    changelogs and annotated tag records, and verifies tags. It commits
+    nothing, pushes nothing and publishes nothing. The repository
+    `wyrd-company/intentional-release` holds no code. The delivery standard
+    on `wyrd-company/.github` branch `epic/release-process` releases each
+    repository through one release workflow and one deploy workflow, holds no
+    state between runs, and has no approval of a run.
+  problems:
+    - >-
+      A release spans many workflow runs, and each run knows only its own
+      step. Nothing records which steps a release expects, which have
+      finished, and what runs next.
+    - >-
+      Registries and package indexes show a new version minutes or hours
+      after it is published, so a check inside the publishing run cannot
+      wait for it.
+    - >-
+      A workflow run can end without reporting, when its runner stops or
+      GitHub never starts it, and nothing notices.
+    - >-
+      A production deployment waits on a person, for as long as that person
+      takes.
+design-challenges:
+  at-least-once-delivery: >-
+    Cloudflare Queues delivers each message at least once, and workflows are
+    re-run. Every message carries an idempotency key, and the saga records
+    the key of every message it has applied. A message whose key the saga
+    holds changes nothing and sends nothing.
+  one-owner-of-release-state: >-
+    Several messages for one release arrive at once. The release's saga is
+    the only owner of its state: one Durable Object per release, which
+    processes one message at a time against its own storage. No other
+    component reads or writes a release's state except through a message to
+    its saga.
+  silence-is-not-failure: >-
+    A step that has not reported has not failed. A reminder follows it up by
+    asking GitHub for the state of its run, and the saga records a failure
+    only on evidence: a failure event from the workflow, or a run GitHub
+    reports as failed or never started.
+  waits-without-limit: >-
+    A publish target that is slow, and an approval that is slow, both hold
+    the release open. Reminders recheck a publish target with a growing
+    delay and keep checking. An approval gate waits until a person decides.
+    A person ends a release that is not to continue by abandoning it, or a
+    newer release supersedes it.
+proposed-design:
+  high-level-overview: >-
+    Three Workers make up the orchestration. The ingress Worker receives
+    events from workflows over HTTPS, verifies each with the repository's
+    GitHub Actions OIDC token as `repository-trust` defines, wraps it in an
+    envelope, and sends it to the `release-messages` queue. The consumer
+    Worker reads batches from the queue and forwards each message to the
+    Durable Object named by its release id. The saga Durable Object applies
+    the message to the release's state, and sends the commands its rules
+    produce: dispatches to GitHub through the Intentional GitHub App,
+    notifications to approvers, and reminders back to the queue with a
+    delay. The approval site is a Worker that turns a person's approve,
+    retry and abandon actions into messages on the same queue.
+  release-id: >-
+    A release is identified by the repository's numeric ID and the release's
+    version tag, written `<repository_id>/<tag>`. The saga's Durable Object
+    name is the release id, so every message for a release reaches the same
+    object. For a release of several release units, the tag is the tag of
+    the release unit named first in the plan.
+  envelope: >-
+    Every message on the queue has one envelope. Fields: `id`, the
+    idempotency key; `kind`, `event` or `command`; `type`, the message type;
+    `repository_id` and `repository_owner_id`, numeric; `release_id`;
+    `step`, when the message concerns one step; `occurred_at`, an RFC 3339
+    time; `provenance`, the OIDC claims `repository-trust` records, for
+    messages from a workflow; and `body`, the type's own fields. An event's
+    `id` is the workflow run id, its attempt number and the event type
+    joined by `:`, so a re-sent event from the same run attempt has the same
+    key and a re-run has a new one. A command's `id` is the release id, the
+    step, the command type and the saga's dispatch count for that step.
+  messages: >-
+    Events are facts a workflow or a person reports; commands are requests
+    the saga makes. Events from workflows: `ReleaseStarted`, which opens the
+    saga and carries the release plan; `StepSucceeded` and `StepFailed`,
+    which name the step (`published:<target>`, `staged:<environment>`,
+    `deployed:<environment>`, `smoked:<environment>`, `promoted`,
+    `announced`) and carry its result. Events from the approval site:
+    `GateApproved`, `StepRetryRequested` and `ReleaseAbandoned`, each with
+    the signed-in GitHub user. Events the saga sends itself: `Reminder`,
+    naming what to look at. Commands the saga sends: `DispatchStep` to
+    GitHub as a `workflow_dispatch`, and `NotifyApprovers`.
+  release-plan: >-
+    `ReleaseStarted.body.plan` holds the release units with their versions
+    and tags, the publish targets with the consumer path the service checks
+    each through, the deployment environments in their chain order, the
+    gates the release uses, the accountability level, and the workflow file
+    that runs each step. The saga stores the plan once and derives from it
+    the set of expected steps. A plan does not change during a release.
+  saga-state: >-
+    The saga's storage holds the plan; one record per expected step with its
+    state, the run id of its latest dispatch, its attempt count, its last
+    result and the time it last changed; one record per gate with its state;
+    the idempotency keys it has applied; the release state, one of `open`,
+    `completed`, `abandoned` or `superseded`; and the time of the next
+    reminder for each step that has one. The approval site reads a release's
+    state by asking its saga, and the saga answers from this storage.
+  step-states: >-
+    A step is `expected` when the plan names it, `dispatched` when the saga
+    has sent its `DispatchStep`, `succeeded` on `StepSucceeded`, and
+    `failed` on `StepFailed` or on GitHub reporting its run as failed or
+    never started. `StepRetryRequested` moves a `failed` step back to
+    `dispatched` with a new dispatch. A step whose workflow starts on a push
+    or a tag rather than a dispatch moves from `expected` to `succeeded` or
+    `failed` on its event. A `succeeded` step stays `succeeded`; an event
+    that reports the same step again is recorded with the step and does not
+    change its state.
+  gates: >-
+    A gate is `waiting` until its condition holds, then `open`, and the
+    steps behind it are dispatched only when it opens. `all-staged` opens
+    when every staging environment's step has succeeded. `approval` opens on
+    a `GateApproved` from a person the repository's approvers file names for
+    that gate, and the saga sends `NotifyApprovers` when the gate starts
+    waiting. `publish-verification` opens for a target when the service sees
+    the released version through the target's consumer path.
+    `release-complete` opens when every deployment and smoke step has
+    succeeded, and the saga then dispatches promotion.
+  next-step-rule: >-
+    After applying any message, the saga computes the steps whose
+    predecessors in the plan have succeeded and whose gates are open, and
+    sends `DispatchStep` for each that is `expected`. The rule reads only
+    the stored state, so applying the same state twice dispatches nothing
+    new.
+  reminders: >-
+    A reminder is a `Reminder` message the saga sends to the
+    `release-messages` queue with a delay, naming the step or target to look
+    at. A publish-target reminder checks the target through its consumer
+    path, records `publish-verification` open when the version appears, and
+    otherwise sends the next reminder with double the delay, from one
+    minute up to the queue's limit of 24 hours. A follow-up reminder for a
+    `dispatched` step asks GitHub, through the Intentional GitHub App, for
+    the state of the step's run; a run GitHub reports as failed or never
+    started makes the step `failed`, a run still queued or in progress sends
+    the next follow-up, and a run that succeeded without an event is
+    followed up again until the event arrives.
+    The saga drops a reminder whose step has changed state since it was
+    sent.
+  failure-and-retry: >-
+    A `failed` step holds the release at that step, and the saga dispatches
+    nothing that depends on it. The approval site shows the failure with the
+    run's link. `StepRetryRequested` dispatches the step again for the same
+    release, and the release continues from it when it succeeds. A person
+    can also re-run the step's workflow by hand, as `repository-trust`
+    defines, and its event applies to the saga as a dispatched run's does.
+  release-end: >-
+    A release is `completed` when every expected step has succeeded. It is
+    `abandoned` on `ReleaseAbandoned` from the approval site. It is
+    `superseded` when a `ReleaseStarted` arrives for a newer version of the
+    same release unit: the service sends a `ReleaseSuperseded` message to
+    every open saga of that release unit with an older version, and each
+    ends. An ended saga answers questions about the release and applies no
+    further step events.
+  release-index: >-
+    The service keeps one Durable Object per repository, named by the
+    repository's numeric ID, that lists the repository's releases with
+    their state. It finds the open releases a new `ReleaseStarted` supersedes
+    and serves the approval site's list of a repository's releases.
+  dispatching: >-
+    `DispatchStep` calls GitHub's `workflow_dispatch` for the step's
+    workflow file on the repository's default branch, with the inputs
+    `release`, the version tag, and `step`. The saga records the dispatch
+    before it calls GitHub, and finds the run the dispatch started by its
+    inputs, as the assumption `service-finds-the-run-a-dispatch-started`
+    states. A GitHub rate-limit response delays the dispatch with a
+    reminder instead of failing the step.
+  notifications: >-
+    `NotifyApprovers` tells each person the approvers file names for the
+    gate that the release waits on them, with a link to the gate on the
+    approval site.

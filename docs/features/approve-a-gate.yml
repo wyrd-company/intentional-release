@@ -1,0 +1,80 @@
+$schema: https://refinery.systems/ontology/feature
+relationships:
+  related-to:
+    - intentional-release
+    - approver
+    - maintainer
+  references:
+    - release-orchestration
+    - repository-trust
+    - approval-site
+    - approvers-file
+    - gate
+world-schema:
+  gate: >-
+    A point in the release where it waits for a person's approval, such as
+    before production deployment.
+  approvers-file: >-
+    The repository's `.intentional/approvers.yml` on its default branch,
+    naming by GitHub user who may approve each gate.
+  approver: >-
+    A person signed in to the approval site with their GitHub account.
+  release-page: >-
+    The release's page on the approval site, showing its version, its
+    changes and the result of every earlier step.
+background:
+  - The repository is at the Gated level, and its release has an approval
+    gate before production.
+  - The approvers file names the GitHub user `alice` for that gate.
+rules:
+  named-approvers-only: >-
+    Only a person the approvers file names for a gate can approve that gate.
+  file-read-at-approval: >-
+    The approvers file is read from the default branch when a person
+    approves, so a change to it applies to the next approval.
+  approval-waits: >-
+    An approval gate waits until a person decides. It does not expire.
+  github-sign-in: >-
+    An approver signs in to the approval site with their GitHub account.
+scenarios:
+  named-approver-approves:
+    given:
+      - The release has reached the production gate.
+    when:
+      - Alice signs in to the approval site with GitHub.
+      - Alice opens the release page and approves the gate.
+    then:
+      - Production deployment starts.
+      - The release page records that Alice approved the gate, and when.
+  approver-is-told:
+    given:
+      - The release reaches the production gate.
+    when:
+      - The gate begins to wait.
+    then:
+      - Alice is notified that the release is waiting for her approval.
+  unnamed-person-cannot-approve:
+    given:
+      - The release has reached the production gate.
+    when:
+      - Carol, whom the approvers file does not name, signs in and opens the
+        release page.
+    then:
+      - Carol can see the release page.
+      - Carol cannot approve the gate.
+  approver-added-on-default-branch:
+    given:
+      - The release has reached the production gate.
+    when:
+      - The maintainer adds Carol to the approvers file on the default branch.
+      - Carol signs in and approves the gate.
+    then:
+      - Production deployment starts.
+  gate-waits-indefinitely:
+    given:
+      - The release has reached the production gate.
+    when:
+      - No one approves for a week.
+    then:
+      - The release still waits at the gate.
+      - The release page shows it as waiting for approval.

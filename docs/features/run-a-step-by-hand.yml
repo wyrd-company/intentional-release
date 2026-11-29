@@ -1,0 +1,75 @@
+$schema: https://refinery.systems/ontology/feature
+relationships:
+  related-to:
+    - intentional-release
+    - maintainer
+  references:
+    - repository-trust
+    - release-workflow-templates
+    - dispatch-verification
+    - accountability-ladder
+    - gate
+world-schema:
+  step-workflow: >-
+    One of the repository's release workflows, which a person can start by
+    hand on GitHub, naming the release it is for.
+  release: >-
+    The release the run names, identified by its version tag, and the state
+    of its steps and gates.
+  level: >-
+    The repository's level on the accountability ladder.
+background:
+  - The repository has adopted the release workflows.
+  - A release exists with its version tag.
+rules:
+  run-names-a-release: >-
+    A run by hand names the release it is for.
+  same-question-as-a-dispatch: >-
+    At the Tracked level and above, a run by hand asks Intentional Release
+    whether the step may run for the release, as a run Intentional Release
+    starts does, so gates apply to it the same way.
+  versioned-just-runs: >-
+    At the Versioned level a run by hand runs without asking Intentional
+    Release.
+  run-reports: >-
+    A run by hand reports its result to the release like any other run of
+    the step.
+scenarios:
+  troubleshoot-a-step:
+    given:
+      - The repository is at the Tracked level.
+      - The release's smoke test failed.
+    when:
+      - The maintainer starts the smoke test workflow by hand, naming the
+        release.
+    then:
+      - Intentional Release confirms the step may run, and it runs.
+      - When it succeeds, the release continues from the smoke test.
+  gate-applies-to-a-run-by-hand:
+    given:
+      - The repository is at the Gated level.
+      - The release waits for approval before production.
+    when:
+      - The maintainer starts the production deployment workflow by hand,
+        naming the release.
+    then:
+      - Intentional Release reports that the step may not run yet.
+      - The workflow stops without deploying.
+      - The release still waits for approval.
+  run-by-hand-after-approval:
+    given:
+      - The repository is at the Gated level.
+      - The production gate has been approved and the deployment failed.
+    when:
+      - The maintainer starts the production deployment workflow by hand,
+        naming the release.
+    then:
+      - Intentional Release confirms the step may run, and it deploys.
+  versioned-run-by-hand:
+    given:
+      - The repository is at the Versioned level.
+    when:
+      - The maintainer starts the publish workflow by hand, naming the
+        release.
+    then:
+      - The workflow publishes without asking Intentional Release.

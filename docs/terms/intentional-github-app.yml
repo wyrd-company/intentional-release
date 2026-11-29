@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - repository-trust
+title: Intentional GitHub App
+description: >-
+  The Intentional-branded GitHub App that connects a repository to
+  Intentional Release. Installing it on a repository registers the
+  repository. It holds write access to the repository's Actions, with which
+  the service dispatches, re-runs and reads workflow runs, and no access to
+  the repository's contents.

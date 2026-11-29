@@ -1,0 +1,51 @@
+$schema: https://refinery.systems/ontology/job-to-be-done
+relationships:
+  related-to:
+    - intentional-release
+    - maintainer
+description: >-
+  Release a new version of my software to every place its users get it, with
+  the accountability I choose.
+job-map:
+  define: >-
+    Decide what the release contains, where it goes: which registries,
+    package indexes and deployment environments. Decide how much
+    accountability it carries.
+  locate: >-
+    Gather what the release needs: the version, the change history, the
+    credentials for each destination, and the people who approve it.
+  prepare: >-
+    Settle the version and changelog, build the artifacts once, and stage
+    them where they can be checked before anyone relies on them.
+  confirm: >-
+    Make sure the release is ready to reach its users: every staging
+    environment is healthy and the people who approve it have agreed.
+  execute: >-
+    Publish the release to every destination and deploy it to every
+    environment.
+  monitor: >-
+    Watch each destination until the release is available where users get
+    it, and know at once when a step has failed or gone quiet.
+  modify: >-
+    Fix and rerun a failed step, and continue the release from where it
+    stopped. Abandon a release that should not ship.
+  conclude: >-
+    Record what shipped, where, and who approved it. Announce the release
+    once every destination serves it.
+outcomes:
+  - Minimize the likelihood that a release reaches some destinations but not
+    others without anyone knowing.
+  - Minimize the time from deciding to release to the release being available
+    at every destination.
+  - Minimize the work of rerunning a failed step without repeating the steps
+    that succeeded.
+  - Minimize the likelihood that a release reaches production without the
+    approval the maintainer chose to require.
+  - Minimize the time spent building and maintaining release workflows and
+    the glue between them.
+  - Minimize the time to find out where a release is and what it is waiting
+    on.
+  - Increase the ability to show, for any release, what was built, from
+    which commit, by which run, and who approved it.
+  - Minimize the number of credentials the maintainer sets up and keeps for
+    releasing.

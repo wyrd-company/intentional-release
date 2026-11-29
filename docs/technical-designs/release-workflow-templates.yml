@@ -1,0 +1,144 @@
+$schema: https://refinery.systems/ontology/technical-design
+relationships:
+  related-to:
+    - intentional-release
+    - release-orchestration
+    - repository-trust
+  references:
+    - adopt-a-repository
+    - release-through-the-chain
+    - run-a-step-by-hand
+    - accountability-ladder
+    - adoption-setup
+    - release-plan
+    - release-event
+    - release-started
+    - step
+    - publish-target
+    - package-index
+    - release-authority
+    - approvers-file
+  assumes:
+    - publish-targets-are-checkable-from-a-worker
+objective: >-
+  Define the repository side of Intentional Release: the chain of small
+  workflows a Toha template renders into a repository, what starts each one
+  and the event each one ends with, the adoption interview and the data its
+  answers render into, what each level of the accountability ladder adds to
+  the rendered workflows, package index updates as publish steps, and the
+  setup the interview lists for the owner.
+background:
+  current-design: >-
+    Intentional 0.5.0 computes versions from intents, writes the release
+    model `.intentional/release-model.json`, writes changelogs and annotated
+    tag records through `plan`, `apply` and `tag`, and verifies tags. Toha
+    renders templates from interview answers, records each application in
+    `.toha.json`, and merges template updates into rendered files. The
+    delivery standard on `wyrd-company/.github` branch `epic/release-process`
+    renders one release workflow and one deploy workflow per repository,
+    each running every stage of its process in one run.
+  problems:
+    - >-
+      One workflow that runs every stage is hard to follow, and a failure in
+      one stage means re-running the run.
+    - >-
+      Repositories release to different publish targets and deploy to
+      different environments, and the service needs to know which each
+      release uses.
+    - >-
+      Owners want different amounts of accountability, and each amount
+      changes which checks the workflows run.
+design-challenges:
+  one-step-per-workflow: >-
+    Each step of a release is its own workflow file, so it starts, fails and
+    re-runs on its own. The service joins the files into one release through
+    the events they send and the dispatches it sends back, as
+    `release-orchestration` defines.
+  answers-become-the-plan: >-
+    The service learns what a release contains from the release itself. The
+    interview's answers render into the release workflow as data, and the
+    release workflow sends that data as the plan in its Release Started
+    event, so the plan and the rendered workflows come from the same
+    answers.
+  the-level-is-in-the-rendered-files: >-
+    The accountability level is an interview answer held in `.toha.json`.
+    The template renders the checks the level calls for into the workflows,
+    so changing the level is a re-answered interview that arrives as a pull
+    request of changed workflow files.
+proposed-design:
+  workflow-chain: >-
+    The template renders one workflow file per step under
+    `.github/workflows/`: `ci.yml` builds and tests on every push;
+    `version.yml` runs on the default branch after CI succeeds, runs
+    `intentional apply`, commits the release tree, runs `intentional tag`
+    and pushes the commit and tags; `release.yml` runs on a pushed version
+    tag, runs `intentional verify`, builds the artifacts once, uploads them,
+    creates a draft GitHub Release, and sends Release Started;
+    `publish-<target>.yml` publishes to one publish target; `stage.yml` and
+    `deploy.yml` deploy to one environment, named by an input; `smoke.yml`
+    smoke tests one environment or one published package; `promote.yml`
+    publishes the GitHub Release; `announce.yml` sends the release's
+    announcements. The template renders only the files the interview's
+    answers call for.
+  triggers: >-
+    `ci.yml` starts on `push`. `version.yml` starts on `workflow_run` of CI
+    on the default branch. `release.yml` starts on `push` of a version tag.
+    Every other workflow starts on `workflow_dispatch` with the inputs
+    `release`, the version tag, and `step`. The service sends that
+    dispatch; a person can send the same dispatch by hand from GitHub to
+    retry or troubleshoot a step.
+  event-step: >-
+    Every workflow after `version.yml` ends with the template's
+    `intentional-release/report` action, which runs whether the run
+    succeeded or failed and sends `StepSucceeded` or `StepFailed` for its
+    step with the run's result. `release.yml` sends `ReleaseStarted` once
+    its draft release exists. The action authenticates with the run's OIDC
+    token, as `repository-trust` defines, and the workflows request the
+    `id-token: write` permission for it.
+  adoption-interview: >-
+    The interview asks: the publish targets, from npm, crates.io, NuGet,
+    Docker Hub, GitHub Container Registry, GitHub Packages, Chocolatey,
+    Homebrew, WinGet, Scoop, AUR and APT or RPM repositories; the deployment
+    environments, in chain order, each marked staging or production; the
+    gates the release uses; what a bad release of the repository can reach,
+    as yes-or-no questions; the accountability level, with the level those
+    answers suggest as its default; and, at the Proven level, the release
+    authority and where its key is held. Toha records the answers in
+    `.toha.json`.
+  plan-data: >-
+    The template renders the answers into `.github/intentional/plan.json`,
+    which `release.yml` reads and sends as the plan, adding the release
+    units, versions and tags from the release model. The file holds each
+    publish target with its consumer path, each environment with its kind
+    and chain position, each gate, the level, and the workflow file of each
+    step.
+  levels: >-
+    Versioned renders the workflow chain and a sender check in each
+    dispatchable workflow. Tracked adds the event step, and replaces the
+    sender check with dispatch verification as the first job of each
+    dispatchable workflow. Proven adds the release authority's credential
+    step to `version.yml`, so the release authority pushes the release
+    commit and tag; a provenance attestation for each artifact in
+    `release.yml`; a provenance check of each published package in its
+    smoke step; a clean install of each published package in `smoke.yml`;
+    and an evidence file attached to the GitHub Release. Gated adds the
+    approval gate before every production environment, and marks template
+    update pull requests for review.
+  package-index-updates: >-
+    A package index that points at a release, such as a Homebrew tap, the
+    WinGet manifest repository, a Scoop bucket or an AUR package, is a
+    publish target with its own `publish-<target>.yml`. The workflow writes
+    the release's version, download URL and checksum into the index's
+    manifest, with the credential the owner sets up for that index, and the
+    service verifies the index through its consumer path like any other
+    publish target.
+  adoption-setup: >-
+    The interview ends with the setup its answers call for, which the owner
+    does once: install the Intentional GitHub App on the repository; at the
+    Proven level, install the Intentional Release App or set up the owner's
+    App and its key source; add the credential each publish target and
+    package index needs; and, with an approval gate, commit
+    `.intentional/approvers.yml` naming who may approve each gate.
+  template-updates: >-
+    A template update arrives as a Toha pull request of changed workflow
+    files. At the Gated level a person reviews it before it merges.
