@@ -21,6 +21,20 @@ properties:
     it. The owner can change or remove any check, in the workflows or in the
     service. The service secures what it runs: its own Workers, its GitHub
     App, the actions its templates use, and the release state it holds.
+  accountability-ladder: >-
+    The levels an owner chooses from, each adding to the one below. Versioned:
+    Intentional versions and tags the release, the workflow chain runs, and a
+    workflow checks that a dispatch's sender is the Intentional GitHub App's
+    bot account. Tracked: the service opens a saga from Release Started,
+    verifies each publication, and a workflow verifies each dispatch with the
+    service. Proven: a release authority App whose key is held in Azure Key
+    Vault creates the release commit and tag, provenance is checked on the
+    published release, a clean install of it is smoke tested, and an evidence
+    file is attached to the release record. Gated: a person approves each
+    production deployment, and a person reviews each template update. The
+    adoption interview asks what a bad release of the repository can reach
+    and suggests a level from the answers; the owner picks the level, and the
+    applied record holds it.
   release-workflow-chain: >-
     The set of GitHub workflows a repository releases with, one per step. Each
     is rendered into the repository by a Toha template. A workflow starts on
@@ -110,30 +124,28 @@ features:
     Sends the repository the dispatch that runs its next workflow.
 open-questions:
   Q01: >-
-    What levels of accountability does the service offer an owner, and what
-    does each add? Candidates are no check on dispatches, a check that the
-    dispatch's sender is the Intentional GitHub App's bot account, dispatch
-    verification, and approval gates. How do the levels relate to the tiers and
-    maturity rungs of the earlier delivery-standard design?
-  Q02: >-
     Which workflows may a person also start by hand, and does a gate apply
     when they do?
-  Q03: >-
+  Q02: >-
     Does a saga run as a Durable Object that handles messages and alarms
     directly, or as a Cloudflare Workflow that waits for events and sleeps
     between checks?
-  Q04: >-
+  Q03: >-
     Where does a person approve a gate, and how does the service know who
     may approve for a repository?
-  Q05: >-
+  Q04: >-
     Which publisher indexes does the service update, and with what
     credentials does it write to them?
-  Q06: >-
+  Q05: >-
     What does a saga do when a step fails or a gate times out: notify,
     wait for a re-run, or close the release as failed?
-  Q07: >-
+  Q06: >-
     Which OIDC claims beyond the repository does the service check, such as
     the repository's numeric ID, the workflow file, and the ref it ran from?
+  Q07: >-
+    At the Proven level, which App creates the release commit and tag: the
+    Intentional GitHub App, or a release authority App the owner registers?
+    Where is its key held, and what signs with it?
 exclusions:
   - Building, signing, scanning and uploading artifacts, which the
     repository's own workflows do.
@@ -143,3 +155,5 @@ exclusions:
     templates.
   - Defending a repository's release process against its owner, or against
     anyone the owner gives write access to the repository.
+  - Choosing or changing a level from the repository's maturity, which is
+    the owner's own practice.
