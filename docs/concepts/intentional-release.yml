@@ -27,8 +27,8 @@ properties:
     workflow checks that a dispatch's sender is the Intentional GitHub App's
     bot account. Tracked: the service opens a saga from Release Started,
     verifies each publication, and a workflow verifies each dispatch with the
-    service. Proven: a release authority App whose key is held in Azure Key
-    Vault creates the release commit and tag, provenance is checked on the
+    service. Proven: a release authority App creates the release commit and
+    tag, provenance is checked on the
     published release, a clean install of it is smoke tested, and an evidence
     file is attached to the release record. Gated: a person approves each
     production deployment, and a person reviews each template update. The
@@ -82,8 +82,8 @@ properties:
   publish-verification: >-
     The check that a published package is available where its consumers get
     it, through the same path a consumer uses. Registries and package indexes
-    take time to show a new version, so the saga checks on a timeout and
-    checks again until the version appears or a limit is reached.
+    take time to show a new version, so the saga checks again after a delay
+    until the version appears.
   publisher-index-update: >-
     A change the service makes to an index that points at a release, such as
     a package manager's manifest repository, once the release is published.
@@ -100,6 +100,16 @@ properties:
     through GitHub, registers the repository: the service accepts events from
     the repositories the App is installed on, and sends its dispatches
     through the App.
+  release-authority: >-
+    The GitHub App that creates the release commit and tag at the Proven
+    level. The owner chooses either the Intentional Release App, a separate
+    App the service provides with only the permissions a release commit and
+    tag need, or an App the owner provides.
+  approval-site: >-
+    The service's website, a Cloudflare Worker, where a person signs in with
+    GitHub and approves a gate. The repository's `.intentional/approvers.yml`
+    names who may approve each gate, and the service reads it to decide
+    whether the signed-in person may approve.
   inbound-trust: >-
     A workflow authenticates each event with its GitHub Actions OIDC token, in
     the manner of trusted publishing on package registries. The service
@@ -122,30 +132,28 @@ features:
     Updates the indexes that point at a release once it is published.
   dispatch-the-next-step: >-
     Sends the repository the dispatch that runs its next workflow.
+  retry-a-step: >-
+    Runs a failed step of a release again, and continues the release from
+    it when it succeeds.
 open-questions:
   Q01: >-
-    Which workflows may a person also start by hand, and does a gate apply
-    when they do?
+    When does a person need or want to run a workflow by hand, such as to
+    troubleshoot or retry a step, and does a gate apply when they do?
   Q02: >-
-    Does a saga run as a Durable Object that handles messages and alarms
-    directly, or as a Cloudflare Workflow that waits for events and sleeps
-    between checks?
+    Which revision of `.intentional/approvers.yml` does the service read,
+    and how does the file name approvers: GitHub users, teams, or both?
   Q03: >-
-    Where does a person approve a gate, and how does the service know who
-    may approve for a repository?
-  Q04: >-
     Which publisher indexes does the service update, and with what
     credentials does it write to them?
+  Q04: >-
+    What does a saga do when a step fails, and what, if anything, do timers
+    guard beyond rechecking a publish target?
   Q05: >-
-    What does a saga do when a step fails or a gate times out: notify,
-    wait for a re-run, or close the release as failed?
-  Q06: >-
     Which OIDC claims beyond the repository does the service check, such as
     the repository's numeric ID, the workflow file, and the ref it ran from?
-  Q07: >-
-    At the Proven level, which App creates the release commit and tag: the
-    Intentional GitHub App, or a release authority App the owner registers?
-    Where is its key held, and what signs with it?
+  Q06: >-
+    When the owner provides the release authority App, where is its key held
+    and what signs with it?
 exclusions:
   - Building, signing, scanning and uploading artifacts, which the
     repository's own workflows do.
