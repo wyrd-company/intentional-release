@@ -315,8 +315,9 @@ proposed-design:
     The service sends no notifications of its own. GitHub notifies people of
     the release check's result as it does for any check, and on the
     environment reviewers path it notifies the environment's required
-    reviewers. Open: whether the release check path needs a notification
-    beyond GitHub's own when a release waits for approval.
+    reviewers. A notification of the service's own, for a release waiting
+    for approval on the release check path, is deferred to a later
+    version.
   release-status: >-
     The saga shows each release's status in GitHub as a check run named
     `Intentional Release` on the tagged commit, which it creates and updates
