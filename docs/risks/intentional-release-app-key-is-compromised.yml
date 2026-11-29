@@ -10,9 +10,10 @@ description: >-
   repository whose owner chose it as the release authority, and Intentional
   Release holds its key. Whoever can sign with the key, or can make the
   service's token exchange issue a token for a repository the caller does
-  not run in, can push commits and tags to those repositories. A leak of the
-  key, a flaw in the token exchange's OIDC checks, or a compromise of the
-  Workers that hold or reach the key all give that access.
+  not run in, can push commits and tags to those repositories, and open
+  pull requests on them. A leak of the key, a flaw in the token exchange's
+  OIDC checks, or a compromise of the Workers that hold or reach the key all
+  give that access.
 categories:
   - security
 likelihood: 2
@@ -20,7 +21,8 @@ impact: 5
 response: >-
   The token exchange issues an installation token for one repository, the
   one whose repository and owner numeric IDs the presented OIDC token names,
-  with contents write only, and the token expires within an hour. The
+  with contents write, and pull requests write only for a gated release's
+  version step, and the token expires within an hour. The
   Intentional GitHub App, which every adopter installs, holds no contents
   access, so a compromise of the dispatching side cannot write a repository.
   Open: where the key is held and what signs with it, so that the Workers

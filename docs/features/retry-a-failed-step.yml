@@ -6,7 +6,8 @@ relationships:
     - release-with-chosen-accountability
   references:
     - release-orchestration
-    - approval-site
+    - repository-trust
+    - release-pull-request
     - step
     - supersession
 world-schema:
@@ -15,9 +16,9 @@ world-schema:
   failed-step: >-
     A step that reported a failure, or whose workflow run GitHub reports as
     failed or never started.
-  release-page: >-
-    The release's page on the approval site, with the actions to retry a
-    failed step and to abandon the release.
+  release-status: >-
+    What Intentional Release shows about the release: each step's state,
+    and for a failed step, the link to its workflow run.
 background:
   - The repository is at the Tracked level or above.
   - A release has started and some of its steps have succeeded.
@@ -29,11 +30,15 @@ rules:
     A release with a failed step holds at that step. The steps that depend
     on it do not start.
   retry-continues: >-
-    Retrying a step runs it again for the same release. When it succeeds,
-    the release continues from it, and the steps that already succeeded do
-    not run again.
+    Retrying a step re-runs its failed workflow run in GitHub, for the same
+    release. When it succeeds, the release continues from it, and the steps
+    that already succeeded do not run again.
+  who-retries: >-
+    Whoever GitHub lets re-run the repository's workflows can retry a step.
   abandon-ends: >-
-    Abandoning a release ends it. No further step starts for it.
+    Abandoning a release ends it, and no further step starts for it. A
+    gated release is abandoned by closing its release pull request without
+    merging it.
   newer-release-ends-older: >-
     A newer release of the same release unit ends a held release as
     superseded.
@@ -42,7 +47,7 @@ scenarios:
     given:
       - The publish step failed because a registry was unavailable.
     when:
-      - The maintainer opens the release page and retries the publish step.
+      - The maintainer re-runs the failed publish workflow run in GitHub.
     then:
       - The publish step runs again for the same release.
       - When it succeeds, the release continues with the steps after it.
@@ -54,23 +59,24 @@ scenarios:
       - No one retries it.
     then:
       - Production deployment does not start.
-      - The release page shows the release held at the staging deployment,
+      - The release's status shows the release held at the staging deployment,
         with the failure.
   slow-is-not-failed:
     given:
       - A publish target has not yet served the released version after
         several hours.
     when:
-      - The maintainer opens the release page.
+      - The maintainer looks at the release's status.
     then:
-      - The release page shows the release as waiting for that target, not
+      - The release's status shows the release as waiting for that target, not
         as failed.
   abandon-a-release:
     given:
-      - A step has failed and the maintainer decides the release should not
-        ship.
+      - The repository is at the Gated level.
+      - The staging deployment has failed and the maintainer decides the
+        release should not ship.
     when:
-      - The maintainer abandons the release on the release page.
+      - The maintainer closes the release pull request without merging it.
     then:
       - The release ends as abandoned.
       - No further step starts for it.

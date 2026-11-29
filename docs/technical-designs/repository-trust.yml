@@ -6,15 +6,14 @@ relationships:
     - release-workflow-templates
   references:
     - adopt-a-repository
-    - approve-a-gate
+    - approve-a-release-pull-request
     - run-a-step-by-hand
     - intentional-github-app
     - intentional-release-app
     - release-authority
     - dispatch
     - dispatch-verification
-    - approvers-file
-    - approval-site
+    - release-pull-request
     - accountability-ladder
   assumes:
     - workflow-dispatch-needs-only-actions-write
@@ -22,14 +21,13 @@ relationships:
     - installation-token-scopes-to-one-repository
   mitigates:
     - intentional-release-app-key-is-compromised
-    - approval-site-admits-the-wrong-approver
 objective: >-
   Define how Intentional Release and a repository know each other: how a
   repository registers, how the service authenticates the events a workflow
   sends, how a workflow confirms that a dispatch or a run by hand may run,
   which GitHub Apps hold which permissions, how the release workflow gets a
-  credential for the release authority, and how the approval site decides
-  who may approve a gate.
+  credential for the release authority, and with which credential a gated
+  release opens its release pull request.
 background:
   current-design: >-
     Intentional 0.5.0 holds no credential and calls no service. The
@@ -50,20 +48,28 @@ background:
       or wants one provided, and keeps its key in the place they already
       use.
     - >-
-      A person approves a gate on a website, and the service needs to know
-      whether that person may approve for that repository.
+      At the Gated level a person approves a release, and someone has to
+      decide who may approve. GitHub already decides who may merge a pull
+      request, notifies the reviewers it requests, and records who merged.
 design-challenges:
   separate-the-dispatching-app-from-the-tagging-app: >-
     A `repository_dispatch` needs write access to a repository's contents,
     the permission that pushes tags. A `workflow_dispatch` needs only write
     access to its Actions. The Intentional GitHub App dispatches with
-    `workflow_dispatch` and holds only read access to contents, so the only App with
-    write access to contents is the release authority the owner chose.
+    `workflow_dispatch` and holds no access to contents, so the only App
+    with write access to contents is the release authority the owner chose.
   one-sign-in-for-every-call: >-
     A workflow already holds a GitHub Actions OIDC token. Every call it makes
     to the service, to send an event, to confirm a dispatch, or to get a
     release authority token, authenticates with that token, so a workflow
     holds no secret for the service.
+  github-decides-who-approves: >-
+    Approving a gated release is merging its release pull request, so who
+    may approve is whoever the repository's GitHub settings let merge it.
+    The service keeps no list of approvers and signs no one in to approve.
+    Where an owner wants reviews required, or code owners asked to review,
+    they set that up in GitHub; on a plan where GitHub does not enforce it,
+    anyone who can merge approves, and that is the owner's choice.
   scope-of-what-the-service-secures: >-
     The owner opts in, and can change any workflow or remove any check. The
     service secures what it runs: its Workers, the Intentional GitHub App and
@@ -73,15 +79,16 @@ design-challenges:
 proposed-design:
   intentional-github-app: >-
     The Intentional GitHub App holds the repository permissions Actions
-    write, Contents read and Metadata read, and no other. With Actions write
-    it starts a workflow with `workflow_dispatch`, re-runs a run, and reads
-    the state of runs. With Contents read it reads the approvers file. The service holds the App's private key and signs the App's JSON
-    Web Token in its Workers, and requests an installation token for one
-    repository at a time.
+    write and Metadata read, and no other. With Actions write it starts a
+    workflow with `workflow_dispatch`, re-runs a run, and reads the state of
+    runs. It reads no file in the repository: what the service learns about
+    a release comes in the events the workflows send. The service holds the
+    App's private key, signs the App's JSON Web Token in its Workers, and
+    requests an installation token for one repository at a time.
   registration: >-
-    A person signs in to the service with GitHub and installs the
-    Intentional GitHub App on a repository. The installation is the
-    registration: the service records the installation's id, the
+    A person installs the Intentional GitHub App on a repository from
+    GitHub. The installation is the registration: the service records the
+    installation's id, the
     repository's numeric ID and its owner's numeric ID from GitHub's
     installation webhook, and removes the record when the App is
     uninstalled or the repository is removed from the installation. The
@@ -102,11 +109,13 @@ proposed-design:
     workflow calls the service's verification endpoint with its OIDC token,
     the `release` and the `step` it was started for. The service authenticates
     the token as for an event, asks the release's saga, and answers `run`
-    when the saga holds that step as dispatched for that release and every
-    gate before it is open, and `stop` otherwise. A `stop` ends the run
-    before any other job. A run by hand names the release and the step as
-    its `workflow_dispatch` inputs and makes the same call, so a gate holds
-    a run by hand as it holds a dispatch.
+    when every gate before the step is open and the saga holds the step as
+    dispatched or failed for that release, and `stop` otherwise. A `run`
+    for a failed step is a retry, and the saga moves the step back to
+    dispatched. A `stop` ends the run before any other job. A run by hand
+    names the release and the step as its `workflow_dispatch` inputs and
+    makes the same call, so a gate holds a run by hand as it holds a
+    dispatch.
   sender-check: >-
     At the Versioned level, where no saga tracks the release, a dispatchable
     workflow checks that the run's actor is the Intentional GitHub App's bot
@@ -114,18 +123,24 @@ proposed-design:
   release-authority: >-
     At the Proven level the release workflow creates the release commit and
     tag with the credential of the release authority the interview names.
-    The release authority is the only App on the repository with Contents
-    write.
+    At the Gated level the release authority also pushes the release branch
+    and opens the release pull request, and the tag step pushes the tag on
+    the default branch after the merge. The release authority is the only
+    App on the repository with Contents write, and at Gated the only one
+    with Pull requests write.
   intentional-release-app: >-
     The Intentional Release App holds the repository permissions Contents
-    write and Metadata read, and no other. The service holds its private
+    write, Pull requests write and Metadata read, and no other. Pull requests
+    write is used only at the Gated level, to open the release pull
+    request. The service holds its private
     key. The release workflow's tagging job calls the service's token
     endpoint with its OIDC token; the service authenticates it as for an
     event, checks that the Intentional Release App is installed on the
     repository, and returns an installation token restricted to that one
-    repository and to Contents write. The token expires within an hour, as
+    repository, and to Contents write, with Pull requests write added for a
+    gated release's version step. The token expires within an hour, as
     GitHub's installation tokens do, and the job uses it only to push the
-    release commit and tag.
+    release commit, branch and tag and to open the release pull request.
   owner-provided-app: >-
     An owner who provides the release authority App chooses where its
     private key is held, and the template renders the matching step. With
@@ -133,15 +148,5 @@ proposed-design:
     the App's token request through Key Vault, so the key never reaches the
     runner. With a GitHub environment secret or a repository or
     organization secret, the job reads the key from the secret and creates
-    the installation token on the runner.
-  approval-site-sign-in: >-
-    The approval site signs a person in with GitHub OAuth and identifies
-    them by their GitHub user id and login. Its session is a cookie the
-    site signs, holding the user id and an expiry.
-  approvers-file: >-
-    `.intentional/approvers.yml` lists, for each gate the repository uses,
-    the GitHub users who may approve it. When a person approves, the service
-    reads the file from the repository's default branch at that moment,
-    through the Intentional GitHub App, and accepts the approval when the
-    file lists the signed-in user for that gate. The saga records the
-    approver's user id and login with the gate.
+    the installation token on the runner. At the Gated level the owner's App
+    needs Pull requests write as well as Contents write.

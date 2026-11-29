@@ -25,8 +25,8 @@ world-schema:
   publish-target: >-
     A place users get the release, such as a registry or a package index,
     and whether it serves the released version.
-  release-page: >-
-    The release's page on the approval site, showing every step and gate
+  release-status: >-
+    What Intentional Release shows about the release: every step and gate,
     and what the release is waiting on.
 background:
   - The repository has adopted the release workflows at the Tracked level or
@@ -60,7 +60,7 @@ scenarios:
       - The release workflow tags the version and reports Release Started.
     then:
       - Each step runs after the steps it depends on report.
-      - The release page shows each step as it finishes.
+      - The release's status shows each step as it finishes.
       - The release is promoted and announced once every step has reported.
   package-appears-late:
     given:
@@ -68,7 +68,7 @@ scenarios:
     when:
       - The package index does not yet serve the released version.
     then:
-      - The release page shows the release as waiting for that index.
+      - The release's status shows the release as waiting for that index.
       - The release continues once the index serves the released version,
         without anyone rerunning a step.
   production-waits-for-staging:
@@ -78,7 +78,7 @@ scenarios:
       - One staging environment has reported and the other has not.
     then:
       - Production deployment has not started.
-      - The release page shows which staging environment it is waiting on.
+      - The release's status shows which staging environment it is waiting on.
   step-goes-quiet:
     given:
       - A step was started for the release.
@@ -86,7 +86,7 @@ scenarios:
       - The step's workflow run never reports, because it never started or
         failed before reporting.
     then:
-      - The release page shows the step as failed, with the state of its
+      - The release's status shows the step as failed, with the state of its
         run.
   newer-release-supersedes-older:
     given:

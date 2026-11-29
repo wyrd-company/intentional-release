@@ -1,9 +1,0 @@
-$schema: https://refinery.systems/ontology/term
-relationships:
-  references:
-    - repository-trust
-title: Approvers file
-description: >-
-  The file .intentional/approvers.yml on a repository's default branch,
-  which names by GitHub user who may approve each gate. Intentional Release
-  reads it when a person approves.

@@ -17,7 +17,8 @@ relationships:
     - publish-target
     - package-index
     - release-authority
-    - approvers-file
+    - release-pull-request
+    - tree-check
   assumes:
     - publish-targets-are-checkable-from-a-worker
 objective: >-
@@ -25,8 +26,9 @@ objective: >-
   workflows a Toha template renders into a repository, what starts each one
   and the event each one ends with, the adoption interview and the data its
   answers render into, what each level of the accountability ladder adds to
-  the rendered workflows, package index updates as publish steps, and the
-  setup the interview lists for the owner.
+  the rendered workflows, how a gated release goes through a release pull
+  request, package index updates as publish steps, and the setup the
+  interview lists for the owner.
 background:
   current-design: >-
     Intentional 0.5.0 computes versions from intents, writes the release
@@ -78,12 +80,16 @@ proposed-design:
     `deploy.yml` deploy to one environment, named by an input; `smoke.yml`
     smoke tests one environment or one published package; `promote.yml`
     publishes the GitHub Release; `announce.yml` sends the release's
-    announcements. The template renders only the files the interview's
-    answers call for.
+    announcements. At the Gated level it adds `release-pr.yml`, which reports
+    the merge or closing of a release pull request, and `tag.yml`, which
+    pushes the version tag after the merge. The template renders only the
+    files the interview's answers call for.
   triggers: >-
     `ci.yml` starts on `push`. `version.yml` starts on `workflow_run` of CI
     on the default branch. `release.yml` starts on `push` of a version tag.
-    Every other workflow starts on `workflow_dispatch` with the inputs
+    `release-pr.yml` starts on `pull_request` closed, and acts only for a
+    pull request from a release branch. Every other workflow, `tag.yml`
+    included, starts on `workflow_dispatch` with the inputs
     `release`, the version tag, and `step`. The service sends that
     dispatch; a person can send the same dispatch by hand from GitHub to
     retry or troubleshoot a step.
@@ -91,8 +97,10 @@ proposed-design:
     Every workflow after `version.yml` ends with the template's
     `intentional-release/report` action, which runs whether the run
     succeeded or failed and sends `StepSucceeded` or `StepFailed` for its
-    step with the run's result. `release.yml` sends `ReleaseStarted` once
-    its draft release exists. The action authenticates with the run's OIDC
+    step with the run's result. Below the Gated level `release.yml` sends
+    `ReleaseStarted` once its draft release exists; at the Gated level
+    `version.yml` sends it once the release pull request is open, and
+    `release.yml` reports its step as `released`. The action authenticates with the run's OIDC
     token, as `repository-trust` defines, and the workflows request the
     `id-token: write` permission for it.
   adoption-interview: >-
@@ -102,8 +110,10 @@ proposed-design:
     environments, in chain order, each marked staging or production; the
     gates the release uses; what a bad release of the repository can reach,
     as yes-or-no questions; the accountability level, with the level those
-    answers suggest as its default; and, at the Proven level, the release
-    authority and where its key is held. Toha records the answers in
+    answers suggest as its default; at the Proven level and above, the
+    release authority and where its key is held; and, at the Gated level,
+    the reviewers to request on each release pull request beyond the
+    repository's code owners, if any. Toha records the answers in
     `.toha.json`.
   plan-data: >-
     The template renders the answers into `.github/intentional/plan.json`,
@@ -121,9 +131,32 @@ proposed-design:
     commit and tag; a provenance attestation for each artifact in
     `release.yml`; a provenance check of each published package in its
     smoke step; a clean install of each published package in `smoke.yml`;
-    and an evidence file attached to the GitHub Release. Gated adds the
-    approval gate before every production environment, and marks template
-    update pull requests for review.
+    and an evidence file attached to the GitHub Release. Gated replaces the
+    commit to the default branch with a release pull request, as
+    `gated-release` describes, puts every publish and production step
+    behind its merge, and marks template update pull requests for review.
+  gated-release: >-
+    At the Gated level `version.yml` cuts a release branch, `release/<tag>`,
+    from the default branch, commits the release tree to it with the
+    release authority's credential, opens a release pull request with the
+    changelog as its description, requests the reviewers the interview
+    named, and sends `ReleaseStarted`. While a release pull request is open,
+    `version.yml` cuts no other: the release is frozen, and changes that
+    merge meanwhile wait for the next release. The service dispatches
+    `stage.yml` on the release branch, and each staging step reports the
+    git tree it deployed. A person approves by merging the pull request,
+    with a merge, rebase or squash merge as the repository allows.
+    `release-pr.yml` then reports `ReleaseApproved` with the merged commit
+    on the default branch and its tree, or, for a pull request closed
+    without merging, `ReleaseAbandoned`. When the tree check passes, the
+    service dispatches `tag.yml`, which pushes the version tag on the merged
+    commit with the release authority's credential, and the chain continues
+    from `release.yml` as at the other levels. Open: whether the artifacts
+    staging tested are built once from the release branch and promoted
+    after the tag, or rebuilt from the tag by `release.yml`; registry
+    provenance attestations name the commit an artifact was built from,
+    which is the release branch's commit in the first case and the tagged
+    commit in the second.
   package-index-updates: >-
     A package index that points at a release, such as a Homebrew tap, the
     WinGet manifest repository, a Scoop bucket or an AUR package, is a
@@ -135,10 +168,12 @@ proposed-design:
   adoption-setup: >-
     The interview ends with the setup its answers call for, which the owner
     does once: install the Intentional GitHub App on the repository; at the
-    Proven level, install the Intentional Release App or set up the owner's
-    App and its key source; add the credential each publish target and
-    package index needs; and, with an approval gate, commit
-    `.intentional/approvers.yml` naming who may approve each gate.
+    Proven level and above, install the Intentional Release App or set up
+    the owner's App and its key source, and at the Gated level give the
+    owner's App Pull requests write; and add the credential each publish
+    target and package index needs. Who may merge a release pull request,
+    and whether GitHub requires a review first, stay in the repository's
+    own GitHub settings, which the owner sets as they choose.
   template-updates: >-
     A template update arrives as a Toha pull request of changed workflow
     files. At the Gated level a person reviews it before it merges.

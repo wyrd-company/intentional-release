@@ -1,0 +1,103 @@
+$schema: https://refinery.systems/ontology/feature
+relationships:
+  related-to:
+    - intentional-release
+    - approver
+    - maintainer
+  references:
+    - release-orchestration
+    - repository-trust
+    - release-workflow-templates
+    - release-pull-request
+    - tree-check
+    - gate
+world-schema:
+  release-pull-request: >-
+    The pull request Intentional Release opens for a gated release, from its
+    release branch, holding the version and changelog, with the result of
+    every step that has run so far.
+  approver: >-
+    A person GitHub lets merge the release pull request.
+  staging: >-
+    The staging environments, and the content each was deployed from.
+  default-branch: >-
+    The repository's default branch, and whether it has moved since the
+    release branch was cut from it.
+background:
+  - The repository is at the Gated level, with one staging and one
+    production environment.
+  - Alice can merge pull requests on the repository, and is its code owner.
+rules:
+  merging-approves: >-
+    Merging the release pull request approves the release. Whoever GitHub
+    lets merge it can approve it.
+  staged-before-approval: >-
+    The release is deployed to staging from its release branch before
+    anyone approves it.
+  approved-content-ships: >-
+    The release is tagged and goes on to publishing and production only
+    when the merged content is exactly the content staging tested.
+  frozen-while-open: >-
+    While a release pull request is open, no other release is cut, and
+    changes that merge to the default branch meanwhile are not added to it.
+  closing-abandons: >-
+    Closing the release pull request without merging it abandons the
+    release.
+  approval-waits: >-
+    A release pull request waits until a person merges or closes it. It
+    does not expire.
+scenarios:
+  release-pull-request-opens:
+    given:
+      - A change with an intent merges to the default branch.
+    when:
+      - The version step runs.
+    then:
+      - A release pull request opens with the new version and its changelog.
+      - GitHub requests Alice's review as the code owner.
+      - The release is deployed to staging from the release branch.
+      - Nothing is published or deployed to production.
+  approver-merges:
+    given:
+      - The release is deployed to staging and its release pull request is
+        open.
+    when:
+      - Alice merges the release pull request with a squash merge.
+    then:
+      - The merged commit on the default branch is tagged with the version.
+      - Publishing and production deployment start.
+      - The release records that Alice approved it, and when.
+  main-moves-while-open:
+    given:
+      - The release pull request is open.
+      - Another change merges to the default branch.
+    when:
+      - Alice merges the release pull request.
+    then:
+      - The merged content differs from what staging tested.
+      - No tag is pushed, and nothing is published or deployed to
+        production.
+      - The release holds as stale, showing that the default branch moved.
+  change-waits-for-next-release:
+    given:
+      - The release pull request is open.
+    when:
+      - Another change with an intent merges to the default branch.
+    then:
+      - The release pull request does not change.
+      - No second release pull request opens.
+  close-to-abandon:
+    given:
+      - The release pull request is open.
+    when:
+      - Alice closes it without merging.
+    then:
+      - The release ends as abandoned.
+      - Nothing is tagged, published or deployed to production.
+  approval-waits-indefinitely:
+    given:
+      - The release pull request is open.
+    when:
+      - No one merges or closes it for a week.
+    then:
+      - The release still waits for approval.

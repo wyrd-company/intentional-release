@@ -41,8 +41,7 @@ rules:
     Intentional Release. There is no separate registration.
   setup-follows-answers: >-
     The setup list holds only what the answers call for. A release authority
-    App appears at Proven and above, and an approvers file appears when the
-    release has an approval gate.
+    App appears at Proven and above.
   release-authority-choice: >-
     At Proven and above the maintainer chooses the Intentional Release App or
     an App they provide, and for their own App where its key is held, in
@@ -60,7 +59,7 @@ scenarios:
         repository.
       - The setup list names the Intentional GitHub App and the credentials
         each publish target needs.
-      - The setup list names no release authority App and no approvers file.
+      - The setup list names no release authority App.
   level-is-suggested-and-overridden:
     given:
       - The maintainer runs the release template on a repository that people
@@ -87,16 +86,20 @@ scenarios:
       - The maintainer runs the release template and picks the Gated level.
     when:
       - The maintainer names a production environment.
+      - The maintainer chooses to provide their own release authority App.
     then:
-      - The setup list names the approvers file and the gate it needs
-        approvers for.
+      - The version workflow opens a release pull request for each release
+        instead of committing to the default branch.
+      - The setup list names the App with permission to push to the
+        repository and to open pull requests.
+      - The setup list names no list of approvers, because whoever can merge
+        the release pull request approves it.
   registration-by-installation:
     given:
       - The maintainer has committed the rendered files.
     when:
-      - The maintainer signs in to Intentional Release with GitHub and
-        installs the Intentional GitHub App on the repository.
+      - The maintainer installs the Intentional GitHub App on the
+        repository.
     then:
-      - Intentional Release accepts the repository's release events.
-      - The repository appears in the maintainer's list of registered
-        repositories.
+      - Intentional Release accepts the repository's release events, with
+        no other registration.

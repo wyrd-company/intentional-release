@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+title: Tree check
+description: >-
+  The comparison Intentional Release makes before it tags a gated release:
+  the git tree of the commit the release pull request merged to must equal
+  the tree staging deployed. A rebase or squash merge changes a commit's ID
+  but not its tree, so equal trees mean the tagged commit holds exactly
+  what staging tested. Unequal trees hold the release as stale.

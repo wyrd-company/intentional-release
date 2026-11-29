@@ -29,9 +29,9 @@ properties:
   accountability-ladder: >-
     Four levels of accountability, from versioned releases to releases a
     person approves, and you choose the one each repository climbs to.
-  approval-site: >-
-    A website where the people you name sign in with GitHub to approve a
-    release, and where you see and retry your releases.
+  release-status-where-you-work: >-
+    Each release's progress, approval and recovery, in the place you already
+    work, with nothing new for your approvers to learn.
   two-github-apps: >-
     One GitHub App that connects your repository to the service, and an
     optional second one that makes your release tags, or your own App in its
@@ -75,11 +75,8 @@ open-questions:
     Who is Intentional Release for beyond the organization's own
     repositories, and is it offered to others as a hosted service?
   Q02: >-
-    Does the approval site show every release's progress to the people who
-    work on the repository, or only to the people who approve?
-  Q03: >-
-    How does the service tell an approver that a release is waiting for
-    them?
+    Does Intentional Release show each release's progress on a website of
+    its own, or entirely within GitHub, where the work already happens?
 exclusions:
   - Building, signing and uploading your software, which your own workflows
     do.

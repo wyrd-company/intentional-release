@@ -1,0 +1,13 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+    - release-orchestration
+    - repository-trust
+title: Release pull request
+description: >-
+  At the Gated level, the pull request the version step opens from a
+  release branch, holding a release's version and changelog. Merging it
+  approves the release; closing it without merging abandons the release.
+  Whoever GitHub lets merge it is an approver. While one is open, no other
+  release is cut.
