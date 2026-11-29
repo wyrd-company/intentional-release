@@ -10,6 +10,7 @@ relationships:
     - release-pull-request
     - step
     - supersession
+    - release-check
 world-schema:
   release: >-
     One version of a release unit, and the state of each of its steps.
@@ -17,8 +18,8 @@ world-schema:
     A step that reported a failure, or whose workflow run GitHub reports as
     failed or never started.
   release-status: >-
-    What Intentional Release shows about the release: each step's state,
-    and for a failed step, the link to its workflow run.
+    What Intentional Release shows about the release in its GitHub check:
+    each step's state, and for a failed step, the link to its workflow run.
 background:
   - The repository is at the Tracked level or above.
   - A release has started and some of its steps have succeeded.
@@ -37,8 +38,10 @@ rules:
     Whoever GitHub lets re-run the repository's workflows can retry a step.
   abandon-ends: >-
     Abandoning a release ends it, and no further step starts for it. A
-    gated release is abandoned by closing its release pull request without
-    merging it.
+    gated release whose pull request is open is abandoned by closing it
+    without merging. Any release can be abandoned by running the abandon
+    workflow by hand with its version tag, which whoever GitHub lets run
+    the repository's workflows can do.
   newer-release-ends-older: >-
     A newer release of the same release unit ends a held release as
     superseded.
@@ -80,6 +83,18 @@ scenarios:
     then:
       - The release ends as abandoned.
       - No further step starts for it.
+  abandon-by-hand:
+    given:
+      - The repository is at the Tracked level.
+      - The release holds at a failed production deployment, and the
+        maintainer decides it should not continue.
+    when:
+      - The maintainer runs the abandon workflow by hand with the release's
+        version tag.
+    then:
+      - The release ends as abandoned.
+      - No further step starts for it.
+      - The release's check shows it as abandoned.
   fix-forward-with-a-newer-release:
     given:
       - A step has failed because of a defect in the release.

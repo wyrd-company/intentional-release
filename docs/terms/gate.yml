@@ -7,5 +7,5 @@ description: >-
   A condition a release saga waits on before it dispatches the step behind
   it. The gates are all-staged, approval, publish verification and
   release-complete. The approval gate, at the Gated level, opens when a
-  person merges the release pull request and the tree check passes, and
-  waits until then.
+  person merges the release pull request, the preview has succeeded and
+  the tree check passes, and waits until then.

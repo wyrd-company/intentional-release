@@ -19,6 +19,7 @@ relationships:
     - release-authority
     - release-pull-request
     - tree-check
+    - preview
   assumes:
     - publish-targets-are-checkable-from-a-worker
 objective: >-
@@ -74,21 +75,27 @@ proposed-design:
     `version.yml` runs on the default branch after CI succeeds, runs
     `intentional apply`, commits the release tree, runs `intentional tag`
     and pushes the commit and tags; `release.yml` runs on a pushed version
-    tag, runs `intentional verify`, builds the artifacts once, uploads them,
-    creates a draft GitHub Release, and sends Release Started;
-    `publish-<target>.yml` publishes to one publish target; `stage.yml` and
-    `deploy.yml` deploy to one environment, named by an input; `smoke.yml`
-    smoke tests one environment or one published package; `promote.yml`
-    publishes the GitHub Release; `announce.yml` sends the release's
-    announcements. At the Gated level it adds `release-pr.yml`, which reports
-    the merge or closing of a release pull request, and `tag.yml`, which
-    pushes the version tag after the merge. The template renders only the
-    files the interview's answers call for.
+    tag, runs `intentional verify`, builds the release's artifacts once
+    from the tagged commit, uploads them, creates a draft GitHub Release,
+    and sends Release Started; `publish-<target>.yml` publishes to one
+    publish target; `stage.yml` and `deploy.yml` deploy the release's
+    artifacts to one environment, named by an input; `smoke.yml` smoke tests
+    one environment or one published package; `promote.yml` publishes the
+    GitHub Release; `announce.yml` sends the release's announcements;
+    `abandon.yml`, run by hand with a release's version tag, reports
+    `ReleaseAbandoned` for it. At the Gated level it adds `preview.yml`,
+    which builds the release branch and deploys it to staging as a preview;
+    `release-pr.yml`, which marks a release pull request whose branch is
+    behind the default branch and reports its merge or closing; and
+    `tag.yml`, which pushes the version tag after the merge. The template
+    renders only the files the interview's answers call for.
   triggers: >-
     `ci.yml` starts on `push`. `version.yml` starts on `workflow_run` of CI
     on the default branch. `release.yml` starts on `push` of a version tag.
-    `release-pr.yml` starts on `pull_request` closed, and acts only for a
-    pull request from a release branch. Every other workflow, `tag.yml`
+    `release-pr.yml` starts on `pull_request` opened, synchronized and
+    closed, acting only for a pull request from a release branch, and on
+    `push` to the default branch while a release pull request is open.
+    Every other workflow, `preview.yml`, `tag.yml` and `abandon.yml`
     included, starts on `workflow_dispatch` with the inputs
     `release`, the version tag, and `step`. The service sends that
     dispatch; a person can send the same dispatch by hand from GitHub to
@@ -115,6 +122,19 @@ proposed-design:
     the reviewers to request on each release pull request beyond the
     repository's code owners, if any. Toha records the answers in
     `.toha.json`.
+  builds: >-
+    After the tag, `release.yml` builds the release once from the tagged
+    commit, and that one build is what ships: it is published, deployed to
+    staging and then deployed to production. Environments differ by
+    configuration, not by build; debug symbols or source maps ship as
+    separate files alongside the build. A release can have several
+    artifacts, such as an npm package and a container image, one per
+    artifact, not one per environment. At the Gated level the preview is
+    the only other build: `preview.yml` builds it from the release branch so
+    the reviewer can see the release before approving it, and the tree
+    check ties its source to the tagged commit. So what ships is the
+    artifact built from the tagged commit, which staging tested and which
+    registry provenance names.
   plan-data: >-
     The template renders the answers into `.github/intentional/plan.json`,
     which `release.yml` reads and sends as the plan, adding the release
@@ -143,20 +163,23 @@ proposed-design:
     named, and sends `ReleaseStarted`. While a release pull request is open,
     `version.yml` cuts no other: the release is frozen, and changes that
     merge meanwhile wait for the next release. The service dispatches
-    `stage.yml` on the release branch, and each staging step reports the
-    git tree it deployed. A person approves by merging the pull request,
-    with a merge, rebase or squash merge as the repository allows.
-    `release-pr.yml` then reports `ReleaseApproved` with the merged commit
-    on the default branch and its tree, or, for a pull request closed
-    without merging, `ReleaseAbandoned`. When the tree check passes, the
-    service dispatches `tag.yml`, which pushes the version tag on the merged
-    commit with the release authority's credential, and the chain continues
-    from `release.yml` as at the other levels. Open: whether the artifacts
-    staging tested are built once from the release branch and promoted
-    after the tag, or rebuilt from the tag by `release.yml`; registry
-    provenance attestations name the commit an artifact was built from,
-    which is the release branch's commit in the first case and the tagged
-    commit in the second.
+    `preview.yml` on the release branch, and each preview step reports the
+    git tree it deployed. While the release branch is behind the default
+    branch, `release-pr.yml` sets a failing commit status on the release
+    pull request with the run's own token, so the person merging sees that
+    the release is stale. A person approves by merging the pull request,
+    with any merge method the repository allows. `release-pr.yml` then
+    reports `ReleaseApproved` with the merged commit on the default branch
+    and its tree, or, for a pull request closed without merging,
+    `ReleaseAbandoned`. When the tree check passes, the service dispatches
+    `tag.yml`, which pushes the version tag on the merged commit with the
+    release authority's credential, and the chain continues from
+    `release.yml` as at the other levels, as `builds` describes. When the
+    tree check fails, a person runs `version.yml` by hand to cut the release
+    again from the current default branch, as `release-orchestration`
+    describes. Today the owner holds merges while a release pull request is
+    open. A long-lived release branch, with the default branch acting as a
+    development branch, is deferred; nothing in this design rules it out.
   package-index-updates: >-
     A package index that points at a release, such as a Homebrew tap, the
     WinGet manifest repository, a Scoop bucket or an AUR package, is a

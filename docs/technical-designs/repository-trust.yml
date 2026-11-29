@@ -14,6 +14,7 @@ relationships:
     - dispatch
     - dispatch-verification
     - release-pull-request
+    - release-check
     - accountability-ladder
   assumes:
     - workflow-dispatch-needs-only-actions-write
@@ -79,10 +80,12 @@ design-challenges:
 proposed-design:
   intentional-github-app: >-
     The Intentional GitHub App holds the repository permissions Actions
-    write and Metadata read, and no other. With Actions write it starts a
-    workflow with `workflow_dispatch`, re-runs a run, and reads the state of
-    runs. It reads no file in the repository: what the service learns about
-    a release comes in the events the workflows send. The service holds the
+    write, Checks write and Metadata read, and no other. With Actions write
+    it starts a workflow with `workflow_dispatch`, re-runs a run, and reads
+    the state of runs. With Checks write it creates and updates each
+    release's check run, as `release-orchestration` describes, which gives
+    it no access to the repository's code. It reads no file in the
+    repository: what the service learns about a release comes in the events the workflows send. The service holds the
     App's private key, signs the App's JSON Web Token in its Workers, and
     requests an installation token for one repository at a time.
   registration: >-

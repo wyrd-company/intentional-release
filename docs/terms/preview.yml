@@ -1,0 +1,13 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+    - release-orchestration
+title: Preview
+description: >-
+  At the Gated level, a build of the release branch deployed to staging
+  before the release pull request merges, so the reviewer can see the
+  release before approving it. It is the only build besides the release
+  build. What ships is built once from the tagged commit after the merge,
+  and the tree check shows that the preview and the release came from the
+  same source.

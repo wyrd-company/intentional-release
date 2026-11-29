@@ -74,9 +74,6 @@ open-questions:
   Q01: >-
     Who is Intentional Release for beyond the organization's own
     repositories, and is it offered to others as a hosted service?
-  Q02: >-
-    Does Intentional Release show each release's progress on a website of
-    its own, or entirely within GitHub, where the work already happens?
 exclusions:
   - Building, signing and uploading your software, which your own workflows
     do.

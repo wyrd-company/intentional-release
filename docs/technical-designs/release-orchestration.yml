@@ -20,6 +20,8 @@ relationships:
     - dispatch
     - release-pull-request
     - tree-check
+    - preview
+    - release-check
     - publish-target
     - package-index
     - supersession
@@ -103,11 +105,11 @@ proposed-design:
     produce: dispatches to GitHub through the Intentional GitHub App, and
     reminders back to the queue with a delay. A person acts on a release in
     GitHub: they approve a gated release by merging its release pull
-    request, abandon it by closing that pull request, and retry a step by
-    re-running its workflow. Each of these reaches the service as an event
-    from a workflow. Open: whether the service also has a website that
-    shows each release's status, or shows it in GitHub, for example as a
-    check run on the release pull request or the release commit.
+    request, abandon a release by closing that pull request or by running
+    the abandon workflow, and retry a step by re-running its workflow. Each
+    of these reaches the service as an event from a workflow. The service
+    shows each release's status in GitHub, as a check run, as
+    `release-status` describes; a website of its own comes later.
   release-id: >-
     A release is identified by the repository's numeric ID and the release's
     version tag, written `<repository_id>/<tag>`. The saga's Durable Object
@@ -129,13 +131,15 @@ proposed-design:
     Events are facts a workflow reports; commands are requests the saga
     makes. Events from workflows: `ReleaseStarted`, which opens the saga and
     carries the release plan; `StepSucceeded` and `StepFailed`, which name
-    the step (`published:<target>`, `staged:<environment>`,
-    `deployed:<environment>`, `smoked:<environment>`, `tagged`, `released`,
-    `promoted`, `announced`) and carry its result, and for a staging step the
-    git tree it deployed; `ReleaseApproved`, sent when a release pull request
-    is merged, with the merged commit, its git tree and the GitHub user who
-    merged it; and `ReleaseAbandoned`, sent when a release pull request is
-    closed without merging, with the GitHub user who closed it. Events the
+    the step (`previewed:<environment>`, `published:<target>`,
+    `staged:<environment>`, `deployed:<environment>`,
+    `smoked:<environment>`, `tagged`, `released`, `promoted`, `announced`)
+    and carry its result, and for a preview step the git tree it deployed;
+    `ReleaseApproved`, sent when a release pull request is merged, with the
+    merged commit, its git tree and the GitHub user who merged it; and
+    `ReleaseAbandoned`, sent when a release pull request is closed without
+    merging or when a person runs the abandon workflow, with the GitHub user
+    who closed it or ran it. Events the
     saga sends itself: `Reminder`, naming what to look at. Commands the saga
     sends: `DispatchStep` to GitHub as a `workflow_dispatch`.
   release-plan: >-
@@ -144,9 +148,11 @@ proposed-design:
     each through, the deployment environments in their chain order, the
     gates the release uses, the accountability level, and the workflow file
     that runs each step. The saga stores the plan once and derives from it
-    the set of expected steps. A plan does not change during a release. At
-    the Gated level `version.yml` sends `ReleaseStarted` when it opens the
-    release pull request, so the saga follows staging and the approval
+    the set of expected steps. A plan does not change during a release,
+    except when a stale gated release is cut again, as `tree-check`
+    describes. At the Gated level `version.yml` sends `ReleaseStarted` when
+    it opens the release pull request, so the saga follows the preview and
+    the approval
     before any tag exists; at the other levels `release.yml` sends it once
     the version tag is pushed.
   saga-state: >-
@@ -155,9 +161,10 @@ proposed-design:
     result and the time it last changed; one record per gate with its state;
     the idempotency keys it has applied; the release state, one of `open`,
     `completed`, `abandoned` or `superseded`; and the time of the next
-    reminder for each step that has one. At the Gated level it also holds
-    the release pull request's number, the git tree each staging step
-    deployed, and the merged commit, its tree and who merged it. Anything
+    reminder for each step that has one; and the id of the release's check
+    run. At the Gated level it also holds the release pull request's number,
+    the git tree each preview step deployed, and the merged commit, its tree
+    and who merged it. Anything
     that shows a release's status reads it by asking its saga, and the saga
     answers from this storage.
   step-states: >-
@@ -175,24 +182,36 @@ proposed-design:
     A gate is `waiting` until its condition holds, then `open`, and the
     steps behind it are dispatched only when it opens. `all-staged` opens
     when every staging environment's step has succeeded. `approval`, at the
-    Gated level, opens on `ReleaseApproved` when the tree check passes, and
-    the saga then dispatches the tag step. Every publish and production step
-    sits behind it. `publish-verification` opens for a target when the service sees
+    Gated level, opens when `ReleaseApproved` has arrived, every preview
+    step has succeeded and the tree check passes, and the saga then
+    dispatches the tag step. Every step after the tag, the release build,
+    publishing, staging and production, sits behind it.
+    `publish-verification` opens for a target when the service sees
     the released version through the target's consumer path.
     `release-complete` opens when every deployment and smoke step has
     succeeded, and the saga then dispatches promotion.
   tree-check: >-
     A rebase or squash merge gives the merged commit a new ID, so the saga
     compares content instead: the tree check passes when the merged
-    commit's git tree equals the tree every staging step reported deploying.
-    Identical trees mean the commit to be tagged holds exactly what staging
-    tested. When the trees differ, because the default branch moved while
-    the release pull request was open, the `approval` gate stays waiting,
-    no tag is pushed, and the release holds as stale. At the Proven level
-    and above the saga records the tested commit, the merged commit and
-    their shared tree as the release's provenance. Open: how a stale
-    release is re-applied, for example cut again from the default branch as
-    the same version, or superseded by the next version.
+    commit's git tree equals the tree every preview step reported
+    deploying. Any merge method passes when nothing else merged meanwhile.
+    Identical trees mean the commit to be tagged holds exactly the source
+    the reviewer saw in the preview. When the trees differ, because the
+    default branch moved while the release pull request was open, the
+    `approval` gate stays waiting, no tag is pushed, and the release holds
+    as stale. A person then cuts the release again by running `version.yml`
+    by hand, which cuts a new release branch from the current default
+    branch, so the changes that merged meanwhile join this release with
+    their changelog entries. Its `ReleaseStarted` names the same release id
+    and reaches the stale saga, which replaces its plan, its preview steps
+    and its approval and follows the new release pull request. Before the
+    merge, the release pull request carries a check that fails while its
+    branch is behind the default branch, so the person merging sees a stale
+    release first. At the Proven level and above the saga records the
+    previewed commit, the tagged commit and their shared tree as the
+    release's provenance. Open: how `intentional apply` recomputes the
+    version and changelog when the stale release's version commit is
+    already on the default branch.
   next-step-rule: >-
     After applying any message, the saga computes the steps whose
     predecessors in the plan have succeeded and whose gates are open, and
@@ -223,12 +242,13 @@ proposed-design:
     is whoever GitHub lets re-run the repository's workflows.
   release-end: >-
     A release is `completed` when every expected step has succeeded. It is
-    `abandoned` on `ReleaseAbandoned`, when its release pull request is
-    closed without merging. Open: how a person abandons a release that has
-    no open release pull request, below the Gated level or after the merge.
-    It is
-    `superseded` when a `ReleaseStarted` arrives for a newer version of the
-    same release unit: the service sends a `ReleaseSuperseded` message to
+    `abandoned` on `ReleaseAbandoned`: at the Gated level when its release
+    pull request is closed without merging, and at any level when a person
+    runs `abandon.yml` by hand with the release's version tag. Whoever
+    GitHub lets run the repository's workflows can abandon a release. A
+    person can also fix forward: a newer release supersedes the held one.
+    It is `superseded` when a `ReleaseStarted` arrives for a newer version
+    of the same release unit: the service sends a `ReleaseSuperseded` message to
     every open saga of that release unit with an older version, and each
     ends. An ended saga answers questions about the release and applies no
     further step events.
@@ -251,3 +271,19 @@ proposed-design:
     the reviewers a release pull request requests, including the code
     owners where the owner has set them, and the people who watch the
     repository.
+  release-status: >-
+    The saga shows each release's status in GitHub as a check run named
+    `Intentional Release`, which it creates and updates through the
+    Intentional GitHub App after each message that changes a step or gate.
+    The check run lists each expected step and gate with its state, and for
+    a failed step the link to its workflow run. At the Gated level the
+    first check run is on the release pull request's head commit, and
+    concludes `success` when every preview step has succeeded; the
+    release's status then continues on a check run on the tagged commit.
+    Below the Gated level the check run is on the tagged commit. A check run
+    on the tagged commit stays in progress while the release is open,
+    including while it holds at a failed step, and concludes `success` when
+    the release completes and `neutral` when it is abandoned or superseded.
+    A website of its own comes later. Later, the check run can also offer
+    Retry and Abandon buttons, which GitHub reports to the App as check run
+    webhooks; that needs the service to receive and act on those webhooks.

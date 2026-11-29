@@ -6,6 +6,8 @@ title: Tree check
 description: >-
   The comparison Intentional Release makes before it tags a gated release:
   the git tree of the commit the release pull request merged to must equal
-  the tree staging deployed. A rebase or squash merge changes a commit's ID
-  but not its tree, so equal trees mean the tagged commit holds exactly
-  what staging tested. Unequal trees hold the release as stale.
+  the tree the preview deployed. A rebase or squash merge changes a
+  commit's ID but not its tree, so equal trees mean the tagged commit holds
+  exactly the source the reviewer saw in the preview. Unequal trees mean
+  the default branch moved while the release was open, and hold the
+  release as stale until it is cut again from the default branch.

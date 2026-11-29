@@ -1,0 +1,12 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+    - repository-trust
+title: Release check
+description: >-
+  The GitHub check run, named Intentional Release, in which the service
+  shows a release's status: each step and gate with its state, and a link
+  to a failed step's workflow run. At the Gated level it is on the release
+  pull request until the preview succeeds, then on the tagged commit;
+  below the Gated level it is on the tagged commit.

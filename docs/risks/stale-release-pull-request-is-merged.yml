@@ -10,25 +10,27 @@ title: A release pull request is merged after the default branch has moved
 description: >-
   A gated release is frozen while its release pull request is open, but
   other changes can still merge to the default branch. Merging the release
-  pull request then puts on the default branch content staging never
-  tested, including changes its changelog does not list. If Intentional
+  pull request then puts on the default branch content the preview never
+  ran, including changes its changelog does not list. If Intentional
   Release tagged that commit, an untested version would reach publishing
   and production under the approval of the tested one. The tree check stops
   that, so the realized harm is a held release: a version commit on the
-  default branch with no tag, which someone has to resolve before the next
-  release. In a repository where changes merge often, this happens often.
+  default branch with no tag, until someone cuts the release again. In a
+  repository where changes merge often, this happens more often.
 categories:
   - delivery
-likelihood: 3
+likelihood: 2
 impact: 2
 response: >-
   The service tags a gated release only when the merged commit's tree
-  equals the tree staging deployed, and otherwise holds the release as
+  equals the tree the preview deployed, and otherwise holds the release as
   stale without a tag, so the failure is a held release, not an untested
-  one. A fault in the tree check itself is the service's to prevent, and is
+  one. Before the merge, the template's `release-pr.yml` marks the release
+  pull request with a failing status while its branch is behind the
+  default branch, so the person merging sees the release is stale first.
+  A stale release is cut again from the current default branch, so the
+  changes that merged meanwhile join it with their changelog entries. A
+  fault in the tree check itself is the service's to prevent, and is
   covered by its tests. Who may merge a release pull request is the
-  owner's GitHub setting, not the service's to enforce. Open: how a stale
-  release is re-applied; and whether the template renders a check on the
-  release pull request that fails while the release branch is behind the
-  default branch, so the person merging sees it first.
+  owner's GitHub setting, not the service's to enforce.
 status: open

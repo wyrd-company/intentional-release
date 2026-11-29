@@ -7,7 +7,8 @@ relationships:
 title: Release pull request
 description: >-
   At the Gated level, the pull request the version step opens from a
-  release branch, holding a release's version and changelog. Merging it
-  approves the release; closing it without merging abandons the release.
+  release branch, holding a release's version and changelog. Staging runs a
+  preview of the release branch for its reviewers. Merging it, by any merge
+  method, approves the release; closing it without merging abandons the release.
   Whoever GitHub lets merge it is an approver. While one is open, no other
   release is cut.
