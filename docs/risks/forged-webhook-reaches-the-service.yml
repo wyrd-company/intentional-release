@@ -22,6 +22,6 @@ response: >-
   idempotency key so a replayed delivery changes nothing, accepts a press
   only on a check run the service created for a registered repository, and
   checks the presser's permission with GitHub at each press. The webhook
-  secret is held as the App's private key is. Open: how the webhook secret
-  is rotated.
+  secret is held as the App's private key is, and is rotated with Elegua,
+  the organization's secrets rotation tool.
 status: open
