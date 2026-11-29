@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+title: Staged file
+description: >-
+  A file from a release's one build, held where it can be tested before it
+  is published: attached to the release's draft GitHub Release, or for a
+  container image, pushed under a candidate tag. The smoke test installs a
+  staged file on a clean runner, and the publish step publishes that same
+  file.

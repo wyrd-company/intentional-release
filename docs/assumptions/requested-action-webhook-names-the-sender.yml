@@ -1,0 +1,17 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - repository-trust
+    - release-orchestration
+description: >-
+  The `check_run.requested_action` webhook GitHub sends when a person
+  presses a check run's button names the GitHub user who pressed it, in its
+  `sender`, and the check run and repository it came from, so the service
+  can check that user's permission and record who approved.
+end-descendant-type: spike
+evidence:
+  - GitHub's webhook payloads carry a `sender` for the user who triggered
+    the event (believed; not verified for this event).
+  - GitHub's checks guide says only that the App reads
+    `requested_action.identifier` to learn which button was pressed.
+  - A spike presses a button and inspects the delivered payload.

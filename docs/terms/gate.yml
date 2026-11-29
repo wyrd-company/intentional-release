@@ -4,8 +4,9 @@ relationships:
     - release-orchestration
 title: Gate
 description: >-
-  A condition a release saga waits on before it dispatches the step behind
-  it. The gates are all-staged, approval, publish verification and
-  release-complete. The approval gate, at the Gated level, opens when a
-  person merges the release pull request, the preview has succeeded and
-  the tree check passes, and waits until then.
+  A condition a release saga waits on before it dispatches the steps behind
+  it. The gates are all-smoked, approval, publish verification and
+  release-complete. The approval gate exists only at the Gated level. It
+  opens when a person approves production, either from the release check or
+  as one of the production environment's required reviewers, and it waits
+  until then.

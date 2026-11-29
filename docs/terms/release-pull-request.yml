@@ -2,13 +2,12 @@ $schema: https://refinery.systems/ontology/term
 relationships:
   references:
     - release-workflow-templates
-    - release-orchestration
     - repository-trust
 title: Release pull request
 description: >-
-  At the Gated level, the pull request the version step opens from a
-  release branch, holding a release's version and changelog. Staging runs a
-  preview of the release branch for its reviewers. Merging it, by any merge
-  method, approves the release; closing it without merging abandons the release.
-  Whoever GitHub lets merge it is an approver. While one is open, no other
-  release is cut.
+  The pull request through which the version commit reaches a default
+  branch that requires pull requests. The version workflow keeps one open,
+  rebuilt from the default branch whenever it moves, holding the next
+  version and its changelog. Merging it, by any merge method, decides when
+  to release. It is a route for the version commit, not an approval of the
+  release.

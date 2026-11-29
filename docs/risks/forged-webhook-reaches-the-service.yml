@@ -1,0 +1,27 @@
+$schema: https://refinery.systems/ontology/risk
+relationships:
+  references:
+    - repository-trust
+    - release-orchestration
+slug: forged-webhook-reaches-the-service
+title: A forged or replayed webhook approves or abandons a release
+description: >-
+  The webhook Worker turns a press of the release check's buttons into an
+  approval, a retry or an abandonment. If someone other than GitHub could
+  send the Worker a webhook it accepts, or replay one GitHub sent, they
+  could approve a gated release for production or abandon a release
+  without a person with write access acting. That is a fault in our
+  service, not in the owner's setup.
+categories:
+  - security
+likelihood: 2
+impact: 4
+response: >-
+  The Worker refuses any delivery whose `X-Hub-Signature-256` header does
+  not match the App's webhook secret, uses GitHub's delivery id as the
+  idempotency key so a replayed delivery changes nothing, accepts a press
+  only on a check run the service created for a registered repository, and
+  checks the presser's permission with GitHub at each press. The webhook
+  secret is held as the App's private key is. Open: how the webhook secret
+  is rotated.
+status: open

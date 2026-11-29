@@ -1,0 +1,25 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-orchestration
+    - repository-trust
+description: >-
+  A check run's buttons, its requested actions, show on the check run of a
+  commit that no pull request contains, such as a release's tagged commit,
+  and not only in a pull request's Checks tab. Only people with write access
+  to the repository can see and press them, GitHub allows at least three
+  buttons on one check run, and a new check run with the same name on the
+  same commit is the one GitHub then shows.
+end-descendant-type: spike
+evidence:
+  - GitHub's checks guide says a check run's buttons appear "in the Checks
+    tab of a pull request", that "the button appears after the check run
+    completes", and that a press sends the `check_run.requested_action`
+    webhook to the App. It does not mention commits outside a pull request,
+    who can see a button, or how many a check run may have.
+  - The limit of three buttons is recalled from GitHub's API reference, not
+    verified.
+  - A spike creates a check run on a tagged commit outside any pull request,
+    with three buttons, and checks where they show, who can see and press
+    them with read and with write access, and which check run GitHub shows
+    after a second one of the same name is created.

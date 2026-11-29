@@ -18,8 +18,9 @@ job-map:
     Settle the version and changelog, build the artifacts once, and stage
     them where they can be checked before anyone relies on them.
   confirm: >-
-    Make sure the release is ready to reach its users: every staging
-    environment is healthy and the people who approve it have agreed.
+    Make sure the release is ready to reach its users: the build is healthy
+    in every staging environment, every package installs and works before it
+    is published, and the people who approve it have agreed.
   execute: >-
     Publish the release to every destination and deploy it to every
     environment.

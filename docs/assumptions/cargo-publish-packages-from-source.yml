@@ -1,0 +1,15 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+description: >-
+  `cargo publish` packages a crate from its source again and uploads that,
+  and has no stable way to upload a `.crate` file built earlier, so for
+  crates.io the published file is not the file the smoke test installed,
+  only one packaged from the same commit.
+end-descendant-type: spike
+evidence:
+  - "`cargo publish` runs `cargo package` and uploads the result (believed).
+    An option to upload an existing `.crate` file is not known."
+  - A spike checks Cargo's documentation and whether `cargo package` output
+    from the same commit is byte-identical across two runs.

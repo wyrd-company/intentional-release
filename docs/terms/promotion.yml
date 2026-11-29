@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+    - release-workflow-templates
+title: Promotion
+description: >-
+  Moving a release's one build from staging to production: deploying it to
+  each production environment and publishing its staged files to each
+  publish target, without building again. At the Gated level promotion
+  waits for a person to approve production.

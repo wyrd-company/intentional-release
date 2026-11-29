@@ -1,0 +1,24 @@
+$schema: https://refinery.systems/ontology/risk
+relationships:
+  references:
+    - repository-trust
+    - release-check
+slug: button-pressed-without-write-access
+title: Someone without write access presses a release check's button
+description: >-
+  GitHub may show a check run's buttons to people who can read the
+  repository but not write to it, which on a public repository is anyone.
+  If the service acted on such a press, a stranger could approve a gated
+  release for production or abandon a release. Deciding which presses
+  count is the service's job, because the service is what acts on them.
+categories:
+  - security
+likelihood: 2
+impact: 4
+response: >-
+  The webhook Worker asks GitHub for the presser's permission on the
+  repository at each press, acts only for write, maintain or admin, and
+  records who pressed. A press by anyone else changes nothing. Who has
+  write access is the owner's GitHub setting. Who can see the buttons is
+  checked by the spike behind `check-run-buttons-show-on-a-commit`.
+status: open

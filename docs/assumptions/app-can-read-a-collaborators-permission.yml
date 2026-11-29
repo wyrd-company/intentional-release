@@ -1,0 +1,16 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - repository-trust
+description: >-
+  A GitHub App installation token can read a user's permission on a
+  repository, through `GET /repos/{owner}/{repo}/collaborators/{username}/permission`,
+  with only the Metadata read permission, so the Intentional GitHub App
+  needs no broader permission to check that a person who pressed a button
+  has write access.
+end-descendant-type: spike
+evidence:
+  - The endpoint returns a user's permission on a repository (believed).
+    Which App permission it needs is not verified.
+  - A spike calls the endpoint with an installation token of an App holding
+    only Actions write, Checks write and Metadata read.

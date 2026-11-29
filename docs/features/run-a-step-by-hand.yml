@@ -9,7 +9,6 @@ relationships:
     - dispatch-verification
     - accountability-ladder
     - gate
-    - release-pull-request
 world-schema:
   step-workflow: >-
     One of the repository's release workflows, which a person can start by
@@ -49,19 +48,18 @@ scenarios:
   gate-applies-to-a-run-by-hand:
     given:
       - The repository is at the Gated level.
-      - The release's pull request is open and has not been merged.
+      - The release's build is staged and waits for production approval.
     when:
       - The maintainer starts the production deployment workflow by hand,
         naming the release.
     then:
       - Intentional Release reports that the step may not run yet.
       - The workflow stops without deploying.
-      - The release still waits for its release pull request to be merged.
+      - The release still waits for production approval.
   run-by-hand-after-approval:
     given:
       - The repository is at the Gated level.
-      - The release pull request has been merged, and the production
-        deployment failed.
+      - Production was approved, and the production deployment failed.
     when:
       - The maintainer starts the production deployment workflow by hand,
         naming the release.

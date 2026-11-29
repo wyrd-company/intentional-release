@@ -1,0 +1,105 @@
+$schema: https://refinery.systems/ontology/feature
+relationships:
+  related-to:
+    - intentional-release
+    - approver
+    - maintainer
+  references:
+    - release-orchestration
+    - repository-trust
+    - release-workflow-templates
+    - release-check
+    - promotion
+    - gate
+world-schema:
+  release: >-
+    A gated release whose one build has been staged and smoke tested, and
+    which waits for production approval.
+  release-check: >-
+    The Intentional Release check on the release's tagged commit, with its
+    buttons.
+  approver: >-
+    A person with write access to the repository, or on the environment
+    reviewers path, one of the production environment's required reviewers.
+  production: >-
+    The production environments and publish targets, and whether the
+    release has reached them.
+background:
+  - The repository is at the Gated level, with one staging and one
+    production environment and one publish target.
+  - Alice has write access to the repository. Bob can read it but not
+    write to it.
+rules:
+  approve-what-was-tested: >-
+    A person approves production only after the release's one build is
+    staged and every smoke test has passed, and what they approve is that
+    build.
+  write-access-approves: >-
+    On the release check path, anyone with write access to the repository
+    can approve, retry or abandon the release, and no one else can.
+  nothing-reaches-production-first: >-
+    No production deployment and no publish step starts before the release
+    is approved.
+  same-build-ships: >-
+    After approval, the build that was staged is the build deployed to
+    production, and the files that were smoke tested are the files
+    published.
+  approval-waits: >-
+    The release waits for approval until a person approves or abandons it.
+    It does not expire.
+scenarios:
+  approve-with-the-button:
+    given:
+      - The release's build is staged, and every smoke test has passed.
+    when:
+      - Alice presses Approve production on the release check.
+    then:
+      - The same build is deployed to production, and the same files are
+        published.
+      - The release records that Alice approved it, and when.
+  release-waits-for-approval:
+    given:
+      - The release's build is being deployed to staging.
+    when:
+      - The staging deployment and smoke tests succeed.
+    then:
+      - The release check shows the release waiting for production
+        approval, with Approve production and Abandon buttons.
+      - Nothing is deployed to production or published.
+  no-write-access-cannot-approve:
+    given:
+      - The release check shows the release waiting for production
+        approval.
+    when:
+      - Bob presses Approve production.
+    then:
+      - The release does not move, and still waits for approval.
+      - Nothing is deployed to production or published.
+  environment-reviewers-approve:
+    given:
+      - The repository is public and uses the environment reviewers path,
+        with Alice as the production environment's required reviewer.
+      - The release's build is staged, and every smoke test has passed.
+    when:
+      - Alice approves the waiting production job in GitHub.
+    then:
+      - The same build is deployed to production, and the same files are
+        published.
+      - The release records that Alice approved it, and when.
+  abandon-with-the-button:
+    given:
+      - The release check shows the release waiting for production
+        approval.
+    when:
+      - Alice presses Abandon.
+    then:
+      - The release ends as abandoned, and its version is not used again.
+      - Nothing is deployed to production or published.
+  approval-waits-indefinitely:
+    given:
+      - The release check shows the release waiting for production
+        approval.
+    when:
+      - No one approves or abandons it for a week.
+    then:
+      - The release still waits for approval.

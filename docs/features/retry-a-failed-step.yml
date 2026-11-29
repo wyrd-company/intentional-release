@@ -7,7 +7,6 @@ relationships:
   references:
     - release-orchestration
     - repository-trust
-    - release-pull-request
     - step
     - supersession
     - release-check
@@ -31,17 +30,18 @@ rules:
     A release with a failed step holds at that step. The steps that depend
     on it do not start.
   retry-continues: >-
-    Retrying a step re-runs its failed workflow run in GitHub, for the same
-    release. When it succeeds, the release continues from it, and the steps
-    that already succeeded do not run again.
+    Retrying a step re-runs its failed workflow run, for the same release,
+    from the Retry button on the release check or from GitHub's own re-run.
+    When it succeeds, the release continues from it, and the steps that
+    already succeeded do not run again.
   who-retries: >-
-    Whoever GitHub lets re-run the repository's workflows can retry a step.
+    Anyone with write access to the repository can retry a step or abandon
+    a release.
   abandon-ends: >-
     Abandoning a release ends it, and no further step starts for it. A
-    gated release whose pull request is open is abandoned by closing it
-    without merging. Any release can be abandoned by running the abandon
-    workflow by hand with its version tag, which whoever GitHub lets run
-    the repository's workflows can do.
+    release is abandoned with the Abandon button on its release check, or by
+    running the abandon workflow by hand with its version tag. Its version
+    is not used again.
   newer-release-ends-older: >-
     A newer release of the same release unit ends a held release as
     superseded.
@@ -50,7 +50,7 @@ scenarios:
     given:
       - The publish step failed because a registry was unavailable.
     when:
-      - The maintainer re-runs the failed publish workflow run in GitHub.
+      - The maintainer presses Retry on the release check.
     then:
       - The publish step runs again for the same release.
       - When it succeeds, the release continues with the steps after it.
@@ -73,16 +73,25 @@ scenarios:
     then:
       - The release's status shows the release as waiting for that target, not
         as failed.
+  retry-from-github:
+    given:
+      - The staging smoke test failed because the environment was briefly
+        unavailable.
+    when:
+      - The maintainer re-runs the failed smoke test run in GitHub.
+    then:
+      - The smoke test runs again for the same release.
+      - When it succeeds, the release continues with the steps after it.
   abandon-a-release:
     given:
-      - The repository is at the Gated level.
       - The staging deployment has failed and the maintainer decides the
         release should not ship.
     when:
-      - The maintainer closes the release pull request without merging it.
+      - The maintainer presses Abandon on the release check.
     then:
       - The release ends as abandoned.
       - No further step starts for it.
+      - Nothing is deployed to production or published.
   abandon-by-hand:
     given:
       - The repository is at the Tracked level.

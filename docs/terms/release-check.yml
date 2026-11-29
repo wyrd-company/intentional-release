@@ -5,8 +5,9 @@ relationships:
     - repository-trust
 title: Release check
 description: >-
-  The GitHub check run, named Intentional Release, in which the service
-  shows a release's status: each step and gate with its state, and a link
-  to a failed step's workflow run. At the Gated level it is on the release
-  pull request until the preview succeeds, then on the tagged commit;
-  below the Gated level it is on the tagged commit.
+  The GitHub check run, named Intentional Release, on a release's tagged
+  commit, in which the service shows the release's status: each step and
+  gate with its state, and a link to a failed step's workflow run. When the
+  release waits for production approval, it offers Approve production and
+  Abandon buttons; when a step has failed, Retry and Abandon. Only a person
+  with write access to the repository can act through them.

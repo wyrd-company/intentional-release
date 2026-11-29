@@ -13,12 +13,13 @@ description: >-
   it, with as much accountability as you choose. You adopt a set of small,
   ready-made release workflows for your repository and connect it to the
   Intentional Release service. The service follows each release from the
-  moment it is tagged, through publishing, staging, deploying and smoke
-  testing, to the moment it is complete. It waits until each package is
-  available, asks a person to approve when you want one, and starts each
-  next step for you. You decide how much proof and ceremony your releases
-  carry, and the service provides it, so you do not have to design and
-  build your own release glue.
+  moment it is tagged. Your workflows build it once. The service has that
+  one build staged and tested, packages included, and asks a person to
+  approve production when you want one. It then sends the same build
+  everywhere, starting each next step for you and waiting until each
+  package is available. You decide how much proof and ceremony your
+  releases carry, and the service provides it, so you do not have to design
+  and build your own release glue.
 properties:
   small-release-workflows: >-
     A chain of short workflows, one for each step of a release, that you
@@ -46,9 +47,14 @@ features:
   wait-for-packages-to-appear: >-
     Confirms that each published package is really available to the people
     who install it, however long the registry takes.
+  test-before-you-publish: >-
+    Tests each package from the very file that will be published, before
+    anyone can install it.
+  ship-what-you-tested: >-
+    Builds each release once, and ships the build that staging tested.
   hold-production-for-approval: >-
-    Holds a release until everything is staged and the right person
-    approves production.
+    Holds a release until its build has passed staging and someone you
+    trust approves production, with one press in GitHub.
   recover-from-a-failed-step: >-
     Shows which step failed and runs it again, without starting the release
     over.
@@ -69,7 +75,11 @@ benefits:
     A slow registry or a failed step holds a release in place, where it can
     be seen and retried.
   approval-without-a-paid-plan: >-
-    Approval gates work for private repositories on any GitHub plan.
+    Approval gates work for private repositories on any GitHub plan, and
+    can use GitHub's own environment reviewers where your plan has them.
+  your-way-up-the-ladder: >-
+    More than one way to each level of accountability, so a repository
+    adds the ceremony it wants in the way that suits it.
 open-questions:
   Q01: >-
     Who is Intentional Release for beyond the organization's own
