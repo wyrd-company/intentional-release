@@ -135,10 +135,19 @@ proposed-design:
     default branch plus its version commit, and changes keep merging
     meanwhile. A person merges it, by any merge method, when they want to
     release. The next run of `version.yml` finds the applied release on the
-    default branch waiting for its tag, and tags the landed commit. Open:
-    what `version.yml` does when a change merges in the minutes between the
-    branch's last rebuild and the merge, so the landed commit carries a
-    pending intent its changelog does not list.
+    default branch waiting for its tag, and tags the landed commit with
+    `intentional tag --plan`, using the release plan kept from the apply.
+    A change can merge in the minutes between the branch's last rebuild and
+    the merge, so the landed commit carries a pending intent its changelog
+    does not list. Tested with Intentional 0.5.0: `check` passes and a tag
+    without the plan would succeed, but `tag --plan` refuses, because the
+    plan's source commit is not the version commit's parent. So
+    `version.yml` always tags with the plan. When it refuses, `version.yml`
+    reverts the version commit and the release pull request is rebuilt with
+    every pending intent; after the revert, `plan` gives the same version
+    with all the changes. Applying again on top instead drops the first
+    apply's changelog entries, so the workflow never does it
+    (wyrd-company/intentional#111).
   tagging-paths: >-
     By default the landed commit is tagged at the cut, before it is built,
     and a release that is abandoned or superseded before it is published
