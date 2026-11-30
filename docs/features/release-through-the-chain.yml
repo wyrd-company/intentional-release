@@ -18,97 +18,108 @@ relationships:
     - release-check
     - supersession
 world-schema:
-  release: >-
-    One version of a release unit, from its tag to its end, with its plan of
-    publish targets, deployment environments and gates.
-  build: >-
-    The one build of the tagged commit, and the files staged from it on the
-    draft GitHub Release.
-  step: >-
-    One workflow in the chain, such as stage, smoke test, deploy, publish or
-    announce, with its state for the release.
-  publish-target: >-
-    A place users get the release, such as a registry or a package index,
-    and whether it serves the released version.
-  release-status: >-
-    What the release check shows about the release: every step and gate,
-    and what the release is waiting on.
+  release: object
+  build: object
+  step: object
+  publish-target: object
+  release-status: object
 background:
-  - The repository has adopted the release workflows at the Tracked level or
-    above, and the Intentional GitHub App is installed on it.
-  - The release plan names two publish targets, one of them npm, one staging
-    environment and one production environment.
+  description: >-
+    `release`: One version of a release unit, from its tag to its end, with its
+    plan of publish targets, deployment environments and gates. `build`: The one
+    build of the tagged commit, and the files staged from it on the draft GitHub
+    Release. `step`: One workflow in the chain, such as stage, smoke test,
+    deploy, publish or announce, with its state for the release.
+    `publish-target`: A place users get the release, such as a registry or a
+    package index, and whether it serves the released version. `release-status`:
+    What the release check shows about the release: every step and gate, and
+    what the release is waiting on.
+  steps:
+    - given: >-
+        The repository has adopted the release workflows at the Tracked level or
+        above, and the Intentional GitHub App is installed on it.
+    - and: >-
+        The release plan names two publish targets, one of them npm, one staging
+        environment and one production environment.
 rules:
-  built-once: >-
-    The tagged commit is built once. That build is staged, smoke tested,
-    deployed to production and published; nothing is rebuilt along the way.
-  tested-before-published: >-
-    Every publish target's staged file is smoke tested before anything is
-    published, and the file published is the file that was tested.
-  steps-report: >-
-    Each step reports when it finishes, and the next step starts only after
-    the steps it depends on have reported.
-  production-waits-for-smoke-tests: >-
-    Production deployment and publishing wait until every staging
-    deployment and every smoke test of the staged build has succeeded.
-  published-means-available: >-
-    A publish target counts as published only once it serves the released
-    version to a consumer. The release waits for as long as that takes.
-  newer-release-supersedes: >-
-    A newer release of the same release unit supersedes an older one that
-    has not ended.
-scenarios:
-  release-runs-end-to-end:
-    given:
-      - A change with an intent merges to the default branch.
-    when:
-      - The version workflow lands the version commit and tags it.
-    then:
-      - The tagged commit is built once and its files are staged.
-      - Each step runs after the steps it depends on report.
-      - The release check shows each step as it finishes.
-      - The release is announced once every target serves it and every
-        production smoke test has passed.
-  package-staged-and-smoke-tested:
-    given:
-      - The release's npm tarball is staged on the draft GitHub Release.
-    when:
-      - The smoke test installs the tarball on a clean runner.
-    then:
-      - Nothing is published to npm until the smoke test passes.
-      - When it passes, the same tarball is published to npm.
-  package-appears-late:
-    given:
-      - The release has published to a package index.
-    when:
-      - The package index does not yet serve the released version.
-    then:
-      - The release check shows the release as waiting for that index.
-      - The release continues once the index serves the released version,
-        without anyone rerunning a step.
-  production-waits-for-staging:
-    given:
-      - The release has two staging environments.
-    when:
-      - One staging environment has passed its smoke test and the other has
-        not reported.
-    then:
-      - Production deployment and publishing have not started.
-      - The release check shows which staging environment it is waiting on.
-  step-goes-quiet:
-    given:
-      - A step was started for the release.
-    when:
-      - The step's workflow run never reports, because it never started or
-        failed before reporting.
-    then:
-      - The release check shows the step as failed, with the state of its
-        run.
-  newer-release-supersedes-older:
-    given:
-      - A release is waiting at a gate.
-    when:
-      - A newer version of the same release unit reports Release Started.
-    then:
-      - The older release ends as superseded.
-      - The newer release proceeds through its own steps.
+  - rule: Built once
+    description: >-
+      The tagged commit is built once. That build is staged, smoke tested,
+      deployed to production and published; nothing is rebuilt along the way.
+    scenarios:
+      release-runs-end-to-end:
+        steps:
+          - given: A change with an intent merges to the default branch.
+          - when: The version workflow lands the version commit and tags it.
+          - then: The tagged commit is built once and its files are staged.
+          - and: Each step runs after the steps it depends on report.
+          - and: The release check shows each step as it finishes.
+          - and: >-
+              The release is announced once every target serves it and every
+              production smoke test has passed.
+  - rule: Tested before published
+    description: >-
+      Every publish target's staged file is smoke tested before anything is
+      published, and the file published is the file that was tested.
+    scenarios:
+      package-staged-and-smoke-tested:
+        steps:
+          - given: >-
+              The release's npm tarball is staged on the draft GitHub Release.
+          - when: The smoke test installs the tarball on a clean runner.
+          - then: Nothing is published to npm until the smoke test passes.
+          - and: When it passes, the same tarball is published to npm.
+  - rule: Steps report
+    description: >-
+      Each step reports when it finishes, and the next step starts only after
+      the steps it depends on have reported.
+    scenarios:
+      step-goes-quiet:
+        steps:
+          - given: A step was started for the release.
+          - when: >-
+              The step's workflow run never reports, because it never started or
+              failed before reporting.
+          - then: >-
+              The release check shows the step as failed, with the state of its
+              run.
+  - rule: Production waits for smoke tests
+    description: >-
+      Production deployment and publishing wait until every staging deployment
+      and every smoke test of the staged build has succeeded.
+    scenarios:
+      production-waits-for-staging:
+        steps:
+          - given: The release has two staging environments.
+          - when: >-
+              One staging environment has passed its smoke test and the other
+              has not reported.
+          - then: Production deployment and publishing have not started.
+          - and: >-
+              The release check shows which staging environment it is waiting
+              on.
+  - rule: Published means available
+    description: >-
+      A publish target counts as published only once it serves the released
+      version to a consumer. The release waits for as long as that takes.
+    scenarios:
+      package-appears-late:
+        steps:
+          - given: The release has published to a package index.
+          - when: The package index does not yet serve the released version.
+          - then: The release check shows the release as waiting for that index.
+          - and: >-
+              The release continues once the index serves the released version,
+              without anyone rerunning a step.
+  - rule: Newer release supersedes
+    description: >-
+      A newer release of the same release unit supersedes an older one that has
+      not ended.
+    scenarios:
+      newer-release-supersedes-older:
+        steps:
+          - given: A release is waiting at a gate.
+          - when: >-
+              A newer version of the same release unit reports Release Started.
+          - then: The older release ends as superseded.
+          - and: The newer release proceeds through its own steps.

@@ -34,19 +34,43 @@ job-map:
     Record what shipped, where, and who approved it. Announce the release
     once every destination serves it.
 outcomes:
-  - Minimize the likelihood that a release reaches some destinations but not
-    others without anyone knowing.
-  - Minimize the time from deciding to release to the release being available
-    at every destination.
-  - Minimize the work of rerunning a failed step without repeating the steps
-    that succeeded.
-  - Minimize the likelihood that a release reaches production without the
-    approval the maintainer chose to require.
-  - Minimize the time spent building and maintaining release workflows and
-    the glue between them.
-  - Minimize the time to find out where a release is and what it is waiting
-    on.
-  - Increase the ability to show, for any release, what was built, from
-    which commit, by which run, and who approved it.
-  - Minimize the number of credentials the maintainer sets up and keeps for
-    releasing.
+  - "1":
+      importance: 1
+      statement: >-
+        Minimize the likelihood that a release reaches some destinations but not
+        others without anyone knowing.
+  - "2":
+      importance: 2
+      statement: >-
+        Minimize the time from deciding to release to the release being
+        available at every destination.
+  - "3":
+      importance: 3
+      statement: >-
+        Minimize the work of rerunning a failed step without repeating the steps
+        that succeeded.
+  - "4":
+      importance: 4
+      statement: >-
+        Minimize the likelihood that a release reaches production without the
+        approval the maintainer chose to require.
+  - "5":
+      importance: 5
+      statement: >-
+        Minimize the time spent building and maintaining release workflows and
+        the glue between them.
+  - "6":
+      importance: 6
+      statement: >-
+        Minimize the time to find out where a release is and what it is waiting
+        on.
+  - "7":
+      importance: 7
+      statement: >-
+        Increase the ability to show, for any release, what was built, from
+        which commit, by which run, and who approved it.
+  - "8":
+      importance: 8
+      statement: >-
+        Minimize the number of credentials the maintainer sets up and keeps for
+        releasing.

@@ -13,8 +13,8 @@ description: >-
   follow up on many runs at once, requests are refused until the limit
   resets, and dispatches and follow-ups wait.
 categories:
-  - availability
-  - operations
+  - operational
+  - technical
 likelihood: 2
 impact: 2
 response: >-

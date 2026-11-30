@@ -11,120 +11,132 @@ relationships:
     - supersession
     - release-check
 world-schema:
-  release: >-
-    One version of a release unit, and the state of each of its steps.
-  failed-step: >-
-    A step that reported a failure, or whose workflow run GitHub reports as
-    failed or never started.
-  release-status: >-
-    What Intentional Release shows about the release in its GitHub check:
-    each step's state, and for a failed step, the link to its workflow run.
+  release: object
+  failed-step: object
+  release-status: object
 background:
-  - The repository is at the Tracked level or above.
-  - A release has started and some of its steps have succeeded.
+  description: >-
+    `release`: One version of a release unit, and the state of each of its
+    steps. `failed-step`: A step that reported a failure, or whose workflow run
+    GitHub reports as failed or never started. `release-status`: What
+    Intentional Release shows about the release in its GitHub check: each step's
+    state, and for a failed step, the link to its workflow run.
+  steps:
+    - given: The repository is at the Tracked level or above.
+    - and: A release has started and some of its steps have succeeded.
 rules:
-  fails-on-evidence: >-
-    A step fails only when its workflow reports a failure or GitHub reports
-    its run as failed or never started. Waiting does not fail a step.
-  release-holds: >-
-    A release with a failed step holds at that step. The steps that depend
-    on it do not start.
-  retry-continues: >-
-    Retrying a step re-runs the failed jobs of its workflow run, for the same
-    release, from the Retry button on the release check or from GitHub's own
-    re-run; a step whose dispatch never started a run is dispatched again.
-    When it succeeds, the release continues from it, and the steps that
-    already succeeded do not run again.
-  report-is-retried-alone: >-
-    A step whose work succeeded but whose report to Intentional Release
-    failed shows as failed. Retrying it sends the report again without
-    repeating the work.
-  who-retries: >-
-    Anyone with write access to the repository can retry a step or abandon
-    a release.
-  abandon-ends: >-
-    Abandoning a release ends it, and no further step starts for it. A
-    release is abandoned with the Abandon button on its release check, or by
-    running the abandon workflow by hand with its version tag. Its version
-    is not used again.
-  newer-release-ends-older: >-
-    A newer release of the same release unit ends a held release as
-    superseded.
-scenarios:
-  retry-after-a-failure:
-    given:
-      - The publish step failed because a registry was unavailable.
-    when:
-      - The maintainer presses Retry on the release check.
-    then:
-      - The publish step runs again for the same release.
-      - When it succeeds, the release continues with the steps after it.
-      - The build step does not run again.
-  release-holds-at-the-failure:
-    given:
-      - The staging deployment failed.
-    when:
-      - No one retries it.
-    then:
-      - Production deployment does not start.
-      - The release's status shows the release held at the staging deployment,
-        with the failure.
-  slow-is-not-failed:
-    given:
-      - A publish target has not yet served the released version after
-        several hours.
-    when:
-      - The maintainer looks at the release's status.
-    then:
-      - The release's status shows the release as waiting for that target, not
-        as failed.
-  retry-from-github:
-    given:
-      - The staging smoke test failed because the environment was briefly
-        unavailable.
-    when:
-      - The maintainer re-runs the failed smoke test run in GitHub.
-    then:
-      - The smoke test runs again for the same release.
-      - When it succeeds, the release continues with the steps after it.
-  abandon-a-release:
-    given:
-      - The staging deployment has failed and the maintainer decides the
-        release should not ship.
-    when:
-      - The maintainer presses Abandon on the release check.
-    then:
-      - The release ends as abandoned.
-      - No further step starts for it.
-      - Nothing is deployed to production or published.
-  abandon-by-hand:
-    given:
-      - The repository is at the Tracked level.
-      - The release holds at a failed production deployment, and the
-        maintainer decides it should not continue.
-    when:
-      - The maintainer runs the abandon workflow by hand with the release's
-        version tag.
-    then:
-      - The release ends as abandoned.
-      - No further step starts for it.
-      - The release's check shows it as abandoned.
-  retry-a-lost-report:
-    given:
-      - The publish step uploaded its package, but Intentional Release was
-        unavailable when the step reported, so the step's report job failed.
-    when:
-      - The maintainer presses Retry on the release check.
-    then:
-      - Only the report job runs again, and the package is not uploaded a
-        second time.
-      - The release continues with the steps after the publish step.
-  fix-forward-with-a-newer-release:
-    given:
-      - A step has failed because of a defect in the release.
-    when:
-      - The maintainer merges a fix and a newer release reports Release
-        Started.
-    then:
-      - The failed release ends as superseded.
-      - The newer release proceeds through its steps.
+  - rule: Fails on evidence
+    description: >-
+      A step fails only when its workflow reports a failure or GitHub reports
+      its run as failed or never started. Waiting does not fail a step.
+    scenarios:
+      slow-is-not-failed:
+        steps:
+          - given: >-
+              A publish target has not yet served the released version after
+              several hours.
+          - when: The maintainer looks at the release's status.
+          - then: >-
+              The release's status shows the release as waiting for that target,
+              not as failed.
+  - rule: Release holds
+    description: >-
+      A release with a failed step holds at that step. The steps that depend on
+      it do not start.
+    scenarios:
+      release-holds-at-the-failure:
+        steps:
+          - given: The staging deployment failed.
+          - when: No one retries it.
+          - then: Production deployment does not start.
+          - and: >-
+              The release's status shows the release held at the staging
+              deployment, with the failure.
+  - rule: Retry continues
+    description: >-
+      Retrying a step re-runs the failed jobs of its workflow run, for the same
+      release, from the Retry button on the release check or from GitHub's own
+      re-run; a step whose dispatch never started a run is dispatched again.
+      When it succeeds, the release continues from it, and the steps that
+      already succeeded do not run again.
+    scenarios:
+      retry-from-github:
+        steps:
+          - given: >-
+              The staging smoke test failed because the environment was briefly
+              unavailable.
+          - when: The maintainer re-runs the failed smoke test run in GitHub.
+          - then: The smoke test runs again for the same release.
+          - and: >-
+              When it succeeds, the release continues with the steps after it.
+  - rule: Report is retried alone
+    description: >-
+      A step whose work succeeded but whose report to Intentional Release failed
+      shows as failed. Retrying it sends the report again without repeating the
+      work.
+    scenarios:
+      retry-a-lost-report:
+        steps:
+          - given: >-
+              The publish step uploaded its package, but Intentional Release was
+              unavailable when the step reported, so the step's report job
+              failed.
+          - when: The maintainer presses Retry on the release check.
+          - then: >-
+              Only the report job runs again, and the package is not uploaded a
+              second time.
+          - and: The release continues with the steps after the publish step.
+  - rule: Who retries
+    description: >-
+      Anyone with write access to the repository can retry a step or abandon a
+      release.
+    scenarios:
+      retry-after-a-failure:
+        steps:
+          - given: The publish step failed because a registry was unavailable.
+          - when: The maintainer presses Retry on the release check.
+          - then: The publish step runs again for the same release.
+          - and: >-
+              When it succeeds, the release continues with the steps after it.
+          - and: The build step does not run again.
+  - rule: Abandon ends
+    description: >-
+      Abandoning a release ends it, and no further step starts for it. A release
+      is abandoned with the Abandon button on its release check, or by running
+      the abandon workflow by hand with its version tag. Its version is not used
+      again.
+    scenarios:
+      abandon-a-release:
+        steps:
+          - given: >-
+              The staging deployment has failed and the maintainer decides the
+              release should not ship.
+          - when: The maintainer presses Abandon on the release check.
+          - then: The release ends as abandoned.
+          - and: No further step starts for it.
+          - and: Nothing is deployed to production or published.
+      abandon-by-hand:
+        steps:
+          - given: The repository is at the Tracked level.
+          - and: >-
+              The release holds at a failed production deployment, and the
+              maintainer decides it should not continue.
+          - when: >-
+              The maintainer runs the abandon workflow by hand with the
+              release's version tag.
+          - then: The release ends as abandoned.
+          - and: No further step starts for it.
+          - and: The release's check shows it as abandoned.
+  - rule: Newer release ends older
+    description: >-
+      A newer release of the same release unit ends a held release as
+      superseded.
+    scenarios:
+      fix-forward-with-a-newer-release:
+        steps:
+          - given: A step has failed because of a defect in the release.
+          - when: >-
+              The maintainer merges a fix and a newer release reports Release
+              Started.
+          - then: The failed release ends as superseded.
+          - and: The newer release proceeds through its steps.
