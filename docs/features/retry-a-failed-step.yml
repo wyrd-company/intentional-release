@@ -76,7 +76,9 @@ rules:
       counts as succeeded, because the service reads the work's result from
       GitHub. The build's report carries its staged files, so a lost build
       report shows as failed, and retrying it sends the report again without
-      building again.
+      building again. After the 30 days GitHub allows a re-run, the report
+      cannot be sent again, so the release check offers only Abandon, and a
+      person cuts a newer release.
     scenarios:
       lost-report-continues:
         steps:

@@ -71,10 +71,9 @@ design-challenges:
     `release-orchestration` defines.
   answers-become-the-plan: >-
     The service learns what a release contains from the release itself. The
-    interview's answers render into the release workflow as data, and the
-    release workflow sends that data as the plan in its Release Started
-    event, so the plan and the rendered workflows come from the same
-    answers.
+    interview's answers render into the repository as plan data, and
+    `version.yml` sends that data as the plan in its Release Started event,
+    so the plan and the rendered workflows come from the same answers.
   paths-are-answers: >-
     Each way of getting accountability, such as the approval path or where
     the version commit lands, is an interview answer that changes which
@@ -89,11 +88,12 @@ proposed-design:
   high-level-overview: >-
     The template renders a chain of small workflows into the repository, one
     for each step of a release. `version.yml` lands the version commit, tags
-    it and starts `release.yml`, which builds the tagged commit once and
-    stages its files. The service then dispatches each later step at the
-    release's tag, and each step reports its result to the service in a job
-    of its own. The interview's answers decide which workflows the template
-    renders, and render into the plan the service follows.
+    it and reports Release Started to the service. The service dispatches
+    `release.yml`, which builds the tagged commit once and stages its files,
+    and then each later step at the release's tag, and each workflow reports
+    its result to the service in a job of its own. The interview's answers
+    decide which workflows the template renders, and render into the plan
+    the service follows.
   workflow-chain: >-
     The template renders one workflow file per step under
     `.github/workflows/`. `ci.yml` builds and tests on every push.
@@ -267,10 +267,10 @@ proposed-design:
     rather than uploading an existing file, so for crates.io the promise is
     narrower: publish verification opens only when the checksum crates.io
     records for the version matches the staged file's digest, as the
-    assumption `cargo-package-is-reproducible` states. When they differ, the
-    publish step fails with the mismatch, and the targets that follow it and
-    the announcement wait, for a person to yank the version and abandon the
-    release.
+    assumption `cargo-package-is-reproducible` states. When they differ,
+    publish verification for crates.io is refused with the mismatch, and the
+    targets that follow it and the announcement wait, for a person to yank
+    the version and abandon the release.
   stand-in-registries: >-
     For more fidelity, a target can be smoke tested through a stand-in
     registry that runs on the smoke runner, such as Verdaccio for npm or a

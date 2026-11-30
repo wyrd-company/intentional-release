@@ -80,8 +80,8 @@ rules:
               The checksum crates.io records for the version differs from the
               tested crate's.
           - then: >-
-              The release check shows the crates.io step as failed, with the
-              mismatch.
+              The release check shows the crates.io publication as refused,
+              with the mismatch, and offers Abandon but not Retry.
           - and: The targets that follow it and the announcement do not start.
   - rule: Steps report
     description: >-
@@ -160,5 +160,5 @@ rules:
           - when: The older release has been smoke tested.
           - then: >-
               The older release does not deploy or publish, and its release
-              check names the newer release.
+              check names the newer release and offers Abandon.
           - and: A person abandons the older release.

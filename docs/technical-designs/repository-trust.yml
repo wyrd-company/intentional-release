@@ -176,16 +176,19 @@ proposed-design:
     that the saga answers `run` only to that run, so when a lost dispatch
     response leads the saga to dispatch again, only one of the runs does the
     work. The first run to ask for a failed step claims it as a retry, and
-    the saga moves the step back to `dispatched`. The runs a dispatch's
-    response names are recorded apart from the claim, and decide nothing
-    about who may run. Otherwise the saga answers `stop`: the working job
-    ends before its work and succeeds with the output `stopped`, its report
-    job sends nothing, and the saga never counts a run that did not claim
-    the step as the step's run. A run by hand names the release and the step
-    as its `workflow_dispatch` inputs and makes the same call, so a gate
-    holds a run by hand as it holds a dispatch. `abandon.yml` makes no such
-    call: the service accepts its `ReleaseAbandoned` for any open release of
-    the repository its token names, and records the run's `actor` as who
+    the saga moves the step back to `dispatched`. When Retry dispatches a
+    failed step again, the saga clears the step's claim, so the first run of
+    the new dispatch to ask claims it; a re-run of a run's failed jobs is
+    the same run, and keeps its claim. The runs a dispatch's response names
+    are recorded apart from the claim, and decide nothing about who may run.
+    Otherwise the saga answers `stop`: the working job ends before its work
+    and succeeds with the output `stopped`, its report job sends nothing,
+    and the saga never counts a run that did not claim the step as the
+    step's run. A run by hand names the release and the step as its
+    `workflow_dispatch` inputs and makes the same call, so a gate holds a
+    run by hand as it holds a dispatch. `abandon.yml` makes no such call:
+    the service accepts its `ReleaseAbandoned` for any open release of the
+    repository its token names, and records the run's `actor` as who
     abandoned it.
   release-authority: >-
     At the Proven level and above the version workflow creates the version
