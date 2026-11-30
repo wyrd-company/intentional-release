@@ -33,10 +33,9 @@ properties:
   release-status-where-you-work: >-
     Each release's progress, approval and recovery, in the place you already
     work, with nothing new for your approvers to learn.
-  two-github-apps: >-
-    One GitHub App that connects your repository to the service, and an
-    optional second one that makes your release tags, or your own App in its
-    place.
+  your-choice-of-release-signer: >-
+    Your choice of who makes your release commits and tags: Intentional
+    Release, or your own GitHub App with its key kept where you keep it.
   intentional-versions: >-
     Versions, changelogs and tags from Intentional's intents, the same ones
     the Intentional command line gives you.
@@ -65,28 +64,26 @@ features:
     Sets a repository up from an interview, and lists the setup its answers
     call for.
 benefits:
-  no-release-glue-to-build: >-
+  - >-
     The waiting, checking, approving and handing off between release steps
     is done for you, rather than written into every repository.
-  accountability-on-your-terms: >-
+  - >-
     Each repository carries the proof and ceremony its owner wants, from
     none to a person approving every production release.
-  releases-that-recover: >-
+  - >-
     A slow registry or a failed step holds a release in place, where it can
     be seen and retried.
-  approval-without-a-paid-plan: >-
+  - >-
     Approval gates work for private repositories on any GitHub plan, and
     can use GitHub's own environment reviewers where your plan has them.
-  your-way-up-the-ladder: >-
+  - >-
     More than one way to each level of accountability, so a repository
     adds the ceremony it wants in the way that suits it.
-open-questions:
-  Q01: >-
-    Who is Intentional Release for beyond the organization's own
-    repositories, and is it offered to others as a hosted service?
 exclusions:
   - Building, signing and uploading your software, which your own workflows
     do.
   - Protecting a repository's release process from its own owner.
   - Changing a repository's accountability level as it matures, which is
     the owner's own practice.
+  - Offering the service to other organizations as a hosted service, until
+    the organization's own use gives a baseline of its cost and usage.
