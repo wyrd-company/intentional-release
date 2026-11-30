@@ -87,7 +87,9 @@ rules:
           - then: >-
               The release check shows the publish step as failed, because its
               start was not confirmed, and asks the maintainer to look for its
-              run in GitHub before retrying.
+              run in GitHub, and to start the publish workflow by hand if none
+              started.
+          - and: Retry leaves the publish step alone.
           - and: >-
               If the run did start, its result becomes the publish step's
               result.

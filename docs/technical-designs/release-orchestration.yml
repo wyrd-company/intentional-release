@@ -241,10 +241,12 @@ proposed-design:
     `StepFailed` only from the step's run, and records an event from any
     other run with the step without changing its state. The step succeeds on
     its run's `StepSucceeded`, or on GitHub reporting the run's working job
-    as succeeded, and fails on its run's `StepFailed`, or on GitHub
-    reporting the working job as failed or the run as never started. A run
-    by hand of a failed step's workflow becomes the step's run and moves it
-    back to `dispatched`. A `succeeded` step stays `succeeded`.
+    as succeeded, except `built`, which succeeds only on its event, because
+    the event carries the staged files. The step fails on its run's
+    `StepFailed`, or on GitHub reporting the working job as failed or the
+    run as never started. A run by hand of a failed step's workflow becomes
+    the step's run and moves it back to `dispatched`. A `succeeded` step
+    stays `succeeded`.
   gates: >-
     A gate is `waiting` until its condition holds, then `open`, and the
     steps behind it are dispatched only when it opens. `all-smoked` opens
@@ -304,24 +306,28 @@ proposed-design:
     A reminder is a `Reminder` message the saga sends to the
     `release-messages` queue with a delay, naming the step or target to look
     at. A publish-target reminder checks the target through its consumer
-    path, records `publish-verification` open when the version appears, and
-    otherwise sends the next reminder with double the delay, from one minute
-    up to the queue's limit of 24 hours. A follow-up reminder for a
-    `dispatched` step asks GitHub, through the Intentional GitHub App, for
-    the state of the step's run job by job: the step's run once it has one,
-    and otherwise the run the latest dispatch started. A working job GitHub
-    reports as succeeded makes the step `succeeded`, whether or not its
-    event has arrived, so a lost report needs no retry; for `approved`, the
-    saga also reads who approved from the run's review history and opens the
-    `approval` gate. The exception is `built`, whose event carries the
-    staged files: it becomes `failed` with the cause that its report did not
-    arrive, and a retry re-runs its report job. A working job GitHub reports
-    as failed, a run GitHub reports as never started, and at the Tracked
-    level and above a run that completed without claiming the step, make the
-    step `failed`. A run still queued, in progress or waiting for an
-    environment's reviewers sends the next follow-up. A step whose dispatch
-    has no recorded run is handled as `dispatching` describes. The saga
-    drops a reminder whose step has changed state since it was sent. A
+    path, records `publish-verification` open when the version appears and,
+    for a target whose registry records a checksum, that checksum matches
+    the staged file's digest, as `gates` describes, and otherwise sends the
+    next reminder with double the delay, from one minute up to the queue's
+    limit of 24 hours. A follow-up reminder for a `dispatched` step asks
+    GitHub, through the Intentional GitHub App, for the state of the step's
+    run job by job: the step's run once it has one, and otherwise the run
+    the latest dispatch started. A working job GitHub reports as succeeded
+    makes the step `succeeded`, whether or not its event has arrived, so a
+    lost report needs no retry; for `approved`, the saga also reads who
+    approved from the run's review history and opens the `approval` gate.
+    The exception is `built`, whose event carries the staged files. While
+    its report job is queued or running, or has succeeded and its event is
+    still on its way, the next follow-up is sent; only once GitHub reports
+    the report job as failed does `built` become `failed`, with the cause
+    that its report did not arrive, and a retry re-runs that job. A working
+    job GitHub reports as failed, a run GitHub reports as never started, and
+    at the Tracked level and above a run that completed without claiming the
+    step, make the step `failed`. A run still queued, in progress or waiting
+    for an environment's reviewers sends the next follow-up. A step whose
+    dispatch has no recorded run is handled as `dispatching` describes. The
+    saga drops a reminder whose step has changed state since it was sent. A
     `Reminder` naming the gate `release-order`, which the release index
     sends, makes the saga check that gate again.
   failure-and-retry: >-
@@ -329,20 +335,21 @@ proposed-design:
     nothing that depends on it. The saga completes the release check with
     the conclusion `failure`, the failed step's cause, and the buttons Retry
     and Abandon. Retry sends `RetryRequested` for the release, and the saga
-    retries every failed step of the release. It re-runs the failed jobs of
-    a step's run while GitHub allows it, which is for 30 days after the run;
-    for an older run, for a step whose dispatch started no run, and for
-    `approved`, whose working job fails only when a reviewer rejected it or
-    GitHub ended its wait, it dispatches the step again. For a `built` whose
-    report was lost, once its run is older than 30 days a new dispatch would
-    build again, so the release holds for a person to abandon it and cut a
-    newer release. A person can also re-run the failed jobs in GitHub, or
-    start the step's workflow by hand for the release, as `repository-trust`
-    defines. A re-run working job verifies its dispatch again before its
-    work, so a re-run for an abandoned or superseded release stops. The
-    retry's run becomes the step's run, and the release continues from it
-    when it succeeds. Who may retry is whoever has write access to the
-    repository.
+    retries every failed step of the release, except a step at the Versioned
+    level whose dispatch GitHub did not confirm, as `dispatching` describes.
+    It re-runs the failed jobs of a step's run while GitHub allows it, which
+    is for 30 days after the run; for an older run, for a step whose
+    dispatch started no run, and for `approved`, whose working job fails
+    only when a reviewer rejected it or GitHub ended its wait, it dispatches
+    the step again. For a `built` whose report was lost, once its run is
+    older than 30 days a new dispatch would build again, so the release
+    holds for a person to abandon it and cut a newer release. A person can
+    also re-run the failed jobs in GitHub, or start the step's workflow by
+    hand for the release, as `repository-trust` defines. A re-run working
+    job verifies its dispatch again before its work, so a re-run for an
+    abandoned or superseded release stops. The retry's run becomes the
+    step's run, and the release continues from it when it succeeds. Who may
+    retry is whoever has write access to the repository.
   release-end: >-
     A release is `completed` when `release-complete` has opened and its
     announcement, when the plan has one, has succeeded. It is `abandoned` on
@@ -365,11 +372,14 @@ proposed-design:
     its units, because its report was delayed, is never next: it holds at
     `release-order`, its check names the newer release, and a person
     abandons it. So an older version is never deployed or published after a
-    newer one. An ended saga applies no further step events, except the
-    result of a run that had claimed a step before the release ended, which
-    it records so `release-order` knows the run has finished. A version
-    whose release is abandoned or superseded before it is published is not
-    used again. An ended saga answers questions about the release.
+    newer one, by any run the saga knows of. At the Versioned level, a run
+    whose dispatch GitHub did not confirm is one the saga does not know of
+    until it reports, so the promise there excludes it. An ended saga
+    applies no further step events, except the result of a step's run that
+    was in progress when the release ended, which it records so
+    `release-order` knows the run has finished. A version whose release is
+    abandoned or superseded before it is published is not used again. An
+    ended saga answers questions about the release.
   release-index: >-
     The service keeps one Durable Object per repository, named by the
     repository's numeric ID, that lists the repository's releases in the
@@ -403,9 +413,12 @@ proposed-design:
     where a run does its work without asking, the saga does not dispatch
     again: it makes the step `failed` with the cause that GitHub did not
     confirm the dispatch, and the release check asks the person to look for
-    the step's run in GitHub before pressing Retry. If the run did start,
-    its report applies as the step's result. A GitHub rate-limit response
-    delays the dispatch with a reminder instead of failing the step.
+    the step's run in GitHub. If the run did start, its report applies as
+    the step's result. If it did not, the person starts the step's workflow
+    by hand for the release, and that run's report applies. Retry leaves
+    such a step alone, so retrying another failed step never starts a second
+    run of it. A GitHub rate-limit response delays the dispatch with a
+    reminder instead of failing the step.
   notifications: >-
     The service sends no notifications of its own. On the environment
     reviewers path GitHub notifies the production environment's required

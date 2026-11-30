@@ -86,14 +86,17 @@ rules:
   - rule: Steps report
     description: >-
       Each step reports when it finishes, and the next step starts only after
-      the steps it depends on have reported.
+      the steps it depends on have succeeded. A step whose work succeeded
+      counts as succeeded even when its report is lost, because Intentional
+      Release reads the work's result from GitHub. The build is the exception:
+      its report carries the staged files, so the release waits for it.
     scenarios:
       step-goes-quiet:
         steps:
           - given: A step was started for the release.
           - when: >-
               The step's workflow run never reports, because it never started or
-              failed before reporting.
+              its work failed before reporting.
           - then: >-
               The release check shows the step as failed, with the state of its
               run.
