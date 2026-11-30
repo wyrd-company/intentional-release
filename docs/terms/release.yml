@@ -4,9 +4,5 @@ relationships:
     - release-orchestration
 title: Release
 description: >-
-  One version of one or more release units of a repository, identified by the
-  repository and its version tag, from the tag's creation to the end of its
-  saga. A release completes once every production deployment, production smoke
-  test and publish verification has succeeded and its announcement, when it
-  has one, has been sent. It also ends when a person abandons it, or by
-  supersession.
+  One version of one or more release units of a repository, identified by
+  the repository and its version tag.

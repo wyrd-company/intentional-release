@@ -12,7 +12,7 @@ relationships:
     - intentional-release
     - maintainer
   addresses:
-    - release-with-chosen-accountability
+    - deliver-changes-users-can-trust
 world-schema:
   repository: object
   interview: object

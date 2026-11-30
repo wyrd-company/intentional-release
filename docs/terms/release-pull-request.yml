@@ -5,9 +5,6 @@ relationships:
     - repository-trust
 title: Release pull request
 description: >-
-  The pull request through which the version commit reaches a default
-  branch that requires pull requests. The version workflow keeps one open,
-  rebuilt from the default branch whenever it moves, holding the next
-  version and its changelog. Merging it, by any merge method, decides when
-  to release. It is a route for the version commit, not an approval of the
-  release.
+  The pull request that brings a release's version commit to a default
+  branch that requires pull requests. Merging it decides when to release; it
+  does not approve the release.

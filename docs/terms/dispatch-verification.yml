@@ -4,9 +4,6 @@ relationships:
     - repository-trust
 title: Dispatch verification
 description: >-
-  The check a workflow makes before it runs a step, at the Tracked level and
-  above: it calls Intentional Release with its own GitHub Actions OIDC token,
-  the release and the step, and the service answers whether the step may run
-  for that release. The first run to ask claims the step, and only that run
-  does its work. A dispatched run and a run started by hand make the same
-  check, so gates apply to both. A run told to stop reports nothing.
+  The check a workflow makes with Intentional Release, at the Tracked level
+  and above, that a step may run for a release, before it does the step's
+  work.

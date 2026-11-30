@@ -4,7 +4,7 @@ relationships:
     - release-orchestration
     - repository-trust
     - release-workflow-templates
-    - release-with-chosen-accountability
+    - deliver-changes-users-can-trust
     - maintainer
     - approver
   assumes:

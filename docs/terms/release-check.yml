@@ -5,13 +5,5 @@ relationships:
     - repository-trust
 title: Release check
 description: >-
-  The GitHub check run, named Intentional Release, on a release's tagged
-  commit, in which the service shows the release's status: each step and gate
-  with its state, a failed step's cause and a link to its workflow run, and a
-  refused gate's cause.
-  When the release waits for production approval on the release check path, it
-  offers Approve production and Abandon buttons; on the environment reviewers
-  path, a link to the waiting approval job and Abandon. When a step has
-  failed or a gate is refused, it offers Abandon, and Retry when a failed step
-  can be retried. Only a person with write access to the repository can act
-  through them.
+  The GitHub check run on a release's tagged commit that shows the release's
+  status, and from which a person acts on the release.

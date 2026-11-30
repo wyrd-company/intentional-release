@@ -4,7 +4,5 @@ relationships:
     - release-orchestration
 title: Reminder
 description: >-
-  A message a release saga sends back to the queue with a delay, so that it
-  looks again later: to recheck a publish target that does not yet serve
-  the released version, or to ask GitHub for the state of a dispatched step
-  that has not reported. A reminder never fails a step.
+  A delayed message a release saga sends itself, so that it looks again
+  later at something that has not happened yet.

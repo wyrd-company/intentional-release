@@ -5,7 +5,5 @@ relationships:
     - release-workflow-templates
 title: Release plan
 description: >-
-  The data a release carries about what it contains: its release units,
-  their version tag, its publish targets, its deployment environments and
-  its gates. The adoption interview's answers render the plan into the
-  workflows, and the Release Started event carries it to the service.
+  What a release contains and where it goes: its release units, publish
+  targets, deployment environments and gates.

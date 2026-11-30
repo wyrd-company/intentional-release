@@ -9,7 +9,7 @@ relationships:
     - intentional-release
     - maintainer
   addresses:
-    - release-with-chosen-accountability
+    - deliver-changes-users-can-trust
 world-schema:
   release: object
   failed-step: object

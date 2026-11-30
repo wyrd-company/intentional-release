@@ -1,7 +1,7 @@
 $schema: https://refinery.systems/ontology/persona
 relationships:
   references:
-    - release-with-chosen-accountability
+    - deliver-changes-users-can-trust
     - approver
 description: >-
   The owner of one or many repositories, as a solo developer or in a small

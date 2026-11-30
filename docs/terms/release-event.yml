@@ -4,7 +4,5 @@ relationships:
     - release-orchestration
 title: Release event
 description: >-
-  A message a workflow publishes to Intentional Release when it finishes its
-  work: Release Started, Step Succeeded or Step Failed, Release Approved or
-  Release Abandoned. It names the release and, for a step, the step and its
-  result. An event states a fact about something that happened.
+  A message a workflow sends to Intentional Release to report a fact about a
+  release, such as that a step succeeded.

@@ -4,10 +4,6 @@ relationships:
     - repository-trust
 title: Intentional GitHub App
 description: >-
-  The Intentional-branded GitHub App that connects a repository to
-  Intentional Release. Installing it on a repository registers the
-  repository. It holds write access to the repository's Actions, with which
-  the service dispatches, re-runs and reads workflow runs, and to its
-  checks, with which the service shows each release's status and offers
-  its buttons. It has no access to the repository's contents. Its webhooks
-  tell the service about installations and button presses.
+  The GitHub App that connects a repository to Intentional Release, through
+  which the service starts the repository's release workflows and shows each
+  release's status.

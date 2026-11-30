@@ -4,9 +4,6 @@ relationships:
     - release-workflow-templates
 title: Adoption setup
 description: >-
-  What an owner sets up to adopt the workflows beyond committing the
-  rendered files: installing the Intentional GitHub App, the release
-  authority at the Proven level and above, the production environment and
-  its required reviewers on the environment reviewers path, and the
-  credentials each publish target and package index needs. The adoption
-  interview lists the setup its answers call for.
+  What an owner sets up by hand to adopt the release workflows, beyond
+  committing the rendered files, such as installing the Intentional GitHub
+  App and adding each publish target's credentials.

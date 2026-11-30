@@ -4,11 +4,5 @@ relationships:
     - release-orchestration
 title: Gate
 description: >-
-  A condition a release saga waits on before it dispatches the steps behind
-  it. The gates are all-smoked, approval, release-order, publish verification
-  and release-complete. Release-order holds a release's promotion until it is
-  next for each of its release units, so an older version is never deployed or
-  published after a newer one. The approval gate exists only at the Gated
-  level. It opens when a person approves production on the path the release
-  plan names, either from the release check or as one of the production
-  environment's required reviewers, and it waits until then.
+  A condition a release waits on before its next steps can start, such as a
+  person approving production.

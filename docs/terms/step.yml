@@ -5,7 +5,5 @@ relationships:
     - release-workflow-templates
 title: Step
 description: >-
-  One unit of a release's work that one workflow performs, such as
-  versioning and tagging, building, staging, smoke testing, approving,
-  deploying to production, publishing to a target or announcing. A step
-  ends with a release event, and a failed step can be retried.
+  One unit of a release's work that one workflow performs, such as building,
+  smoke testing or publishing to a target.

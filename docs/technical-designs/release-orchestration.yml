@@ -5,7 +5,7 @@ relationships:
     - release-workflow-templates
   references:
     - intentional-release
-    - release-with-chosen-accountability
+    - deliver-changes-users-can-trust
     - release-through-the-chain
     - approve-production
     - retry-a-failed-step

@@ -6,5 +6,4 @@ relationships:
 title: Dispatch
 description: >-
   A command from Intentional Release to a repository to run the workflow of
-  a release's next step, sent as a GitHub workflow_dispatch through the
-  Intentional GitHub App. It names the release and the step.
+  a release's next step.

@@ -5,7 +5,6 @@ relationships:
     - repository-trust
 title: Accountability ladder
 description: >-
-  The levels of accountability and provenance an owner chooses from, each
-  adding to the one below: Versioned, Tracked, Proven and Gated. The
-  adoption interview suggests a level from what a bad release of the
-  repository can reach, and the owner picks it.
+  The levels of accountability and provenance an owner chooses from for a
+  repository's releases, each adding to the one below: Versioned, Tracked,
+  Proven and Gated.

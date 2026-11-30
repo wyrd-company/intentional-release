@@ -4,8 +4,5 @@ relationships:
     - release-orchestration
 title: Release saga
 description: >-
-  The service's long-running record of one release, from its Release Started
-  event to its end. It holds the steps the release plan expects, the run whose
-  result counts for each, the ones that have finished, and the gates still
-  waiting, and it decides which step to dispatch next. Each saga lives in its
-  own Cloudflare Durable Object.
+  Intentional Release's long-running record of one release, from which it
+  decides what step comes next.

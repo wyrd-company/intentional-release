@@ -4,8 +4,4 @@ relationships:
     - release-orchestration
 title: Release Started
 description: >-
-  The release event that opens a release. The version workflow publishes it
-  once it has pushed the version tag, and it carries the release plan, from
-  which the saga knows which steps to expect. The saga then dispatches the
-  release workflow, which builds the tagged commit once and stages the build's
-  files.
+  The release event that opens a release, sent once its version is tagged.

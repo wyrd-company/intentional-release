@@ -4,7 +4,5 @@ relationships:
     - release-workflow-templates
 title: Stand-in registry
 description: >-
-  A registry that runs on the smoke test's runner in place of the real
-  one, such as Verdaccio for npm or a local Homebrew tap. A staged file is
-  published to it and installed from it, so the smoke test also covers how
-  the registry handles the package.
+  A registry that runs in a smoke test in place of the real one, so the test
+  installs a package the way its users would.
