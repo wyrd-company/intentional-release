@@ -5,6 +5,7 @@ relationships:
 title: Release event
 description: >-
   A message a workflow publishes to Intentional Release when it finishes a
-  step, such as Staged, Published, Smoked or Deployed. It names the
-  repository, the release and the step, and carries the step's result. An
+  step: Release Started, Step Succeeded or Step Failed, Release Approved or
+  Release Abandoned. It names the release and, for a step, the step and its
+  result. An
   event states a fact about something that happened.

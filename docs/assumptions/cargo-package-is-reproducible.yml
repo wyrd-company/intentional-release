@@ -1,0 +1,19 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+description: >-
+  `cargo package` run twice on the same commit, with the same Cargo
+  version, gives byte-identical `.crate` files, so the checksum crates.io
+  records for a version published with `cargo publish` matches the staged
+  `.crate` the smoke test installed.
+end-descendant-type: spike
+evidence:
+  - "Cargo's documentation says `cargo publish` packages the crate and
+    uploads the result; it has no option to upload an existing `.crate`
+    file. https://doc.rust-lang.org/cargo/commands/cargo-publish.html"
+  - Whether two runs of `cargo package` give the same bytes is not
+    verified.
+  - A spike packages one crate twice on clean runners, compares the files,
+    and compares one with the checksum crates.io's index records after
+    publishing it.

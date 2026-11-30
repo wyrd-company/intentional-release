@@ -46,7 +46,10 @@ rules:
     published.
   approval-waits: >-
     The release waits for approval until a person approves or abandons it.
-    It does not expire.
+    On the release check path the wait does not expire. On the environment
+    reviewers path GitHub fails a job that has waited 30 days for its
+    reviewers; the release then holds at a failed approval, and Retry asks
+    the reviewers again for the same build.
 scenarios:
   approve-with-the-button:
     given:
@@ -103,3 +106,15 @@ scenarios:
       - No one approves or abandons it for a week.
     then:
       - The release still waits for approval.
+  environment-approval-expires:
+    given:
+      - The repository uses the environment reviewers path, and the
+        production job has waited 30 days for its reviewers.
+    when:
+      - GitHub fails the waiting job.
+    then:
+      - The release check shows the approval as failed, with Retry and
+        Abandon buttons.
+      - Nothing is deployed to production or published.
+      - When Alice presses Retry, the production environment's reviewers are
+        asked again to approve the same build.

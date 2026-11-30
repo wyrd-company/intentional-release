@@ -7,9 +7,10 @@ relationships:
 description: >-
   A Cloudflare Worker checks whether each supported publish target serves a
   released version, through the same path a consumer uses: the registry
-  APIs of npm, crates.io and NuGet, the registry API of GHCR and Docker Hub,
-  GitHub Releases, and the manifests of package indexes such as a Homebrew
-  tap, WinGet, Scoop and the AUR.
+  APIs of npm, crates.io, PyPI, NuGet, Chocolatey and GitHub Packages, the
+  registry API of GHCR and Docker Hub, GitHub Releases, the index files of
+  APT and RPM repositories, and the manifests of package indexes such as a
+  Homebrew tap, WinGet, Scoop and the AUR.
 end-descendant-type: spike
 evidence:
   - The package and container registries publish HTTP APIs that list a

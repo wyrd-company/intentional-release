@@ -19,12 +19,14 @@ categories:
 likelihood: 2
 impact: 5
 response: >-
-  The token exchange issues an installation token for one repository, the
+  The token exchange issues an installation token only to the version
+  workflow on a repository's default branch, for that one repository, the
   one whose repository and owner numeric IDs the presented OIDC token names,
   with contents write, and pull requests write only on the release pull
   request route, and the token expires within an hour. The
   Intentional GitHub App, which every adopter installs, holds no contents
   access, so a compromise of the dispatching side cannot write a repository.
   Open: where the key is held and what signs with it, so that the Workers
-  never hold the key itself; and how the key is rotated.
+  never hold the key itself. The key is rotated with Elegua, the
+  organization's secrets rotation tool.
 status: open

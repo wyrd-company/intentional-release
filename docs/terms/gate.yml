@@ -5,8 +5,9 @@ relationships:
 title: Gate
 description: >-
   A condition a release saga waits on before it dispatches the steps behind
-  it. The gates are all-smoked, approval, publish verification and
-  release-complete. The approval gate exists only at the Gated level. It
+  it. The gates are all-smoked, approval, older-releases-ended, publish
+  verification and release-complete. Older-releases-ended holds a release's
+  promotion while an older open release shares one of its release units. The approval gate exists only at the Gated level. It
   opens when a person approves production, either from the release check or
   as one of the production environment's required reviewers, and it waits
   until then.

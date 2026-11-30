@@ -10,7 +10,10 @@ description: >-
   has write access.
 end-descendant-type: spike
 evidence:
-  - The endpoint returns a user's permission on a repository (believed).
-    Which App permission it needs is not verified.
+  - GitHub's App permissions table lists the endpoint under Metadata read.
+    Its `permission` field is `admin`, `write`, `read` or `none`, and the
+    maintain role is reported as `write`, with the role itself in
+    `role_name`. Both reviews of the design checked this in GitHub's
+    documentation; it is not yet exercised.
   - A spike calls the endpoint with an installation token of an App holding
     only Actions write, Checks write and Metadata read.

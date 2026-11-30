@@ -1,10 +1,10 @@
 $schema: https://refinery.systems/ontology/technical-design
 relationships:
   related-to:
-    - intentional-release
     - release-orchestration
     - release-workflow-templates
   references:
+    - intentional-release
     - adopt-a-repository
     - approve-production
     - run-a-step-by-hand
@@ -84,28 +84,39 @@ design-challenges:
     approvals it accepts. A check in a repository's workflow serves the
     owner's chosen accountability, and the owner can remove it.
 proposed-design:
+  high-level-overview: >-
+    Two GitHub Apps split the powers a release needs. The Intentional GitHub
+    App, which every adopter installs, starts and re-runs workflows and
+    keeps each release's check, and cannot write the repository's code. The
+    release authority, at the Proven level and above, is the only App that
+    pushes commits and tags. A workflow signs in to the service with its
+    GitHub Actions OIDC token, GitHub's webhooks are verified with the App's
+    webhook secret, and every message is bound to the repository it came
+    from. GitHub's own permissions decide who may approve, retry or abandon
+    a release.
   intentional-github-app: >-
     The Intentional GitHub App holds the repository permissions Actions
-    write, Checks write and Metadata read, and no other, with whatever read
-    permission the assumption `app-can-read-a-collaborators-permission`
-    finds GitHub needs to read a user's permission on the repository. With
-    Actions write it starts a workflow with `workflow_dispatch`, re-runs a
-    run, and reads the state of runs and their review history. With Checks
+    write, Checks write and Metadata read, and no other. With Actions write
+    it starts a workflow with `workflow_dispatch`, re-runs a run's failed
+    jobs, and reads the state of runs and their review history. With Checks
     write it creates and updates each release's check, as
     `release-orchestration` describes, which gives it no access to the
-    repository's code. It subscribes to the `installation`,
-    `installation_repositories` and `check_run` webhooks. It reads no file
-    in the repository. The service holds the App's private key and its
-    webhook secret, signs the App's JSON Web Token in its Workers, and
-    requests an installation token for one repository at a time.
+    repository's code. With Metadata read it reads a user's permission on
+    the repository and the repository's default branch. It subscribes to the
+    `installation`, `installation_repositories` and `check_run` webhooks. It
+    reads no file in the repository. The service holds the App's private key
+    and its webhook secret, rotates both with Elegua, the organization's
+    secrets rotation tool, signs the App's JSON Web Token in its Workers,
+    and requests an installation token for one repository at a time.
   registration: >-
     A person installs the Intentional GitHub App on a repository from
     GitHub. The installation is the registration: the service records the
     installation's id, the repository's numeric ID and its owner's numeric
     ID from GitHub's installation webhook, and removes the record when the
     App is uninstalled or the repository is removed from the installation.
-    The service accepts events and webhooks only for repositories it holds a
-    record for.
+    It records the Intentional Release App's installations the same way,
+    from that App's own installation webhooks. The service accepts events
+    and webhooks only for repositories it holds a record for.
   inbound-events: >-
     A workflow sends an event to the ingress Worker over HTTPS with its
     GitHub Actions OIDC token as a bearer token, requested with the
@@ -114,9 +125,16 @@ proposed-design:
     `https://token.actions.githubusercontent.com`, its audience and its
     expiry, then looks up `repository_id` and `repository_owner_id` in the
     registrations. A token whose numeric IDs match no registration is
-    refused. The Worker copies `workflow_ref`, `sha`, `run_id` and
-    `run_attempt` into the message's provenance, and uses no other claim to
-    accept or refuse.
+    refused. The Worker sets the message's `repository_id` and
+    `repository_owner_id` from the token, and builds the release id from the
+    token's `repository_id` and the tag the event names, so a workflow
+    reaches only its own repository's releases. It copies `workflow_ref`,
+    `ref`, `sha`, `run_id`, `run_attempt` and `actor` into the message's
+    provenance. Two calls check more. A `ReleaseApproved` from a workflow
+    counts only when `workflow_ref` names `approve.yml` at the release's tag
+    and GitHub's review history for the run names who approved, so no other
+    workflow can approve a release. The token endpoint checks `workflow_ref`
+    and `ref`, as `intentional-release-app` describes.
   inbound-webhooks: >-
     GitHub sends the Intentional GitHub App's webhooks to the webhook
     Worker. The Worker verifies each delivery's `X-Hub-Signature-256` header
@@ -124,27 +142,36 @@ proposed-design:
     does not match, and uses the delivery id as the message's idempotency
     key, so a delivery GitHub sends twice is applied once. For a
     `check_run.requested_action` webhook it accepts only a press on a check
-    run the service created, for a registered repository, by a GitHub user
-    the next section allows.
+    run the service created for a registered repository, finds the release
+    from that repository's record of the check run, and accepts the press
+    only from a GitHub user the next section allows.
   button-presses: >-
     A press of Approve production, Retry or Abandon on the release check
-    counts only when the user who pressed it has write, maintain or admin
-    permission on the repository. The webhook Worker asks GitHub for the
-    user's permission on the repository at each press, and refuses any
-    other press without changing the release. The user who pressed is
-    recorded with the release.
+    counts only when the user who pressed it has write access to the
+    repository. The webhook Worker asks GitHub for the user's permission on
+    the repository at each press. GitHub reports `admin` or `write` for such
+    a user, and reports the maintain role as `write`. The Worker refuses a
+    press by anyone else, and a press whose sender GitHub reports as its
+    deleted-user account `ghost`, without changing the release. The user who
+    pressed is recorded with the release.
   dispatch-verification: >-
-    At the Tracked level and above, the first job of every dispatchable
-    workflow calls the service's verification endpoint with its OIDC token,
-    the `release` and the `step` it was started for. The service
-    authenticates the token as for an event, asks the release's saga, and
-    answers `run` when every gate before the step is open and the saga holds
-    the step as dispatched or failed for that release, and `stop`
-    otherwise. A `run` for a failed step is a retry, and the saga moves the
-    step back to dispatched. A `stop` ends the run before any other job. A
-    run by hand names the release and the step as its `workflow_dispatch`
-    inputs and makes the same call, so a gate holds a run by hand as it
-    holds a dispatch.
+    At the Tracked level and above, the first step of each job that does a
+    step's work calls the service's verification endpoint with its OIDC
+    token, the `release` and the `step` it was started for. Because the call
+    is part of the working job, re-running that job calls it again. The
+    service authenticates the token as for an event and asks the release's
+    saga. The saga answers `run` when the release is open, every gate before
+    the step is open, the step is dispatched or failed, and the asking run
+    may do the step's work: for a dispatched step, the run whose id the saga
+    recorded, or the first run to ask when it recorded none; for a failed
+    step, any run, which becomes the step's run. A `run` for a failed step
+    is a retry, and the saga moves the step back to dispatched. Otherwise it
+    answers `stop`, and the job ends before its work. A run by hand names
+    the release and the step as its `workflow_dispatch` inputs and makes the
+    same call, so a gate holds a run by hand as it holds a dispatch.
+    `abandon.yml` makes no such call: the service accepts its
+    `ReleaseAbandoned` for any open release of the repository its token
+    names, and records the run's `actor` as who abandoned it.
   sender-check: >-
     At the Versioned level, where no saga tracks the release, a dispatchable
     workflow checks that the run's actor is the Intentional GitHub App's bot
@@ -160,15 +187,21 @@ proposed-design:
     The Intentional Release App holds the repository permissions Contents
     write, Pull requests write and Metadata read, and no other. Pull
     requests write is used only on the release pull request route. The
-    service holds its private key. The version workflow's job calls the
-    service's token endpoint with its OIDC token; the service authenticates
-    it as for an event, checks that the Intentional Release App is installed
-    on the repository, and returns an installation token restricted to that
-    one repository and to Contents write, with Pull requests write added
-    only on the release pull request route. The token expires within an
-    hour, as GitHub's installation tokens do, and the job uses it only to
-    push the version commit, the release branch and the tag, and to open
-    the release pull request.
+    service holds its private key, as the risk
+    `intentional-release-app-key-is-compromised` describes. The version
+    workflow's job calls the service's token endpoint with its OIDC token,
+    and names whether it needs Pull requests write. The service
+    authenticates the token as for an event, and issues a token only to the
+    version workflow on the default branch: the token's `workflow_ref` must
+    name `.github/workflows/version.yml` of the token's repository, and its
+    `ref` the repository's default branch, which the service reads from
+    GitHub at each request. It finds the Intentional Release App's
+    installation on the repository in its registrations, and returns an
+    installation token restricted to that one repository and to Contents
+    write, with Pull requests write added only when asked for. The token
+    expires within an hour, as GitHub's installation tokens do, and the job
+    uses it only to push the version commit, the release branch and the tag,
+    and to open the release pull request.
   owner-provided-app: >-
     An owner who provides the release authority App chooses where its
     private key is held, and the template renders the matching step. With

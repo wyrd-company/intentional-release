@@ -17,9 +17,12 @@ evidence:
     completes", and that a press sends the `check_run.requested_action`
     webhook to the App. It does not mention commits outside a pull request,
     who can see a button, or how many a check run may have.
-  - The limit of three buttons is recalled from GitHub's API reference, not
-    verified.
+  - GitHub's Checks API reference allows up to three actions on a check
+    run.
+  - Which notifications GitHub sends, and to whom, when a check run
+    completes with `action_required` is not documented there.
   - A spike creates a check run on a tagged commit outside any pull request,
     with three buttons, and checks where they show, who can see and press
-    them with read and with write access, and which check run GitHub shows
-    after a second one of the same name is created.
+    them with read and with write access, which check run GitHub shows
+    after a second one of the same name is created, and who is notified
+    when a check run completes with `action_required`.

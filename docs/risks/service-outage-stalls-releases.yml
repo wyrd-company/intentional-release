@@ -16,14 +16,17 @@ description: >-
   their sagas. A fault in the service's own code that corrupts a saga's
   state stops that release in the same way.
 categories:
-  - availability
+  - operational
+  - technical
 likelihood: 2
 impact: 3
 response: >-
   A release saga is durable state in its Durable Object, and every handler is
   idempotent, so when the service returns, reminders resume follow-ups and a
   person retries any step whose event was lost, without repeating work that
-  completed. Open: whether a workflow retries publishing its event, and for
-  how long, before it reports a failure; and how an owner releases while the
-  service is down.
+  completed. A workflow's report job retries sending its event, and fails
+  if the service does not accept it, so a step whose event was lost shows
+  as failed and a retry sends only the event again. Open: how long the
+  report job retries, and how an owner releases while the service is
+  down.
 status: open

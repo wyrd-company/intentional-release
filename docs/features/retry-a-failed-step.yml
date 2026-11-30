@@ -30,10 +30,15 @@ rules:
     A release with a failed step holds at that step. The steps that depend
     on it do not start.
   retry-continues: >-
-    Retrying a step re-runs its failed workflow run, for the same release,
-    from the Retry button on the release check or from GitHub's own re-run.
+    Retrying a step re-runs the failed jobs of its workflow run, for the same
+    release, from the Retry button on the release check or from GitHub's own
+    re-run; a step whose dispatch never started a run is dispatched again.
     When it succeeds, the release continues from it, and the steps that
     already succeeded do not run again.
+  report-is-retried-alone: >-
+    A step whose work succeeded but whose report to Intentional Release
+    failed shows as failed. Retrying it sends the report again without
+    repeating the work.
   who-retries: >-
     Anyone with write access to the repository can retry a step or abandon
     a release.
@@ -104,6 +109,16 @@ scenarios:
       - The release ends as abandoned.
       - No further step starts for it.
       - The release's check shows it as abandoned.
+  retry-a-lost-report:
+    given:
+      - The publish step uploaded its package, but Intentional Release was
+        unavailable when the step reported, so the step's report job failed.
+    when:
+      - The maintainer presses Retry on the release check.
+    then:
+      - Only the report job runs again, and the package is not uploaded a
+        second time.
+      - The release continues with the steps after the publish step.
   fix-forward-with-a-newer-release:
     given:
       - A step has failed because of a defect in the release.

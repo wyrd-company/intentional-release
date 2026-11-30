@@ -6,6 +6,6 @@ title: Release saga
 description: >-
   The service's long-running record of one release, from its Release
   Started event to its end. It holds the steps the release plan expects,
-  the ones that have reported, and the gates still open, and it decides
+  the ones that have reported, and the gates still waiting, and it decides
   which step to dispatch next. Each saga lives in its own Cloudflare
   Durable Object.

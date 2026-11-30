@@ -1,10 +1,10 @@
 $schema: https://refinery.systems/ontology/technical-design
 relationships:
   related-to:
-    - intentional-release
     - release-orchestration
     - repository-trust
   references:
+    - intentional-release
     - adopt-a-repository
     - release-through-the-chain
     - approve-production
@@ -24,7 +24,7 @@ relationships:
     - release-pull-request
   assumes:
     - publish-targets-are-checkable-from-a-worker
-    - cargo-publish-packages-from-source
+    - cargo-package-is-reproducible
     - environment-approval-holds-a-job-until-reviewed
 objective: >-
   Define the repository side of Intentional Release: the chain of small
@@ -86,101 +86,136 @@ design-challenges:
     so changing the level is a re-answered interview that arrives as a pull
     request of changed workflow files.
 proposed-design:
+  high-level-overview: >-
+    The template renders a chain of small workflows into the repository, one
+    for each step of a release. `version.yml` lands the version commit, tags
+    it and starts `release.yml`, which builds the tagged commit once and
+    stages its files. The service then dispatches each later step at the
+    release's tag, and each step reports its result to the service in a job
+    of its own. The interview's answers decide which workflows the template
+    renders, and render into the plan the service follows.
   workflow-chain: >-
     The template renders one workflow file per step under
     `.github/workflows/`. `ci.yml` builds and tests on every push.
     `version.yml` lands the version commit on the default branch and tags
-    it, as `cut-and-tag` describes. `release.yml` runs on a pushed version
-    tag, runs `intentional verify`, builds the release once from the tagged
-    commit, stages its files, as `builds` describes, and sends Release
-    Started. `stage.yml` deploys the build to one staging environment, and
-    `deploy.yml` to one production environment, each named by an input.
-    `smoke.yml` smoke tests one environment, or installs one staged file on
-    a clean runner and tests it. `publish-<target>.yml` publishes the staged
-    file to one publish target. `announce.yml` sends the release's
-    announcements. `abandon.yml`, run by hand with a release's version tag,
-    reports `ReleaseAbandoned` for it. On the environment reviewers path,
-    `approve.yml` holds for the production environment's reviewers. The
-    template renders only the files the interview's answers call for.
+    it, as `cut-and-tag` describes. `release.yml`, started by `version.yml`
+    for the release's tag, runs `intentional verify`, builds the release
+    once from the tagged commit, stages its files, as `builds` describes,
+    and sends Release Started. `stage.yml` deploys the build to one staging
+    environment, and `deploy.yml` to one production environment, each named
+    by an input. `smoke.yml` smoke tests one environment, or installs one
+    staged file on a clean runner and tests it. `publish-<target>.yml`
+    publishes the staged file to one publish target. `announce.yml` sends
+    the release's announcements. `abandon.yml`, run by hand with a release's
+    version tag, reports `ReleaseAbandoned` for it. On the environment
+    reviewers path, `approve.yml` holds for the production environment's
+    reviewers. The template renders only the files the interview's answers
+    call for.
   triggers: >-
     `ci.yml` starts on `push`. `version.yml` starts on `workflow_run` of CI
-    on the default branch. `release.yml` starts on `push` of a version tag.
-    Every other workflow, `approve.yml` and `abandon.yml` included, starts
-    on `workflow_dispatch` with the inputs `release`, the version tag, and
-    `step`. The service sends that dispatch; a person can send the same
-    dispatch by hand from GitHub to retry or troubleshoot a step.
+    on the default branch. Every other workflow starts on
+    `workflow_dispatch` at the ref of the release's version tag, so each
+    runs the workflow files of the tagged commit. `version.yml` dispatches
+    `release.yml` with the input `release`, the version tag, and holds the
+    `actions: write` permission to do so. GitHub starts a run for a
+    `workflow_dispatch` that a workflow's own `GITHUB_TOKEN` sends, which it
+    does not for a tag that token pushes, so the build starts at every level
+    without another credential. For a release of several release units,
+    `version.yml` dispatches `release.yml` once, at the tag of the release
+    unit named first in the plan, so the release is built once however many
+    tags it has. The service dispatches every later step with the inputs
+    `release` and `step`; `abandon.yml` takes `release` alone. A person can
+    send the same dispatch by hand from GitHub to retry or troubleshoot a
+    step.
   event-step: >-
-    Every workflow after `release.yml` ends with the template's
-    `intentional-release/report` action, which runs whether the run
-    succeeded or failed and sends `StepSucceeded` or `StepFailed` for its
-    step with the run's result. `release.yml` sends `ReleaseStarted` once
-    the build's files are staged. The action authenticates with the run's
-    OIDC token, as `repository-trust` defines, and the workflows request
-    the `id-token: write` permission for it.
+    Every workflow after `version.yml` ends with a report job, which needs
+    the step's working job and runs whether it succeeded or failed. Its
+    `intentional-release/report` action sends the workflow's event:
+    `ReleaseStarted` from `release.yml` once the build's files are staged,
+    `ReleaseApproved` from `approve.yml`, `ReleaseAbandoned` from
+    `abandon.yml`, and `StepSucceeded` or `StepFailed`, with the working
+    job's result, from every other step. A build that fails in `release.yml`
+    sends nothing, because no saga exists yet, and holds as that failed run
+    in GitHub. The action retries until the service accepts the event, and
+    fails its job if the service does not, so a run whose event never
+    reached the service shows as failed. Because the report is a job of its
+    own, re-running a run's failed jobs sends a lost event again without
+    repeating the step's work. The action authenticates with the run's OIDC
+    token, as `repository-trust` defines, and the workflows request the
+    `id-token: write` permission for it.
   cut-and-tag: >-
     `version.yml` runs `intentional apply` for the pending intents, and the
     version commit lands on the default branch by one of two routes. By
-    default it commits to the default branch directly. Where the
-    repository requires pull requests, it lands through the release pull
-    request, as `release-pull-request-route` describes. Once the version
-    commit has landed, `version.yml` runs `intentional tag` on the landed
-    commit and pushes the tag, which starts `release.yml`.
+    default it commits to the default branch directly. Where the repository
+    requires pull requests, it lands through the release pull request, as
+    `release-pull-request-route` describes. Once the version commit has
+    landed, `version.yml` tags the landed commit with `intentional tag
+    --plan`, pushes the tag, and dispatches `release.yml` at it.
   release-pull-request-route: >-
     The release pull request is how the version commit reaches a default
     branch that requires pull requests. It is not a gate. `version.yml`
     keeps one release pull request open, from the branch `release/next`,
     with the changelog as its description. On each push to the default
     branch, it rebuilds the branch from the default branch and applies the
-    pending intents again, so the release pull request always holds the
-    default branch plus its version commit, and changes keep merging
-    meanwhile. A person merges it, by any merge method, when they want to
-    release. The next run of `version.yml` finds the applied release on the
-    default branch waiting for its tag, and tags the landed commit with
-    `intentional tag --plan`, using the release plan kept from the apply.
+    pending intents again, so the release pull request holds the default
+    branch plus its version commit, and changes keep merging meanwhile. A
+    person merges it, by any merge method, when they want to release. The
+    next run of `version.yml` finds the applied release on the default
+    branch waiting for its tag, and tags the landed commit with the release
+    plan kept from the apply. Below the Proven level `version.yml` pushes
+    the branch and opens the pull request with its own `GITHUB_TOKEN`, and
+    GitHub holds the runs that a pull request opened or updated by that
+    token starts until a person with write access approves them, so the
+    release pull request's checks wait for that approval. At the Proven
+    level and above the release authority pushes it, and its checks run at
+    once.
   release-contents-check: >-
-    A change can merge into the default branch between the release branch's
-    last rebuild and the release pull request's merge. The landed commit
-    then carries a pending intent its changelog does not list. A check on
-    the release pull request, `Release contents`, prevents this: it runs
-    `intentional status` on GitHub's merge preview of the pull request and
-    fails when merging would leave a pending intent. GitHub does not run a
-    pull request's checks again when its base moves, so the first job of
-    `version.yml` on each push to the default branch marks the check failed
-    before it rebuilds the branch, and the rebuild runs it again. Wherever
-    GitHub can require pull requests it can also require this check, so the
-    adoption setup asks the owner to make it required. The gap left is the
-    seconds before that first job starts. GitHub's rule that a branch be up
-    to date before it merges closes the gap, but applies to every pull
-    request into the default branch, so it is a stricter path the interview
-    offers, not the default.
+    A change can merge into the default branch after the release branch was
+    last rebuilt, before CI and `version.yml` have run for it. A release
+    pull request merged in that window lands a commit carrying a pending
+    intent its changelog does not list, and the plan-bound tag refuses it,
+    as `raced-release-backstop` describes. On a stricter path the interview
+    offers, the merge waits instead. The owner requires pull requests into
+    the default branch to be up to date before they merge, and makes the
+    check `Release contents` required. That check runs `intentional status`
+    on GitHub's merge preview of the release pull request whenever its
+    branch changes, and fails when merging would leave a pending intent. A
+    release pull request brought up to date by merging the default branch
+    into it therefore cannot merge until `version.yml` rebuilds it. GitHub
+    runs a pull request's checks again when its branch changes, not when its
+    base moves, so the check alone does not prevent the race, and the
+    up-to-date rule is part of the path. That rule applies to every pull
+    request into the default branch, so the path is not the default.
   raced-release-backstop: >-
-    If a raced merge lands anyway, the plan-bound tag refuses. Tested with
-    Intentional 0.5.0: `check` passes and a tag without the plan would
-    succeed, but `tag --plan` refuses, because the plan's source commit is
-    not the version commit's parent. So `version.yml` always tags with the
-    plan. On refusal the release holds untagged, and the release check
-    names the change that merged after the release was prepared. The
-    workflow never reverts the version commit, because that rewrites the
-    default branch without a person and leaves the release, its revert and
-    the release again in its history. Retry applies again on top, which
-    folds the pending intent into the waiting release in one more version
-    commit, and then tags it. That needs Intentional to fold instead of
-    replace: in 0.5.0, applying again rewrites the version's changelog
-    section to hold only the new intent (wyrd-company/intentional#111).
-    Until that is fixed, Retry is not offered for this hold, and a person
+    A release pull request merged after a change it does not list is caught
+    by the plan-bound tag. Tested with Intentional 0.5.0: `check` passes and
+    a tag without the plan would succeed, but `tag --plan` refuses, because
+    the plan's source commit is not the version commit's parent. So
+    `version.yml` always tags with the plan. On refusal `version.yml` fails
+    before it tags, and its log names the change that merged after the
+    release was prepared. No tag, build or saga exists yet, so the hold
+    shows as that failed run on the default branch, as any failed workflow
+    run does. The workflow never reverts the version commit, because that
+    rewrites the default branch without a person and leaves the release, its
+    revert and the release again in its history. Recovery applies again on
+    top: the next run of `version.yml`, or a re-run of the failed one, folds
+    the pending intent into the waiting release in one more version commit,
+    lands it as it lands any version commit, and tags it. That needs
+    Intentional to fold instead of replace. In 0.5.0, applying again
+    rewrites the version's changelog section to hold only the new intent
+    (wyrd-company/intentional#111), so while Intentional replaces,
+    `version.yml` does not apply over a waiting release, and a person
     recovers by hand, for example by reverting the version commit, after
     which `plan` gives the same version with every change.
   tagging-paths: >-
-    By default the landed commit is tagged at the cut, before it is built,
-    and a release that is abandoned or superseded before it is published
-    burns its version: the next release fixes forward with a newer one. A
-    later path tags the commit only when the release reaches production.
-    The version is already in the repository's files, so the build does not
-    need the tag, and Intentional's `check` already allows an applied
-    release that waits for its tag. On that path `release.yml` starts on the
-    landed version commit, and the tag step follows production, so no
-    version is burned. Intentional's `--channel` prereleases are not this:
-    each is a separate version, built and released on its own.
+    The landed commit is tagged at the cut, before it is built. A release
+    that is abandoned or superseded before it is published burns its
+    version, and the next release fixes forward with a newer one. Tagging a
+    commit only once its release reaches production, so that no version is
+    burned, is outside this design: every later step runs at the release's
+    tag, and the release is named by it. Intentional's `--channel`
+    prereleases are not candidates for a final version either: each is a
+    separate version, built and released on its own.
   builds: >-
     `release.yml` builds the release once from the tagged commit, and that
     one build is what ships: it is staged, smoke tested, deployed to
@@ -199,42 +234,36 @@ proposed-design:
     Release on a clean runner and tests it, and the target's publish step
     uploads that same file. `publish-target-plans` gives the plan for each
     kind of target.
-  publish-target-plans:
-    github-release-binaries:
-      staged: The tarballs attached to the draft GitHub Release.
-      smoke-test: Download and run them from the draft on a clean runner.
-      publish: Publish the draft, with the same files.
-    npm:
-      staged: The `npm pack` tarball, attached to the draft release.
-      smoke-test: Install the tarball in a clean folder, or through Verdaccio.
-      publish: "`npm publish` of the same tarball."
-    pypi:
-      staged: The wheel and source distribution, attached to the draft release.
-      smoke-test: "`pip install` of the file in a clean environment."
-      publish: "`twine upload` of the same files."
-    nuget:
-      staged: The `.nupkg`, attached to the draft release.
-      smoke-test: Install it from a local folder feed.
-      publish: Push the same file.
-    containers:
-      staged: The image, pushed to its registry under a candidate tag.
-      smoke-test: Pull the image by its digest and test it.
-      publish: Add the release tag to the same digest, with no rebuild.
-    homebrew:
-      staged: A formula that points at the release's tarball.
-      smoke-test: Install it from a local tap made with `brew tap-new`.
-      publish: Update the real tap, once the GitHub Release is public.
-    scoop-and-winget:
-      staged: A manifest that points at the installer.
-      smoke-test: Install from the local manifest.
-      publish: Update or submit the manifest, once the GitHub Release is public.
-    crates-io:
-      staged: The `.crate` from `cargo package`, attached to the draft release.
-      smoke-test: Build and test from the extracted crate.
-      publish: >-
-        `cargo publish`, the likely exception to the rule: it packages the
-        crate from source again rather than uploading the tested file, as
-        the assumption `cargo-publish-packages-from-source` states.
+  publish-target-plans: >-
+    Each kind of target, with what is staged, how it is smoke tested and how
+    it is published. GitHub Release binaries: the tarballs attached to the
+    draft GitHub Release, downloaded and run from the draft on a clean
+    runner, and published by publishing the draft with the same files. npm,
+    GitHub Packages' npm registry included: the `npm pack` tarball attached
+    to the draft, installed in a clean folder or through Verdaccio, and
+    published by `npm publish` of the same tarball. PyPI: the wheel and
+    source distribution attached to the draft, installed with `pip` in a
+    clean environment, and published by `twine upload` of the same files.
+    NuGet, GitHub Packages' NuGet registry included, and Chocolatey: the
+    `.nupkg` attached to the draft, installed from a local folder feed, and
+    published by pushing the same file. Containers on Docker Hub, GitHub
+    Container Registry or another registry: the image pushed under a
+    candidate tag, pulled by its digest and tested, and published by adding
+    the release tag to the same digest, with no rebuild. APT and RPM
+    repositories: the `.deb` or `.rpm` attached to the draft, installed with
+    `dpkg` or `rpm` in a clean container, and published by uploading the
+    same file. Package indexes that point at a release's files, Homebrew,
+    Scoop, WinGet and AUR: a formula, manifest or `PKGBUILD` that points at
+    the staged file, installed from a local tap made with `brew tap-new`,
+    from the local manifest, or with `makepkg` in a clean Arch Linux
+    container, and published by updating or submitting the index once the
+    files it points at are public. crates.io: the `.crate` from `cargo
+    package` attached to the draft, built and tested from the extracted
+    crate. Cargo documents that `cargo publish` packages the crate again
+    rather than uploading an existing file, so for crates.io the promise is
+    narrower: publish verification compares the checksum crates.io records
+    for the version with the staged file's, and fails when they differ, as
+    the assumption `cargo-package-is-reproducible` states.
   stand-in-registries: >-
     For more fidelity, a target can be smoke tested through a stand-in
     registry that runs on the smoke runner, such as Verdaccio for npm or a
@@ -262,11 +291,12 @@ proposed-design:
     RPM repositories, and for each whether to smoke test it through a
     stand-in registry; the deployment environments, in chain order, each
     marked staging or production; whether the default branch requires pull
-    requests; the tagging path; what a bad release of the repository can
-    reach, as yes-or-no questions; the accountability level, with the level
-    those answers suggest as its default; at the Proven level and above, the
-    release authority and where its key is held; and, at the Gated level,
-    the approval path. Toha records the answers in `.toha.json`.
+    requests, and if so whether the release pull request takes the stricter
+    path; what a bad release of the repository can reach, as yes-or-no
+    questions; the accountability level, with the level those answers
+    suggest as its default; at the Proven level and above, the release
+    authority and where its key is held; and, at the Gated level, the
+    approval path. Toha records the answers in `.toha.json`.
   plan-data: >-
     The template renders the answers into `.github/intentional/plan.json`,
     which `release.yml` reads and sends as the plan, adding the release
@@ -283,11 +313,11 @@ proposed-design:
     dispatchable workflow. Proven adds the release authority's credential
     step to `version.yml`, so the release authority pushes the version
     commit and tag; a provenance attestation for each artifact in
-    `release.yml`; a provenance check of each published package in its
-    smoke step; and an evidence file attached to the GitHub Release. Gated
-    adds the production approval on the chosen path, before every
-    production deployment and publish step, and marks template update pull
-    requests for review.
+    `release.yml`; a provenance check of each staged file in its smoke step;
+    and an evidence file attached to the GitHub Release. Gated adds the
+    production approval on the chosen path, before every production
+    deployment and publish step, and marks template update pull requests for
+    review.
   package-index-updates: >-
     A package index that points at a release, such as a Homebrew tap, the
     WinGet manifest repository, a Scoop bucket or an AUR package, is a
@@ -303,12 +333,13 @@ proposed-design:
     does once: install the Intentional GitHub App on the repository; at the
     Proven level and above, install the Intentional Release App or set up
     the owner's App and its key source; on the release pull request route,
-    give the App that pushes the version commit Pull requests write and
-    make the `Release contents` check required, and on the stricter path
-    require branches to be up to date before they merge; on the
-    environment reviewers path, create the production environment and set
-    its required reviewers; and add the credential each publish target and
-    package index needs.
+    give the App that pushes the version commit Pull requests write, or
+    below the Proven level allow GitHub Actions to create pull requests, and
+    on the stricter path require branches to be up to date before they merge
+    and make the `Release contents` check required; on the environment
+    reviewers path, create the production environment and set its required
+    reviewers; and add the credential each publish target and package index
+    needs.
   template-updates: >-
     A template update arrives as a Toha pull request of changed workflow
     files. At the Gated level a person reviews it before it merges.

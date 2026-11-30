@@ -5,15 +5,17 @@ relationships:
     - release-workflow-templates
 description: >-
   A job that names an environment with required reviewers waits until a
-  reviewer approves or rejects it, for long enough that a release can wait
-  days for approval. While it waits, GitHub reports its run as waiting
+  reviewer approves or rejects it, for up to 30 days, after which GitHub
+  fails it. While it waits, GitHub reports its run as waiting
   rather than failed, and after approval the run's review history names who
   approved, readable with Actions read.
 end-descendant-type: spike
 evidence:
   - GitHub's deployments and environments reference documents required
-    reviewers and a wait timer of up to 30 days, and gives no limit on how
-    long a job waits for a reviewer.
+    reviewers, and GitHub's Actions limits say a job waiting for its
+    reviewers fails after 30 days and a workflow run, waiting included,
+    ends after 35 days.
+    https://docs.github.com/en/actions/reference/limits
   - "The same reference says: \"If you are on a GitHub Free, GitHub Pro, or
     GitHub Team plan, required reviewers are only available for public
     repositories.\""
