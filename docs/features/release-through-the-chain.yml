@@ -1,9 +1,5 @@
 $schema: https://refinery.systems/ontology/feature
 relationships:
-  related-to:
-    - intentional-release
-    - release-with-chosen-accountability
-    - maintainer
   references:
     - release-orchestration
     - release-workflow-templates
@@ -17,6 +13,10 @@ relationships:
     - package-index
     - release-check
     - supersession
+    - intentional-release
+    - maintainer
+  addresses:
+    - release-with-chosen-accountability
 world-schema:
   release: object
   build: object
@@ -60,7 +60,10 @@ rules:
   - rule: Tested before published
     description: >-
       Every publish target's staged file is smoke tested before anything is
-      published, and the file published is the file that was tested.
+      published, and the file published is the file that was tested. crates.io
+      packages a crate again when it is published, so there the release
+      continues only when the checksum crates.io records matches the tested
+      crate's.
     scenarios:
       package-staged-and-smoke-tested:
         steps:
@@ -69,6 +72,17 @@ rules:
           - when: The smoke test installs the tarball on a clean runner.
           - then: Nothing is published to npm until the smoke test passes.
           - and: When it passes, the same tarball is published to npm.
+      crate-checksum-differs:
+        steps:
+          - given: >-
+              The release's crate was smoke tested and published to crates.io.
+          - when: >-
+              The checksum crates.io records for the version differs from the
+              tested crate's.
+          - then: >-
+              The release check shows the crates.io step as failed, with the
+              mismatch.
+          - and: The targets that follow it and the announcement do not start.
   - rule: Steps report
     description: >-
       Each step reports when it finishes, and the next step starts only after
@@ -113,8 +127,10 @@ rules:
               without anyone rerunning a step.
   - rule: Newer release supersedes
     description: >-
-      A newer release of the same release unit supersedes an older one that has
-      not ended.
+      A newer release that carries every release unit of an older one that has
+      not ended supersedes it. A newer release that shares only some of its
+      release units with an older open release waits for it, so an older
+      version is never deployed or published after a newer one.
     scenarios:
       newer-release-supersedes-older:
         steps:
@@ -123,3 +139,23 @@ rules:
               A newer version of the same release unit reports Release Started.
           - then: The older release ends as superseded.
           - and: The newer release proceeds through its own steps.
+      newer-release-waits-for-older:
+        steps:
+          - given: >-
+              A release of the release units A and B is waiting at a gate.
+          - when: A newer release of A alone has been smoke tested.
+          - then: >-
+              The newer release does not deploy or publish, and its release
+              check names the older release it waits for.
+          - and: >-
+              It continues once the older release completes or is abandoned.
+      older-release-reports-late:
+        steps:
+          - given: >-
+              A newer release of a release unit reported Release Started before
+              an older one, because the older one's report was delayed.
+          - when: The older release has been smoke tested.
+          - then: >-
+              The older release does not deploy or publish, and its release
+              check names the newer release.
+          - and: A person abandons the older release.

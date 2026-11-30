@@ -130,11 +130,16 @@ proposed-design:
     token's `repository_id` and the tag the event names, so a workflow
     reaches only its own repository's releases. It copies `workflow_ref`,
     `ref`, `sha`, `run_id`, `run_attempt` and `actor` into the message's
-    provenance. Two calls check more. A `ReleaseApproved` from a workflow
-    counts only when `workflow_ref` names `approve.yml` at the release's tag
-    and GitHub's review history for the run names who approved, so no other
-    workflow can approve a release. The token endpoint checks `workflow_ref`
-    and `ref`, as `intentional-release-app` describes.
+    provenance. Some calls check which workflow sent them. A
+    `ReleaseStarted` counts only when `workflow_ref` names
+    `.github/workflows/version.yml` on the repository's default branch, so
+    no other workflow can open a release. A `ReleaseApproved` from a
+    workflow counts only when `workflow_ref` names `approve.yml` at the
+    release's tag and GitHub's review history for the run names who
+    approved, so no other workflow can approve a release. Dispatch
+    verification checks `workflow_ref` against the step's workflow file, as
+    `dispatch-verification` describes, and the token endpoint checks
+    `workflow_ref` and `ref`, as `intentional-release-app` describes.
   inbound-webhooks: >-
     GitHub sends the Intentional GitHub App's webhooks to the webhook
     Worker. The Worker verifies each delivery's `X-Hub-Signature-256` header
@@ -152,26 +157,36 @@ proposed-design:
     the repository at each press. GitHub reports `admin` or `write` for such
     a user, and reports the maintain role as `write`. The Worker refuses a
     press by anyone else, and a press whose sender GitHub reports as its
-    deleted-user account `ghost`, without changing the release. The user who
-    pressed is recorded with the release.
+    deleted-user account `ghost`, without changing the release. The saga
+    accepts Approve production only from a release whose plan names the
+    release check path, because on the environment reviewers path GitHub's
+    required reviewers decide who approves. The user who pressed is recorded
+    with the release.
   dispatch-verification: >-
     At the Tracked level and above, the first step of each job that does a
-    step's work calls the service's verification endpoint with its OIDC
-    token, the `release` and the `step` it was started for. Because the call
-    is part of the working job, re-running that job calls it again. The
-    service authenticates the token as for an event and asks the release's
-    saga. The saga answers `run` when the release is open, every gate before
-    the step is open, the step is dispatched or failed, and the asking run
-    may do the step's work: for a dispatched step, the run whose id the saga
-    recorded, or the first run to ask when it recorded none; for a failed
-    step, any run, which becomes the step's run. A `run` for a failed step
-    is a retry, and the saga moves the step back to dispatched. Otherwise it
-    answers `stop`, and the job ends before its work. A run by hand names
-    the release and the step as its `workflow_dispatch` inputs and makes the
-    same call, so a gate holds a run by hand as it holds a dispatch.
-    `abandon.yml` makes no such call: the service accepts its
-    `ReleaseAbandoned` for any open release of the repository its token
-    names, and records the run's `actor` as who abandoned it.
+    step's work, the build in `release.yml` included, calls the service's
+    verification endpoint with its OIDC token, the `release` and the `step`
+    it was started for. Because the call is part of the working job,
+    re-running that job calls it again. The service authenticates the token
+    as for an event, refuses a token whose `workflow_ref` does not name the
+    step's workflow file at the release's tag, and asks the release's saga.
+    The saga answers `run` when the release is open, every gate before the
+    step is open, and the asking run may claim the step. The first run to
+    ask for a dispatched step that no run has claimed claims it, and after
+    that the saga answers `run` only to that run, so when a lost dispatch
+    response leads the saga to dispatch again, only one of the runs does the
+    work. The first run to ask for a failed step claims it as a retry, and
+    the saga moves the step back to `dispatched`. The runs a dispatch's
+    response names are recorded apart from the claim, and decide nothing
+    about who may run. Otherwise the saga answers `stop`: the working job
+    ends before its work and succeeds with the output `stopped`, its report
+    job sends nothing, and the saga never counts a run that did not claim
+    the step as the step's run. A run by hand names the release and the step
+    as its `workflow_dispatch` inputs and makes the same call, so a gate
+    holds a run by hand as it holds a dispatch. `abandon.yml` makes no such
+    call: the service accepts its `ReleaseAbandoned` for any open release of
+    the repository its token names, and records the run's `actor` as who
+    abandoned it.
   release-authority: >-
     At the Proven level and above the version workflow creates the version
     commit and tag with the credential of the release authority the

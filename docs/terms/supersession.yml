@@ -4,5 +4,6 @@ relationships:
     - release-orchestration
 title: Supersession
 description: >-
-  The end of a release that a newer release of the same release unit
-  replaces. The superseded release's saga dispatches no further steps.
+  The end of an open release that a newer release replaces, because the newer
+  release carries every one of its release units at a newer version. The
+  superseded release's saga dispatches no further steps.

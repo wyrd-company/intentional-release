@@ -1,14 +1,13 @@
 $schema: https://refinery.systems/ontology/feature
 relationships:
-  related-to:
-    - intentional-release
-    - maintainer
   references:
     - repository-trust
     - release-workflow-templates
     - dispatch-verification
     - accountability-ladder
     - gate
+    - intentional-release
+    - maintainer
 world-schema:
   step-workflow: object
   release: object
@@ -52,6 +51,7 @@ rules:
               naming the release.
           - then: Intentional Release reports that the step may not run yet.
           - and: The workflow stops without deploying.
+          - and: The stopped run reports nothing to the release.
           - and: The release still waits for production approval.
       run-by-hand-after-approval:
         steps:
@@ -64,18 +64,33 @@ rules:
   - rule: Versioned just runs
     description: >-
       At the Versioned level a run by hand runs without asking Intentional
-      Release.
+      Release. Its result counts for a step that has failed, or that no
+      dispatch has a recorded run for. Because no run asks before its work,
+      Intentional Release does not start a step again when it cannot tell
+      whether its first start worked, and leaves that to a person.
     scenarios:
       versioned-run-by-hand:
         steps:
           - given: The repository is at the Versioned level.
+          - and: The release's publish step failed.
           - when: >-
               The maintainer starts the publish workflow by hand, naming the
               release.
           - then: The workflow publishes without asking Intentional Release.
+          - and: Its result becomes the publish step's result.
+      unconfirmed-start:
+        steps:
+          - given: The repository is at the Versioned level.
+          - when: >-
+              Intentional Release starts the publish workflow, and GitHub's
+              answer is lost.
+          - then: >-
+              The release check shows the publish step as failed, because its
+              start was not confirmed, and asks the maintainer to look for its
+              run in GitHub before retrying.
           - and: >-
-              Its result reaches the release like the result of any other run
-              of the step.
+              If the run did start, its result becomes the publish step's
+              result.
   - rule: Run reports
     description: >-
       A run by hand reports its result to the release like any other run of the

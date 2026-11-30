@@ -1,15 +1,15 @@
 $schema: https://refinery.systems/ontology/feature
 relationships:
-  related-to:
-    - intentional-release
-    - maintainer
-    - release-with-chosen-accountability
   references:
     - release-orchestration
     - repository-trust
     - step
     - supersession
     - release-check
+    - intentional-release
+    - maintainer
+  addresses:
+    - release-with-chosen-accountability
 world-schema:
   release: object
   failed-step: object
@@ -56,7 +56,8 @@ rules:
     description: >-
       Retrying a step re-runs the failed jobs of its workflow run, for the same
       release, from the Retry button on the release check or from GitHub's own
-      re-run; a step whose dispatch never started a run is dispatched again.
+      re-run. A step whose dispatch never started a run, or whose run is older
+      than the 30 days GitHub allows a re-run, is dispatched again.
       When it succeeds, the release continues from it, and the steps that
       already succeeded do not run again.
     scenarios:
@@ -69,23 +70,35 @@ rules:
           - then: The smoke test runs again for the same release.
           - and: >-
               When it succeeds, the release continues with the steps after it.
-  - rule: Report is retried alone
+  - rule: A lost report is not a failure
     description: >-
       A step whose work succeeded but whose report to Intentional Release failed
-      shows as failed. Retrying it sends the report again without repeating the
-      work.
+      counts as succeeded, because the service reads the work's result from
+      GitHub. The build's report carries its staged files, so a lost build
+      report shows as failed, and retrying it sends the report again without
+      building again.
     scenarios:
-      retry-a-lost-report:
+      lost-report-continues:
         steps:
           - given: >-
               The publish step uploaded its package, but Intentional Release was
               unavailable when the step reported, so the step's report job
               failed.
+          - when: The service next follows up the step's run.
+          - then: >-
+              The publish step counts as succeeded, without anyone retrying it,
+              and the package is not uploaded a second time.
+          - and: The release continues with the steps after the publish step.
+      retry-a-lost-build-report:
+        steps:
+          - given: >-
+              The build staged its files, but its report job failed, and the
+              release check shows the build as failed.
           - when: The maintainer presses Retry on the release check.
           - then: >-
-              Only the report job runs again, and the package is not uploaded a
-              second time.
-          - and: The release continues with the steps after the publish step.
+              Only the build's report job runs again, and the release is not
+              built a second time.
+          - and: The release continues with its staging deployments.
   - rule: Who retries
     description: >-
       Anyone with write access to the repository can retry a step or abandon a

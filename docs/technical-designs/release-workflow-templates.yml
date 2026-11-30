@@ -97,52 +97,55 @@ proposed-design:
   workflow-chain: >-
     The template renders one workflow file per step under
     `.github/workflows/`. `ci.yml` builds and tests on every push.
-    `version.yml` lands the version commit on the default branch and tags
-    it, as `cut-and-tag` describes. `release.yml`, started by `version.yml`
-    for the release's tag, runs `intentional verify`, builds the release
-    once from the tagged commit, stages its files, as `builds` describes,
-    and sends Release Started. `stage.yml` deploys the build to one staging
-    environment, and `deploy.yml` to one production environment, each named
-    by an input. `smoke.yml` smoke tests one environment, or installs one
-    staged file on a clean runner and tests it. `publish-<target>.yml`
-    publishes the staged file to one publish target. `announce.yml` sends
-    the release's announcements. `abandon.yml`, run by hand with a release's
-    version tag, reports `ReleaseAbandoned` for it. On the environment
-    reviewers path, `approve.yml` holds for the production environment's
-    reviewers. The template renders only the files the interview's answers
-    call for.
+    `version.yml` lands the version commit on the default branch, tags it,
+    and sends `ReleaseStarted` with the release plan, as `cut-and-tag`
+    describes. `release.yml`, which the service dispatches first for the
+    release's tag, runs `intentional verify`, builds the release once from
+    the tagged commit, and stages its files, as `builds` describes.
+    `stage.yml` deploys the build to one staging environment, and
+    `deploy.yml` to one production environment, each named by an input.
+    `smoke.yml` smoke tests one environment, or installs one staged file on
+    a clean runner and tests it. `publish-<target>.yml` publishes the staged
+    file to one publish target. `announce.yml` sends the release's
+    announcements. `abandon.yml`, run by hand with a release's version tag,
+    reports `ReleaseAbandoned` for it. On the environment reviewers path,
+    `approve.yml` holds for the production environment's reviewers. The
+    template renders only the files the interview's answers call for.
   triggers: >-
     `ci.yml` starts on `push`. `version.yml` starts on `workflow_run` of CI
-    on the default branch. Every other workflow starts on
-    `workflow_dispatch` at the ref of the release's version tag, so each
-    runs the workflow files of the tagged commit. `version.yml` dispatches
-    `release.yml` with the input `release`, the version tag, and holds the
-    `actions: write` permission to do so. GitHub starts a run for a
-    `workflow_dispatch` that a workflow's own `GITHUB_TOKEN` sends, which it
-    does not for a tag that token pushes, so the build starts at every level
-    without another credential. For a release of several release units,
-    `version.yml` dispatches `release.yml` once, at the tag of the release
-    unit named first in the plan, so the release is built once however many
-    tags it has. The service dispatches every later step with the inputs
-    `release` and `step`; `abandon.yml` takes `release` alone. A person can
-    send the same dispatch by hand from GitHub to retry or troubleshoot a
-    step.
+    on the default branch, in one concurrency group, so one cut runs at a
+    time; a run GitHub cancels while it waits leaves its changes for the
+    next cut. Every other workflow starts on `workflow_dispatch` at the ref
+    of the release's version tag, so each runs the workflow files of the
+    tagged commit. The service dispatches each of them, `release.yml` first,
+    with the inputs `release`, the version tag, and `step`. For a release of
+    several release units it dispatches `release.yml` once, at the tag of
+    the release unit named first in the plan, so the release is built once
+    however many tags it has. `abandon.yml` takes `release` alone, and a
+    person runs it by hand. A person can send any step's dispatch by hand
+    from GitHub to retry or troubleshoot it.
   event-step: >-
-    Every workflow after `version.yml` ends with a report job, which needs
-    the step's working job and runs whether it succeeded or failed. Its
-    `intentional-release/report` action sends the workflow's event:
-    `ReleaseStarted` from `release.yml` once the build's files are staged,
-    `ReleaseApproved` from `approve.yml`, `ReleaseAbandoned` from
-    `abandon.yml`, and `StepSucceeded` or `StepFailed`, with the working
-    job's result, from every other step. A build that fails in `release.yml`
-    sends nothing, because no saga exists yet, and holds as that failed run
-    in GitHub. The action retries until the service accepts the event, and
+    `version.yml` and every workflow after it end with a report job, which
+    needs the workflow's working job and runs whether it succeeded or
+    failed. Its `intentional-release/report` action sends the workflow's
+    event: `ReleaseStarted` with the release plan from `version.yml` once
+    the tag is pushed; `ReleaseApproved` from `approve.yml` when its working
+    job succeeded; `ReleaseAbandoned` from `abandon.yml`; and
+    `StepSucceeded` or `StepFailed`, with the working job's result, from
+    every other workflow and from `approve.yml` when its working job failed.
+    The result of `release.yml` is its staged files and candidate images
+    with their SHA-256 digests. A working job that dispatch verification
+    stopped succeeds with the output `stopped`, and its report job sends
+    nothing. A `version.yml` that fails before it pushes a tag sends
+    nothing, because no release exists yet, and holds as that failed run in
+    GitHub. The action retries until the service accepts the event, and
     fails its job if the service does not, so a run whose event never
     reached the service shows as failed. Because the report is a job of its
     own, re-running a run's failed jobs sends a lost event again without
-    repeating the step's work. The action authenticates with the run's OIDC
-    token, as `repository-trust` defines, and the workflows request the
-    `id-token: write` permission for it.
+    repeating the step's work, and the service also reads a working job's
+    success from GitHub, as `release-orchestration` describes. The action
+    authenticates with the run's OIDC token, as `repository-trust` defines,
+    and the workflows request the `id-token: write` permission for it.
   cut-and-tag: >-
     `version.yml` runs `intentional apply` for the pending intents, and the
     version commit lands on the default branch by one of two routes. By
@@ -150,7 +153,8 @@ proposed-design:
     requires pull requests, it lands through the release pull request, as
     `release-pull-request-route` describes. Once the version commit has
     landed, `version.yml` tags the landed commit with `intentional tag
-    --plan`, pushes the tag, and dispatches `release.yml` at it.
+    --plan` and pushes the tag, and its report job sends `ReleaseStarted`,
+    which opens the release in the service.
   release-pull-request-route: >-
     The release pull request is how the version commit reaches a default
     branch that requires pull requests. It is not a gate. `version.yml`
@@ -261,9 +265,12 @@ proposed-design:
     package` attached to the draft, built and tested from the extracted
     crate. Cargo documents that `cargo publish` packages the crate again
     rather than uploading an existing file, so for crates.io the promise is
-    narrower: publish verification compares the checksum crates.io records
-    for the version with the staged file's, and fails when they differ, as
-    the assumption `cargo-package-is-reproducible` states.
+    narrower: publish verification opens only when the checksum crates.io
+    records for the version matches the staged file's digest, as the
+    assumption `cargo-package-is-reproducible` states. When they differ, the
+    publish step fails with the mismatch, and the targets that follow it and
+    the announcement wait, for a person to yank the version and abandon the
+    release.
   stand-in-registries: >-
     For more fidelity, a target can be smoke tested through a stand-in
     registry that runs on the smoke runner, such as Verdaccio for npm or a
@@ -275,15 +282,20 @@ proposed-design:
     Gated level.
   approval-paths: >-
     At the Gated level the interview offers two ways to approve production.
-    The release check path works on any GitHub plan: the approver presses
-    Approve production on the release's check, as `release-orchestration`
-    describes, and the template renders no workflow for it. The environment
-    reviewers path uses GitHub's own approval: the template renders
-    `approve.yml`, whose one job names the production environment, and the
-    owner sets the environment's required reviewers in GitHub. GitHub
-    offers required reviewers on its Free, Pro and Team plans only for
-    public repositories, so this path suits public repositories and private
-    repositories on GitHub Enterprise.
+    The release check path works on any GitHub plan if a check run's buttons
+    show on a tagged commit, as the assumption
+    `check-run-buttons-show-on-a-commit` states and its spike tests: the
+    approver presses Approve production on the release's check, as
+    `release-orchestration` describes, and the template renders no workflow
+    for it. The environment reviewers path uses GitHub's own approval: the
+    template renders `approve.yml`, whose working job names the production
+    environment and, once GitHub lets it run, verifies its dispatch and does
+    nothing more. Its report job sends `ReleaseApproved` when the working
+    job succeeded, and `StepFailed` when a reviewer rejected it or GitHub
+    failed it after 30 days of waiting. The owner sets the environment's
+    required reviewers in GitHub. GitHub offers required reviewers on its
+    Free, Pro and Team plans only for public repositories, so this path
+    suits public repositories and private repositories on GitHub Enterprise.
   adoption-interview: >-
     The interview asks: the publish targets, from npm, crates.io, PyPI,
     NuGet, Docker Hub, GitHub Container Registry, GitHub Packages, GitHub
@@ -299,27 +311,29 @@ proposed-design:
     approval path. Toha records the answers in `.toha.json`.
   plan-data: >-
     The template renders the answers into `.github/intentional/plan.json`,
-    which `release.yml` reads and sends as the plan, adding the release
-    units, versions and tags from the release model and the staged files and
-    candidate images from the build. The file holds each publish target
-    with its consumer path and the targets it follows, each environment
-    with its kind and chain position, each gate, the approval path, the
-    level, and the workflow file of each step.
+    which `version.yml` reads and sends as the plan, adding the release
+    units, versions and tags from the release model. The file holds each
+    publish target with its consumer path and the targets it follows, each
+    environment with its kind and chain position, each gate, the approval
+    path, the level, and the workflow file of each step. The staged files
+    and candidate images reach the saga as the result of `release.yml`.
   levels: >-
     Every level runs the same chain, the service follows every release and
     dispatches each of its steps, and each level adds checks or gates.
     Versioned renders the workflow chain with its report jobs, and a step's
-    run does its work without asking the service. Tracked adds dispatch
-    verification to the working job of each dispatchable workflow, so the
+    run does its work without asking the service; a dispatch whose outcome
+    GitHub did not confirm therefore holds for a person instead of being
+    sent again. Tracked adds dispatch verification to the working job of
+    each workflow the service dispatches, `release.yml` included, so the
     service decides whether each run may proceed: gates hold a run by hand
-    as they hold a dispatch, and only one run of a step does its work.
-    Proven adds the release authority's credential step to `version.yml`, so
-    the release authority pushes the version commit and tag; a provenance
-    attestation for each artifact in `release.yml`; a provenance check of
-    each staged file in its smoke step; and an evidence file attached to the
-    GitHub Release. Gated adds the production approval on the chosen path,
-    before every production deployment and publish step, and marks template
-    update pull requests for review.
+    as they hold a dispatch, and only the run that claims a step does its
+    work. Proven adds the release authority's credential step to
+    `version.yml`, so the release authority pushes the version commit and
+    tag; a provenance attestation for each artifact in `release.yml`; a
+    provenance check of each staged file in its smoke step; and an evidence
+    file attached to the GitHub Release. Gated adds the production approval
+    on the chosen path, before every production deployment and publish step,
+    and marks template update pull requests for review.
   package-index-updates: >-
     A package index that points at a release, such as a Homebrew tap, the
     WinGet manifest repository, a Scoop bucket or an AUR package, is a
@@ -344,4 +358,12 @@ proposed-design:
     needs.
   template-updates: >-
     A template update arrives as a Toha pull request of changed workflow
-    files. At the Gated level a person reviews it before it merges.
+    files. It keeps the path and inputs of every workflow the service
+    dispatches, because GitHub dispatches a workflow at a tag only when a
+    file of the same path is on the default branch, and a release that is
+    under way dispatches the paths its plan names. A workflow the
+    interview's answers no longer call for stays on the default branch until
+    a person removes it. A dispatch of a removed workflow fails its step
+    with that cause, and the person restores the file and retries, or
+    abandons the release. At the Gated level a person reviews a template
+    update before it merges.

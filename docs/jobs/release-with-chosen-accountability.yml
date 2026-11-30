@@ -1,6 +1,6 @@
 $schema: https://refinery.systems/ontology/job-to-be-done
 relationships:
-  related-to:
+  references:
     - intentional-release
     - maintainer
 description: >-

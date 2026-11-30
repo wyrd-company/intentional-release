@@ -1,9 +1,5 @@
 $schema: https://refinery.systems/ontology/feature
 relationships:
-  related-to:
-    - intentional-release
-    - release-with-chosen-accountability
-    - maintainer
   references:
     - release-workflow-templates
     - repository-trust
@@ -13,6 +9,10 @@ relationships:
     - release-authority
     - release-pull-request
     - stand-in-registry
+    - intentional-release
+    - maintainer
+  addresses:
+    - release-with-chosen-accountability
 world-schema:
   repository: object
   interview: object
@@ -89,9 +89,8 @@ rules:
       The maintainer chooses how the repository gets its accountability as well
       as how much: the approval path at the Gated level, whether the version
       commit lands directly or through a release pull request, and on that route
-      whether every pull request must be up to date before it merges, when the
-      release is tagged, and whether a publish target is smoke tested through a
-      stand-in registry.
+      whether every pull request must be up to date before it merges, and
+      whether a publish target is smoke tested through a stand-in registry.
     scenarios:
       adopt-with-required-pull-requests:
         steps:
@@ -117,9 +116,11 @@ rules:
   - rule: Approval path choice
     description: >-
       At the Gated level the maintainer chooses to approve production from the
-      release check, on any GitHub plan, or through the production environment's
-      required reviewers, which GitHub offers on Free, Pro and Team plans only
-      for public repositories.
+      release check, on any GitHub plan if a check run's buttons show on a
+      tagged commit, as the assumption check-run-buttons-show-on-a-commit
+      states, or through the production environment's required reviewers,
+      which GitHub offers on Free, Pro and Team plans only for public
+      repositories.
     scenarios:
       adopt-at-gated:
         steps:

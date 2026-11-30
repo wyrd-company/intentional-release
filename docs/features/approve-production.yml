@@ -1,9 +1,5 @@
 $schema: https://refinery.systems/ontology/feature
 relationships:
-  related-to:
-    - intentional-release
-    - approver
-    - maintainer
   references:
     - release-orchestration
     - repository-trust
@@ -11,6 +7,9 @@ relationships:
     - release-check
     - promotion
     - gate
+    - intentional-release
+    - approver
+    - maintainer
 world-schema:
   release: object
   release-check: object
@@ -76,7 +75,8 @@ rules:
     scenarios:
       release-waits-for-approval:
         steps:
-          - given: The release's build is being deployed to staging.
+          - given: The repository uses the release check path.
+          - and: The release's build is being deployed to staging.
           - when: The staging deployment and smoke tests succeed.
           - then: >-
               The release check shows the release waiting for production
@@ -98,6 +98,17 @@ rules:
               The same build is deployed to production, and the same files are
               published.
           - and: The release records that Alice approved it, and when.
+      reviewers-path-has-no-approve-button:
+        steps:
+          - given: >-
+              The repository uses the environment reviewers path, with Alice as
+              the production environment's required reviewer, and Carol has
+              write access to the repository.
+          - when: The release waits for production approval.
+          - then: >-
+              The release check links to the waiting production job and offers
+              only the Abandon button.
+          - and: Only Alice's approval in GitHub moves the release on.
   - rule: Approval waits
     description: >-
       The release waits for approval until a person approves or abandons it. On

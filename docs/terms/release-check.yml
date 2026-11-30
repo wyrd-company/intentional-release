@@ -6,8 +6,10 @@ relationships:
 title: Release check
 description: >-
   The GitHub check run, named Intentional Release, on a release's tagged
-  commit, in which the service shows the release's status: each step and
-  gate with its state, and a link to a failed step's workflow run. When the
-  release waits for production approval, it offers Approve production and
-  Abandon buttons; when a step has failed, Retry and Abandon. Only a person
-  with write access to the repository can act through them.
+  commit, in which the service shows the release's status: each step and gate
+  with its state, and a failed step's cause and a link to its workflow run.
+  When the release waits for production approval on the release check path, it
+  offers Approve production and Abandon buttons; on the environment reviewers
+  path, a link to the waiting approval job and Abandon. When a step has
+  failed, it offers Retry and Abandon. Only a person with write access to the
+  repository can act through them.

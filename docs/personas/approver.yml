@@ -1,6 +1,6 @@
 $schema: https://refinery.systems/ontology/persona
 relationships:
-  related-to:
+  references:
     - maintainer
     - approve-production
 description: >-

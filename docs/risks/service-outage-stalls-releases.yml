@@ -23,11 +23,12 @@ likelihood: 2
 impact: 3
 response: >-
   A release saga is durable state in its Durable Object, and every handler is
-  idempotent, so when the service returns, reminders resume follow-ups and a
-  person retries any step whose event was lost, without repeating work that
-  completed. A workflow's report job retries sending its event, and fails
-  if the service does not accept it, so a step whose event was lost shows
-  as failed and a retry sends only the event again. Open: how long the
-  report job retries, and how an owner releases while the service is
+  idempotent, so when the service returns, reminders resume follow-ups without
+  repeating work that completed. A workflow's report job retries sending its
+  event, and fails if the service does not accept it. A reminder reads from
+  GitHub whether each step's working job succeeded, so a step whose event was
+  lost still counts as succeeded; only the build's event, which carries its
+  staged files, needs a retry, which re-runs its report job alone. Open: how
+  long the report job retries, and how an owner releases while the service is
   down.
 status: open

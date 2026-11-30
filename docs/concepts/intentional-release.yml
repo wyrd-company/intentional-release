@@ -1,13 +1,15 @@
 $schema: https://refinery.systems/ontology/concept
 relationships:
-  related-to:
-    - release-with-chosen-accountability
-    - maintainer
-    - approver
   references:
     - release-orchestration
     - repository-trust
     - release-workflow-templates
+    - release-with-chosen-accountability
+    - maintainer
+    - approver
+  assumes:
+    - check-run-buttons-show-on-a-commit
+    - cargo-package-is-reproducible
 description: >-
   Intentional Release takes a version from tag to everywhere your users get
   it, with as much accountability as you choose. You adopt a set of small,
