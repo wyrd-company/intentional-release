@@ -59,8 +59,9 @@ rules:
     description: >-
       Retrying a step re-runs the failed jobs of its workflow run, for the same
       release, from the Retry button on the release check or from GitHub's own
-      re-run. A step whose dispatch never started a run, or whose run is older
-      than the 30 days GitHub allows a re-run, is dispatched again, except a
+      re-run. A step whose dispatch never started a run, whose run finished
+      without claiming it, or whose run is older than the 30 days GitHub
+      allows a re-run, is dispatched again, except a
       build whose report was lost, which would build again. At the Versioned
       level Retry leaves alone a step whose dispatch GitHub did not confirm,
       for a person to look for its run in GitHub. When a retried step

@@ -361,21 +361,22 @@ proposed-design:
     of the release that a retry can fix. It re-runs the failed jobs of a
     step's run while GitHub allows it, which is for 30 days after the run,
     and the re-run keeps the step's claim. For an older run, for a step
-    whose dispatch started no run, and for `approved`, whose working job
-    fails only when a reviewer rejected it or GitHub ended its wait, it
-    dispatches the step again and clears the step's claim, as `step-states`
-    describes. Retry leaves two failed steps alone. A step at the Versioned
-    level whose dispatch GitHub did not confirm waits for a person to look
-    in GitHub, as `dispatching` describes. A `built` whose report was lost
-    cannot be re-run once its run is older than 30 days, and a new dispatch
-    would build again, so the release holds for a person to abandon it and
-    cut a newer release. A person can also re-run the failed jobs in GitHub,
-    or start the step's workflow by hand for the release, as
-    `repository-trust` defines. A re-run working job verifies its dispatch
-    again before its work, so a re-run for an abandoned or superseded
-    release stops. The retry's run becomes the step's run, and the release
-    continues from it when it succeeds. Who may retry is whoever has write
-    access to the repository.
+    whose dispatch started no run, for a step whose run completed at the
+    Tracked level and above without claiming it, which has no failed job to
+    re-run, and for `approved`, whose working job fails only when a reviewer
+    rejected it or GitHub ended its wait, it dispatches the step again and
+    clears the step's claim, as `step-states` describes. Retry leaves two
+    failed steps alone. A step at the Versioned level whose dispatch GitHub
+    did not confirm waits for a person to look in GitHub, as `dispatching`
+    describes. A `built` whose report was lost cannot be re-run once its run
+    is older than 30 days, and a new dispatch would build again, so the
+    release holds for a person to abandon it and cut a newer release. A
+    person can also re-run the failed jobs in GitHub, or start the step's
+    workflow by hand for the release, as `repository-trust` defines. A
+    re-run working job verifies its dispatch again before its work, so a
+    re-run for an abandoned or superseded release stops. The retry's run
+    becomes the step's run, and the release continues from it when it
+    succeeds. Who may retry is whoever has write access to the repository.
   release-end: >-
     A release is `completed` when `release-complete` has opened and its
     announcement, when the plan has one, has succeeded. It is `abandoned` on
