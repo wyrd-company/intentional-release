@@ -73,6 +73,9 @@ rules:
               The maintainer starts the publish workflow by hand, naming the
               release.
           - then: The workflow publishes without asking Intentional Release.
+          - and: >-
+              Its result reaches the release like the result of any other run
+              of the step.
   - rule: Run reports
     description: >-
       A run by hand reports its result to the release like any other run of the

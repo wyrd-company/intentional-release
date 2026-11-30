@@ -172,10 +172,6 @@ proposed-design:
     `abandon.yml` makes no such call: the service accepts its
     `ReleaseAbandoned` for any open release of the repository its token
     names, and records the run's `actor` as who abandoned it.
-  sender-check: >-
-    At the Versioned level, where no saga tracks the release, a dispatchable
-    workflow checks that the run's actor is the Intentional GitHub App's bot
-    account, or a person when the run was started by hand.
   release-authority: >-
     At the Proven level and above the version workflow creates the version
     commit and tag with the credential of the release authority the

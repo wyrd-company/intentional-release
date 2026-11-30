@@ -7,9 +7,10 @@ relationships:
 slug: service-outage-stalls-releases
 title: An outage of Intentional Release stalls every release that depends on it
 description: >-
-  At the Tracked level and above, a release moves from one step to the next
-  only when Intentional Release receives the step's event and dispatches the
-  next one, and every run checks with the service before it acts. While the
+  At every level, a release moves from one step to the next only when
+  Intentional Release receives the step's event and dispatches the next
+  one, and at the Tracked level and above every run checks with the
+  service before it acts. While the
   service, Cloudflare Workers, Queues or Durable Objects are unavailable, a
   workflow cannot publish its event, a run cannot pass dispatch verification,
   and no gate opens, so releases in flight stop and new releases do not start

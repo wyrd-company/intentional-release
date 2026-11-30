@@ -306,18 +306,20 @@ proposed-design:
     with its kind and chain position, each gate, the approval path, the
     level, and the workflow file of each step.
   levels: >-
-    Every level runs the same chain, and each adds checks or gates to it.
-    Versioned renders the workflow chain and a sender check in each
-    dispatchable workflow. Tracked adds the event step, and replaces the
-    sender check with dispatch verification as the first job of each
-    dispatchable workflow. Proven adds the release authority's credential
-    step to `version.yml`, so the release authority pushes the version
-    commit and tag; a provenance attestation for each artifact in
-    `release.yml`; a provenance check of each staged file in its smoke step;
-    and an evidence file attached to the GitHub Release. Gated adds the
-    production approval on the chosen path, before every production
-    deployment and publish step, and marks template update pull requests for
-    review.
+    Every level runs the same chain, the service follows every release and
+    dispatches each of its steps, and each level adds checks or gates.
+    Versioned renders the workflow chain with its report jobs, and a step's
+    run does its work without asking the service. Tracked adds dispatch
+    verification to the working job of each dispatchable workflow, so the
+    service decides whether each run may proceed: gates hold a run by hand
+    as they hold a dispatch, and only one run of a step does its work.
+    Proven adds the release authority's credential step to `version.yml`, so
+    the release authority pushes the version commit and tag; a provenance
+    attestation for each artifact in `release.yml`; a provenance check of
+    each staged file in its smoke step; and an evidence file attached to the
+    GitHub Release. Gated adds the production approval on the chosen path,
+    before every production deployment and publish step, and marks template
+    update pull requests for review.
   package-index-updates: >-
     A package index that points at a release, such as a Homebrew tap, the
     WinGet manifest repository, a Scoop bucket or an AUR package, is a
