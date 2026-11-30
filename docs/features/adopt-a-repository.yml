@@ -47,7 +47,9 @@ rules:
   paths-are-answers: >-
     The maintainer chooses how the repository gets its accountability as
     well as how much: the approval path at the Gated level, whether the
-    version commit lands directly or through a release pull request, when
+    version commit lands directly or through a release pull request, and on
+    that route whether every pull request must be up to date before it
+    merges, when
     the release is tagged, and whether a publish target is smoke tested
     through a stand-in registry.
   approval-path-choice: >-

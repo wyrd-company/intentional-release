@@ -137,17 +137,39 @@ proposed-design:
     release. The next run of `version.yml` finds the applied release on the
     default branch waiting for its tag, and tags the landed commit with
     `intentional tag --plan`, using the release plan kept from the apply.
-    A change can merge in the minutes between the branch's last rebuild and
-    the merge, so the landed commit carries a pending intent its changelog
-    does not list. Tested with Intentional 0.5.0: `check` passes and a tag
-    without the plan would succeed, but `tag --plan` refuses, because the
-    plan's source commit is not the version commit's parent. So
-    `version.yml` always tags with the plan. When it refuses, `version.yml`
-    reverts the version commit and the release pull request is rebuilt with
-    every pending intent; after the revert, `plan` gives the same version
-    with all the changes. Applying again on top instead drops the first
-    apply's changelog entries, so the workflow never does it
-    (wyrd-company/intentional#111).
+  release-contents-check: >-
+    A change can merge into the default branch between the release branch's
+    last rebuild and the release pull request's merge. The landed commit
+    then carries a pending intent its changelog does not list. A check on
+    the release pull request, `Release contents`, prevents this: it runs
+    `intentional status` on GitHub's merge preview of the pull request and
+    fails when merging would leave a pending intent. GitHub does not run a
+    pull request's checks again when its base moves, so the first job of
+    `version.yml` on each push to the default branch marks the check failed
+    before it rebuilds the branch, and the rebuild runs it again. Wherever
+    GitHub can require pull requests it can also require this check, so the
+    adoption setup asks the owner to make it required. The gap left is the
+    seconds before that first job starts. GitHub's rule that a branch be up
+    to date before it merges closes the gap, but applies to every pull
+    request into the default branch, so it is a stricter path the interview
+    offers, not the default.
+  raced-release-backstop: >-
+    If a raced merge lands anyway, the plan-bound tag refuses. Tested with
+    Intentional 0.5.0: `check` passes and a tag without the plan would
+    succeed, but `tag --plan` refuses, because the plan's source commit is
+    not the version commit's parent. So `version.yml` always tags with the
+    plan. On refusal the release holds untagged, and the release check
+    names the change that merged after the release was prepared. The
+    workflow never reverts the version commit, because that rewrites the
+    default branch without a person and leaves the release, its revert and
+    the release again in its history. Retry applies again on top, which
+    folds the pending intent into the waiting release in one more version
+    commit, and then tags it. That needs Intentional to fold instead of
+    replace: in 0.5.0, applying again rewrites the version's changelog
+    section to hold only the new intent (wyrd-company/intentional#111).
+    Until that is fixed, Retry is not offered for this hold, and a person
+    recovers by hand, for example by reverting the version commit, after
+    which `plan` gives the same version with every change.
   tagging-paths: >-
     By default the landed commit is tagged at the cut, before it is built,
     and a release that is abandoned or superseded before it is published
@@ -281,7 +303,9 @@ proposed-design:
     does once: install the Intentional GitHub App on the repository; at the
     Proven level and above, install the Intentional Release App or set up
     the owner's App and its key source; on the release pull request route,
-    give the App that pushes the version commit Pull requests write; on the
+    give the App that pushes the version commit Pull requests write and
+    make the `Release contents` check required, and on the stricter path
+    require branches to be up to date before they merge; on the
     environment reviewers path, create the production environment and set
     its required reviewers; and add the credential each publish target and
     package index needs.
