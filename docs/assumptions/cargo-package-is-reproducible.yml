@@ -12,8 +12,15 @@ evidence:
   - "Cargo's documentation says `cargo publish` packages the crate and
     uploads the result; it has no option to upload an existing `.crate`
     file. https://doc.rust-lang.org/cargo/commands/cargo-publish.html"
-  - Whether two runs of `cargo package` give the same bytes is not
-    verified.
-  - A spike packages one crate twice on clean runners, compares the files,
-    and compares one with the checksum crates.io's index records after
-    publishing it.
+  - "On 2026-11-30, `intentional-core` and `intentional-cli` 0.5.1,
+    packaged from a fresh clone of the tag on a different machine from the
+    one that published them, with Cargo 1.88.0, the version the release
+    workflow used, gave the checksums crates.io records, on both of two
+    runs. Cargo 1.100.0 gave different bytes, the same on both of its runs.
+    So the bytes are reproducible across machines only with the same Cargo
+    version."
+  - "Intentional's own release workflow packages each crate, publishes it,
+    and compares the checksum crates.io records with its package, on one
+    runner; every release up to 0.5.1 passed
+    (`scripts/release/ensure-crate.sh` in wyrd-company/intentional)."
+  - Not yet run on two clean GitHub runners.

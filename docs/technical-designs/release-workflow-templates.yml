@@ -270,14 +270,16 @@ proposed-design:
     container, and published by updating or submitting the index once the
     files it points at are public. crates.io: the `.crate` from `cargo
     package` attached to the draft, built and tested from the extracted
-    crate. Cargo documents that `cargo publish` packages the crate again
-    rather than uploading an existing file, so for crates.io the promise is
-    narrower: publish verification opens only when the checksum crates.io
-    records for the version matches the staged file's digest, as the
-    assumption `cargo-package-is-reproducible` states. When they differ,
-    publish verification for crates.io is refused with the mismatch, and the
-    targets that follow it and the announcement wait, for a person to yank
-    the version and abandon the release.
+    crate. `release.yml` and the publish workflow pin the same Cargo
+    version, because `cargo package` gives the same bytes on another machine
+    only with the same Cargo version. Cargo documents that `cargo publish`
+    packages the crate again rather than uploading an existing file, so for
+    crates.io the promise is narrower: publish verification opens only when
+    the checksum crates.io records for the version matches the staged file's
+    digest, as the assumption `cargo-package-is-reproducible` states. When
+    they differ, publish verification for crates.io is refused with the
+    mismatch, and the targets that follow it and the announcement wait, for
+    a person to yank the version and abandon the release.
   stand-in-registries: >-
     For more fidelity, a target can be smoke tested through a stand-in
     registry that runs on the smoke runner, such as Verdaccio for npm or a
