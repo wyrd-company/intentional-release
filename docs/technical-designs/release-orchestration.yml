@@ -254,10 +254,11 @@ proposed-design:
     working job counts only once the run has claimed the step, because a run
     told to stop also ends with its working job succeeded, and GitHub does
     not report the job's output. The step fails on its run's `StepFailed`,
-    or on GitHub reporting the working job as failed or the run as never
-    started. A run by hand of a failed step's workflow becomes the step's
-    run and moves it back to `dispatched`. A `succeeded` step stays
-    `succeeded`.
+    or on GitHub reporting the working job as failed or cancelled or the run
+    as never started, and at the Tracked level and above on a run completing
+    without claiming the step. A run by hand of a failed step's workflow
+    becomes the step's run and moves it back to `dispatched`. A `succeeded`
+    step stays `succeeded`.
   gates: >-
     A gate is `waiting` until its condition holds, then `open`, and the
     steps behind it are dispatched only when it opens. A gate that can no
@@ -338,12 +339,13 @@ proposed-design:
     The exception is `built`, whose event carries the staged files. While
     its report job is queued or running, or has succeeded and its event is
     still on its way, the next follow-up is sent; only once GitHub reports
-    the report job as failed does `built` become `failed`, with the cause
-    that its report did not arrive, and a retry re-runs that job. A working
-    job GitHub reports as failed in the step's run, a run GitHub reports as
-    never started, and at the Tracked level and above a run that completed
-    without claiming the step, whatever its working job's conclusion, make
-    the step `failed`. A run still queued, in progress or waiting for an
+    the report job as completed without succeeding, failed or cancelled,
+    does `built` become `failed`, with the cause that its report did not
+    arrive, and a retry re-runs that job. A working job GitHub reports as
+    failed or cancelled in the step's run, a run GitHub reports as never
+    started, and at the Tracked level and above a run that completed without
+    claiming the step, whatever its working job's conclusion, make the step
+    `failed`. A run still queued, in progress or waiting for an
     environment's reviewers sends the next follow-up. A step whose dispatch
     has no recorded run is handled as `dispatching` describes. The saga
     drops a reminder whose step has changed state since it was sent. An

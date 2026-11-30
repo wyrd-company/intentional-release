@@ -18,7 +18,7 @@ background:
   description: >-
     `release`: One version of a release unit, and the state of each of its
     steps. `failed-step`: A step that reported a failure, or whose workflow run
-    GitHub reports as failed or never started. `release-status`: What
+    GitHub reports as failed, cancelled or never started. `release-status`: What
     Intentional Release shows about the release in its GitHub check: each step's
     state, and for a failed step, the link to its workflow run.
   steps:
@@ -27,8 +27,11 @@ background:
 rules:
   - rule: Fails on evidence
     description: >-
-      A step fails only when its workflow reports a failure or GitHub reports
-      its run as failed or never started. Waiting does not fail a step.
+      A step fails only on evidence: its workflow reports a failure, GitHub
+      reports its run as failed, cancelled or never started, a run at the
+      Tracked level and above completes without claiming the step, or, at the
+      Versioned level, GitHub does not confirm that the step's dispatch started
+      a run. Waiting does not fail a step.
     scenarios:
       slow-is-not-failed:
         steps:
@@ -57,9 +60,12 @@ rules:
       Retrying a step re-runs the failed jobs of its workflow run, for the same
       release, from the Retry button on the release check or from GitHub's own
       re-run. A step whose dispatch never started a run, or whose run is older
-      than the 30 days GitHub allows a re-run, is dispatched again.
-      When it succeeds, the release continues from it, and the steps that
-      already succeeded do not run again.
+      than the 30 days GitHub allows a re-run, is dispatched again, except a
+      build whose report was lost, which would build again. At the Versioned
+      level Retry leaves alone a step whose dispatch GitHub did not confirm,
+      for a person to look for its run in GitHub. When a retried step
+      succeeds, the release continues from it, and the steps that already
+      succeeded do not run again.
     scenarios:
       retry-from-github:
         steps:
