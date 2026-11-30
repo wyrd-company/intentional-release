@@ -46,7 +46,7 @@ objective: >-
   or a newer release brings.
 background:
   current-design: >-
-    Intentional 0.5.0 is a command line. It computes versions from intents,
+    Intentional 0.5.1 is a command line. It computes versions from intents,
     writes the release model `.intentional/release-model.json`, writes
     changelogs and annotated tag records, and verifies tags. It commits
     nothing, pushes nothing and publishes nothing. The repository

@@ -36,7 +36,7 @@ objective: >-
   workflow gets a credential for the release authority.
 background:
   current-design: >-
-    Intentional 0.5.0 holds no credential and calls no service. The
+    Intentional 0.5.1 holds no credential and calls no service. The
     repository `wyrd-company/intentional-release` holds no code. The
     delivery standard on `wyrd-company/.github` branch `epic/release-process`
     gives each repository a release authority GitHub App whose private key
