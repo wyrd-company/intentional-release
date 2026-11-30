@@ -14,7 +14,8 @@ evidence:
     Its `permission` field is `admin`, `write`, `read` or `none`, and the
     maintain role is reported as `write`, with the role itself in
     `role_name`. Both reviews of the design checked this in GitHub's
-    documentation; it is not yet exercised.
+    documentation. The spike below exercised `admin` and a
+    non-collaborator; `maintain` and `write` are not yet exercised.
   - >-
     Spike, 2026-11-30: an installation token of the test App, holding only
     Actions write, Checks write and Metadata read, read `GET

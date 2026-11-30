@@ -17,8 +17,8 @@ evidence:
     one that published them, with Cargo 1.88.0, the version the release
     workflow used, gave the checksums crates.io records, on both of two
     runs. Cargo 1.100.0 gave different bytes, the same on both of its runs.
-    So the bytes are reproducible across machines only with the same Cargo
-    version."
+    So the bytes were reproducible across machines with the Cargo version
+    that published them, and not with the one other version tried."
   - "Intentional's own release workflow packages each crate, publishes it,
     and compares the checksum crates.io records with its package, on one
     runner; every release up to 0.5.1 passed

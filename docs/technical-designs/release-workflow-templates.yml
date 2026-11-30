@@ -271,8 +271,8 @@ proposed-design:
     files it points at are public. crates.io: the `.crate` from `cargo
     package` attached to the draft, built and tested from the extracted
     crate. `release.yml` and the publish workflow pin the same Cargo
-    version, because `cargo package` gives the same bytes on another machine
-    only with the same Cargo version. Cargo documents that `cargo publish`
+    version, because Cargo 1.88.0 reproduced the published bytes on another
+    machine and Cargo 1.100.0 did not. Cargo documents that `cargo publish`
     packages the crate again rather than uploading an existing file, so for
     crates.io the promise is narrower: publish verification opens only when
     the checksum crates.io records for the version matches the staged file's

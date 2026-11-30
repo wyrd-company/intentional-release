@@ -27,6 +27,11 @@ evidence:
     While it waited, GitHub reported the run and the working job as
     `waiting`, with no conclusion, and the report job had not started.
   - >-
+    While the run waited, the spike's agent opened the owner's GitHub
+    notifications, in a browser signed in as the owner, the environment's
+    required reviewer, filtered to the test repository; GitHub showed "No
+    notifications matched your query". Email was not checked.
+  - >-
     After approval, the working job and the report job succeeded, and `GET
     /repos/{owner}/{repo}/actions/runs/{run_id}/approvals`, read with the
     test App's installation token, returned the state `approved`, the

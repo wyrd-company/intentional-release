@@ -457,14 +457,16 @@ proposed-design:
     A GitHub rate-limit response delays the dispatch with a reminder instead
     of failing the step.
   notifications: >-
-    The service sends no notifications of its own. On the release check path
-    GitHub sends no web notification when the check completes with
-    `action_required`, as the spike behind
-    `check-run-buttons-show-on-a-commit` found, so a person finds a waiting
-    release on its check. On the environment reviewers path GitHub asks the
-    production environment's required reviewers to review the waiting run;
-    the spike saw no web notification for it either, and did not check
-    email.
+    The service sends no notifications of its own. On the release check path,
+    in the spike behind `check-run-buttons-show-on-a-commit`, the repository's
+    owner, watching it, received no web notification when the check
+    completed with `action_required`, so a person should expect to find a
+    waiting release on its check. On the environment reviewers path GitHub
+    asks the production environment's required reviewers to review the
+    waiting run; in the spike behind
+    `environment-approval-holds-a-job-until-reviewed` the owner, its required
+    reviewer, received no web notification for it either. Neither spike
+    checked email.
   release-status: >-
     The saga shows each release's status in GitHub as a check run named
     `Intentional Release` on the tagged commit, which it creates and updates
