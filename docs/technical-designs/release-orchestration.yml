@@ -283,34 +283,34 @@ proposed-design:
     smoke test and publish verification has succeeded, and the saga then
     dispatches the announcement.
   approval: >-
-    At the Gated level, when `all-smoked` opens, the release waits for a
-    person to approve production on the path the plan names, and the saga
-    accepts `ReleaseApproved` only from that path's source. On the release
-    check path, the saga completes the release check with the conclusion
-    `action_required` and the buttons Approve production and Abandon. This
-    path works on any GitHub plan if a check run's buttons show on a tagged
-    commit, as the assumption `check-run-buttons-show-on-a-commit` states
-    and its spike tests. A press reaches the webhook Worker as a
-    `check_run.requested_action` webhook; the Worker accepts it only from a
-    GitHub user with write access to the repository, as `repository-trust`
-    defines, and sends `ReleaseApproved` or `ReleaseAbandoned`. This wait
-    does not expire. On the environment reviewers path, for public
-    repositories and for private repositories on GitHub Enterprise, the saga
-    dispatches `approve.yml` as the step `approved`. Its working job names
-    the repository's production environment, and GitHub holds it until one
-    of the environment's required reviewers approves it; the job then
-    verifies its dispatch and does nothing more. Its report job sends
-    `ReleaseApproved` when the working job succeeded, and the service reads
-    who approved from the run's review history. It sends `StepFailed` for
-    `approved` when the working job failed, because a reviewer rejected it
-    or GitHub failed it after 30 days of waiting, and the release holds at
-    the approval as at any failed step. The saga applies both from the run
-    `step-states` names as the run of `approved`, and `ReleaseApproved`
-    makes `approved` `succeeded`; a retry dispatches `approve.yml` again for
-    the same build. While `approve.yml` waits, the release check completes
-    with `action_required`, a link to the waiting run, and the Abandon
-    button alone. On either path the saga records who approved and when, and
-    the `approval` gate opens.
+    At the Gated level, when `all-smoked` opens and none of the release's
+    gates is `refused`, the release waits for a person to approve production
+    on the path the plan names, and the saga accepts `ReleaseApproved` only
+    from that path's source. On the release check path, the saga completes
+    the release check with the conclusion `action_required` and the buttons
+    Approve production and Abandon. This path works on any GitHub plan if a
+    check run's buttons show on a tagged commit, as the assumption
+    `check-run-buttons-show-on-a-commit` states and its spike tests. A press
+    reaches the webhook Worker as a `check_run.requested_action` webhook;
+    the Worker accepts it only from a GitHub user with write access to the
+    repository, as `repository-trust` defines, and sends `ReleaseApproved`
+    or `ReleaseAbandoned`. This wait does not expire. On the environment
+    reviewers path, for public repositories and for private repositories on
+    GitHub Enterprise, the saga dispatches `approve.yml` as the step
+    `approved`. Its working job names the repository's production
+    environment, and GitHub holds it until one of the environment's required
+    reviewers approves it; the job then verifies its dispatch and does
+    nothing more. Its report job sends `ReleaseApproved` when the working
+    job succeeded, and the service reads who approved from the run's review
+    history. It sends `StepFailed` for `approved` when the working job
+    failed, because a reviewer rejected it or GitHub failed it after 30 days
+    of waiting, and the release holds at the approval as at any failed step.
+    The saga applies both from the run `step-states` names as the run of
+    `approved`, and `ReleaseApproved` makes `approved` `succeeded`; a retry
+    dispatches `approve.yml` again for the same build. While `approve.yml`
+    waits, the release check completes with `action_required`, a link to the
+    waiting run, and the Abandon button alone. On either path the saga
+    records who approved and when, and the `approval` gate opens.
   next-step-rule: >-
     After applying any message, the saga computes the steps whose
     predecessors in the plan have succeeded and whose gates are open, and
@@ -349,7 +349,7 @@ proposed-design:
     environment's reviewers sends the next follow-up. A step whose dispatch
     has no recorded run is handled as `dispatching` describes. The saga
     drops a reminder whose step has changed state since it was sent. An
-    ended saga keeps the follow-ups going for a step's run that was in
+    ended saga keeps the follow-ups going for a release run that was in
     progress when the release ended, as `release-end` describes. A
     `Reminder` naming the gate `release-order`, which the release index
     sends, makes the saga check that gate again.
@@ -390,7 +390,7 @@ proposed-design:
     repository's releases by when their `ReleaseStarted` arrived, and
     `version.yml` cuts one release at a time, so that is normally the order
     they were cut. A release is next for a release unit when every release
-    before it in that order that carries the unit has ended with no step's
+    before it in that order that carries the unit has ended with no release
     run still in progress, and none of them carries the unit at a newer
     version. A release that waits for an older one names it on its release
     check, and continues when the older release completes or is abandoned. A
@@ -400,28 +400,33 @@ proposed-design:
     person abandons it. So an older version is never deployed or published
     after a newer one, by any run the saga knows of. At the Versioned level,
     a run whose dispatch GitHub did not confirm is one the saga does not
-    know of until it reports, so the promise there excludes it. An ended
-    saga applies no further step events, except the result of a step's run
-    that was in progress when the release ended, which it records so
-    `release-order` knows the run has finished. Until then the ended saga
-    keeps sending the run's follow-up reminders, and a run GitHub reports as
-    completed, whatever its conclusion, has finished, so a cancelled run or
-    a lost report does not hold newer releases. A version whose release is
-    abandoned or superseded before it is published is not used again. An
-    ended saga answers questions about the release.
+    know of until it reports, so the promise there excludes it. A release
+    run is the run of a production deployment or publish step, the only
+    steps that can put a version out, which at the Tracked level and above
+    has claimed its step, and at the Versioned level is the step's run; a
+    run that has not claimed its step is told to stop, and `approved`
+    deploys and publishes nothing, so neither holds a newer release. An
+    ended saga applies no further step events, except the result of a
+    release run that was in progress when the release ended, which it
+    records so `release-order` knows the run has finished. Until then the
+    ended saga keeps sending the run's follow-up reminders, and a run GitHub
+    reports as completed, whatever its conclusion, has finished, so a
+    cancelled run or a lost report does not hold newer releases. A version
+    whose release is abandoned or superseded before it is published is not
+    used again. An ended saga answers questions about the release.
   release-index: >-
     The service keeps one Durable Object per repository, named by the
     repository's numeric ID, that lists the repository's releases in the
     order their `ReleaseStarted` arrived, with their state, their release
-    units and versions, whether any of their steps' runs is in progress, and
-    their current check run. Each saga tells the index when these change.
-    The index finds the open releases a new `ReleaseStarted` supersedes,
-    answers the gate `release-order` for each release, finds the release a
-    pressed check run belongs to, and lists a repository's releases for
-    whatever shows their status. When a release ends, or the last run of an
-    ended release finishes, the index sends a `Reminder` naming
-    `release-order` to each open release of the repository that waits at
-    that gate.
+    units and versions, whether any of their release runs is in progress,
+    and their current check run. Each saga tells the index when these
+    change. The index finds the open releases a new `ReleaseStarted`
+    supersedes, answers the gate `release-order` for each release, finds the
+    release a pressed check run belongs to, and lists a repository's
+    releases for whatever shows their status. When a release ends, or the
+    last release run of an ended release finishes, the index sends a
+    `Reminder` naming `release-order` to each open release of the repository
+    that waits at that gate.
   dispatching: >-
     `DispatchStep` calls GitHub's `workflow_dispatch` for the step's
     workflow file at the release's version tag, with the inputs `release`,
@@ -469,8 +474,11 @@ proposed-design:
     environment reviewers path; and with `failure`, the cause and the
     Abandon button at a failed step or a `refused` gate, with the Retry
     button beside it when the release has a failed step that Retry can
-    retry, as `failure-and-retry` describes. When the release moves on after
-    a press, the saga creates a new check run of the same name on the
-    commit, and records it in the repository's release index. The last check
-    run concludes `success` when the release completes, and `neutral` when
-    it is abandoned or superseded.
+    retry, as `failure-and-retry` describes. A refused gate takes precedence
+    over the approval: while a gate is refused, the saga neither offers
+    Approve production nor dispatches `approve.yml`, because the release can
+    only be abandoned. When the release moves on after a press, the saga
+    creates a new check run of the same name on the commit, and records it
+    in the repository's release index. The last check run concludes
+    `success` when the release completes, and `neutral` when it is abandoned
+    or superseded.

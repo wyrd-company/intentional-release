@@ -147,14 +147,16 @@ proposed-design:
     authenticates with the run's OIDC token, as `repository-trust` defines,
     and the workflows request the `id-token: write` permission for it.
   cut-and-tag: >-
-    `version.yml` runs `intentional apply` for the pending intents, and the
-    version commit lands on the default branch by one of two routes. By
+    Each run of `version.yml` runs `intentional apply` for the pending
+    intents, which prepares a release or, over a release still waiting for
+    its tags, folds them into it, as `raced-release-backstop` describes, and
+    the version commit lands on the default branch by one of two routes. By
     default it commits to the default branch directly. Where the repository
     requires pull requests, it lands through the release pull request, as
     `release-pull-request-route` describes. Once the version commit has
-    landed, `version.yml` tags the landed commit with `intentional tag
-    --plan` and pushes the tag, and its report job sends `ReleaseStarted`,
-    which opens the release in the service.
+    landed and no intent is pending, `version.yml` tags the landed commit
+    with `intentional tag --plan` and pushes the tag, and its report job
+    sends `ReleaseStarted`, which opens the release in the service.
   release-pull-request-route: >-
     The release pull request is how the version commit reaches a default
     branch that requires pull requests. It is not a gate. `version.yml`
@@ -191,26 +193,31 @@ proposed-design:
     up-to-date rule is part of the path. That rule applies to every pull
     request into the default branch, so the path is not the default.
   raced-release-backstop: >-
-    A release pull request merged after a change it does not list is caught
-    before it is tagged. Intentional 0.5.1's `check` and `tag --plan` both
-    refuse it with `release-omits-intent`, because an intent that was
-    pending before the version commit is still pending. In 0.5.0 `check`
-    passed and only `tag --plan` refused, so `version.yml` always tags with
-    the plan. On refusal `version.yml` fails before it tags, and its log
-    names the change that merged after the release was prepared. No tag,
-    build or saga exists yet, so the hold shows as that failed run on the
-    default branch, as any failed workflow run does. The workflow never
-    reverts the version commit, because that rewrites the default branch
-    without a person and leaves the release, its revert and the release
-    again in its history. Recovery applies again on top: the next run of
-    `version.yml`, or a re-run of the failed one, folds the pending intent
-    into the waiting release in one more version commit, lands it as it
-    lands any version commit, and tags it. Intentional folds from 0.5.1 on:
-    `apply` over a release still waiting for its tags keeps its entries,
-    adds the pending intents and computes the version again over all of
-    them, so the templates require Intentional 0.5.1 or later. A fold writes
-    the waiting release's changelog section again from its intents, so a
-    hand edit to that section is not kept.
+    A change can merge after its release was prepared and before the
+    release's version commit lands, so the version commit omits the change's
+    intent. Intentional 0.5.1's `check` and `tag --plan` both refuse such a
+    release with `release-omits-intent`, because an intent that was pending
+    before the version commit is still pending; in 0.5.0 `check` passed and
+    only `tag --plan` refused, so `version.yml` always tags with the plan.
+    Each run of `version.yml` applies the pending intents before it tags.
+    Over a release still waiting for its tags, Intentional 0.5.1's `apply`
+    folds them in: it keeps the release's entries, adds the pending intents
+    and computes the version again over all of them, in one more version
+    commit. That commit lands by the repository's route, as `cut-and-tag`
+    describes: on the default branch directly, or through the release pull
+    request, which a person merges again. `version.yml` tags a waiting
+    release only once no intent is pending, so the release that is tagged
+    lists every change. The refusal of `tag --plan` stays as the backstop: a
+    run that meets it fails before it tags, its log names the change, and
+    the next run folds the change in. No tag, build or saga exists before
+    the tag, so the hold shows as the release pull request waiting again, or
+    as that failed run on the default branch, as any failed workflow run
+    does. The workflow never reverts the version commit, because that
+    rewrites the default branch without a person and leaves the release, its
+    revert and the release again in its history. The templates require
+    Intentional 0.5.1 or later. A fold writes the waiting release's
+    changelog section again from its intents, so a hand edit to that section
+    is not kept.
   tagging-paths: >-
     The landed commit is tagged at the cut, before it is built. A release
     that is abandoned or superseded before it is published burns its
