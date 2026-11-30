@@ -4,5 +4,5 @@ relationships:
     - release-orchestration
 title: Reminder
 description: >-
-  A delayed message a release saga sends itself, so that it looks again
-  later at something that has not happened yet.
+  A message that tells a release saga to look again at something it is
+  waiting on, usually one the saga sends itself with a delay.

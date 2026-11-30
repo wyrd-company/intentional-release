@@ -312,9 +312,9 @@ proposed-design:
     waiting run, and the Abandon button alone. On either path the saga
     records who approved and when, and the `approval` gate opens.
   next-step-rule: >-
-    After applying any message, the saga computes the steps whose
-    predecessors in the plan have succeeded and whose gates are open, and
-    sends `DispatchStep` for each that is `expected`. The first step is
+    After applying any message to an `open` release, the saga computes the
+    steps whose predecessors in the plan have succeeded and whose gates are
+    open, and sends `DispatchStep` for each that is `expected`. The first step is
     `built`, dispatched when `ReleaseStarted` opens the saga. A publish
     target the plan says follows another, such as a package index that
     points at the GitHub Release's files, is dispatched once the target it
@@ -414,7 +414,8 @@ proposed-design:
     reports as completed, whatever its conclusion, has finished, so a
     cancelled run or a lost report does not hold newer releases. A version
     whose release is abandoned or superseded before it is published is not
-    used again. An ended saga answers questions about the release.
+    used again. An ended saga dispatches no further steps, and answers
+    questions about the release.
   release-index: >-
     The service keeps one Durable Object per repository, named by the
     repository's numeric ID, that lists the repository's releases in the
