@@ -18,6 +18,23 @@ evidence:
   - A `workflow_dispatch` accepts at most 25 input properties; a
     `repository_dispatch` payload accepts at most 10 top-level properties
     and less than 64 KB.
-  - Not yet run against GitHub. A spike installs an App with Actions write
-    only on a test repository, dispatches, re-runs and reads a run, and
-    confirms that a repository dispatch and a push are refused.
+  - >-
+    Spike, 2026-11-30: an installation token of a test App holding only
+    Actions write, Checks write and Metadata read started `approve.yml` with
+    `workflow_dispatch` at a version tag, using version `2026-03-10` of the
+    REST API. The response was `200` and named the run in `workflow_run_id`,
+    with or without `return_run_details`. The same token read runs and their
+    jobs, cancelled a run, and re-ran a run's failed jobs.
+  - >-
+    In the same spike, the token was refused with `403` when it sent a
+    `repository_dispatch`, wrote a file through the contents API, or pushed
+    over HTTPS.
+  - >-
+    In the same spike, a dispatch at a tag whose commit does not contain the
+    workflow file was refused with `422`, "Workflow does not have
+    'workflow_dispatch' trigger".
+  - >-
+    In the same spike, `POST
+    /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs` re-ran a
+    run whose only unsuccessful job had been cancelled: the cancelled job
+    ran again as the run's second attempt.

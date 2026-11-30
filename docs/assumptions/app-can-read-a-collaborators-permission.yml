@@ -15,5 +15,10 @@ evidence:
     maintain role is reported as `write`, with the role itself in
     `role_name`. Both reviews of the design checked this in GitHub's
     documentation; it is not yet exercised.
-  - A spike calls the endpoint with an installation token of an App holding
-    only Actions write, Checks write and Metadata read.
+  - >-
+    Spike, 2026-11-30: an installation token of the test App, holding only
+    Actions write, Checks write and Metadata read, read `GET
+    /repos/{owner}/{repo}/collaborators/{username}/permission` for the
+    repository's owner (`permission` admin, `role_name` admin), and for a
+    GitHub user who is not a collaborator on the public repository
+    (`role_name` read).

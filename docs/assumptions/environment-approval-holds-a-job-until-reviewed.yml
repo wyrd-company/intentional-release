@@ -19,5 +19,25 @@ evidence:
   - "The same reference says: \"If you are on a GitHub Free, GitHub Pro, or
     GitHub Team plan, required reviewers are only available for public
     repositories.\""
-  - A spike runs such a job on a public repository, leaves it waiting, and
-    reads its run state and review history before and after approval.
+  - >-
+    Spike, 2026-11-30, on a public test repository with a `production`
+    environment whose required reviewer was its owner, and a dispatched
+    workflow shaped like `approve.yml`: a working job naming the
+    environment, then a report job with `needs` on it and `if: always()`.
+    While it waited, GitHub reported the run and the working job as
+    `waiting`, with no conclusion, and the report job had not started.
+  - >-
+    After approval, the working job and the report job succeeded, and `GET
+    /repos/{owner}/{repo}/actions/runs/{run_id}/approvals`, read with the
+    test App's installation token, returned the state `approved`, the
+    reviewer's login, their comment and the environment.
+  - >-
+    After a rejection, the working job concluded `failure`, the report job
+    still ran and succeeded, and the review history returned the state
+    `rejected` and the reviewer.
+  - >-
+    After the run was cancelled while waiting, the working job concluded
+    `cancelled`, and the report job still ran and succeeded.
+  - >-
+    Not tested: the 30-day expiry of a waiting job, which rests on GitHub's
+    documented limit.

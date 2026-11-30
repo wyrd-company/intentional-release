@@ -11,7 +11,15 @@ description: >-
 end-descendant-type: spike
 evidence:
   - GitHub's webhook payloads carry a `sender` for the user who triggered
-    the event (believed; not verified for this event).
+    the event; the spike below confirms it for this event.
   - GitHub's checks guide says only that the App reads
     `requested_action.identifier` to learn which button was pressed.
-  - A spike presses a button and inspects the delivered payload.
+  - >-
+    Spike, 2026-11-30: pressing Approve production on the test App's check
+    run delivered `check_run` with the action `requested_action` to the
+    App's webhook. Its payload named the person who pressed in `sender`
+    (`login`, numeric `id`, `type` User), the button in
+    `requested_action.identifier`, the check run's `id`, `name` and
+    `head_sha`, the repository's `full_name` and numeric `id`, and the
+    installation's `id`. The App read the delivery through `GET
+    /app/hook/deliveries/{id}`.

@@ -439,29 +439,32 @@ proposed-design:
     tag only when a file of the same path is on the default branch, so a
     response that the workflow is not found fails the step with that cause,
     as `template-updates` in `release-workflow-templates` describes.
-    `RerunStep` asks GitHub to re-run the step's run from the earliest of
-    its jobs that failed or was cancelled, by that job's id, which re-runs
-    the jobs that depend on it as well, so a cancelled job is re-run as a
-    failed one is. The saga records the dispatch before it calls GitHub.
-    When the call fails with no response, or its response is lost, whether a
-    run started is unknown. At the Tracked level and above a reminder
-    dispatches the step again, and dispatch verification lets only the run
-    that claims the step do its work, as `repository-trust` defines. At the
-    Versioned level, where a run does its work without asking, the saga does
-    not dispatch again: it makes the step `failed` with the cause that
-    GitHub did not confirm the dispatch, and the release check asks the
-    person to look for the step's run in GitHub. If the run did start, its
-    report applies as the step's result. If it did not, the person starts
-    the step's workflow by hand for the release, and that run's report
-    applies. Retry leaves such a step alone, so retrying another failed step
-    never starts a second run of it. A GitHub rate-limit response delays the
-    dispatch with a reminder instead of failing the step.
+    `RerunStep` asks GitHub to re-run the failed jobs of the step's run,
+    which re-runs a cancelled job as well, as the spike behind
+    `workflow-dispatch-needs-only-actions-write` showed. The saga records
+    the dispatch before it calls GitHub. When the call fails with no
+    response, or its response is lost, whether a run started is unknown. At
+    the Tracked level and above a reminder dispatches the step again, and
+    dispatch verification lets only the run that claims the step do its
+    work, as `repository-trust` defines. At the Versioned level, where a run
+    does its work without asking, the saga does not dispatch again: it makes
+    the step `failed` with the cause that GitHub did not confirm the
+    dispatch, and the release check asks the person to look for the step's
+    run in GitHub. If the run did start, its report applies as the step's
+    result. If it did not, the person starts the step's workflow by hand for
+    the release, and that run's report applies. Retry leaves such a step
+    alone, so retrying another failed step never starts a second run of it.
+    A GitHub rate-limit response delays the dispatch with a reminder instead
+    of failing the step.
   notifications: >-
-    The service sends no notifications of its own. On the environment
-    reviewers path GitHub notifies the production environment's required
-    reviewers. On the release check path a person finds a waiting release on
-    its check; which notifications GitHub sends for a check run's result is
-    for the spike behind `check-run-buttons-show-on-a-commit` to establish.
+    The service sends no notifications of its own. On the release check path
+    GitHub sends no web notification when the check completes with
+    `action_required`, as the spike behind
+    `check-run-buttons-show-on-a-commit` found, so a person finds a waiting
+    release on its check. On the environment reviewers path GitHub asks the
+    production environment's required reviewers to review the waiting run;
+    the spike saw no web notification for it either, and did not check
+    email.
   release-status: >-
     The saga shows each release's status in GitHub as a check run named
     `Intentional Release` on the tagged commit, which it creates and updates

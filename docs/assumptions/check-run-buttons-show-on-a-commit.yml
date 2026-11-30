@@ -21,8 +21,22 @@ evidence:
     run.
   - Which notifications GitHub sends, and to whom, when a check run
     completes with `action_required` is not documented there.
-  - A spike creates a check run on a tagged commit outside any pull request,
-    with three buttons, and checks where they show, who can see and press
-    them with read and with write access, which check run GitHub shows
-    after a second one of the same name is created, and who is notified
-    when a check run completes with `action_required`.
+  - >-
+    Spike, 2026-11-30, in a public test repository in the mmenm
+    organization, with a test App holding only Actions write, Checks write
+    and Metadata read. A check run the App created on a tagged commit that
+    no pull request contains, completed with `action_required` and three
+    actions, showed all three buttons on the check run's page to the
+    repository's owner, signed in. Signed out, the same page showed the
+    check and no buttons.
+  - >-
+    In the same spike, a second check run of the same name on the same
+    commit replaced the first on the commit's checks, and the checks API for
+    the commit listed only the newest unless asked with `filter=all`.
+  - >-
+    In the same spike, no GitHub web notification reached the owner, who
+    watches the repository, when the check run completed with
+    `action_required`. Email was not checked.
+  - >-
+    Not yet tested: what a signed-in user with read access only sees, and
+    whether such a user can press a button.
