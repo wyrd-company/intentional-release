@@ -36,8 +36,8 @@ background:
     what the release is waiting on.
   steps:
     - given: >-
-        The repository has adopted the release workflows at the Tracked level or
-        above, and the Intentional GitHub App is installed on it.
+        The repository has adopted the release workflows at any level, and the
+        Intentional GitHub App is installed on it.
     - and: >-
         The release plan names two publish targets, one of them npm, one staging
         environment and one production environment.

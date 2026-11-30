@@ -22,7 +22,7 @@ background:
     Intentional Release shows about the release in its GitHub check: each step's
     state, and for a failed step, the link to its workflow run.
   steps:
-    - given: The repository is at the Tracked level or above.
+    - given: The repository has adopted the release workflows at any level.
     - and: A release has started and some of its steps have succeeded.
 rules:
   - rule: Fails on evidence

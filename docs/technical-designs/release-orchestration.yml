@@ -311,18 +311,19 @@ proposed-design:
     the state of the step's run job by job: the step's run once it has one,
     and otherwise the run the latest dispatch started. A working job GitHub
     reports as succeeded makes the step `succeeded`, whether or not its
-    event has arrived, so a lost report needs no retry. The exception is
-    `built`, whose event carries the staged files: it becomes `failed` with
-    the cause that its report did not arrive, and a retry re-runs its report
-    job. A working job GitHub reports as failed, a run GitHub reports as
-    never started, and at the Tracked level and above a run that completed
-    without claiming the step, make the step `failed`. A run still queued,
-    in progress or waiting for an environment's reviewers sends the next
-    follow-up. A step whose dispatch has no recorded run is handled as
-    `dispatching` describes. The saga drops a reminder whose step has
-    changed state since it was sent. A `Reminder` naming the gate
-    `release-order`, which the release index sends, makes the saga check
-    that gate again.
+    event has arrived, so a lost report needs no retry; for `approved`, the
+    saga also reads who approved from the run's review history and opens the
+    `approval` gate. The exception is `built`, whose event carries the
+    staged files: it becomes `failed` with the cause that its report did not
+    arrive, and a retry re-runs its report job. A working job GitHub reports
+    as failed, a run GitHub reports as never started, and at the Tracked
+    level and above a run that completed without claiming the step, make the
+    step `failed`. A run still queued, in progress or waiting for an
+    environment's reviewers sends the next follow-up. A step whose dispatch
+    has no recorded run is handled as `dispatching` describes. The saga
+    drops a reminder whose step has changed state since it was sent. A
+    `Reminder` naming the gate `release-order`, which the release index
+    sends, makes the saga check that gate again.
   failure-and-retry: >-
     A `failed` step holds the release at that step, and the saga dispatches
     nothing that depends on it. The saga completes the release check with
@@ -330,16 +331,18 @@ proposed-design:
     and Abandon. Retry sends `RetryRequested` for the release, and the saga
     retries every failed step of the release. It re-runs the failed jobs of
     a step's run while GitHub allows it, which is for 30 days after the run;
-    for an older run, and for a step whose dispatch started no run, it
-    dispatches the step again. For `built`, whose report is lost after
-    GitHub's 30 days, a new dispatch would build again, so the release holds
-    for a person to abandon it and cut a newer release. A person can also
-    re-run the failed jobs in GitHub, or start the step's workflow by hand
-    for the release, as `repository-trust` defines. A re-run working job
-    verifies its dispatch again before its work, so a re-run for an
-    abandoned or superseded release stops. The retry's run becomes the
-    step's run, and the release continues from it when it succeeds. Who may
-    retry is whoever has write access to the repository.
+    for an older run, for a step whose dispatch started no run, and for
+    `approved`, whose working job fails only when a reviewer rejected it or
+    GitHub ended its wait, it dispatches the step again. For a `built` whose
+    report was lost, once its run is older than 30 days a new dispatch would
+    build again, so the release holds for a person to abandon it and cut a
+    newer release. A person can also re-run the failed jobs in GitHub, or
+    start the step's workflow by hand for the release, as `repository-trust`
+    defines. A re-run working job verifies its dispatch again before its
+    work, so a re-run for an abandoned or superseded release stops. The
+    retry's run becomes the step's run, and the release continues from it
+    when it succeeds. Who may retry is whoever has write access to the
+    repository.
   release-end: >-
     A release is `completed` when `release-complete` has opened and its
     announcement, when the plan has one, has succeeded. It is `abandoned` on
