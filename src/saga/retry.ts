@@ -13,11 +13,20 @@ export const RERUN_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
  */
 export type RetryAction = "rerun" | "dispatch" | "leave";
 
-const canRerun = (step: StepRecord, now: Date): boolean => {
-  if (step.run === undefined) return false;
+/**
+ * When GitHub stops re-running the step's run, as a time in milliseconds, or
+ * undefined when the step has no run GitHub would re-run.
+ */
+export const rerunEndsAt = (step: StepRecord): number | undefined => {
+  if (step.run === undefined) return undefined;
   const run = step.runs.find((known) => known.id === step.run);
-  if (!run || run.rerunRefused) return false;
-  return now.getTime() - Date.parse(run.since) < RERUN_WINDOW_MS;
+  if (!run || run.rerunRefused) return undefined;
+  return Date.parse(run.since) + RERUN_WINDOW_MS;
+};
+
+const canRerun = (step: StepRecord, now: Date): boolean => {
+  const ends = rerunEndsAt(step);
+  return ends !== undefined && now.getTime() < ends;
 };
 
 export const retryAction = (step: StepRecord, now: Date): RetryAction => {

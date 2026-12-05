@@ -1270,4 +1270,11 @@ describe("review round 1: a lost build report", () => {
     await w.send(w.succeeded("built", runId, 2));
     assert.equal((await w.step("built")).state, "succeeded");
   });
+
+  test("the release check drops Retry once the report can no longer be re-run", async () => {
+    const { w } = await lostReport();
+    assert.deepEqual(w.github.lastCheck().status.actions, ["retry", "abandon"]);
+    await w.wait(31 * DAY);
+    assert.deepEqual(w.github.lastCheck().status.actions, ["abandon"]);
+  });
 });

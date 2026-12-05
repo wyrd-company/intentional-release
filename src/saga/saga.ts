@@ -36,7 +36,7 @@ import type {
   RunReport,
   SagaPorts,
 } from "./ports.ts";
-import { retryAction } from "./retry.ts";
+import { rerunEndsAt, retryAction } from "./retry.ts";
 import type {
   FailureCause,
   GateRecord,
@@ -428,6 +428,26 @@ export class Saga {
     step.retrying = undefined;
     step.reminder = undefined;
     if (step.releaseRun === "in-progress") step.releaseRun = "finished";
+    this.#remindWhenRetryEnds(turn, step);
+  }
+
+  /**
+   * A lost build report can be re-sent only while GitHub re-runs its run.
+   * The saga reminds itself when that ends, so the release check drops its
+   * Retry button then.
+   */
+  #remindWhenRetryEnds(turn: Turn, step: StepRecord) {
+    if (turn.state.state !== "open" || step.cause?.kind !== "report-lost")
+      return;
+    const ends = rerunEndsAt(step);
+    if (ends === undefined) return;
+    const seconds = Math.ceil((ends - turn.now.getTime()) / 1000);
+    if (seconds <= 0) return;
+    step.reminder = this.#remind(
+      turn,
+      { step: step.name },
+      Math.min(seconds, MAX_REMINDER_SECONDS),
+    );
   }
 
   #claim(turn: Turn, step: StepRecord, runId: number, attempt?: number) {
@@ -751,6 +771,12 @@ export class Saga {
       if (step.releaseRun !== "in-progress")
         return `the release is ${state.state}`;
     } else {
+      if (step.state === "failed") {
+        // The end of a lost report's re-run window: the turn shows the
+        // release check without Retry, or waits for the window to end.
+        this.#remindWhenRetryEnds(turn, step);
+        return undefined;
+      }
       const outcome = step.dispatch?.outcome;
       if (outcome === "queued") {
         this.#followUp(turn, step, previous);
