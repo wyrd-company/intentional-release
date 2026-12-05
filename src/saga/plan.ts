@@ -97,7 +97,8 @@ export const planRules = (plan: Plan): PlanRules => {
     );
     rule(`smoked:${environment}`, [`deployed:${environment}`]);
   });
-  rule("approved", [], ["all-smoked"]);
+  // `approved` (Gated level) is not in this slice: a Gated release waits at
+  // its `approval` gate, and approve.yml is not dispatched.
   rule("announced", [], ["release-complete"]);
 
   const steps = Object.keys(plan.workflows).filter((step) => rules.has(step));

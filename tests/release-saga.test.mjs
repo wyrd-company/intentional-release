@@ -1047,3 +1047,21 @@ describe("idempotency", () => {
     assert.equal(w.github.dispatches.length, 1);
   });
 });
+
+describe("Gated level (not in this slice)", () => {
+  test("a Gated release waits at approval and dispatches no approve.yml", async () => {
+    const w = world({ ...chain, level: "gated" });
+    w.plan.approval = "environment-reviewers";
+    w.plan.gates.push("approval");
+    w.plan.workflows.approved = "approve.yml";
+    await throughSmokeTests(w);
+    assert.equal(await gateState(w, "approval"), "waiting");
+    assert.equal((await w.state()).steps.approved, undefined);
+    assert.ok(!w.github.stepsDispatched().includes("approved"));
+    assert.equal((await w.step("deployed:production")).state, "expected");
+    assert.equal(
+      (await w.send(w.press("ReleaseAbandoned", "delivery-12"))).outcome,
+      "applied",
+    );
+  });
+});
