@@ -28,7 +28,7 @@ Run `task check` before pushing. It runs the same project checks as pull request
 | `task build` | Bundles all four Workers into `dist/` using Wrangler's dry run. |
 | `task typecheck` | Generates the Cloudflare runtime types and checks the TypeScript. |
 | `task lint` | Checks source, Markdown and YAML. |
-| `task test` | Runs the Workers locally and exercises queue delivery and both Durable Object bindings. |
+| `task test` | Runs the Workers locally and exercises queue delivery and both Durable Object bindings, and validates the [message specification](docs/specifications/release-messages.yml)'s examples and invalid messages against its schema. |
 | `task dev` | Starts the local Wrangler runtime with the ingress Worker as the HTTP entry point. |
 
 The service currently has placeholder handlers.

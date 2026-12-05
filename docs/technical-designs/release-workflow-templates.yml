@@ -22,6 +22,7 @@ relationships:
     - package-index
     - release-authority
     - release-pull-request
+    - release-messages
   assumes:
     - publish-targets-are-checkable-from-a-worker
     - cargo-package-is-reproducible
