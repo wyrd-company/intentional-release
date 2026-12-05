@@ -240,7 +240,11 @@ describe("the rendered workflows", () => {
       mkdirSync(join(temp, "builds", path, ".."), { recursive: true });
       writeFileSync(join(temp, "builds", path), content);
     }
-    const env = { RUNNER_TEMP: temp, STAGED: join(temp, "staged") };
+    const env = {
+      RUNNER_TEMP: temp,
+      STAGED: join(temp, "staged"),
+      BUILDS: "linux macos windows",
+    };
     ok("bash", ["-e", "-c", script], { env });
     const sums = readFileSync(
       join(temp, "staged/github-release/SHA256SUMS"),
@@ -267,6 +271,73 @@ describe("the rendered workflows", () => {
     const twice = run("bash", ["-e", "-c", script], { env });
     assert.equal(twice.status, 1);
     assert.match(twice.stdout, /::error::Two builds wrote app-linux\.tar\.gz/);
+  });
+
+  test("release.yml stages nothing unless every build wrote its files", () => {
+    const script = stepScript(
+      renderIntentional().text(".github/workflows/release.yml"),
+      "Collect the GitHub Release's files and write SHA256SUMS",
+    );
+    const attempt = (builds) => {
+      const temp = mkdtempSync(join(scratch, "collect-"));
+      for (const [build, files] of Object.entries(builds)) {
+        mkdirSync(join(temp, "builds", `release-files-${build}`), {
+          recursive: true,
+        });
+        for (const name of files) {
+          writeFileSync(
+            join(temp, "builds", `release-files-${build}`, name),
+            name,
+          );
+        }
+      }
+      const result = run("bash", ["-e", "-c", script], {
+        env: {
+          RUNNER_TEMP: temp,
+          STAGED: join(temp, "staged"),
+          BUILDS: "linux macos",
+        },
+        input: "",
+      });
+      return {
+        ...result,
+        sums: existsSync(join(temp, "staged/github-release/SHA256SUMS")),
+      };
+    };
+    const none = attempt({});
+    assert.notEqual(none.status, 0);
+    assert.match(none.stdout, /::error::The build linux wrote no files/);
+    assert.equal(none.sums, false);
+    const missing = attempt({ linux: ["app-linux.tar.gz"] });
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stdout, /::error::The build macos wrote no files/);
+    assert.equal(missing.sums, false);
+    const empty = attempt({ linux: ["app-linux.tar.gz"], macos: [] });
+    assert.notEqual(empty.status, 0);
+    assert.match(empty.stdout, /::error::The build macos wrote no files/);
+    const unknown = attempt({
+      linux: ["app-linux.tar.gz"],
+      macos: ["app-macos.tar.gz"],
+      freebsd: ["app-freebsd.tar.gz"],
+    });
+    assert.notEqual(unknown.status, 0);
+    assert.match(
+      unknown.stdout,
+      /::error::release-files-freebsd is from no build/,
+    );
+    assert.equal(
+      attempt({ linux: ["a.tar.gz"], macos: ["b.tar.gz"] }).status,
+      0,
+    );
+  });
+
+  test("release.yml keeps the builds for as long as a failed run can be re-run", () => {
+    const release = renderIntentional().text(".github/workflows/release.yml");
+    assert.match(release, /retention-days: 30\n/);
+    assert.match(
+      release,
+      /BUILDS: "x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc"/,
+    );
   });
 
   test("release.yml reports the stage's result, or the first failure", () => {
