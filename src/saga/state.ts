@@ -1,0 +1,124 @@
+// What a release saga keeps in its Durable Object's storage, as `saga-state`
+// in docs/technical-designs/release-orchestration.yml lists it.
+
+import type { JobResult, Plan } from "./messages.ts";
+import type { GateKey } from "./plan.ts";
+
+export type ReleaseState = "open" | "completed" | "abandoned" | "superseded";
+
+export type StepState = "expected" | "dispatched" | "succeeded" | "failed";
+
+export type GateState = "waiting" | "open" | "refused";
+
+/** Why a step failed: the evidence the saga recorded the failure on. */
+export type FailureCause =
+  /** The working job ended with this result. */
+  | { kind: "job"; jobResult: JobResult }
+  /** GitHub reports the run as never started. */
+  | { kind: "never-started" }
+  /** The run completed without claiming the step (Tracked and above). */
+  | { kind: "not-claimed"; runId: number }
+  /** `built` only: the build's report job completed without succeeding. */
+  | { kind: "report-lost" }
+  /** GitHub found no workflow of that path on the default branch. */
+  | { kind: "workflow-not-found"; message: string }
+  /** GitHub refused the dispatch. */
+  | { kind: "dispatch-refused"; message: string }
+  /** Versioned only: GitHub did not confirm that the dispatch started a run. */
+  | { kind: "dispatch-unconfirmed"; message: string };
+
+/** A run the saga knows of for a step. */
+export interface RunRecord {
+  id: number;
+  /** When the saga first learned of the run, or GitHub's creation time. */
+  since: string;
+  /** The latest attempt of the run the saga has heard of. */
+  attempt?: number;
+  /** Named by the response to one of the step's dispatches. */
+  dispatched?: true;
+  /** GitHub refused to re-run it. */
+  rerunRefused?: true;
+}
+
+/** The latest `DispatchStep` or `RerunStep` the saga sent for a step. */
+export interface DispatchRecord {
+  commandId: string;
+  type: "DispatchStep" | "RerunStep";
+  /**
+   * `queued`: the command is on its way to the saga. `calling`: the saga
+   * recorded the call and has not recorded GitHub's answer. `started`:
+   * GitHub confirmed it. `deferred`: GitHub's rate limit delayed it.
+   * `unknown`: whether a run started is unknown.
+   */
+  outcome: "queued" | "calling" | "started" | "deferred" | "unknown";
+  /** The run the dispatch started, or the run a re-run re-runs. */
+  runId?: number;
+}
+
+/** A reminder the saga has sent and not yet received. */
+export interface ReminderRecord {
+  id: string;
+  at: string;
+  delaySeconds: number;
+}
+
+export interface StepRecord {
+  name: string;
+  workflow: string;
+  state: StepState;
+  changedAt: string;
+  /** Dispatches and re-runs sent, the count in each command's id. */
+  attempts: number;
+  dispatch?: DispatchRecord;
+  /** Every run the saga knows of for the step. */
+  runs: RunRecord[];
+  /** The run that claimed the step at dispatch verification. */
+  claim?: number;
+  /** The run whose result counts. */
+  run?: number;
+  /** Events from the step's run below this attempt are from before a re-run. */
+  attemptFloor?: number;
+  result?: Record<string, unknown>;
+  cause?: FailureCause;
+  /** The cause a re-run was sent to fix. */
+  retrying?: FailureCause["kind"];
+  /** Events from runs other than the step's run, recorded without effect. */
+  ignored: { runId: number; type: string; at: string }[];
+  /** A release run in progress when the release ended, and whether it has finished. */
+  releaseRun?: "in-progress" | "finished";
+  /** The next follow-up of the step's run. */
+  reminder?: ReminderRecord;
+}
+
+export interface GateRecord {
+  state: GateState;
+  changedAt: string;
+  cause?: string;
+  /** For `release-order`, the release it waits for. */
+  waitsFor?: string;
+  /** For a publish target's verification, its next check. */
+  reminder?: ReminderRecord;
+}
+
+export interface SagaState {
+  releaseId: string;
+  repositoryId: number;
+  repositoryOwnerId: number;
+  tag: string;
+  startedAt: string;
+  plan: Plan;
+  state: ReleaseState;
+  changedAt: string;
+  /** Who ended the release, or the release that superseded it. */
+  ended?: { by?: string; supersededBy?: string };
+  /** Who approved production and when (Gated level, not in this slice). */
+  approval?: { by: string; at: string };
+  steps: Record<string, StepRecord>;
+  gates: Partial<Record<GateKey, GateRecord>>;
+  /** The release's current check run, and the status it last showed. */
+  check: { id?: number; shown?: string; completed?: boolean };
+  /** The summary the release index last acknowledged. */
+  indexed?: string;
+  /** Reminders sent, the count in each reminder's id. */
+  reminders: number;
+}

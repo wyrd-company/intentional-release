@@ -1,0 +1,150 @@
+// The saga's ports: what it asks of GitHub, of a publish target and of the
+// repository's release index. The saga is tested against fakes of these;
+// the GitHub interface is implemented over the Intentional GitHub App
+// (task 10), publish checks per target kind (task 12), and the release index
+// as its own Durable Object (task 9).
+
+import type {
+  DispatchInputs,
+  PlanTarget,
+  ReleaseUnit,
+  StagedTarget,
+} from "./messages.ts";
+import type { ReleaseStatus } from "./status.ts";
+
+/** What GitHub answered to a `workflow_dispatch`. */
+export type DispatchOutcome =
+  /** GitHub started a run and named it in its response. */
+  | { outcome: "started"; runId: number }
+  /** GitHub found no workflow of that path on the default branch. */
+  | { outcome: "workflow-not-found"; message: string }
+  /** GitHub answered with a rate limit; nothing was dispatched. */
+  | { outcome: "rate-limited"; retryAfterSeconds: number }
+  /** GitHub refused the dispatch; no run started. */
+  | { outcome: "refused"; message: string }
+  /** No response, or one that does not say whether a run started. */
+  | { outcome: "unknown"; message: string };
+
+/** What GitHub answered to a request to re-run a run's failed jobs. */
+export type RerunOutcome =
+  | { outcome: "started" }
+  /** GitHub will not re-run this run, such as one older than 30 days. */
+  | { outcome: "refused"; message: string }
+  | { outcome: "rate-limited"; retryAfterSeconds: number }
+  | { outcome: "unknown"; message: string };
+
+/**
+ * A job's state as GitHub reports it: still to finish, or its conclusion.
+ * `missing` is a job the run does not have.
+ */
+export type JobState =
+  | "pending"
+  | "success"
+  | "failure"
+  | "cancelled"
+  | "skipped"
+  | "missing";
+
+/** The state of a step's workflow run, job by job. */
+export interface RunReport {
+  /**
+   * `pending` while the run is queued, in progress or waiting for an
+   * environment's reviewers; `never-started` when GitHub did not start it.
+   */
+  status: "pending" | "completed" | "never-started";
+  /** The run attempt GitHub reports on. */
+  attempt?: number;
+  /** When GitHub created the run, an RFC 3339 time. */
+  createdAt?: string;
+  /** The job that does the step's work. */
+  working: JobState;
+  /** The job that reports the step's result to the service. */
+  report: JobState;
+}
+
+export interface RepositoryRef {
+  repositoryId: number;
+}
+
+export interface GitHub {
+  /** Dispatches the workflow at the release's tag with the step's inputs. */
+  dispatchWorkflow(
+    request: RepositoryRef & {
+      workflow: string;
+      ref: string;
+      inputs: DispatchInputs;
+    },
+  ): Promise<DispatchOutcome>;
+  /** Re-runs the failed jobs of a run, which re-runs cancelled jobs too. */
+  rerunFailedJobs(
+    request: RepositoryRef & { runId: number },
+  ): Promise<RerunOutcome>;
+  /** Reads a run's state, job by job. */
+  readRun(request: RepositoryRef & { runId: number }): Promise<RunReport>;
+  /**
+   * Creates the release check on the tagged commit when `checkRunId` is not
+   * given, or updates that check run, to show the status. Returns the check
+   * run's id.
+   */
+  publishReleaseCheck(
+    request: RepositoryRef & {
+      checkRunId?: number;
+      status: ReleaseStatus;
+    },
+  ): Promise<{ checkRunId: number }>;
+}
+
+/** Whether a publish target serves the released version. */
+export type PublishCheck =
+  | { state: "serving" }
+  | { state: "not-serving"; detail?: string }
+  /** The target serves the version with a checksum other than the staged file's. */
+  | { state: "mismatch"; cause: string };
+
+export interface PublishTargets {
+  /** Checks the target through its consumer path. */
+  check(
+    request: RepositoryRef & {
+      releaseId: string;
+      target: string;
+      plan: PlanTarget;
+      unit: ReleaseUnit;
+      staged?: StagedTarget;
+      built: Record<string, unknown>;
+    },
+  ): Promise<PublishCheck>;
+}
+
+/** The `release-order` gate's answer from the release index. */
+export type ReleaseOrder =
+  | { state: "open" }
+  | { state: "waiting"; waitsFor: string }
+  | { state: "refused"; cause: string; newer: string };
+
+/** What the release index keeps about one release. */
+export interface ReleaseSummary {
+  releaseId: string;
+  repositoryId: number;
+  state: ReleaseStatus["state"];
+  units: ReleaseUnit[];
+  startedAt: string;
+  /** Whether a production deployment or publish run is in progress. */
+  releaseRunInProgress: boolean;
+  checkRunId?: number;
+}
+
+export interface ReleaseIndex {
+  /** Tells the index that the release's summary changed. */
+  releaseChanged(summary: ReleaseSummary): Promise<void>;
+  /** Records the release's current check run. */
+  recordReleaseCheck(releaseId: string, checkRunId: number): Promise<void>;
+  /** Answers the `release-order` gate for the release. */
+  releaseOrder(releaseId: string): Promise<ReleaseOrder>;
+}
+
+export interface SagaPorts {
+  github: GitHub;
+  publishTargets: PublishTargets;
+  releaseIndex: ReleaseIndex;
+  now: () => Date;
+}

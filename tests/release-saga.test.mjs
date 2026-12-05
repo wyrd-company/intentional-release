@@ -1,0 +1,1049 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, test } from "node:test";
+import Ajv2020 from "ajv/dist/2020.js";
+import { World } from "./support/saga-world.ts";
+
+// Drives the release saga with messages, a fake GitHub, fake publish targets,
+// a fake release index and a queue on a fake clock, against the rules in
+// docs/technical-designs/release-orchestration.yml. Every message the tests
+// send and the saga sends is checked against the message specification's
+// envelope.
+
+const schema = JSON.parse(
+  readFileSync(
+    new URL(
+      "../docs/specifications/release-messages.schema.v1.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+const ajv = new Ajv2020({ allErrors: true, strictTypes: false });
+ajv.addSchema(schema);
+const validEnvelope = ajv.getSchema(`${schema.$id}#/$defs/envelope`);
+
+const DAY = 24 * 60 * 60;
+
+const world = (shape) => {
+  const w = new World(shape);
+  w.check = (message) =>
+    assert.ok(
+      validEnvelope(message),
+      `${message.id}: ${ajv.errorsText(validEnvelope.errors)}`,
+    );
+  const send = w.send.bind(w);
+  w.send = (envelope) => {
+    w.check(envelope);
+    return send(envelope);
+  };
+  return w;
+};
+
+const chain = {
+  environments: [
+    { name: "staging", kind: "staging" },
+    { name: "production", kind: "production" },
+  ],
+  targets: {
+    "github-release": { kind: "github-release" },
+    npm: { kind: "npm" },
+    homebrew: { kind: "homebrew", follows: ["github-release"] },
+  },
+  announced: true,
+};
+
+const start = async (w) => {
+  assert.deepEqual(await w.send(w.releaseStarted()), { outcome: "applied" });
+  await w.deliver();
+  return w;
+};
+
+const smokeTests = [
+  "smoked:staging",
+  "smoked:github-release",
+  "smoked:npm",
+  "smoked:homebrew",
+];
+
+/** Plays a release of `chain` up to its production and publish steps. */
+const throughSmokeTests = async (w) => {
+  await start(w);
+  await w.completeAll("built", "staged:staging", ...smokeTests);
+  return w;
+};
+
+const states = async (w, ...steps) => {
+  const state = await w.state();
+  return Object.fromEntries(steps.map((s) => [s, state.steps[s].state]));
+};
+
+const gateState = async (w, gate) => (await w.state()).gates[gate]?.state;
+
+/** The steps and gates the saga holds a next reminder for. */
+const scheduled = async (w) => {
+  const state = await w.state();
+  return [
+    ...Object.values(state.steps)
+      .filter((step) => step.reminder)
+      .map((step) => step.name),
+    ...Object.entries(state.gates)
+      .filter(([, gate]) => gate.reminder)
+      .map(([name]) => name),
+  ];
+};
+
+describe("saga-state", () => {
+  test("ReleaseStarted opens the saga with the plan, a record for each step and gate, and the check run", async () => {
+    const w = await start(world(chain));
+    const state = await w.state();
+    assert.equal(state.state, "open");
+    assert.equal(state.releaseId, "812345678/0.6.0");
+    assert.equal(state.tag, "0.6.0");
+    assert.deepEqual(state.plan, w.plan);
+    assert.deepEqual(Object.keys(state.steps), Object.keys(w.plan.workflows));
+    assert.deepEqual(
+      Object.keys(state.gates),
+      [
+        "all-smoked",
+        "release-order",
+        "publish-verification:github-release",
+        "publish-verification:npm",
+        "publish-verification:homebrew",
+        "release-complete",
+      ],
+      "one gate record per gate, one publish verification per target",
+    );
+    for (const [name, step] of Object.entries(state.steps)) {
+      if (name === "built") continue;
+      assert.equal(step.state, "expected", name);
+    }
+    const built = state.steps.built;
+    assert.equal(built.state, "dispatched");
+    assert.equal(built.attempts, 1);
+    assert.deepEqual(
+      built.runs.map((run) => run.id),
+      [built.dispatch.runId],
+    );
+    assert.ok(built.reminder.at, "the time of the step's next reminder");
+    assert.ok(w.store.applied.has("4001:1:ReleaseStarted"));
+    assert.equal(state.check.id, 9001, "the release's current check run");
+    assert.deepEqual(w.index.checkRuns, [9001]);
+    assert.equal(w.index.summaries.at(-1).state, "open");
+  });
+
+  test("the saga answers a release's status from its storage", async () => {
+    const w = await start(world(chain));
+    const status = await w.status();
+    assert.equal(status.conclusion, "in_progress");
+    assert.deepEqual(status.actions, []);
+    assert.equal(
+      status.steps.find((s) => s.step === "built").state,
+      "dispatched",
+    );
+    assert.deepEqual(w.github.lastCheck().status, status);
+  });
+
+  test("a message for a release that has not started changes nothing", async () => {
+    const w = world(chain);
+    const receipt = await w.send(w.failed("built", 5001));
+    assert.equal(receipt.outcome, "ignored");
+    assert.equal(await w.store.load(), undefined);
+  });
+});
+
+describe("next-step-rule", () => {
+  test("built is dispatched first, at the release's tag with its inputs", async () => {
+    const w = await start(world(chain));
+    assert.deepEqual(w.github.dispatches, [
+      { workflow: "release.yml", ref: "0.6.0", step: "built" },
+    ]);
+  });
+
+  test("steps follow their predecessors, and environments their chain order", async () => {
+    const w = await start(
+      world({
+        environments: [
+          { name: "qa", kind: "staging" },
+          { name: "preview", kind: "staging" },
+          { name: "eu", kind: "production" },
+          { name: "us", kind: "production" },
+        ],
+        targets: { npm: { kind: "npm" } },
+      }),
+    );
+    await w.complete("built");
+    assert.deepEqual(w.github.stepsDispatched(), [
+      "built",
+      "staged:qa",
+      "smoked:npm",
+    ]);
+    await w.completeAll("staged:qa", "smoked:qa");
+    assert.equal((await w.step("staged:preview")).state, "dispatched");
+    await w.completeAll("smoked:npm", "staged:preview");
+    assert.equal(await gateState(w, "all-smoked"), "waiting");
+    await w.complete("smoked:preview");
+    assert.equal(await gateState(w, "all-smoked"), "open");
+    assert.deepEqual(w.github.stepsDispatched().slice(-2).sort(), [
+      "deployed:eu",
+      "published:npm",
+    ]);
+    await w.completeAll("deployed:eu");
+    assert.equal((await w.step("deployed:us")).state, "expected");
+    await w.complete("smoked:eu");
+    assert.equal((await w.step("deployed:us")).state, "dispatched");
+  });
+
+  test("a target that follows another is dispatched once the one it follows is verified", async () => {
+    const w = await throughSmokeTests(world(chain));
+    assert.deepEqual(
+      await states(
+        w,
+        "deployed:production",
+        "published:github-release",
+        "published:npm",
+        "published:homebrew",
+      ),
+      {
+        "deployed:production": "dispatched",
+        "published:github-release": "dispatched",
+        "published:npm": "dispatched",
+        "published:homebrew": "expected",
+      },
+    );
+    await w.complete("published:github-release");
+    await w.wait(60);
+    assert.equal((await w.step("published:homebrew")).state, "expected");
+    w.targets.answers.set("github-release", { state: "serving" });
+    await w.wait(120);
+    assert.equal(
+      await gateState(w, "publish-verification:github-release"),
+      "open",
+    );
+    assert.equal((await w.step("published:homebrew")).state, "dispatched");
+  });
+
+  test("applying the same state again dispatches nothing new", async () => {
+    const w = await start(world(chain));
+    await w.complete("built");
+    const dispatched = w.github.stepsDispatched();
+    const runId = await w.dispatchedRun("built");
+    // The same event again, and another event that changes nothing.
+    assert.deepEqual(await w.send(w.succeeded("built", runId)), {
+      outcome: "duplicate",
+    });
+    assert.equal(
+      (await w.send(w.succeeded("built", runId, 2))).outcome,
+      "ignored",
+    );
+    await w.deliver();
+    assert.deepEqual(w.github.stepsDispatched(), dispatched);
+  });
+});
+
+describe("step-states", () => {
+  test("at the Tracked level only the run that claimed the step counts", async () => {
+    const w = await start(world(chain));
+    const dispatched = await w.dispatchedRun("built");
+    const byHand = 7001;
+    assert.deepEqual(await w.saga.verify({ step: "built", runId: byHand }), {
+      answer: "run",
+    });
+    assert.deepEqual(
+      await w.saga.verify({ step: "built", runId: dispatched }),
+      {
+        answer: "stop",
+        reason: "another run of this release has claimed built",
+      },
+    );
+    assert.equal(
+      (await w.send(w.succeeded("built", dispatched))).outcome,
+      "ignored",
+    );
+    const built = await w.step("built");
+    assert.equal(built.state, "dispatched");
+    assert.deepEqual(
+      built.ignored.map((e) => e.runId),
+      [dispatched],
+    );
+    assert.equal(built.run, byHand);
+    await w.send(w.succeeded("built", byHand));
+    assert.equal((await w.step("built")).state, "succeeded");
+  });
+
+  test("a run told to stop does not count when GitHub reports its working job as succeeded", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    w.github.runs.set(runId, {
+      status: "pending",
+      attempt: 1,
+      working: "success",
+      report: "pending",
+    });
+    await w.wait(60);
+    assert.equal((await w.step("built")).state, "dispatched");
+    w.github.runs.get(runId).status = "completed";
+    w.github.runs.get(runId).report = "skipped";
+    await w.wait(120);
+    const built = await w.step("built");
+    assert.equal(built.state, "failed");
+    assert.deepEqual(built.cause, { kind: "not-claimed", runId });
+  });
+
+  test("a step whose report was lost succeeds on GitHub's report of its working job", async () => {
+    const w = await throughSmokeTests(world(chain));
+    const runId = await w.dispatchedRun("published:npm");
+    await w.saga.verify({ step: "published:npm", runId });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "failure",
+    });
+    const before = w.github.dispatches.length;
+    await w.wait(60);
+    const step = await w.step("published:npm");
+    assert.equal(step.state, "succeeded");
+    assert.equal(step.attempts, 1, "the step is not run again");
+    assert.equal(w.github.dispatches.length, before);
+    assert.ok(w.reminders().some((r) => r.subject === "npm"));
+  });
+
+  test("built succeeds only on its event, and fails when its report job ends without succeeding", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId });
+    const run = {
+      status: "pending",
+      attempt: 1,
+      working: "success",
+      report: "pending",
+    };
+    w.github.runs.set(runId, run);
+    await w.wait(60);
+    run.report = "success";
+    run.status = "completed";
+    await w.wait(120);
+    assert.equal(
+      (await w.step("built")).state,
+      "dispatched",
+      "its event is on its way",
+    );
+    run.report = "failure";
+    await w.wait(240);
+    const built = await w.step("built");
+    assert.equal(built.state, "failed");
+    assert.deepEqual(built.cause, { kind: "report-lost" });
+  });
+
+  test("a run GitHub never started fails the step", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    w.github.runs.set(runId, {
+      status: "never-started",
+      working: "missing",
+      report: "missing",
+    });
+    await w.wait(60);
+    assert.deepEqual((await w.step("built")).cause, { kind: "never-started" });
+  });
+
+  test("the working job's failure fails the step, from its event or from GitHub", async () => {
+    const w = await start(world(chain));
+    await w.complete("built");
+    const fromEvent = await w.dispatchedRun("staged:staging");
+    await w.saga.verify({ step: "staged:staging", runId: fromEvent });
+    await w.send(w.failed("staged:staging", fromEvent, "cancelled"));
+    assert.deepEqual((await w.step("staged:staging")).cause, {
+      kind: "job",
+      jobResult: "cancelled",
+    });
+    const fromGitHub = await w.dispatchedRun("smoked:npm");
+    await w.saga.verify({ step: "smoked:npm", runId: fromGitHub });
+    w.github.runs.set(fromGitHub, {
+      status: "pending",
+      attempt: 1,
+      working: "failure",
+      report: "pending",
+    });
+    await w.wait(60);
+    assert.deepEqual((await w.step("smoked:npm")).cause, {
+      kind: "job",
+      jobResult: "failure",
+    });
+  });
+
+  test("a succeeded step stays succeeded", async () => {
+    const w = await start(world(chain));
+    await w.complete("built");
+    const runId = await w.dispatchedRun("built");
+    assert.equal(
+      (await w.send(w.failed("built", runId, "failure", 2))).outcome,
+      "ignored",
+    );
+    assert.equal((await w.step("built")).state, "succeeded");
+  });
+
+  test("the first run to ask for a failed step claims it as a retry and moves it back to dispatched", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId });
+    await w.send(w.failed("built", runId));
+    const byHand = 7002;
+    assert.deepEqual(await w.saga.verify({ step: "built", runId: byHand }), {
+      answer: "run",
+    });
+    const built = await w.step("built");
+    assert.equal(built.state, "dispatched");
+    assert.equal(built.claim, byHand);
+    await w.send(w.succeeded("built", byHand));
+    assert.equal((await w.step("built")).state, "succeeded");
+  });
+
+  test("a gate holds a run started by hand as it holds a dispatch", async () => {
+    const w = await start(world(chain));
+    assert.deepEqual(
+      await w.saga.verify({ step: "deployed:production", runId: 7003 }),
+      {
+        answer: "stop",
+        reason: "deployed:production waits at the gate all-smoked",
+      },
+    );
+    assert.deepEqual(
+      await w.saga.verify({ step: "smoked:staging", runId: 7004 }),
+      {
+        answer: "stop",
+        reason: "smoked:staging has not been dispatched",
+      },
+    );
+  });
+
+  test("at the Versioned level the step's run is the one its dispatch's response named", async () => {
+    const w = await start(world({ ...chain, level: "versioned" }));
+    const runId = await w.dispatchedRun("built");
+    assert.equal((await w.step("built")).run, runId);
+    assert.equal((await w.send(w.succeeded("built", 7005))).outcome, "ignored");
+    await w.send(w.succeeded("built", runId));
+    assert.equal((await w.step("built")).state, "succeeded");
+  });
+
+  test("at the Versioned level, with no run recorded, the first run to report counts", async () => {
+    const w = world({ ...chain, level: "versioned" });
+    w.github.dispatchAnswers.push({ outcome: "unknown", message: "timed out" });
+    await start(w);
+    assert.equal((await w.step("built")).cause.kind, "dispatch-unconfirmed");
+    await w.send(w.succeeded("built", 7006));
+    const built = await w.step("built");
+    assert.equal(built.state, "succeeded");
+    assert.equal(built.run, 7006);
+  });
+});
+
+describe("gates", () => {
+  test("all-smoked waits for every staging deployment and smoke test", async () => {
+    const w = await start(world(chain));
+    await w.completeAll(
+      "built",
+      "staged:staging",
+      "smoked:staging",
+      "smoked:npm",
+    );
+    assert.equal(await gateState(w, "all-smoked"), "waiting");
+    assert.equal((await w.step("deployed:production")).state, "expected");
+    assert.equal((await w.step("published:npm")).state, "expected");
+    const status = await w.status();
+    assert.deepEqual(
+      status.steps
+        .filter((s) => s.step.startsWith("smoked:"))
+        .map((s) => [s.step, s.state]),
+      [
+        ["smoked:staging", "succeeded"],
+        ["smoked:production", "expected"],
+        ["smoked:github-release", "dispatched"],
+        ["smoked:npm", "succeeded"],
+        ["smoked:homebrew", "dispatched"],
+      ],
+    );
+    await w.completeAll("smoked:github-release", "smoked:homebrew");
+    assert.equal(await gateState(w, "all-smoked"), "open");
+  });
+
+  test("a publish target's verification opens once the target serves the version", async () => {
+    const w = await throughSmokeTests(world(chain));
+    await w.complete("published:npm");
+    assert.equal(await gateState(w, "publish-verification:npm"), "waiting");
+    w.targets.answers.set("npm", { state: "serving" });
+    await w.wait(60);
+    assert.equal(await gateState(w, "publish-verification:npm"), "open");
+    assert.deepEqual(w.targets.staged.npm, {
+      files: [{ name: "npm.tgz", sha256: "a".repeat(64) }],
+    });
+  });
+
+  test("a checksum that differs refuses the target's verification and holds what follows", async () => {
+    const w = await throughSmokeTests(world(chain));
+    await w.completeAll(
+      "deployed:production",
+      "smoked:production",
+      "published:github-release",
+    );
+    w.targets.answers.set("github-release", {
+      state: "mismatch",
+      cause: "the served checksum differs from the staged file's",
+    });
+    await w.wait(60);
+    const state = await w.state();
+    assert.equal(
+      state.gates["publish-verification:github-release"].state,
+      "refused",
+    );
+    assert.equal(state.steps["published:github-release"].state, "succeeded");
+    assert.equal(state.steps["published:homebrew"].state, "expected");
+    assert.equal(state.steps.announced.state, "expected");
+    const status = w.github.lastCheck().status;
+    assert.equal(status.conclusion, "failure");
+    assert.deepEqual(status.actions, ["abandon"], "Abandon, not Retry");
+    assert.equal(
+      status.gates.find((g) => g.target === "github-release").cause,
+      "the served checksum differs from the staged file's",
+    );
+  });
+
+  test("release-complete opens once production and every publish verification succeeded, and the announcement follows", async () => {
+    const w = await throughSmokeTests(world(chain));
+    for (const target of ["github-release", "npm", "homebrew"])
+      w.targets.answers.set(target, { state: "serving" });
+    await w.completeAll(
+      "deployed:production",
+      "published:github-release",
+      "published:npm",
+    );
+    await w.wait(60);
+    await w.complete("published:homebrew");
+    await w.wait(60);
+    assert.equal(await gateState(w, "release-complete"), "waiting");
+    assert.equal((await w.step("announced")).state, "expected");
+    await w.complete("smoked:production");
+    assert.equal(await gateState(w, "release-complete"), "open");
+    assert.equal((await w.step("announced")).state, "dispatched");
+  });
+
+  test("production and publish steps wait at release-order until the index says the release is next", async () => {
+    const w = world(chain);
+    w.index.order = { state: "waiting", waitsFor: "812345678/0.5.2" };
+    await throughSmokeTests(w);
+    assert.equal((await w.step("deployed:production")).state, "expected");
+    const gate = (await w.status()).gates.find(
+      (g) => g.gate === "release-order",
+    );
+    assert.deepEqual(gate, {
+      gate: "release-order",
+      state: "waiting",
+      waitsFor: "812345678/0.5.2",
+    });
+    w.index.order = { state: "open" };
+    await w.send(
+      w.envelope({
+        id: "812345678/0.6.0:Reminder:release-order:index-1",
+        kind: "event",
+        type: "Reminder",
+        body: { gate: "release-order" },
+      }),
+    );
+    assert.equal((await w.step("deployed:production")).state, "dispatched");
+  });
+});
+
+describe("reminders", () => {
+  test("a publish target is checked again with a doubling delay, up to 24 hours", async () => {
+    const w = await throughSmokeTests(world(chain));
+    await w.complete("published:npm");
+    const delays = [];
+    for (let i = 0; i < 14; i += 1) {
+      const reminder = w.reminders().find((r) => r.subject === "npm");
+      delays.push(reminder.delaySeconds);
+      await w.wait(reminder.delaySeconds);
+    }
+    assert.deepEqual(delays, [
+      60,
+      120,
+      240,
+      480,
+      960,
+      1920,
+      3840,
+      7680,
+      15360,
+      30720,
+      61440,
+      DAY,
+      DAY,
+      DAY,
+    ]);
+    assert.equal(w.targets.checks.filter((t) => t === "npm").length, 14);
+    assert.equal(
+      await gateState(w, "publish-verification:npm"),
+      "waiting",
+      "waiting is not failing",
+    );
+  });
+
+  test("follow-ups of a running step continue with a growing delay, up to an hour", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId });
+    const delays = [];
+    for (let i = 0; i < 8; i += 1) {
+      const reminder = w.reminders().find((r) => r.subject === "built");
+      delays.push(reminder.delaySeconds);
+      await w.wait(reminder.delaySeconds);
+    }
+    assert.deepEqual(delays, [60, 120, 240, 480, 960, 1920, 3600, 3600]);
+    assert.ok(w.github.reads.every((id) => id === runId));
+    assert.equal((await w.step("built")).state, "dispatched");
+  });
+
+  test("a reminder whose step changed state since it was sent is dropped", async () => {
+    const w = await start(world(chain));
+    const [reminder] = w.queue.filter((m) => m.body.type === "Reminder");
+    await w.complete("built");
+    const reads = w.github.reads.length;
+    assert.deepEqual(await w.send(reminder.body), {
+      outcome: "ignored",
+      reason: "the reminder is stale",
+    });
+    assert.equal(w.github.reads.length, reads);
+  });
+
+  test("a rate-limited dispatch is delayed with a reminder instead of failing the step", async () => {
+    const w = world(chain);
+    w.github.dispatchAnswers.push({
+      outcome: "rate-limited",
+      retryAfterSeconds: 600,
+    });
+    await start(w);
+    const built = await w.step("built");
+    assert.equal(built.state, "dispatched");
+    assert.equal(built.dispatch.outcome, "deferred");
+    assert.equal(built.reminder.delaySeconds, 600);
+    await w.wait(60);
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+    await w.wait(540);
+    assert.deepEqual(w.github.stepsDispatched(), ["built", "built"]);
+    assert.equal((await w.step("built")).dispatch.outcome, "started");
+  });
+
+  test("at the Tracked level a dispatch whose answer was lost is dispatched again", async () => {
+    const w = world(chain);
+    w.github.dispatchAnswers.push({
+      outcome: "unknown",
+      message: "no response",
+    });
+    await start(w);
+    assert.equal((await w.step("built")).state, "dispatched");
+    await w.wait(60);
+    const built = await w.step("built");
+    assert.equal(built.attempts, 2);
+    assert.equal(
+      built.dispatch.commandId,
+      "812345678/0.6.0:built:DispatchStep:2",
+    );
+    assert.deepEqual(w.github.stepsDispatched(), ["built", "built"]);
+  });
+
+  test("at the Versioned level a dispatch GitHub did not confirm fails the step, and Retry leaves it", async () => {
+    const w = world({ ...chain, level: "versioned" });
+    w.github.dispatchAnswers.push({
+      outcome: "unknown",
+      message: "no response",
+    });
+    await start(w);
+    const status = w.github.lastCheck().status;
+    assert.equal(status.conclusion, "failure");
+    assert.deepEqual(status.actions, ["abandon"]);
+    assert.match(status.steps[0].cause, /look for the step's run in GitHub/);
+    assert.equal(
+      (await w.send(w.press("RetryRequested", "d-1"))).outcome,
+      "ignored",
+    );
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+  });
+
+  test("a workflow missing from the default branch fails the step with that cause", async () => {
+    const w = world(chain);
+    w.github.dispatchAnswers.push({
+      outcome: "workflow-not-found",
+      message: "release.yml",
+    });
+    await start(w);
+    assert.deepEqual((await w.step("built")).cause, {
+      kind: "workflow-not-found",
+      message: "release.yml",
+    });
+  });
+});
+
+describe("failure-and-retry", () => {
+  test("a failed step holds the release; the check offers Retry and Abandon", async () => {
+    const w = await start(world(chain));
+    await w.complete("built");
+    const runId = await w.dispatchedRun("staged:staging");
+    await w.saga.verify({ step: "staged:staging", runId });
+    await w.send(w.failed("staged:staging", runId));
+    await w.completeAll(...smokeTests.slice(1));
+    assert.equal((await w.step("smoked:staging")).state, "expected");
+    assert.equal(await gateState(w, "all-smoked"), "waiting");
+    assert.equal((await w.step("deployed:production")).state, "expected");
+    const { status } = w.github.lastCheck();
+    assert.equal(status.conclusion, "failure");
+    assert.deepEqual(status.actions, ["retry", "abandon"]);
+    const staged = status.steps.find((s) => s.step === "staged:staging");
+    assert.equal(staged.cause, "the working job ended failure");
+    assert.equal(staged.runId, runId);
+  });
+
+  test("Retry re-runs the failed jobs of the step's run, keeps its claim, and the release continues", async () => {
+    const w = await start(world(chain));
+    await w.complete("built");
+    const runId = await w.dispatchedRun("staged:staging");
+    await w.saga.verify({ step: "staged:staging", runId });
+    await w.send(w.failed("staged:staging", runId));
+    const failedCheck = w.github.lastCheck().checkRunId ?? 9001;
+    await w.send(w.press("RetryRequested", "delivery-1"));
+    await w.deliver();
+    assert.deepEqual(w.github.reruns, [runId]);
+    const step = await w.step("staged:staging");
+    assert.equal(step.state, "dispatched");
+    assert.equal(step.claim, runId, "the re-run keeps the claim");
+    assert.equal(
+      step.dispatch.commandId,
+      "812345678/0.6.0:staged:staging:RerunStep:2",
+    );
+    assert.deepEqual(
+      await w.saga.verify({ step: "staged:staging", runId, attempt: 2 }),
+      {
+        answer: "run",
+      },
+    );
+    await w.send(w.succeeded("staged:staging", runId, 2));
+    await w.deliver();
+    assert.equal((await w.step("smoked:staging")).state, "dispatched");
+    assert.deepEqual(
+      w.github.stepsDispatched().filter((s) => s === "built"),
+      ["built"],
+    );
+    const newCheck = (await w.state()).check.id;
+    assert.notEqual(
+      newCheck,
+      failedCheck,
+      "the release moved on under a new check run",
+    );
+    assert.ok(w.index.checkRuns.includes(newCheck));
+  });
+
+  test("a late event from before the re-run does not fail the step again", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "failure",
+      report: "success",
+    });
+    await w.wait(60);
+    assert.equal((await w.step("built")).state, "failed");
+    await w.send(w.press("RetryRequested", "delivery-2"));
+    await w.deliver();
+    assert.equal(
+      (await w.send(w.failed("built", runId, "failure", 1))).outcome,
+      "ignored",
+    );
+    assert.equal((await w.step("built")).state, "dispatched");
+  });
+
+  test("Retry dispatches again a step whose run is older than 30 days, and clears its claim", async () => {
+    const w = await start(world(chain));
+    await w.complete("built");
+    const runId = await w.dispatchedRun("staged:staging");
+    await w.saga.verify({ step: "staged:staging", runId });
+    await w.send(w.failed("staged:staging", runId));
+    w.clock += 31 * DAY * 1000;
+    await w.send(w.press("RetryRequested", "delivery-3"));
+    await w.deliver();
+    assert.deepEqual(w.github.reruns, []);
+    const step = await w.step("staged:staging");
+    assert.equal(step.claim, undefined);
+    assert.notEqual(step.dispatch.runId, runId);
+    assert.deepEqual(
+      await w.saga.verify({ step: "staged:staging", runId }),
+      {
+        answer: "run",
+      },
+      "the old run may claim again: the first run of the new dispatch to ask",
+    );
+  });
+
+  test("Retry dispatches again a step whose run completed without claiming it", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "skipped",
+    });
+    await w.wait(60);
+    await w.send(w.press("RetryRequested", "delivery-4"));
+    await w.deliver();
+    assert.deepEqual(w.github.reruns, []);
+    assert.deepEqual(w.github.stepsDispatched(), ["built", "built"]);
+  });
+
+  test("a lost build report is re-run without building again; after 30 days the release holds for Abandon", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "failure",
+    });
+    await w.wait(60);
+    assert.deepEqual(w.github.lastCheck().status.actions, ["retry", "abandon"]);
+    await w.send(w.press("RetryRequested", "delivery-5"));
+    await w.deliver();
+    assert.deepEqual(w.github.reruns, [runId]);
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+    await w.send(w.succeeded("built", runId, 2));
+    assert.equal((await w.step("built")).state, "succeeded");
+
+    const old = await start(world(chain));
+    const oldRun = await old.dispatchedRun("built");
+    await old.saga.verify({ step: "built", runId: oldRun });
+    old.github.runs.set(oldRun, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "failure",
+    });
+    await old.wait(60);
+    old.clock += 31 * DAY * 1000;
+    assert.deepEqual((await old.status()).actions, ["abandon"]);
+    assert.equal(
+      (await old.send(old.press("RetryRequested", "delivery-6"))).outcome,
+      "ignored",
+    );
+    assert.deepEqual(old.github.stepsDispatched(), ["built"]);
+  });
+
+  test("a re-run GitHub refuses becomes a new dispatch of the step", async () => {
+    const w = await start(world(chain));
+    await w.complete("built");
+    const runId = await w.dispatchedRun("staged:staging");
+    await w.saga.verify({ step: "staged:staging", runId });
+    await w.send(w.failed("staged:staging", runId));
+    w.github.rerunAnswers.push({ outcome: "refused", message: "too old" });
+    await w.send(w.press("RetryRequested", "delivery-7"));
+    await w.deliver();
+    assert.deepEqual(w.github.reruns, [runId]);
+    const step = await w.step("staged:staging");
+    assert.equal(step.dispatch.type, "DispatchStep");
+    assert.equal(step.dispatch.outcome, "started");
+    assert.equal(step.claim, undefined);
+  });
+
+  test("Retry retries every failed step that it can fix", async () => {
+    const w = await start(world(chain));
+    await w.complete("built");
+    for (const step of ["staged:staging", "smoked:npm"]) {
+      const runId = await w.dispatchedRun(step);
+      await w.saga.verify({ step, runId });
+      await w.send(w.failed(step, runId));
+    }
+    await w.send(w.press("RetryRequested", "delivery-8"));
+    await w.deliver();
+    assert.equal(w.github.reruns.length, 2);
+  });
+});
+
+describe("release-end", () => {
+  test("a release completes when release-complete opens and its announcement succeeded", async () => {
+    const w = await throughSmokeTests(world(chain));
+    for (const target of ["github-release", "npm", "homebrew"])
+      w.targets.answers.set(target, { state: "serving" });
+    await w.completeAll(
+      "deployed:production",
+      "smoked:production",
+      "published:github-release",
+      "published:npm",
+    );
+    await w.wait(60);
+    await w.complete("published:homebrew");
+    await w.wait(60);
+    assert.equal((await w.state()).state, "open");
+    await w.complete("announced");
+    assert.equal((await w.state()).state, "completed");
+    assert.equal(w.github.lastCheck().status.conclusion, "success");
+    assert.equal(w.index.summaries.at(-1).state, "completed");
+    assert.deepEqual(await scheduled(w), []);
+    const calls = [w.github.dispatches.length, w.github.reads.length];
+    await w.wait(DAY);
+    assert.deepEqual(
+      [w.github.dispatches.length, w.github.reads.length],
+      calls,
+    );
+  });
+
+  test("a release without an announcement completes when release-complete opens", async () => {
+    const w = await start(world({ targets: { npm: { kind: "npm" } } }));
+    w.targets.answers.set("npm", { state: "serving" });
+    await w.completeAll("built", "smoked:npm", "published:npm");
+    await w.wait(60);
+    assert.equal((await w.state()).state, "completed");
+  });
+
+  test("Abandon ends the release; nothing more is dispatched and the check concludes neutral", async () => {
+    const w = await start(world(chain));
+    await w.complete("built");
+    const runId = await w.dispatchedRun("staged:staging");
+    await w.saga.verify({ step: "staged:staging", runId });
+    await w.send(w.failed("staged:staging", runId));
+    await w.send(w.press("ReleaseAbandoned", "delivery-9"));
+    const state = await w.state();
+    assert.equal(state.state, "abandoned");
+    assert.equal(state.ended.by, "boblangley");
+    const dispatched = w.github.dispatches.length;
+    for (const step of smokeTests.slice(1)) {
+      const smoke = await w.dispatchedRun(step);
+      assert.equal((await w.send(w.succeeded(step, smoke))).outcome, "ignored");
+    }
+    await w.wait(DAY);
+    assert.equal(w.github.dispatches.length, dispatched);
+    assert.equal(w.github.lastCheck().status.conclusion, "neutral");
+    assert.equal(
+      (await w.send(w.press("RetryRequested", "delivery-10"))).outcome,
+      "ignored",
+    );
+    assert.deepEqual(await w.saga.verify({ step: "smoked:npm", runId: 7010 }), {
+      answer: "stop",
+      reason: "the release is abandoned",
+    });
+  });
+
+  test("a command queued before the release ended is not sent to GitHub", async () => {
+    const w = world(chain);
+    await w.send(w.releaseStarted());
+    await w.send(w.press("ReleaseAbandoned", "delivery-11"));
+    await w.deliver();
+    assert.deepEqual(w.github.dispatches, []);
+  });
+
+  test("abandon.yml run by hand ends the release", async () => {
+    const w = await start(world(chain));
+    await w.send(
+      w.envelope({
+        id: "7020:1:ReleaseAbandoned",
+        kind: "event",
+        type: "ReleaseAbandoned",
+        provenance: {
+          workflow_ref:
+            "wyrd-company/intentional/.github/workflows/abandon.yml@refs/heads/main",
+          ref: "refs/heads/main",
+          sha: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          run_id: "7020",
+          run_attempt: "1",
+          actor: "maintainer",
+        },
+        body: {},
+      }),
+    );
+    const state = await w.state();
+    assert.equal(state.state, "abandoned");
+    assert.equal(state.ended.by, "maintainer");
+  });
+
+  test("ReleaseSuperseded ends the release as superseded", async () => {
+    const w = await start(world(chain));
+    await w.send(w.superseded("812345678/0.7.0"));
+    const status = await w.status();
+    assert.equal(status.state, "superseded");
+    assert.equal(status.supersededBy, "812345678/0.7.0");
+    assert.equal(status.conclusion, "neutral");
+  });
+
+  test("a release run in progress when the release ended keeps its follow-ups until it finishes", async () => {
+    const w = await throughSmokeTests(world(chain));
+    const deploy = await w.dispatchedRun("deployed:production");
+    await w.saga.verify({ step: "deployed:production", runId: deploy });
+    const unclaimed = await w.dispatchedRun("published:npm");
+    await w.send(w.superseded("812345678/0.7.0"));
+    assert.equal(w.index.summaries.at(-1).releaseRunInProgress, true);
+    assert.deepEqual(
+      await scheduled(w),
+      ["deployed:production"],
+      "only the release run keeps its follow-ups",
+    );
+    await w.send(w.succeeded("published:npm", unclaimed));
+    assert.equal((await w.step("published:npm")).state, "dispatched");
+    w.github.runs.set(deploy, {
+      status: "completed",
+      attempt: 1,
+      working: "cancelled",
+      report: "success",
+    });
+    await w.wait(60);
+    const step = await w.step("deployed:production");
+    assert.equal(step.releaseRun, "finished");
+    assert.equal(w.index.summaries.at(-1).releaseRunInProgress, false);
+    assert.deepEqual(await scheduled(w), []);
+    assert.equal((await w.step("smoked:production")).state, "expected");
+  });
+});
+
+describe("idempotency", () => {
+  test("applying every message twice changes nothing and dispatches nothing new", async () => {
+    const play = async (twice) => {
+      const w = world(chain);
+      if (twice) {
+        const send = w.send.bind(w);
+        w.send = async (envelope) => {
+          const receipt = await send(envelope);
+          assert.deepEqual(await send(envelope), { outcome: "duplicate" });
+          return receipt;
+        };
+      }
+      for (const target of ["github-release", "npm", "homebrew"])
+        w.targets.answers.set(target, { state: "serving" });
+      await throughSmokeTests(w);
+      await w.completeAll(
+        "deployed:production",
+        "smoked:production",
+        "published:github-release",
+        "published:npm",
+      );
+      await w.wait(60);
+      await w.complete("published:homebrew");
+      await w.wait(60);
+      await w.complete("announced");
+      return w;
+    };
+    const once = await play(false);
+    const twice = await play(true);
+    assert.equal((await twice.state()).state, "completed");
+    assert.deepEqual(twice.github.dispatches, once.github.dispatches);
+    assert.deepEqual(twice.github.reruns, once.github.reruns);
+    assert.deepEqual(twice.targets.checks, once.targets.checks);
+    assert.deepEqual(await twice.state(), await once.state());
+  });
+
+  test("a command delivered twice calls GitHub once", async () => {
+    const w = world(chain);
+    await w.send(w.releaseStarted());
+    const [command] = w.queue.filter((m) => m.body.kind === "command");
+    await w.send(command.body);
+    assert.deepEqual(await w.send(command.body), { outcome: "duplicate" });
+    assert.equal(w.github.dispatches.length, 1);
+  });
+});

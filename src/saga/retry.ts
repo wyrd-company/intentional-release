@@ -1,0 +1,42 @@
+// What Retry does for a failed step, as `failure-and-retry` in
+// docs/technical-designs/release-orchestration.yml describes.
+
+import type { StepRecord } from "./state.ts";
+
+/** GitHub re-runs a run's jobs for 30 days after the run. */
+export const RERUN_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * `rerun`: re-run the failed jobs of the step's run, keeping its claim.
+ * `dispatch`: dispatch the step again, clearing its claim.
+ * `leave`: Retry cannot fix the step.
+ */
+export type RetryAction = "rerun" | "dispatch" | "leave";
+
+const canRerun = (step: StepRecord, now: Date): boolean => {
+  if (step.run === undefined) return false;
+  const run = step.runs.find((known) => known.id === step.run);
+  if (!run || run.rerunRefused) return false;
+  return now.getTime() - Date.parse(run.since) < RERUN_WINDOW_MS;
+};
+
+export const retryAction = (step: StepRecord, now: Date): RetryAction => {
+  if (step.state !== "failed" || !step.cause) return "leave";
+  switch (step.cause.kind) {
+    case "dispatch-unconfirmed":
+      // Versioned: a run may have started; a person looks in GitHub.
+      return "leave";
+    case "report-lost":
+      // A new dispatch would build again.
+      return canRerun(step, now) ? "rerun" : "leave";
+    case "job":
+      // `approved` fails only when a reviewer rejected it or its wait ended.
+      return step.name !== "approved" && canRerun(step, now)
+        ? "rerun"
+        : "dispatch";
+    default:
+      // No run, a run that never started, or one that did not claim the
+      // step: there is no failed job to re-run.
+      return "dispatch";
+  }
+};
