@@ -87,14 +87,7 @@ design-challenges:
     request of changed workflow files.
 proposed-design:
   high-level-overview: >-
-    The template renders a chain of small workflows into the repository, one
-    for each step of a release. `version.yml` lands the version commit, tags
-    it and reports Release Started to the service. The service dispatches
-    `release.yml`, which builds the tagged commit once and stages its files,
-    and then each later step at the release's tag, and each workflow reports
-    its result to the service in a job of its own. The interview's answers
-    decide which workflows the template renders, and render into the plan
-    the service follows.
+    The template is a Toha template in `wyrd-company/intentional-release`, the repository that holds the service's code. It renders a chain of small workflows into the repository, one for each step of a release. `version.yml` lands the version commit, tags it and reports Release Started to the service. The service dispatches `release.yml`, which builds the tagged commit once and stages its files, and then each later step at the release's tag, and each workflow reports its result to the service in a job of its own. The interview's answers decide which workflows the template renders, and render into the plan the service follows.
   workflow-chain: >-
     The template renders one workflow file per step under
     `.github/workflows/`. `ci.yml` builds and tests on every push.
