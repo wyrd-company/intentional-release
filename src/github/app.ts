@@ -1,0 +1,201 @@
+import type { Registration } from "../state/repository-registrations.ts";
+import { readSecret, type Secret } from "./secrets.ts";
+
+const githubApi = "https://api.github.com";
+const signingAlgorithm = "RSASSA-PKCS1-v1_5";
+
+export interface GitHubAppEnv {
+  GITHUB_APP_ID: Secret;
+  GITHUB_APP_PRIVATE_KEY: Secret;
+}
+
+function base64Url(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+}
+
+function der(tag: number, value: Uint8Array): Uint8Array<ArrayBuffer> {
+  const length = [];
+  for (let n = value.length; n > 0; n >>>= 8) length.unshift(n & 0xff);
+  const lengthBytes =
+    value.length < 128 ? [value.length] : [0x80 | length.length, ...length];
+  return new Uint8Array([tag, ...lengthBytes, ...value]);
+}
+
+function privateKeyBytes(pem: string): Uint8Array<ArrayBuffer> {
+  const match = pem
+    .trim()
+    .match(
+      /^-----BEGIN (RSA PRIVATE KEY|PRIVATE KEY)-----\s+([A-Za-z0-9+/=\s]+)-----END \1-----$/,
+    );
+  if (!match) throw new Error("Invalid GitHub App private key");
+  const key = Uint8Array.from(atob(match[2]), (character) =>
+    character.charCodeAt(0),
+  );
+  if (match[1] === "PRIVATE KEY") return key;
+
+  // GitHub issues PKCS#1 keys. Web Crypto imports PKCS#8 PrivateKeyInfo.
+  const rsaEncryption = [
+    0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+    0x01, 0x05, 0x00,
+  ];
+  return der(
+    0x30,
+    new Uint8Array([0x02, 0x01, 0x00, ...rsaEncryption, ...der(0x04, key)]),
+  );
+}
+
+async function signAppJwt(env: GitHubAppEnv): Promise<string> {
+  const [appId, pem] = await Promise.all([
+    readSecret(env.GITHUB_APP_ID),
+    readSecret(env.GITHUB_APP_PRIVATE_KEY),
+  ]);
+  const privateKey = await crypto.subtle.importKey(
+    "pkcs8",
+    privateKeyBytes(pem),
+    { name: signingAlgorithm, hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+
+  const encoder = new TextEncoder();
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64Url(
+    encoder.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })),
+  );
+  const claims = base64Url(
+    encoder.encode(
+      JSON.stringify({ iss: appId, iat: now - 60, exp: now + 540 }),
+    ),
+  );
+  const jwt = `${header}.${claims}`;
+  const signature = await crypto.subtle.sign(
+    signingAlgorithm,
+    privateKey,
+    encoder.encode(jwt),
+  );
+  return `${jwt}.${base64Url(new Uint8Array(signature))}`;
+}
+
+interface RepositoryMetadata {
+  fullName: string;
+  defaultBranch: string;
+}
+
+export function createGitHubApp(
+  env: GitHubAppEnv,
+  request: typeof fetch = fetch,
+) {
+  async function call(
+    path: string,
+    token: string,
+    body?: object,
+  ): Promise<Response> {
+    return request(`${githubApi}${path}`, {
+      method: body ? "POST" : "GET",
+      redirect: "error",
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "user-agent": "intentional-release",
+        "x-github-api-version": "2022-11-28",
+      },
+      body: body && JSON.stringify(body),
+    });
+  }
+
+  async function getInstallationToken(
+    registration: Registration,
+  ): Promise<string> {
+    const jwt = await signAppJwt(env);
+    const response = await call(
+      `/app/installations/${registration.installationId}/access_tokens`,
+      jwt,
+      {
+        repository_ids: [registration.repositoryId],
+        permissions: { metadata: "read" },
+      },
+    );
+    if (!response.ok)
+      throw new Error(`GitHub installation token failed (${response.status})`);
+    const { token } = await response.json<{ token?: unknown }>();
+    if (typeof token !== "string" || !token)
+      throw new Error("GitHub returned no installation token");
+    return token;
+  }
+
+  async function getRepositoryMetadata(
+    registration: Registration,
+    token: string,
+  ): Promise<RepositoryMetadata | undefined> {
+    const response = await call(
+      `/repositories/${registration.repositoryId}`,
+      token,
+    );
+    if (response.status === 404) return;
+    if (!response.ok)
+      throw new Error(`GitHub repository lookup failed (${response.status})`);
+    const repository = await response.json<{
+      id?: number;
+      owner?: { id?: number };
+      full_name?: string;
+      default_branch?: string;
+    }>();
+    if (
+      repository.id !== registration.repositoryId ||
+      repository.owner?.id !== registration.repositoryOwnerId
+    )
+      return;
+    if (!repository.full_name || !repository.default_branch) {
+      throw new Error("GitHub returned incomplete repository metadata");
+    }
+    return {
+      fullName: repository.full_name,
+      defaultBranch: repository.default_branch,
+    };
+  }
+
+  return {
+    async getRepository(
+      registration: Registration,
+    ): Promise<RepositoryMetadata | undefined> {
+      return getRepositoryMetadata(
+        registration,
+        await getInstallationToken(registration),
+      );
+    },
+    async hasWriteAccess(
+      registration: Registration,
+      sender: { login: string; id: number },
+    ): Promise<boolean> {
+      const token = await getInstallationToken(registration);
+      const repository = await getRepositoryMetadata(registration, token);
+      if (!repository) return false;
+
+      const name = repository.fullName
+        .split("/")
+        .map(encodeURIComponent)
+        .join("/");
+      const response = await call(
+        `/repos/${name}/collaborators/${encodeURIComponent(sender.login)}/permission`,
+        token,
+      );
+      if (response.status === 404) return false;
+      if (!response.ok)
+        throw new Error(
+          `GitHub collaborator permission failed (${response.status})`,
+        );
+      const { permission, user } = await response.json<{
+        permission?: string;
+        user?: { id?: number };
+      }>();
+      return (
+        user?.id === sender.id &&
+        (permission === "write" || permission === "admin")
+      );
+    },
+  };
+}

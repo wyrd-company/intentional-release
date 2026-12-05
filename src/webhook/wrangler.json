@@ -21,6 +21,11 @@
         "name": "RELEASE_INDEX",
         "class_name": "ReleaseIndex",
         "script_name": "intentional-release-state"
+      },
+      {
+        "name": "REPOSITORY_REGISTRATIONS",
+        "class_name": "RepositoryRegistrations",
+        "script_name": "intentional-release-state"
       }
     ]
   }
