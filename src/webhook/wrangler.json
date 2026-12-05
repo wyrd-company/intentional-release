@@ -7,6 +7,12 @@
   "workers_dev": false,
   "preview_urls": false,
   "send_metrics": false,
+  "routes": [
+    {
+      "pattern": "release.intentional.foo/webhooks/github",
+      "zone_name": "intentional.foo"
+    }
+  ],
   "queues": {
     "producers": [
       {
