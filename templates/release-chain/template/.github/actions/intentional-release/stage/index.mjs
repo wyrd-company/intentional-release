@@ -12,14 +12,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import {
-  FinalError,
-  input,
-  log,
-  main,
-  setOutput,
-  warning,
-} from "../service.mjs";
+import { FinalError, input, log, main, setOutput } from "../service.mjs";
 
 const fileName = /^[^/\\\s]+$/;
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -162,6 +155,22 @@ export const stage = async ({
 
   const assets = async () => gh.all(`${gh.base}/releases/${draft.id}/assets`);
   const present = new Map((await assets()).map((asset) => [asset.name, asset]));
+  // Publishing the draft publishes every file it holds, so it may hold only
+  // the files this run stages and reports, which are the files smoke tested.
+  const expected = new Set(
+    Object.values(targets)
+      .flat()
+      .map(({ name }) => name),
+  );
+  const unreported = (names) => {
+    const extra = [...names].filter((name) => !expected.has(name)).sort();
+    if (extra.length > 0) {
+      throw new FinalError(
+        `The draft GitHub Release for ${release} holds ${extra.join(", ")}, which this run does not stage. Publishing the draft would publish them untested. Delete them from the draft, then run this again.`,
+      );
+    }
+  };
+  unreported(present.keys());
   const uploadUrl = draft.upload_url.replace(/\{.*\}$/, "");
   for (const file of Object.values(targets).flat()) {
     const asset = present.get(file.name);
@@ -224,17 +233,7 @@ export const stage = async ({
       ),
     };
   }
-  const expected = new Set(
-    Object.values(targets)
-      .flat()
-      .map(({ name }) => name),
-  );
-  const extra = [...staged.keys()].filter((name) => !expected.has(name));
-  if (extra.length > 0) {
-    warning(
-      `The draft GitHub Release for ${release} also holds ${extra.join(", ")}, which this run did not stage. Publishing the draft publishes them too.`,
-    );
-  }
+  unreported(staged.keys());
   return result;
 };
 

@@ -34,7 +34,6 @@ const escapeData = (text) =>
     .replaceAll("\n", "%0A");
 export const log = (text) => console.log(text);
 export const notice = (text) => console.log(`::notice::${escapeData(text)}`);
-export const warning = (text) => console.log(`::warning::${escapeData(text)}`);
 
 // The service URL, which is also the OIDC token's audience. Only a loopback
 // address may use plain HTTP, for tests.

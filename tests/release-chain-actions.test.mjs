@@ -539,6 +539,27 @@ describe("stage action", () => {
     assert.equal(state.deletes, 1);
   });
 
+  test("refuses to report built while the draft holds a file it does not stage", async () => {
+    resetGitHub();
+    await stageInto(
+      stagingFolder({
+        "github-release/app.tar.gz": "app",
+        "github-release/old-app.tar.gz": "old app",
+      }),
+    );
+    const uploads = state.uploads;
+    await assert.rejects(
+      stageInto(stagingFolder({ "github-release/app.tar.gz": "app" })),
+      /The draft GitHub Release for 1\.0\.0 holds old-app\.tar\.gz, which this run does not stage/,
+    );
+    assert.equal(state.uploads, uploads);
+    assert.equal(state.deletes, 0);
+    assert.deepEqual(state.assets.map(({ name }) => name).sort(), [
+      "app.tar.gz",
+      "old-app.tar.gz",
+    ]);
+  });
+
   test("reads a file back when GitHub records no digest for it", async () => {
     resetGitHub();
     state.noDigest = true;
