@@ -1,0 +1,90 @@
+version: "3"
+
+env:
+  WRANGLER_SEND_METRICS: "false"
+
+vars:
+  WORKERS: ingress webhook consumer state
+  WRANGLER: pnpm exec wrangler
+  RUMDL: uvx --no-build --exclude-newer '3 days' --from rumdl==0.3.10 rumdl
+  RYL: uvx --no-build --exclude-newer '3 days' --from ryl==0.30.0 ryl
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list
+    silent: true
+
+  setup:
+    desc: Install the pinned development dependencies
+    cmds:
+      - pnpm install --frozen-lockfile
+
+  build:
+    desc: Bundle each Worker with Wrangler without deploying
+    cmds:
+      - for:
+          var: WORKERS
+        cmd: "{{.WRANGLER}} deploy --dry-run --config src/{{.ITEM}}/wrangler.json --outdir '{{.ROOT_DIR}}/dist/{{.ITEM}}'"
+
+  typecheck:
+    desc: Type-check the Workers against the configured Cloudflare runtime
+    cmds:
+      - mkdir -p .wrangler
+      - "{{.WRANGLER}} types --config src/state/wrangler.json --include-env false .wrangler/runtime.d.ts"
+      - pnpm exec tsc
+
+  lint:
+    desc: Check source, Markdown and YAML lint and formatting
+    cmds:
+      - pnpm exec biome ci .
+      - "{{.RUMDL}} check ."
+      - "{{.RYL}} check ."
+      - "{{.RYL}} format --check ."
+
+  lint:commit-msg:
+    desc: Check a Conventional Commit message
+    cmds:
+      - node scripts/check-commit-message.mjs {{.CLI_ARGS}}
+
+  format:
+    desc: Format source, Markdown and YAML
+    cmds:
+      - pnpm exec biome check --write .
+      - "{{.RUMDL}} fmt ."
+      - "{{.RYL}} format ."
+
+  hooks:install:
+    desc: Install the Lefthook Git hooks
+    cmds:
+      - lefthook install
+
+  test:
+    desc: Run the local Cloudflare integration test
+    cmds:
+      - node --test tests/*.test.mjs
+
+  licenses:
+    desc: Check installed dependency licenses
+    cmds:
+      - pnpm licenses list --json | node scripts/check-licenses.mjs
+
+  audit:
+    desc: Check the lockfile for published security advisories
+    cmds:
+      - pnpm audit
+
+  check:
+    desc: Run the pull request checks
+    cmds:
+      - task: build
+      - task: typecheck
+      - task: lint
+      - task: test
+      - task: licenses
+
+  dev:
+    desc: Run all Workers locally with Wrangler
+    cmds:
+      - "{{.WRANGLER}} dev --config src/ingress/wrangler.json --config src/webhook/wrangler.json --config src/consumer/wrangler.json --config src/state/wrangler.json"

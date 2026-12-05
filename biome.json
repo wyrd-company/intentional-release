@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": [
+      "**",
+      "!docs",
+      "!dist",
+      "!.wrangler",
+      "!.rumdl_cache",
+      "!.ryl_cache",
+      "!**/*.md",
+      "!**/*.yaml",
+      "!**/*.yml"
+    ]
+  },
+  "formatter": {
+    "indentStyle": "space"
+  }
+}
