@@ -10,5 +10,5 @@
     "types": [],
     "skipLibCheck": true
   },
-  "include": [".wrangler/runtime.d.ts", "src/**/*.ts"]
+  "include": [".wrangler/runtime.d.ts", "src/**/*.ts", "tests/**/*.ts"]
 }
