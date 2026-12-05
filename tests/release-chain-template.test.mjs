@@ -448,16 +448,17 @@ describe("release chain template", () => {
   test("records the level picked over the suggestion", () => {
     // A repository that people sign in through: the interview suggests
     // Gated, and the maintainer picks Tracked.
-    const { level, ...answers } = intentionalAnswers;
-    const run = applied(withModel({ ...answers, reaches_accounts: true }));
+    const run = applied(
+      withModel({ ...intentionalAnswers, reaches_accounts: true }),
+    );
     assert.ok(
       run.result.messages.some((message) =>
         message.startsWith("Your answers suggest the Gated level."),
       ),
     );
     const [application] = run.read(".toha.json").applications;
-    assert.equal(application.answers.level, level);
-    assert.equal(run.read(".github/intentional/plan.json").level, level);
+    assert.equal(application.answers.level, "tracked");
+    assert.equal(run.read(".github/intentional/plan.json").level, "tracked");
   });
 
   test("offers only the levels the template renders", () => {
@@ -467,5 +468,9 @@ describe("release chain template", () => {
       assert.deepEqual(Object.keys(run.result.errors), ["level"], level);
       assert.deepEqual(filesIn(run.target), [], level);
     }
+    // When the suggestion is not offered, the level defaults to Tracked.
+    const { level, ...answers } = intentionalAnswers;
+    const run = applied(withModel({ ...answers, reaches_accounts: true }));
+    assert.equal(run.read(".github/intentional/plan.json").level, level);
   });
 });
