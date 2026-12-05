@@ -1,0 +1,73 @@
+version: "3"
+
+env:
+  WRANGLER_SEND_METRICS: "false"
+
+vars:
+  WORKERS: ingress webhook consumer state
+  WRANGLER: pnpm exec wrangler
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list
+    silent: true
+
+  setup:
+    desc: Install the pinned development dependencies
+    cmds:
+      - pnpm install --frozen-lockfile
+
+  build:
+    desc: Bundle each Worker with Wrangler without deploying
+    cmds:
+      - for:
+          var: WORKERS
+        cmd: "{{.WRANGLER}} deploy --dry-run --config src/{{.ITEM}}/wrangler.json --outdir '{{.ROOT_DIR}}/dist/{{.ITEM}}'"
+
+  typecheck:
+    desc: Type-check the Workers against the configured Cloudflare runtime
+    cmds:
+      - mkdir -p .wrangler
+      - "{{.WRANGLER}} types --config src/state/wrangler.json --include-env false .wrangler/runtime.d.ts"
+      - pnpm exec tsc
+
+  lint:
+    desc: Check source and JSON formatting and lint rules
+    cmds:
+      - pnpm exec biome ci .
+
+  format:
+    desc: Format source and JSON
+    cmds:
+      - pnpm exec biome check --write .
+
+  test:
+    desc: Run the local Cloudflare integration test
+    cmds:
+      - node --test tests/*.test.mjs
+
+  licenses:
+    desc: Check installed dependency licenses
+    cmds:
+      - pnpm licenses list --json | node scripts/check-licenses.mjs
+
+  audit:
+    desc: Check the lockfile for published security advisories
+    cmds:
+      - pnpm audit
+
+  check:
+    desc: Run the pull request checks
+    cmds:
+      - task: build
+      - task: typecheck
+      - task: lint
+      - task: test
+      - task: licenses
+
+  dev:
+    desc: Run all Workers locally with Wrangler
+    cmds:
+      - "{{.WRANGLER}} dev --config src/ingress/wrangler.json --config src/webhook/wrangler.json --config src/consumer/wrangler.json --config src/state/wrangler.json"

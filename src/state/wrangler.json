@@ -1,0 +1,32 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "intentional-release-state",
+  "main": "index.ts",
+  "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["no_nodejs_compat", "no_nodejs_compat_v2"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "send_metrics": false,
+  "queues": {
+    "producers": [
+      {
+        "binding": "RELEASE_MESSAGES",
+        "queue": "release-messages"
+      }
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RELEASE_INDEX",
+        "class_name": "ReleaseIndex"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ReleaseSaga", "ReleaseIndex"]
+    }
+  ]
+}
