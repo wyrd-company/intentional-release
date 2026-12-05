@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -100,13 +101,18 @@ describe("the rendered workflows", () => {
     actionlint(renderIntentional().target);
   });
 
-  test("pass actionlint on the release pull request route", () => {
-    actionlint(
-      renderIntentional({
-        ...intentionalAnswers,
-        requires_pull_requests: true,
-      }).target,
+  test("pass actionlint on the release pull request route and its stricter path", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      requires_pull_requests: true,
+      release_contents_check: true,
+    });
+    assert.ok(
+      existsSync(
+        join(rendered.target, ".github/workflows/release-contents.yml"),
+      ),
     );
+    actionlint(rendered.target);
   });
 
   test("pass actionlint for every set of the offered targets", () => {
@@ -242,6 +248,20 @@ describe("the rendered workflows", () => {
     assert.doesNotMatch(abandon, /step:/);
     assert.doesNotMatch(abandon, /verify/);
     assert.match(abandon, /type: ReleaseAbandoned/);
+  });
+
+  test("render the Release contents check only on the stricter path", () => {
+    for (const answers of [
+      intentionalAnswers,
+      { ...intentionalAnswers, requires_pull_requests: true },
+    ]) {
+      const rendered = renderIntentional(answers);
+      assert.ok(
+        !existsSync(
+          join(rendered.target, ".github/workflows/release-contents.yml"),
+        ),
+      );
+    }
   });
 });
 
