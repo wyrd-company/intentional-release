@@ -90,8 +90,9 @@ if [[ -n "$changelog" && -f "$changelog" ]]; then
   ' "$changelog" >"$work/release-notes.md"
 fi
 
+versions="$(jq --compact-output 'map({key: .id, value: .version}) | from_entries' <<<"$units")"
 echo "$release carries $(jq --raw-output 'map("\(.id) \(.version)") | join(", ")' <<<"$units"), and the publish targets $(jq --raw-output 'if length == 0 then "none" else join(", ") end' <<<"$targets")."
 output units "$units"
-output versions "$(jq --compact-output 'map({key: .id, value: .version}) | from_entries' <<<"$units")"
+output versions "$versions"
 output targets "$targets"
 output notes "$work/release-notes.md"
