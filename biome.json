@@ -8,6 +8,7 @@
       "!.wrangler",
       "!.rumdl_cache",
       "!.ryl_cache",
+      "!templates/release-chain/template",
       "!**/*.md",
       "!**/*.yaml",
       "!**/*.yml"

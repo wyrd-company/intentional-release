@@ -1,0 +1,27 @@
+{
+  "level": {{ level | tojson }},
+  "targets": {
+{%- for target in plan_targets %}{% if not loop.first %},{% endif %}
+    {{ target.name | tojson }}: {
+      "kind": {{ target.kind | tojson }},
+      "release_unit": {{ target.release_unit | tojson }},
+      "follows": {{ target.follows | tojson(indent=2) | indent(6) }},
+      "consumer_path": {{ target.consumer_path | tojson(indent=2) | indent(6) }}
+    }
+{%- endfor %}
+  },
+  "environments": {{ environments | tojson }},
+  "gates": {{ gates | tojson(indent=2) | indent(2) }},
+  "workflows": {
+    "built": "release.yml"
+{%- for target in plan_targets %},
+    {{ ("smoked:" ~ target.name) | tojson }}: "smoke.yml"
+{%- endfor %}
+{%- for target in plan_targets %},
+    {{ ("published:" ~ target.name) | tojson }}: {{ ("publish-" ~ target.name ~ ".yml") | tojson }}
+{%- endfor %}
+{%- if announce %},
+    "announced": "announce.yml"
+{%- endif %}
+  }
+}

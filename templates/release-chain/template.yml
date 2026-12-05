@@ -1,0 +1,250 @@
+name: release-chain
+description: >-
+  Intentional Release's chain of release workflows, and the plan the service follows, for a repository that versions its releases with Intentional.
+
+# schemas/release-model.schema.yml is vendored unchanged from
+# wyrd-company/intentional 0.5.1, crates/core/schemas/release-model.schema.yml.
+schemas: schemas
+
+data:
+  # The accountability levels this version of the template renders.
+  rendered_levels: [tracked]
+
+interview:
+  - message: >-
+      Intentional Release follows each release from its version tag to every place people get it. Tell the template where this repository releases to and how much accountability its releases carry, and it writes the plan the service follows.
+
+  - id: release_model
+    type: document
+    prompt: Intentional release model
+    description: >-
+      Toha reads it from .intentional/release-model.json, which Intentional writes. Each publish target publishes one of its release units. If the file is missing, set up Intentional in the repository first.
+    schema: https://intentional.foo/schemas/release-model/1
+    input: .intentional/release-model.json
+
+  - id: release_units
+    computed: release_model.release_units | list
+
+  - id: targets
+    type: multiselect
+    prompt: Where do people get what this repository releases?
+    description: >-
+      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, and homebrew for a formula in a Homebrew tap. Each staged file is installed and tested before it is published, and the service checks that every target serves the release before it calls the release complete.
+    # In chain order. A target can follow only the GitHub Release, which
+    # follows nothing, so no target follows itself.
+    options: [github-release, crates-io, npm, homebrew]
+    validate:
+      min: 1
+
+  # Each target's group ends with a computed node that holds the target's
+  # entry in the plan, with the consumer path its kind calls for.
+
+  - group: github_release
+    when: "'github-release' in targets"
+    nodes:
+      - id: github_release_unit
+        type: select
+        prompt: Which release unit's files does the GitHub Release carry?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        when: release_units | length > 1
+      - id: github_release_target
+        computed: >-
+          {"name": "github-release", "kind": "github-release", "release_unit": github_release_unit, "follows": [], "consumer_path": {}}
+
+  - group: crates_io
+    when: "'crates-io' in targets"
+    nodes:
+      - id: crates_io_unit
+        type: select
+        prompt: Which release unit's version do the crates on crates.io carry?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        when: release_units | length > 1
+      - id: crates_io_packages
+        type: text
+        prompt: Name a crate the release publishes to crates.io (empty to finish)
+        loop:
+          min: 1
+        validate:
+          regex: '^[A-Za-z][A-Za-z0-9_-]*$'
+          max: 64
+      - id: crates_io_from_release
+        type: confirm
+        prompt: >-
+          Do the crates download files from the GitHub Release when they build or install?
+        description: >-
+          If they do, the crates are published only once the GitHub Release is public.
+        default: false
+        when: "'github-release' in targets"
+      - id: crates_io_target
+        computed: >-
+          {"name": "crates-io", "kind": "crates-io", "release_unit": crates_io_unit, "follows": ["github-release"] if crates_io_from_release and 'github-release' in targets else [], "consumer_path": {"registry": "https://index.crates.io", "packages": crates_io_packages}}
+
+  - group: npm
+    when: "'npm' in targets"
+    nodes:
+      - id: npm_unit
+        type: select
+        prompt: Which release unit's version do the npm packages carry?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        when: release_units | length > 1
+      - id: npm_packages
+        type: text
+        prompt: Name a package the release publishes to npm (empty to finish)
+        description: >-
+          The default is each package the release unit's npm projections name in the release model.
+        loop:
+          min: 1
+        default: >-
+          release_model.release_units[npm_unit].projections | selectattr('adapter', 'eq', 'npm') | selectattr('native_identity') | map(attribute='native_identity') | list
+        validate:
+          regex: '^(?:@[^\s/@]+/)?[^\s/@]+$'
+          max: 214
+      - id: npm_stand_in
+        type: confirm
+        prompt: Smoke test the npm packages through a stand-in registry?
+        description: >-
+          With a stand-in, the smoke test publishes each staged tarball to Verdaccio on the smoke runner and installs it from there, which also tests how a registry handles the package's metadata, dependencies and tags. Without one, it installs the tarball in a clean folder. Either way, npm publishes the tarball that was tested.
+        default: false
+      - id: npm_from_release
+        type: confirm
+        prompt: >-
+          Do the npm packages download files from the GitHub Release when they install?
+        description: >-
+          If they do, the packages are published only once the GitHub Release is public.
+        default: false
+        when: "'github-release' in targets"
+      - id: npm_target
+        computed: >-
+          {"name": "npm", "kind": "npm", "release_unit": npm_unit, "follows": ["github-release"] if npm_from_release and 'github-release' in targets else [], "consumer_path": {"registry": "https://registry.npmjs.org", "packages": npm_packages}}
+
+  - group: homebrew
+    when: "'homebrew' in targets"
+    nodes:
+      - id: homebrew_unit
+        type: select
+        prompt: Which release unit does the Homebrew formula install?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        when: release_units | length > 1
+      - id: homebrew_tap
+        type: text
+        prompt: Which GitHub repository is the Homebrew tap?
+        description: >-
+          As owner/name, such as wyrd-company/homebrew-tools. publish-homebrew.yml updates the formula there.
+        required: true
+        validate:
+          regex: '^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$'
+      - id: homebrew_formula
+        type: text
+        prompt: Where is the formula in the tap?
+        default: "Formula/{{ homebrew_unit }}.rb"
+        required: true
+        validate:
+          regex: '^[^/\s]\S*$'
+      - id: homebrew_from_release
+        type: confirm
+        prompt: Does the formula download its files from the GitHub Release?
+        description: >-
+          If it does, the formula is updated only once the GitHub Release is public.
+        default: true
+        when: "'github-release' in targets"
+      - id: homebrew_target
+        computed: >-
+          {"name": "homebrew", "kind": "homebrew", "release_unit": homebrew_unit, "follows": ["github-release"] if homebrew_from_release and 'github-release' in targets else [], "consumer_path": {"repository": homebrew_tap, "path": homebrew_formula}}
+
+  # The plan's publish targets, in chain order.
+  - id: plan_targets
+    computed: >-
+      [github_release_target, crates_io_target, npm_target, homebrew_target] | select | list
+
+  - id: announce
+    type: confirm
+    prompt: Announce each release once every target serves it?
+    description: >-
+      announce.yml runs last, once the service has seen the release at every publish target.
+    default: true
+
+  - id: requires_pull_requests
+    type: confirm
+    prompt: Does the default branch require a pull request for every change?
+    description: >-
+      If it does, version.yml lands each version commit through a release pull request from the branch release/next, and you merge that pull request when you want to release. If it does not, version.yml commits the version to the default branch itself.
+    default: false
+
+  - id: release_contents_check
+    type: confirm
+    prompt: Should the release pull request wait until it is up to date before it merges?
+    description: >-
+      A change can merge after the release pull request was last rebuilt. Without this, merging the release pull request then leaves its tag waiting until version.yml folds the change into the release and you merge the release pull request again. With it, the required check Release contents holds the merge instead, but every pull request into the default branch must then be up to date before it merges.
+    default: false
+    when: requires_pull_requests
+
+  - message: >-
+      Next, what could a bad release of this repository reach? Your answers suggest a level on the accountability ladder.
+
+  - id: reaches_users
+    type: confirm
+    prompt: Do people outside this repository's maintainers install or use what it releases?
+    default: true
+
+  - id: reaches_pipelines
+    type: confirm
+    prompt: >-
+      Does what this repository releases run inside other projects' builds, CI or release workflows?
+    description: >-
+      A bad release there can change what those projects ship, so they need to check what they run.
+    default: false
+
+  - id: reaches_accounts
+    type: confirm
+    prompt: >-
+      Do people sign in through what this repository releases, or trust it with their data, money or secrets?
+    default: false
+
+  - id: suggested_level
+    computed: >-
+      'gated' if reaches_accounts else 'proven' if reaches_pipelines else 'tracked' if reaches_users else 'versioned'
+
+  - message: >-
+      Your answers suggest the {{ suggested_level | title }} level. Tracked is the level this version of the template renders: every release runs through the chain, and each workflow the service starts asks the service before it does its work, so a run started by hand is held by the same checks as one the service started. Versioned, Proven and Gated are not offered yet.
+
+  - id: level
+    type: select
+    prompt: Which accountability level should this repository's releases carry?
+    description: >-
+      You can pick any offered level, above or below the suggestion. To change it later, answer the interview again; the change arrives as changed workflow files.
+    options: rendered_levels
+    default: >-
+      {{ suggested_level if suggested_level in rendered_levels else rendered_levels[0] }}
+
+  # This version of the template asks for no deployment environments.
+  - id: environments
+    computed: "[]"
+
+  - id: gates
+    computed: >-
+      ['all-smoked', 'release-order'] + (['publish-verification'] if plan_targets else []) + ['release-complete']
+
+messages:
+  after-apply: |-
+    Commit the rendered files. Then set up, once:
+
+    - Install the Intentional GitHub App on this repository. Installing it registers the repository with Intentional Release.
+    {%- if requires_pull_requests %}
+    - In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.
+    {%- endif %}
+    {%- if release_contents_check %}
+    - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
+    {%- endif %}
+    {%- if 'crates-io' in targets %}
+    - On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: {{ crates_io_packages | join(', ') }}.
+    {%- endif %}
+    {%- if 'npm' in targets %}
+    - On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: {{ npm_packages | join(', ') }}.
+    {%- endif %}
+    {%- if 'homebrew' in targets %}
+    - Let publish-homebrew.yml push to {{ homebrew_tap }}: add a deploy key with write access to that repository, and save its private key in this repository as the Actions secret HOMEBREW_TAP_DEPLOY_KEY.
+    {%- endif %}

@@ -3,7 +3,7 @@
 # editors wrap them for the reader, so there is no line-length rule. The rules
 # are ryl's default preset otherwise, and agree with the formatter's style.
 
-exclude = ["/docs/", "/pnpm-lock.yaml"]
+exclude = ["/docs/", "/pnpm-lock.yaml", "/templates/release-chain/template/"]
 
 [files]
 yaml = ["*.yaml", "*.yml"]
