@@ -1096,3 +1096,29 @@ describe("review round 1 regressions", () => {
     assert.equal((await w.state()).state, "completed");
   });
 });
+
+describe("review round 1: a re-run in GitHub", () => {
+  test("a delayed report from an earlier attempt does not overwrite the attempt that verified since", async () => {
+    const w = await throughSmokeTests(world(chain));
+    const runId = await w.dispatchedRun("published:npm");
+    await w.saga.verify({ step: "published:npm", runId, attempt: 1 });
+    // A person re-runs the run in GitHub before attempt 1's failure arrives.
+    assert.deepEqual(
+      await w.saga.verify({ step: "published:npm", runId, attempt: 2 }),
+      { answer: "run" },
+    );
+    assert.equal(
+      (await w.send(w.failed("published:npm", runId, "failure", 1))).outcome,
+      "ignored",
+    );
+    assert.equal((await w.step("published:npm")).state, "dispatched");
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 2,
+      working: "success",
+      report: "failure",
+    });
+    await w.wait(60);
+    assert.equal((await w.step("published:npm")).state, "succeeded");
+  });
+});

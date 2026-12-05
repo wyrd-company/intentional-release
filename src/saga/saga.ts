@@ -234,7 +234,15 @@ export class Saga {
       case "succeeded":
         return stop(`${step.name} has already succeeded`);
       case "dispatched":
-        if (step.claim === request.runId) return { answer: "run" };
+        if (step.claim === request.runId) {
+          // A re-run of the claiming run: its new attempt is the one that
+          // counts from now on.
+          if (
+            !this.#verifiedAttempt(turn, step, request.runId, request.attempt)
+          )
+            return { answer: "run" };
+          break;
+        }
         if (step.claim !== undefined)
           return stop(`another run of this release has claimed ${step.name}`);
         this.#claim(turn, step, request.runId, request.attempt);
@@ -415,6 +423,25 @@ export class Saga {
     step.claim = runId;
     step.run = runId;
     this.#knowRun(turn, step, runId, { attempt });
+    this.#verifiedAttempt(turn, step, runId, attempt);
+  }
+
+  /**
+   * Records the attempt of the step's run that verified, so that events and
+   * GitHub reports from its earlier attempts no longer count. Returns whether
+   * anything changed.
+   */
+  #verifiedAttempt(
+    turn: Turn,
+    step: StepRecord,
+    runId: number,
+    attempt?: number,
+  ): boolean {
+    if (attempt === undefined || attempt <= (step.attemptFloor ?? 0))
+      return false;
+    this.#knowRun(turn, step, runId, { attempt });
+    step.attemptFloor = attempt;
+    return true;
   }
 
   /** Records a run of the step, or what the saga learned about one. */
