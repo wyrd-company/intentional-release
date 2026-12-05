@@ -918,11 +918,7 @@ export class Saga {
     turn.state.changedAt = turn.now.toISOString();
     for (const step of Object.values(turn.state.steps)) {
       // A release run in progress keeps its follow-ups until it finishes.
-      if (
-        isReleaseRunStep(step.name) &&
-        step.state === "dispatched" &&
-        step.run !== undefined
-      ) {
+      if (isReleaseRun(step)) {
         step.releaseRun = "in-progress";
         if (!step.reminder) this.#followUp(turn, step);
       } else {
@@ -1094,6 +1090,21 @@ const indexedCheckRun = (indexed: string | undefined): number | undefined =>
     ? undefined
     : (JSON.parse(indexed) as ReleaseSummary).checkRunId;
 
+/**
+ * Whether the step is a release run that may be putting a version out: a
+ * production deployment or publish step with a run whose result counts,
+ * unless its latest dispatch is a re-run still to reach GitHub (queued, or
+ * delayed by a rate limit), which leaves that run's last attempt completed.
+ */
+const isReleaseRun = (step: StepRecord): boolean =>
+  isReleaseRunStep(step.name) &&
+  step.state === "dispatched" &&
+  step.run !== undefined &&
+  !(
+    step.dispatch?.type === "RerunStep" &&
+    (step.dispatch.outcome === "queued" || step.dispatch.outcome === "deferred")
+  );
+
 /** What the release index keeps about the release. */
 export const releaseSummary = (state: SagaState): ReleaseSummary => ({
   releaseId: state.releaseId,
@@ -1103,9 +1114,7 @@ export const releaseSummary = (state: SagaState): ReleaseSummary => ({
   startedAt: state.startedAt,
   releaseRunInProgress: Object.values(state.steps).some(
     (step) =>
-      isReleaseRunStep(step.name) &&
-      step.state === "dispatched" &&
-      step.run !== undefined &&
+      isReleaseRun(step) &&
       (state.state === "open" || step.releaseRun === "in-progress"),
   ),
   ...(state.check.id === undefined ? {} : { checkRunId: state.check.id }),

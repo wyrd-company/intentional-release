@@ -1182,3 +1182,47 @@ describe("review round 1: a re-run GitHub never confirmed", () => {
     assert.equal((await w.step("published:npm")).state, "dispatched");
   });
 });
+
+describe("review round 1: ending with a re-run still queued", () => {
+  test("a re-run that never reached GitHub is not a release run in progress", async () => {
+    const w = await throughSmokeTests(world(chain));
+    const runId = await w.dispatchedRun("published:npm");
+    await w.saga.verify({ step: "published:npm", runId, attempt: 1 });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "failure",
+      report: "success",
+    });
+    await w.send(w.failed("published:npm", runId, "failure", 1));
+    // Retry queues a RerunStep; the release is abandoned before it arrives.
+    await w.send(w.press("RetryRequested", "delivery-q1"));
+    await w.send(w.press("ReleaseAbandoned", "delivery-q2"));
+    await w.deliver();
+    assert.deepEqual(w.github.reruns, []);
+    assert.equal(w.index.summaries.at(-1).releaseRunInProgress, false);
+    assert.ok(!(await scheduled(w)).includes("published:npm"));
+  });
+
+  test("a re-run that may have reached GitHub keeps its follow-ups until GitHub shows it finished", async () => {
+    const w = await throughSmokeTests(world(chain));
+    const runId = await w.dispatchedRun("published:npm");
+    await w.saga.verify({ step: "published:npm", runId, attempt: 1 });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "failure",
+      report: "success",
+    });
+    await w.send(w.failed("published:npm", runId, "failure", 1));
+    w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
+    await w.send(w.press("RetryRequested", "delivery-q3"));
+    await w.deliver();
+    await w.send(w.press("ReleaseAbandoned", "delivery-q4"));
+    assert.equal(w.index.summaries.at(-1).releaseRunInProgress, true);
+    for (const seconds of [60, 120, 240, 480]) await w.wait(seconds);
+    assert.equal((await w.step("published:npm")).releaseRun, "finished");
+    assert.equal(w.index.summaries.at(-1).releaseRunInProgress, false);
+    assert.deepEqual(await scheduled(w), []);
+  });
+});
