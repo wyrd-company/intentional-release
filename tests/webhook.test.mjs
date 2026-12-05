@@ -82,7 +82,7 @@ function githubFixture({
   async function request(url, init) {
     requests.push([url, init.method]);
     const authorization = init.headers.authorization;
-    assert.equal(init.redirect, "error");
+    assert.equal(init.redirect, "manual");
     if (url.endsWith("/access_tokens")) {
       assert.equal(
         url,
@@ -346,6 +346,68 @@ test("an approval click is ignored in Tracked and a GitHub failure cannot author
   assert.deepEqual(current.githubRequests, []);
   assert.equal((await current.send(retryPressed)).status, 502);
   assert.deepEqual(current.messages, []);
+});
+
+test("a GitHub permission 404 refuses the press and a redirect fails closed", async (t) => {
+  const logs = t.mock.method(console, "error", () => {});
+  const missing = buttonFixture({ permissionStatus: 404 });
+  assert.equal((await missing.send(retryPressed)).status, 403);
+  assert.equal(missing.githubRequests.length, 3);
+  assert.deepEqual(missing.messages, []);
+  assert.equal(logs.mock.callCount(), 0);
+
+  const redirected = buttonFixture({ permissionStatus: 302 });
+  assert.equal((await redirected.send(retryPressed)).status, 502);
+  assert.equal(redirected.githubRequests.length, 3);
+  assert.deepEqual(redirected.messages, []);
+  assert.deepEqual(logs.mock.calls[0]?.arguments, [
+    "GitHub webhook failed",
+    {
+      step: "collaborator permission",
+      cause: "GitHub collaborator permission returned HTTP 302",
+    },
+  ]);
+});
+
+test("oversized webhook deliveries are refused before reading the secret", async () => {
+  const workerEnv = {
+    GITHUB_WEBHOOK_SECRET: {
+      get() {
+        assert.fail("unexpected secret read");
+      },
+    },
+  };
+  const worker = createWebhookHandler();
+  const url = `https://release.intentional.foo${webhookPath}`;
+  const headers = { "x-hub-signature-256": `sha256=${"a".repeat(64)}` };
+  const megabyte = 1024 * 1024;
+
+  const declared = new Request(url, {
+    method: "POST",
+    headers: { ...headers, "content-length": String(25 * megabyte + 1) },
+  });
+  assert.equal((await worker.fetch(declared, workerEnv)).status, 413);
+
+  const chunk = new Uint8Array(megabyte);
+  let chunksRead = 0;
+  let cancelled = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (++chunksRead <= 27) controller.enqueue(chunk);
+      else controller.close();
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const streamed = new Request(url, {
+    method: "POST",
+    headers,
+    body: stream,
+    duplex: "half",
+  });
+  assert.equal((await worker.fetch(streamed, workerEnv)).status, 413);
+  assert.equal(cancelled, true);
 });
 
 test("webhook dependency logs omit raw GitHub errors", async (t) => {

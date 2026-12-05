@@ -16,6 +16,8 @@ interface WebhookEnv extends GitHubAppEnv {
 }
 
 const webhookPath = "/webhooks/github";
+// GitHub caps its webhook deliveries at 25 MB.
+const maxWebhookBytes = 25 * 1024 * 1024;
 
 function reply(status: number): Response {
   return new Response(null, { status });
@@ -80,6 +82,39 @@ function registrationChange(
       repositoryIds: ids,
     };
   }
+}
+
+async function readWebhookBody(
+  request: Request,
+): Promise<ArrayBuffer | undefined> {
+  if (Number(request.headers.get("content-length")) > maxWebhookBytes) return;
+  if (!request.body) return new ArrayBuffer(0);
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxWebhookBytes) {
+        await reader.cancel();
+        return;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const body = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body.buffer;
 }
 
 async function verified(
@@ -194,7 +229,8 @@ export function createWebhookHandler(githubFetch?: typeof fetch) {
 
       let step = "signature";
       try {
-        const body = await request.arrayBuffer();
+        const body = await readWebhookBody(request);
+        if (body === undefined) return reply(413);
         const secret = await readSecret(env.GITHUB_WEBHOOK_SECRET);
         if (!(await verified(digest, secret, body))) return reply(401);
 

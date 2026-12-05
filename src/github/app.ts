@@ -96,7 +96,7 @@ export function createGitHubApp(
   ): Promise<Response> {
     return request(`${githubApi}${path}`, {
       method: body ? "POST" : "GET",
-      redirect: "error",
+      redirect: "manual",
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${token}`,
