@@ -52,8 +52,8 @@ export interface RunReport {
    * environment's reviewers; `never-started` when GitHub did not start it.
    */
   status: "pending" | "completed" | "never-started";
-  /** The run attempt GitHub reports on. */
-  attempt?: number;
+  /** The run attempt GitHub reports on: the run's latest. */
+  attempt: number;
   /** When GitHub created the run, an RFC 3339 time. */
   createdAt?: string;
   /** The job that does the step's work. */

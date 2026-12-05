@@ -341,6 +341,7 @@ describe("step-states", () => {
     const runId = await w.dispatchedRun("built");
     w.github.runs.set(runId, {
       status: "never-started",
+      attempt: 1,
       working: "missing",
       report: "missing",
     });
@@ -1123,21 +1124,22 @@ describe("review round 1: a re-run in GitHub", () => {
   });
 });
 
-describe("review round 1: a re-run GitHub never confirmed", () => {
-  const failedPublish = async () => {
-    const w = await throughSmokeTests(world(chain));
-    const runId = await w.dispatchedRun("published:npm");
-    await w.saga.verify({ step: "published:npm", runId, attempt: 1 });
-    w.github.runs.set(runId, {
-      status: "completed",
-      attempt: 1,
-      working: "failure",
-      report: "success",
-    });
-    await w.send(w.failed("published:npm", runId, "failure", 1));
-    return { w, runId };
-  };
+/** A release whose claimed publish run's attempt 1 failed. */
+const failedPublish = async () => {
+  const w = await throughSmokeTests(world(chain));
+  const runId = await w.dispatchedRun("published:npm");
+  await w.saga.verify({ step: "published:npm", runId, attempt: 1 });
+  w.github.runs.set(runId, {
+    status: "completed",
+    attempt: 1,
+    working: "failure",
+    report: "success",
+  });
+  await w.send(w.failed("published:npm", runId, "failure", 1));
+  return { w, runId };
+};
 
+describe("review round 1: a re-run GitHub never confirmed", () => {
   test("the step fails again, and can be retried, when GitHub still shows the earlier attempt", async () => {
     const { w, runId } = await failedPublish();
     w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
@@ -1276,5 +1278,144 @@ describe("review round 1: a lost build report", () => {
     assert.deepEqual(w.github.lastCheck().status.actions, ["retry", "abandon"]);
     await w.wait(31 * DAY);
     assert.deepEqual(w.github.lastCheck().status.actions, ["abandon"]);
+  });
+});
+
+describe("review round 2: a run's attempts only move forward", () => {
+  const takeCommand = (w, type) => {
+    const command = w.queue.find((m) => m.body.type === type);
+    assert.ok(command, `a ${type} is queued`);
+    w.queue.splice(w.queue.indexOf(command), 1);
+    return command.body;
+  };
+
+  test("a stale poll of the earlier attempt does not undo an attempt that verified, after the confirmation window", async () => {
+    const { w, runId } = await failedPublish();
+    w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
+    await w.send(w.press("RetryRequested", "delivery-s1"));
+    await w.deliver();
+    for (const seconds of [60, 120, 240]) await w.wait(seconds);
+    // Attempt 2 verifies one second before the first follow-up past the
+    // window; GitHub's read still shows attempt 1, completed.
+    w.clock += 479 * 1000;
+    assert.deepEqual(
+      await w.saga.verify({ step: "published:npm", runId, attempt: 2 }),
+      { answer: "run" },
+    );
+    await w.wait(1);
+    const step = await w.step("published:npm");
+    assert.equal(step.state, "dispatched");
+    assert.ok(step.reminder, "the step's follow-ups go on");
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 2,
+      working: "success",
+      report: "failure",
+    });
+    await w.wait(960);
+    assert.equal((await w.step("published:npm")).state, "succeeded");
+  });
+
+  test("the confirmation window starts when GitHub is called, not when the re-run was queued", async () => {
+    const { w } = await failedPublish();
+    w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
+    await w.send(w.press("RetryRequested", "delivery-s2"));
+    const command = takeCommand(w, "RerunStep");
+    for (const seconds of [60, 120, 240]) await w.wait(seconds);
+    w.clock += 181 * 1000;
+    await w.send(command);
+    await w.wait(299);
+    assert.equal((await w.step("published:npm")).state, "dispatched");
+    assert.deepEqual(w.github.lastCheck().status.actions, []);
+    await w.wait(960);
+    const step = await w.step("published:npm");
+    assert.equal(
+      step.state,
+      "failed",
+      "still bounded once the window has passed",
+    );
+    assert.deepEqual(step.cause, { kind: "job", jobResult: "failure" });
+  });
+
+  for (const held of ["queued", "rate-limited"]) {
+    test(`ending the release keeps a newer attempt that verified as a release run, with the re-run ${held}`, async () => {
+      const { w, runId } = await failedPublish();
+      if (held === "rate-limited")
+        w.github.rerunAnswers.push({
+          outcome: "rate-limited",
+          retryAfterSeconds: 600,
+        });
+      await w.send(w.press("RetryRequested", `delivery-s3-${held}`));
+      if (held === "rate-limited") await w.deliver();
+      assert.equal(
+        (await w.step("published:npm")).dispatch.outcome,
+        held === "queued" ? "queued" : "deferred",
+      );
+      // A person re-runs the run in GitHub; attempt 2 verifies.
+      await w.saga.verify({ step: "published:npm", runId, attempt: 2 });
+      w.github.runs.set(runId, {
+        status: "pending",
+        attempt: 2,
+        working: "pending",
+        report: "pending",
+      });
+      await w.send(w.press("ReleaseAbandoned", `delivery-s4-${held}`));
+      assert.equal(w.index.summaries.at(-1).releaseRunInProgress, true);
+      assert.ok((await scheduled(w)).includes("published:npm"));
+      await w.wait(600);
+      assert.deepEqual(w.github.reruns.length, held === "queued" ? 0 : 1);
+      w.github.runs.get(runId).status = "completed";
+      w.github.runs.get(runId).working = "success";
+      await w.wait(DAY);
+      assert.equal((await w.step("published:npm")).releaseRun, "finished");
+      assert.equal(w.index.summaries.at(-1).releaseRunInProgress, false);
+    });
+  }
+
+  test("the saga does not ask GitHub to re-run a run whose newer attempt it has already seen", async () => {
+    const { w, runId } = await failedPublish();
+    await w.send(w.press("RetryRequested", "delivery-s5"));
+    const command = takeCommand(w, "RerunStep");
+    await w.saga.verify({ step: "published:npm", runId, attempt: 2 });
+    await w.send(command);
+    assert.deepEqual(w.github.reruns, []);
+    assert.equal((await w.step("published:npm")).dispatch.outcome, "started");
+  });
+
+  test("a rate-limited re-run is not sent again once its newer attempt has been seen", async () => {
+    const { w, runId } = await failedPublish();
+    w.github.rerunAnswers.push({
+      outcome: "rate-limited",
+      retryAfterSeconds: 600,
+    });
+    await w.send(w.press("RetryRequested", "delivery-s6"));
+    await w.deliver();
+    await w.saga.verify({ step: "published:npm", runId, attempt: 2 });
+    w.github.runs.set(runId, {
+      status: "pending",
+      attempt: 2,
+      working: "pending",
+      report: "pending",
+    });
+    await w.wait(600);
+    assert.deepEqual(
+      w.github.reruns,
+      [runId],
+      "one call, the rate-limited one",
+    );
+    const step = await w.step("published:npm");
+    assert.equal(step.dispatch.outcome, "started");
+    assert.ok(step.reminder, "the step's run is followed up");
+  });
+
+  test("an older attempt is told to stop once a newer one has verified", async () => {
+    const { w, runId } = await failedPublish();
+    await w.saga.verify({ step: "published:npm", runId, attempt: 2 });
+    const answer = await w.saga.verify({
+      step: "published:npm",
+      runId,
+      attempt: 1,
+    });
+    assert.equal(answer.answer, "stop");
   });
 });

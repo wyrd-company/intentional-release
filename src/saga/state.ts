@@ -53,6 +53,8 @@ export interface DispatchRecord {
   outcome: "queued" | "calling" | "started" | "deferred" | "unknown";
   /** When the saga recorded the dispatch. */
   at: string;
+  /** When the saga started its call to GitHub. */
+  calledAt?: string;
   /** The run the dispatch started, or the run a re-run re-runs. */
   runId?: number;
 }
@@ -78,7 +80,11 @@ export interface StepRecord {
   claim?: number;
   /** The run whose result counts. */
   run?: number;
-  /** Events from the step's run below this attempt are from before a re-run. */
+  /**
+   * The step's run's attempts only move forward: events and GitHub reports
+   * from attempts below this one no longer count. It is the latest attempt
+   * the saga has seen, or the next one when the saga has asked for a re-run.
+   */
   attemptFloor?: number;
   result?: Record<string, unknown>;
   cause?: FailureCause;
