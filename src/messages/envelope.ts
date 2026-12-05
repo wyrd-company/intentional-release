@@ -1,3 +1,5 @@
+import type { ReleaseEventQueue } from "../state/release-event-queue.ts";
+
 export interface WorkflowProvenance {
   workflow_ref: string;
   ref: string;
@@ -27,11 +29,13 @@ export interface EventEnvelope extends EventFields {
   occurred_at: string;
 }
 
+export type EventQueue = DurableObjectNamespace<ReleaseEventQueue>;
+
 export async function enqueueEvent(
-  queue: Pick<Queue<EventEnvelope>, "send">,
+  queue: EventQueue,
   event: EventFields,
 ): Promise<void> {
-  await queue.send({
+  await queue.getByName(String(event.repository_id)).enqueue({
     ...event,
     kind: "event",
     occurred_at: new Date().toISOString(),

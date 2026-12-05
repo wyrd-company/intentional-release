@@ -1,10 +1,14 @@
-export class IngressFailure extends Error {}
+export class DependencyFailure extends Error {}
 
-export function logIngressFailure(step: string, error: unknown): void {
+export function logDependencyFailure(
+  message: string,
+  step: string,
+  error: unknown,
+): void {
   // Dependency errors can contain request or response data. Only messages
-  // constructed by ingress from fixed text and HTTP statuses are logged.
+  // constructed by our code from fixed text and HTTP statuses are logged.
   const cause =
-    error instanceof IngressFailure
+    error instanceof DependencyFailure
       ? error.message
       : error instanceof TypeError
         ? "Unexpected TypeError"
@@ -13,5 +17,5 @@ export function logIngressFailure(step: string, error: unknown): void {
           : error instanceof Error
             ? "Unexpected Error"
             : "Unexpected rejection";
-  console.error("Workflow ingress failed", { step, cause });
+  console.error(message, { step, cause });
 }

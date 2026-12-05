@@ -1,3 +1,4 @@
+import { DependencyFailure } from "../failures.ts";
 import type { Registration } from "../state/repository-registrations.ts";
 import { readSecret, type Secret } from "./secrets.ts";
 
@@ -30,7 +31,7 @@ function privateKeyBytes(pem: string): Uint8Array<ArrayBuffer> {
     .match(
       /^-----BEGIN (RSA PRIVATE KEY|PRIVATE KEY)-----\s+([A-Za-z0-9+/=\s]+)-----END \1-----$/,
     );
-  if (!match) throw new Error("Invalid GitHub App private key");
+  if (!match) throw new DependencyFailure("Invalid GitHub App private key");
   const key = Uint8Array.from(atob(match[2]), (character) =>
     character.charCodeAt(0),
   );
@@ -120,10 +121,12 @@ export function createGitHubApp(
       },
     );
     if (!response.ok)
-      throw new Error(`GitHub installation token failed (${response.status})`);
+      throw new DependencyFailure(
+        `GitHub installation token returned HTTP ${response.status}`,
+      );
     const { token } = await response.json<{ token?: unknown }>();
     if (typeof token !== "string" || !token)
-      throw new Error("GitHub returned no installation token");
+      throw new DependencyFailure("GitHub returned no installation token");
     return token;
   }
 
@@ -135,9 +138,10 @@ export function createGitHubApp(
       `/repositories/${registration.repositoryId}`,
       token,
     );
-    if (response.status === 404) return;
     if (!response.ok)
-      throw new Error(`GitHub repository lookup failed (${response.status})`);
+      throw new DependencyFailure(
+        `GitHub repository metadata returned HTTP ${response.status}`,
+      );
     const repository = await response.json<{
       id?: number;
       owner?: { id?: number };
@@ -145,13 +149,19 @@ export function createGitHubApp(
       default_branch?: string;
     }>();
     if (
+      !repository ||
+      typeof repository.full_name !== "string" ||
+      !repository.full_name ||
+      typeof repository.default_branch !== "string" ||
+      !repository.default_branch
+    ) {
+      throw new DependencyFailure("GitHub repository metadata is incomplete");
+    }
+    if (
       repository.id !== registration.repositoryId ||
       repository.owner?.id !== registration.repositoryOwnerId
     )
       return;
-    if (!repository.full_name || !repository.default_branch) {
-      throw new Error("GitHub returned incomplete repository metadata");
-    }
     return {
       fullName: repository.full_name,
       defaultBranch: repository.default_branch,
@@ -185,8 +195,8 @@ export function createGitHubApp(
       );
       if (response.status === 404) return false;
       if (!response.ok)
-        throw new Error(
-          `GitHub collaborator permission failed (${response.status})`,
+        throw new DependencyFailure(
+          `GitHub collaborator permission returned HTTP ${response.status}`,
         );
       const { permission, user } = await response.json<{
         permission?: string;

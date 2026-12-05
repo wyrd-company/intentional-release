@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
@@ -6,6 +7,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createTestHarness } from "wrangler";
 import { createIngress } from "../src/ingress/index.ts";
+import { installed, uninstalled } from "./fixtures/github-webhooks.mjs";
 
 const schema = JSON.parse(
   readFileSync(
@@ -53,6 +55,12 @@ const started = example("ReleaseStarted");
 const succeeded = example("StepSucceeded", "published:npm");
 const keys = await generateKeyPair("RS256");
 const publicJwk = await exportJWK(keys.publicKey);
+const appKey = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+}).privateKey.export({
+  type: "pkcs8",
+  format: "pem",
+});
 const jwks = { keys: [{ ...publicJwk, kid, alg: "RS256", use: "sig" }] };
 
 function sign(claims = {}, key = keys.privateKey, header = {}) {
@@ -91,24 +99,50 @@ function capture({
   const messages = [];
   const lookups = [];
   const outbound = [];
-  const handler = createIngress(async (url) => {
+  const handler = createIngress(async (url, init) => {
     outbound.push(String(url));
     switch (String(url)) {
       case `${issuer}/.well-known/jwks`:
         return failJwks
           ? new Response(null, { status: 503 })
           : Response.json(signingKeys());
+      case `https://api.github.com/app/installations/${registration.installationId}/access_tokens`:
+        assert.equal(init.method, "POST");
+        assert.match(
+          init.headers.authorization,
+          /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/,
+        );
+        assert.deepEqual(JSON.parse(init.body), {
+          repository_ids: [registration.repositoryId],
+          permissions: { metadata: "read" },
+        });
+        return Response.json(
+          { token: "scoped-metadata-token" },
+          { status: 201 },
+        );
       case `https://api.github.com/repositories/${registration.repositoryId}`:
+        assert.equal(init.method, "GET");
+        assert.equal(
+          init.headers.authorization,
+          "Bearer scoped-metadata-token",
+        );
         return Response.json(github, { status: metadataStatus });
       default:
         assert.fail(`Unexpected GitHub request: ${url}`);
     }
   });
   const env = {
-    RELEASE_MESSAGES: {
-      async send(message) {
-        messages.push(message);
-        await send?.();
+    GITHUB_APP_ID: "12345",
+    GITHUB_APP_PRIVATE_KEY: appKey,
+    RELEASE_EVENTS: {
+      getByName(name) {
+        assert.equal(name, String(registration.repositoryId));
+        return {
+          async enqueue(message) {
+            await send?.();
+            messages.push(message);
+          },
+        };
       },
     },
     REPOSITORY_REGISTRATIONS: {
@@ -378,10 +412,18 @@ test("ReleaseStarted requires matching repository metadata and retries a failed 
   }
 
   const logs = t.mock.method(console, "error", () => {});
-  const unavailable = capture({ metadataStatus: 429 });
-  assert.equal((await unavailable.send(token, started)).status, 503);
-  assert.deepEqual(unavailable.messages, []);
-  assert.match(JSON.stringify(logs.mock.calls[0]?.arguments ?? []), /HTTP 429/);
+  for (const [index, status] of [429, 404].entries()) {
+    const unavailable = capture({ metadataStatus: status });
+    assert.equal((await unavailable.send(token, started)).status, 503);
+    assert.deepEqual(unavailable.messages, []);
+    assert.deepEqual(logs.mock.calls[index]?.arguments, [
+      "Workflow ingress failed",
+      {
+        step: "repository metadata",
+        cause: `GitHub repository metadata returned HTTP ${status}`,
+      },
+    ]);
+  }
 });
 
 test("dependency failures log the failed step without raw error text", async (t) => {
@@ -479,62 +521,142 @@ test("temporary failures are retryable and 202 waits for queue acceptance", asyn
   assert.equal((await failed.send(token, succeeded)).status, 503);
 });
 
-test("a signed event travels through ingress and the Cloudflare queue", {
+test("webhook registration lets ingress queue each workflow attempt once", {
   timeout: 20_000,
 }, async () => {
-  const queue = "ingress-test-events";
-  const worker = createTestHarness({
+  const ingressConfig = JSON.parse(
+    readFileSync(
+      new URL("../src/ingress/wrangler.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const webhookSecret = "local registration test secret";
+  const server = createTestHarness({
     workers: [
       {
         config: {
           name: "ingress-queue-test",
           main: "tests/fixtures/ingress-queue.mjs",
-          compatibility_date: "2026-11-29",
+          compatibility_date: ingressConfig.compatibility_date,
+          compatibility_flags: ingressConfig.compatibility_flags,
+          durable_objects: ingressConfig.durable_objects,
           send_metrics: false,
-          vars: {
-            GITHUB_JWKS: jwks,
-            REGISTRATION: registration,
-          },
+          vars: { GITHUB_JWKS: jwks },
           queues: {
-            producers: [{ queue, binding: "RELEASE_MESSAGES" }],
-            consumers: [{ queue, max_batch_size: 1 }],
+            consumers: [
+              {
+                queue: "release-messages",
+                max_batch_size: 10,
+                max_batch_timeout: 1,
+              },
+            ],
           },
         },
       },
+      {
+        configPath: "src/webhook/wrangler.json",
+        secrets: { GITHUB_WEBHOOK_SECRET: webhookSecret },
+      },
+      { configPath: "src/state/wrangler.json" },
     ],
   });
+
+  async function deliver(webhook, payload) {
+    const body = JSON.stringify({
+      ...payload,
+      installation: {
+        id: registration.installationId,
+        account: { id: registration.repositoryOwnerId },
+      },
+      ...(payload.action === "created" && {
+        repositories: [
+          { ...payload.repositories[0], id: registration.repositoryId },
+        ],
+      }),
+    });
+    const signature = createHmac("sha256", webhookSecret)
+      .update(body)
+      .digest("hex");
+    return webhook.fetch("/webhooks/github", {
+      method: "POST",
+      headers: {
+        "x-github-event": "installation",
+        "x-github-delivery": randomUUID(),
+        "x-hub-signature-256": `sha256=${signature}`,
+        "content-type": "application/json",
+      },
+      body,
+    });
+  }
+
   try {
-    await worker.listen();
+    await server.listen();
+    const ingress = server.getWorker("ingress-queue-test");
+    const webhook = server.getWorker("intentional-release-webhook");
     const token = await sign();
-    assert.equal(
-      (await worker.fetch("/v1/events", post(token, succeeded))).status,
-      202,
+    const send = (jwt = token, event = succeeded) =>
+      ingress.fetch("/v1/events", post(jwt, event));
+
+    await assertRefused(await send(), 403, "unregistered-repository", []);
+    assert.equal((await deliver(webhook, installed)).status, 204);
+    const attempts = await Promise.all([send(), send()]);
+    assert.deepEqual(
+      attempts.map((result) => result.status),
+      [202, 202],
     );
 
+    await ingress.evictDurableObject("RELEASE_EVENTS", {
+      name: String(registration.repositoryId),
+    });
+    assert.equal((await send()).status, 202);
+
+    const secondAttempt = await sign({ run_attempt: "2" });
+    const oversize = {
+      ...succeeded,
+      body: { ...succeeded.body, padding: "x".repeat(140_000) },
+    };
+    assert.equal((await send(secondAttempt, oversize)).status, 503);
+    assert.equal((await send(secondAttempt)).status, 202);
+
+    assert.equal((await deliver(webhook, uninstalled)).status, 204);
+    await assertRefused(await send(), 403, "unregistered-repository", []);
+
     const prefix = "received release event ";
-    const eventLog = () =>
-      worker.getLogs().find(({ message }) => message.startsWith(prefix));
+    const eventLogs = () =>
+      server.getLogs().filter(({ message }) => message.startsWith(prefix));
     const deadline = Date.now() + 5000;
-    while (!eventLog() && Date.now() < deadline) {
+    while (eventLogs().length < 2 && Date.now() < deadline) {
       await setTimeout(50);
     }
-    const entry = eventLog();
-    assert.ok(entry, "queue consumer received the event");
-    assertEnvelope(JSON.parse(entry.message.slice(prefix.length)), {
-      id: "734561295:1:StepSucceeded",
-      kind: "event",
-      type: "StepSucceeded",
-      repository_id: 1234,
-      repository_owner_id: 5678,
-      release_id: "1234/0.6.0",
-      step: "published:npm",
-      provenance,
-      body: succeeded.body,
-    });
+    const messages = eventLogs().map(({ message }) =>
+      JSON.parse(message.slice(prefix.length)),
+    );
+    assert.equal(
+      messages.length,
+      2,
+      "consumer receives exactly one event per attempt",
+    );
+    for (const attempt of ["1", "2"]) {
+      const id = `734561295:${attempt}:StepSucceeded`;
+      assertEnvelope(
+        messages.find((event) => event.id === id),
+        {
+          id,
+          kind: "event",
+          type: "StepSucceeded",
+          repository_id: 1234,
+          repository_owner_id: 5678,
+          release_id: "1234/0.6.0",
+          step: "published:npm",
+          provenance: { ...provenance, run_attempt: attempt },
+          body: succeeded.body,
+        },
+      );
+    }
   } catch (error) {
-    worker.debug();
+    server.debug();
     throw error;
   } finally {
-    await worker.close();
+    await server.close();
   }
 });

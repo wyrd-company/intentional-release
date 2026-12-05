@@ -76,6 +76,7 @@ function githubFixture({
   permission = "write",
   permissionStatus = 200,
   userId = sender.id,
+  permissionError,
 } = {}) {
   const requests = [];
   async function request(url, init) {
@@ -134,6 +135,7 @@ function githubFixture({
       url,
       `https://api.github.com/repos/Codertocat/Renamed/collaborators/${sender.login}/permission`,
     );
+    if (permissionError) throw permissionError;
     return Response.json(
       { permission, user: { id: userId } },
       { status: permissionStatus },
@@ -175,9 +177,14 @@ function buttonFixture(options = {}) {
         };
       },
     },
-    RELEASE_MESSAGES: {
-      async send(message) {
-        messages.push(message);
+    RELEASE_EVENTS: {
+      getByName(name) {
+        assert.equal(name, String(registration.repositoryId));
+        return {
+          async enqueue(message) {
+            messages.push(message);
+          },
+        };
       },
     },
   };
@@ -339,6 +346,23 @@ test("an approval click is ignored in Tracked and a GitHub failure cannot author
   assert.deepEqual(current.githubRequests, []);
   assert.equal((await current.send(retryPressed)).status, 502);
   assert.deepEqual(current.messages, []);
+});
+
+test("webhook dependency logs omit raw GitHub errors", async (t) => {
+  const marker = "test-raw-error-marker";
+  const logs = t.mock.method(console, "error", () => {});
+  const current = buttonFixture({ permissionError: new TypeError(marker) });
+  assert.equal((await current.send(retryPressed)).status, 502);
+  assert.deepEqual(current.messages, []);
+  assert.deepEqual(
+    logs.mock.calls.map((call) => call.arguments),
+    [
+      [
+        "GitHub webhook failed",
+        { step: "collaborator permission", cause: "Unexpected TypeError" },
+      ],
+    ],
+  );
 });
 
 test("reads private repository metadata with a PKCS#8 key from an async binding", async () => {

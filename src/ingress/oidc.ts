@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, customFetch, errors, jwtVerify } from "jose";
 import { isWorkflowProvenance } from "../../.wrangler/release-message-validators.cjs";
+import { DependencyFailure } from "../failures.ts";
 import type { WorkflowProvenance } from "../messages/envelope.ts";
-import { IngressFailure } from "./failures.ts";
 
 const issuer = "https://token.actions.githubusercontent.com";
 const audience = "https://release.intentional.foo";
@@ -26,7 +26,7 @@ export function createOidcVerifier(fetchGitHub: typeof fetch) {
     [customFetch]: async (url, options) => {
       const response = await fetchGitHub(url, options);
       if (response.status !== 200) {
-        throw new IngressFailure(
+        throw new DependencyFailure(
           `GitHub signing keys returned HTTP ${response.status}`,
         );
       }

@@ -1,6 +1,7 @@
+import { logDependencyFailure } from "../failures.ts";
 import { createGitHubApp, type GitHubAppEnv } from "../github/app.ts";
 import { readSecret, type Secret } from "../github/secrets.ts";
-import { enqueueEvent } from "../messages/envelope.ts";
+import { type EventQueue, enqueueEvent } from "../messages/envelope.ts";
 import type { ReleaseIndex } from "../state/release-index.ts";
 import type {
   RegistrationChange,
@@ -9,7 +10,7 @@ import type {
 
 interface WebhookEnv extends GitHubAppEnv {
   GITHUB_WEBHOOK_SECRET: Secret;
-  RELEASE_MESSAGES: Queue;
+  RELEASE_EVENTS: EventQueue;
   REPOSITORY_REGISTRATIONS: DurableObjectNamespace<RepositoryRegistrations>;
   RELEASE_INDEX: DurableObjectNamespace<ReleaseIndex>;
 }
@@ -138,46 +139,45 @@ async function acceptButton(
   if (sender.type !== "User" || actor.login.toLowerCase() === "ghost")
     return reply(403);
 
-  const registration =
-    await env.REPOSITORY_REGISTRATIONS.getByName("github").getRegistration(
-      repositoryId,
-    );
-  if (
-    registration?.installationId !== installationId ||
-    registration.repositoryOwnerId !== repositoryOwnerId
-  )
-    return reply(403);
-
-  const releaseId = await env.RELEASE_INDEX.getByName(
-    String(repositoryId),
-  ).findReleaseForCheckRun(checkRunId);
-  const prefix = `${repositoryId}/`;
-  if (!releaseId?.startsWith(prefix) || releaseId.length === prefix.length)
-    return reply(403);
-
-  const github = createGitHubApp(env, githubFetch);
-  let allowed: boolean;
+  let step = "registration";
   try {
-    allowed = await github.hasWriteAccess(registration, actor);
-  } catch (error) {
-    console.error(
-      "GitHub button authorization failed",
-      error instanceof Error ? error.message : "unknown error",
-    );
-    return reply(502);
-  }
-  if (!allowed) return reply(403);
+    const registration =
+      await env.REPOSITORY_REGISTRATIONS.getByName("github").getRegistration(
+        repositoryId,
+      );
+    if (
+      registration?.installationId !== installationId ||
+      registration.repositoryOwnerId !== repositoryOwnerId
+    )
+      return reply(403);
 
-  await enqueueEvent(env.RELEASE_MESSAGES, {
-    id: deliveryId,
-    type,
-    repository_id: registration.repositoryId,
-    repository_owner_id: registration.repositoryOwnerId,
-    release_id: releaseId,
-    provenance: { sender: actor },
-    body: {},
-  });
-  return reply(202);
+    step = "check run";
+    const releaseId = await env.RELEASE_INDEX.getByName(
+      String(repositoryId),
+    ).findReleaseForCheckRun(checkRunId);
+    const prefix = `${repositoryId}/`;
+    if (!releaseId?.startsWith(prefix) || releaseId.length === prefix.length)
+      return reply(403);
+
+    step = "collaborator permission";
+    const github = createGitHubApp(env, githubFetch);
+    if (!(await github.hasWriteAccess(registration, actor))) return reply(403);
+
+    step = "queue";
+    await enqueueEvent(env.RELEASE_EVENTS, {
+      id: deliveryId,
+      type,
+      repository_id: registration.repositoryId,
+      repository_owner_id: registration.repositoryOwnerId,
+      release_id: releaseId,
+      provenance: { sender: actor },
+      body: {},
+    });
+    return reply(202);
+  } catch (error) {
+    logDependencyFailure("GitHub webhook failed", step, error);
+    return reply(step === "collaborator permission" ? 502 : 503);
+  }
 }
 
 export function createWebhookHandler(githubFetch?: typeof fetch) {
@@ -192,49 +192,57 @@ export function createWebhookHandler(githubFetch?: typeof fetch) {
       const digest = signature?.match(/^sha256=([0-9a-f]{64})$/i)?.[1];
       if (!digest) return reply(401);
 
-      const body = await request.arrayBuffer();
-      const secret = await readSecret(env.GITHUB_WEBHOOK_SECRET);
-      if (!(await verified(digest, secret, body))) return reply(401);
-
-      const event = request.headers.get("x-github-event");
-      const deliveryId = request.headers.get("x-github-delivery");
-      if (!event || !deliveryId) return reply(400);
-      if (
-        event !== "installation" &&
-        event !== "installation_repositories" &&
-        event !== "check_run"
-      ) {
-        return reply(204);
-      }
-
-      let payload: Record<string, unknown> | undefined;
+      let step = "signature";
       try {
-        payload = record(
-          JSON.parse(
-            new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
-              body,
+        const body = await request.arrayBuffer();
+        const secret = await readSecret(env.GITHUB_WEBHOOK_SECRET);
+        if (!(await verified(digest, secret, body))) return reply(401);
+
+        const event = request.headers.get("x-github-event");
+        const deliveryId = request.headers.get("x-github-delivery");
+        if (!event || !deliveryId) return reply(400);
+        if (
+          event !== "installation" &&
+          event !== "installation_repositories" &&
+          event !== "check_run"
+        ) {
+          return reply(204);
+        }
+
+        let payload: Record<string, unknown> | undefined;
+        try {
+          payload = record(
+            JSON.parse(
+              new TextDecoder("utf-8", {
+                fatal: true,
+                ignoreBOM: false,
+              }).decode(body),
             ),
-          ),
-        );
-      } catch {
-        return reply(400);
-      }
-      if (!payload || typeof payload.action !== "string") return reply(400);
+          );
+        } catch {
+          return reply(400);
+        }
+        if (!payload || typeof payload.action !== "string") return reply(400);
 
-      if (event === "check_run") {
-        if (payload.action !== "requested_action") return reply(204);
-        return acceptButton(payload, deliveryId, env, githubFetch);
-      }
+        if (event === "check_run") {
+          if (payload.action !== "requested_action") return reply(204);
+          return acceptButton(payload, deliveryId, env, githubFetch);
+        }
 
-      const change = registrationChange(event, payload);
-      if (change === undefined) return reply(400);
-      if (change) {
-        await env.REPOSITORY_REGISTRATIONS.getByName("github").apply(
-          deliveryId,
-          change,
-        );
+        step = "registration";
+        const change = registrationChange(event, payload);
+        if (change === undefined) return reply(400);
+        if (change) {
+          await env.REPOSITORY_REGISTRATIONS.getByName("github").apply(
+            deliveryId,
+            change,
+          );
+        }
+        return reply(204);
+      } catch (error) {
+        logDependencyFailure("GitHub webhook failed", step, error);
+        return reply(503);
       }
-      return reply(204);
     },
   } satisfies ExportedHandler<WebhookEnv>;
 }

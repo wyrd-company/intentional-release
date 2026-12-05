@@ -1,12 +1,13 @@
-import { type EventEnvelope, enqueueEvent } from "../messages/envelope.ts";
+import { DependencyFailure, logDependencyFailure } from "../failures.ts";
+import { createGitHubApp, type GitHubAppEnv } from "../github/app.ts";
+import { type EventQueue, enqueueEvent } from "../messages/envelope.ts";
+import type { RepositoryRegistrations } from "../state/repository-registrations.ts";
 import { readEvent } from "./events.ts";
-import { IngressFailure, logIngressFailure } from "./failures.ts";
 import { createOidcVerifier } from "./oidc.ts";
-import { getRepository, type RepositoryRegistrations } from "./repositories.ts";
 
-interface Env {
-  RELEASE_MESSAGES: Queue<EventEnvelope>;
-  REPOSITORY_REGISTRATIONS?: RepositoryRegistrations;
+interface Env extends GitHubAppEnv {
+  RELEASE_EVENTS: EventQueue;
+  REPOSITORY_REGISTRATIONS?: DurableObjectNamespace<RepositoryRegistrations>;
 }
 
 const refusalStatus = {
@@ -47,7 +48,7 @@ export function createIngress(
         const { repositoryId, repositoryOwnerId, provenance } = identity;
         step = "registration";
         if (!env.REPOSITORY_REGISTRATIONS) {
-          throw new IngressFailure(
+          throw new DependencyFailure(
             "Repository registration binding is missing",
           );
         }
@@ -84,11 +85,10 @@ export function createIngress(
         }
         if (event.type === "ReleaseStarted") {
           step = "repository metadata";
-          const repository = await getRepository(
+          const repository = await createGitHubApp(
+            env,
             fetchGitHub,
-            repositoryId,
-            repositoryOwnerId,
-          );
+          ).getRepository(registration);
           if (!repository) {
             return refuse(
               "unregistered-repository",
@@ -111,7 +111,7 @@ export function createIngress(
         const { type, release, body } = event;
         const eventStep = "step" in event ? event.step : undefined;
         step = "queue";
-        await enqueueEvent(env.RELEASE_MESSAGES, {
+        await enqueueEvent(env.RELEASE_EVENTS, {
           id: `${provenance.run_id}:${provenance.run_attempt}:${type}`,
           type,
           repository_id: repositoryId,
@@ -124,7 +124,7 @@ export function createIngress(
 
         return new Response(null, { status: 202 });
       } catch (error) {
-        logIngressFailure(step, error);
+        logDependencyFailure("Workflow ingress failed", step, error);
         return new Response(null, { status: 503 });
       }
     },

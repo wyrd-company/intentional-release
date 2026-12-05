@@ -8,5 +8,6 @@ export default {
 
 export class ReleaseSaga extends DurableObject {}
 
+export { ReleaseEventQueue } from "./release-event-queue.ts";
 export { ReleaseIndex } from "./release-index.ts";
 export { RepositoryRegistrations } from "./repository-registrations.ts";

@@ -30,7 +30,7 @@
     },
     {
       "tag": "v2",
-      "new_sqlite_classes": ["RepositoryRegistrations"]
+      "new_sqlite_classes": ["RepositoryRegistrations", "ReleaseEventQueue"]
     }
   ]
 }

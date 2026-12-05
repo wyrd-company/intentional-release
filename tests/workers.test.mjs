@@ -33,7 +33,8 @@ test("starts the Workers and exercises the queue and release state bindings", {
       assert.deepEqual(await object.exec("SELECT 1 AS ready"), [{ ready: 1 }]);
     }
 
-    const { RELEASE_MESSAGES } = await ingress.getEnv();
+    const state = server.getWorker("intentional-release-state");
+    const { RELEASE_MESSAGES } = await state.getEnv();
     await RELEASE_MESSAGES.send({ smoke: true });
 
     const handled = () =>

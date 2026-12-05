@@ -7,16 +7,18 @@
   "workers_dev": false,
   "preview_urls": false,
   "send_metrics": false,
-  "queues": {
-    "producers": [
-      {
-        "binding": "RELEASE_MESSAGES",
-        "queue": "release-messages"
-      }
-    ]
-  },
   "durable_objects": {
     "bindings": [
+      {
+        "name": "RELEASE_EVENTS",
+        "class_name": "ReleaseEventQueue",
+        "script_name": "intentional-release-state"
+      },
+      {
+        "name": "REPOSITORY_REGISTRATIONS",
+        "class_name": "RepositoryRegistrations",
+        "script_name": "intentional-release-state"
+      },
       {
         "name": "RELEASE_SAGAS",
         "class_name": "ReleaseSaga",
