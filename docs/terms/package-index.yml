@@ -4,6 +4,4 @@ relationships:
     - release-workflow-templates
 title: Package index
 description: >-
-  A publish target that tells users where to get a release rather than
-  holding the package itself, such as a Homebrew tap or the WinGet manifest
-  repository.
+  A publish target that tells users where to get a release rather than holding the package itself, such as a Homebrew tap, the WinGet manifest repository or a GitHub Action's major tag.

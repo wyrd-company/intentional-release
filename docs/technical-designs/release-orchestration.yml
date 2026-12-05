@@ -193,34 +193,9 @@ proposed-design:
     command's `id` is the release id, the step, the command type and the
     saga's dispatch count for that step.
   messages: >-
-    Events are facts; commands are requests the saga makes. Events from
-    workflows: `ReleaseStarted` from `version.yml`, which opens the saga and
-    carries the release plan; `StepSucceeded` and `StepFailed`, which name
-    the step (`built`, `staged:<environment>`, `smoked:<environment>`,
-    `smoked:<target>`, `approved`, `deployed:<environment>`,
-    `published:<target>`, `announced`) and carry its result, the result of
-    `built` being the staged files and candidate images with their SHA-256
-    digests; `ReleaseApproved` from `approve.yml` on the environment
-    reviewers path, as `approval` describes; and `ReleaseAbandoned` from
-    `abandon.yml`, with the GitHub user who ran it. Events from the webhook
-    Worker, one for each release check button a person with write access
-    presses: `ReleaseApproved`, `RetryRequested` and `ReleaseAbandoned`,
-    each naming the release and the GitHub user who pressed it.
-    `RetryRequested` names no step: the saga retries the steps
-    `failure-and-retry` selects. Events the service sends itself:
-    `Reminder`, naming what to look at, and `ReleaseSuperseded`. Commands
-    the saga sends: `DispatchStep` to GitHub as a `workflow_dispatch`, and
-    `RerunStep` to re-run the failed jobs of a step's workflow run.
+    Events are facts; commands are requests the saga makes. Events from workflows: `ReleaseStarted` from `version.yml`, which opens the saga and carries the release plan; `StepSucceeded` and `StepFailed`, which name the step (`built`, `staged:<environment>`, `smoked:<environment>`, `smoked:<target>`, `approved`, `deployed:<environment>`, `published:<target>`, `announced`) and carry its result, the result of `built` being the commit it built and the staged files and candidate images with their SHA-256 digests; `ReleaseApproved` from `approve.yml` on the environment reviewers path, as `approval` describes; and `ReleaseAbandoned` from `abandon.yml`, with the GitHub user who ran it. Events from the webhook Worker, one for each release check button a person with write access presses: `ReleaseApproved`, `RetryRequested` and `ReleaseAbandoned`, each naming the release and the GitHub user who pressed it. `RetryRequested` names no step: the saga retries the steps `failure-and-retry` selects. Events the service sends itself: `Reminder`, naming what to look at, and `ReleaseSuperseded`. Commands the saga sends: `DispatchStep` to GitHub as a `workflow_dispatch`, and `RerunStep` to re-run the failed jobs of a step's workflow run.
   release-plan: >-
-    `ReleaseStarted.body.plan` holds the release units with their versions
-    and tags; the publish targets, each with the consumer path the service
-    checks it through and the targets it follows; the deployment
-    environments, each staging or production, in their chain order; the
-    gates the release uses; the approval path at the Gated level; the
-    accountability level; and the workflow file that runs each step. The
-    saga stores the plan once and derives from it the set of expected steps.
-    The result of `built` adds each target's staged file or candidate image
-    with its digest, and the plan does not change otherwise.
+    `ReleaseStarted.body.plan` holds the release units with their versions and tags; the publish targets, each with the consumer path the service checks it through and the targets it follows; the deployment environments, each staging or production, in their chain order; the gates the release uses; the approval path at the Gated level; the accountability level; and the workflow file that runs each step. The saga stores the plan once and derives from it the set of expected steps. The result of `built` adds the commit it built and each target's staged file or candidate image with its digest, and the plan does not change otherwise.
   saga-state: >-
     The saga's storage holds the plan; one record per expected step with its
     state, the runs its dispatches started, the run that is the step's run,
@@ -263,28 +238,7 @@ proposed-design:
     becomes the step's run and moves it back to `dispatched`. A `succeeded`
     step stays `succeeded`.
   gates: >-
-    A gate is `waiting` until its condition holds, then `open`, and the
-    steps behind it are dispatched only when it opens. A gate that can no
-    longer open is `refused`, with its cause, and the release holds there
-    for a person to abandon it, as `release-status` describes. `all-smoked`
-    opens when every staging deployment and every smoke test of the staged
-    build and staged files has succeeded. `approval`, at the Gated level
-    only, opens on `ReleaseApproved` from the source the plan names, as
-    `approval` describes. Every production deployment and every publish step
-    sits behind both. Below the Gated level `all-smoked` alone holds it.
-    `release-order` opens when the release is next for each of its release
-    units, and is `refused` when the release can never be next, as
-    `release-end` describes; it sits before every production deployment and
-    publish step at every level. `publish-verification` opens for a target
-    when the service sees the released version through the target's consumer
-    path, and, for a target whose registry records a checksum of the file it
-    serves, such as crates.io, only when that checksum matches the staged
-    file's digest. A checksum that differs makes the target's
-    `publish-verification` `refused` with the mismatch as its cause; the
-    publish step stays `succeeded`, because its run did succeed.
-    `release-complete` opens when every production deployment, production
-    smoke test and publish verification has succeeded, and the saga then
-    dispatches the announcement.
+    A gate is `waiting` until its condition holds, then `open`, and the steps behind it are dispatched only when it opens. A gate that can no longer open is `refused`, with its cause, and the release holds there for a person to abandon it, as `release-status` describes. `all-smoked` opens when every staging deployment and every smoke test of the staged build and staged files has succeeded. `approval`, at the Gated level only, opens on `ReleaseApproved` from the source the plan names, as `approval` describes. Every production deployment and every publish step sits behind both. Below the Gated level `all-smoked` alone holds it. `release-order` opens when the release is next for each of its release units, and is `refused` when the release can never be next, as `release-end` describes; it sits before every production deployment and publish step at every level. `publish-verification` opens for a target when the service sees the released version through the target's consumer path, and, for a target whose registry records a checksum of the file it serves, such as crates.io, only when that checksum matches the staged file's digest. For a GitHub Action's major tag, the service sees the released version when the tag, read through GitHub's REST API and peeled to a commit, points at the commit that `built` reported. A checksum that differs makes the target's `publish-verification` `refused` with the mismatch as its cause; the publish step stays `succeeded`, because its run did succeed. `release-complete` opens when every production deployment, production smoke test and publish verification has succeeded, and the saga then dispatches the announcement.
   approval: >-
     At the Gated level, when `all-smoked` opens and none of the release's
     gates is `refused`, the release waits for a person to approve production
