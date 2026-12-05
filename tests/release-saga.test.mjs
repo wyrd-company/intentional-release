@@ -1226,3 +1226,48 @@ describe("review round 1: ending with a re-run still queued", () => {
     assert.deepEqual(await scheduled(w), []);
   });
 });
+
+describe("review round 1: a lost build report", () => {
+  const lostReport = async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "failure",
+    });
+    await w.wait(60);
+    assert.deepEqual((await w.step("built")).cause, { kind: "report-lost" });
+    return { w, runId };
+  };
+
+  test("no run started by hand may build the release again", async () => {
+    const { w, runId } = await lostReport();
+    w.clock += 31 * DAY * 1000;
+    for (const [run, attempt] of [
+      [7101, 1],
+      [runId, 2],
+    ]) {
+      const answer = await w.saga.verify({
+        step: "built",
+        runId: run,
+        attempt,
+      });
+      assert.equal(answer.answer, "stop", `run ${run}`);
+    }
+    assert.equal((await w.step("built")).state, "failed");
+  });
+
+  test("no run may build again while Retry re-sends the report", async () => {
+    const { w, runId } = await lostReport();
+    await w.send(w.press("RetryRequested", "delivery-b1"));
+    await w.deliver();
+    assert.equal((await w.step("built")).state, "dispatched");
+    const answer = await w.saga.verify({ step: "built", runId, attempt: 3 });
+    assert.equal(answer.answer, "stop");
+    await w.send(w.succeeded("built", runId, 2));
+    assert.equal((await w.step("built")).state, "succeeded");
+  });
+});

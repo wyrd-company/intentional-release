@@ -232,6 +232,13 @@ export class Saga {
       (gate) => state.gates[gate]?.state !== "open",
     );
     if (closed) return stop(`${step.name} waits at the gate ${closed}`);
+    // A build whose report was lost has staged its files; only its report
+    // job may run again, and that asks no verification. A run that verifies
+    // would build again.
+    if (step.cause?.kind === "report-lost" || step.retrying === "report-lost")
+      return stop(
+        `${step.name} has staged its files; only its report can be sent again`,
+      );
 
     switch (step.state) {
       case "expected":
