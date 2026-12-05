@@ -81,6 +81,50 @@ describe("release messages schema", () => {
     );
   });
 
+  test("a release id's tag follows the tag grammar", () => {
+    const tag = validator("tag");
+    const releaseId = validator("release-id");
+    const tags = [
+      "0.5.1",
+      "v1.2.3",
+      "intentional@1.2.3",
+      "crates/core/v1.0.0",
+      "a.lockb",
+      "t".repeat(255),
+      "t".repeat(256),
+      "",
+      "v1:2",
+      "a..b",
+      "x.lock",
+      "releases/v1.lock",
+      "x.lock/y",
+      "a b",
+      ".hidden",
+      "a/.b",
+      "a/",
+      "a.",
+      "@",
+      "a@{b",
+      "a\\b",
+      "a~1",
+      "a^",
+      "a?",
+      "a*",
+      "a[b",
+      "/a",
+      "a//b",
+    ];
+    for (const name of tags) {
+      assert.equal(
+        releaseId(`812345678/${name}`),
+        tag(name),
+        `release id and tag agree on ${JSON.stringify(name)}`,
+      );
+    }
+    assert.ok(tags.some((name) => tag(name)));
+    assert.ok(tags.some((name) => !tag(name)));
+  });
+
   test("a plan's data is the plan without its release units", () => {
     const planData = validator("plan-data");
     const plan = validator("plan");
@@ -387,6 +431,16 @@ const invalid = [
     message: { ...clone(envelopes.Reminder), step: "published:npm" },
     path: "",
     keyword: "oneOf",
+  },
+  {
+    name: "a release id whose tag Git refuses",
+    definition: "envelope",
+    message: {
+      ...clone(envelopes.StepFailed),
+      release_id: "812345678/releases/v1.lock",
+    },
+    path: "/release_id",
+    keyword: "pattern",
   },
   {
     name: "an envelope time that is not RFC 3339",
