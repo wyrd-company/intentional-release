@@ -99,6 +99,29 @@ describe("release messages schema", () => {
     assert.ok(count > 0, "the schema carries examples");
   });
 
+  test("Action major-tag plans and build results carry their new fields", () => {
+    const plan = clone(
+      examples("event").find((event) => event.type === "ReleaseStarted").body
+        .plan,
+    );
+    const target = plan.targets.action;
+    assert.equal(target.consumer_path.tag, "0");
+    assert.ok(validator("plan")(plan));
+    delete target.consumer_path.tag;
+    assert.equal(validator("plan")(plan), false);
+    delete plan.units;
+    assert.ok(validator("plan-data")(plan));
+
+    const built = clone(
+      examples("event").find((event) => event.step === "built"),
+    );
+    assert.ok(validator("event")(built));
+    built.body.result.commit = "not-a-sha";
+    assert.equal(validator("event")(built), false);
+    delete built.body.result.commit;
+    assert.ok(validator("event")(built), "older build results remain valid");
+  });
+
   test("an example shows every message", () => {
     const shown = (definition) =>
       new Set(examples(definition).map(({ type }) => type));
@@ -187,7 +210,7 @@ const releaseStarted = examples("event").find(
 );
 const built = examples("event").find(({ step }) => step === "built");
 const stepFailed = examples("event").find(({ type }) => type === "StepFailed");
-const gatedPlan = examples("plan")[0];
+const gatedPlan = examples("plan").find((plan) => plan.level === "gated");
 const envelopes = Object.fromEntries(
   examples("envelope").map((envelope) => [envelope.type, envelope]),
 );

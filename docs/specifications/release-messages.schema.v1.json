@@ -68,6 +68,12 @@
                     "packages": ["intentional-core", "intentional-cli"]
                   }
                 },
+                "action": {
+                  "kind": "github-action-major-tag",
+                  "release_unit": "intentional",
+                  "follows": ["github-release"],
+                  "consumer_path": { "tag": "0" }
+                },
                 "homebrew": {
                   "kind": "homebrew",
                   "release_unit": "intentional",
@@ -91,10 +97,12 @@
                 "smoked:npm": "smoke.yml",
                 "smoked:crates-io": "smoke.yml",
                 "smoked:homebrew": "smoke.yml",
+                "smoked:action": "smoke.yml",
                 "published:github-release": "publish-github-release.yml",
                 "published:npm": "publish-npm.yml",
                 "published:crates-io": "publish-crates-io.yml",
                 "published:homebrew": "publish-homebrew.yml",
+                "published:action": "publish-action.yml",
                 "announced": "announce.yml"
               }
             }
@@ -106,6 +114,7 @@
           "step": "built",
           "body": {
             "result": {
+              "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
               "targets": {
                 "github-release": {
                   "files": [
@@ -525,6 +534,17 @@
       "type": "object",
       "required": ["units"],
       "properties": {
+        "targets": {
+          "additionalProperties": {
+            "if": {
+              "properties": { "kind": { "const": "github-action-major-tag" } },
+              "required": ["kind"]
+            },
+            "then": {
+              "properties": { "consumer_path": { "required": ["tag"] } }
+            }
+          }
+        },
         "units": {
           "type": "array",
           "minItems": 1,
@@ -532,6 +552,16 @@
         }
       },
       "examples": [
+        {
+          "level": "tracked",
+          "units": [
+            { "id": "intentional", "version": "0.7.0-beta.1", "tag": "0.7.0-beta.1" }
+          ],
+          "targets": {},
+          "environments": [],
+          "gates": ["all-smoked", "release-order", "release-complete"],
+          "workflows": { "built": "release.yml" }
+        },
         {
           "level": "gated",
           "approval": "environment-reviewers",
@@ -602,7 +632,8 @@
             "aur",
             "homebrew",
             "scoop",
-            "winget"
+            "winget",
+            "github-action-major-tag"
           ]
         },
         "release_unit": { "$ref": "#/$defs/name" },
@@ -649,6 +680,19 @@
           "then": {
             "properties": {
               "consumer_path": { "$ref": "#/$defs/index-repository-path" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "github-action-major-tag" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "properties": {
+              "consumer_path": {
+                "properties": { "tag": { "$ref": "#/$defs/tag" } }
+              }
             }
           }
         }
@@ -702,10 +746,11 @@
       ]
     },
     "build-result": {
-      "description": "The result of built: for each publish target, keyed by its name in the plan, the files the build staged on the release's draft GitHub Release or the candidate images it pushed, each with its SHA-256 digest.",
+      "description": "The result of built: the commit it built and, for each publish target, keyed by its name in the plan, the files the build staged on the release's draft GitHub Release or the candidate images it pushed, each with its SHA-256 digest.",
       "type": "object",
       "required": ["targets"],
       "properties": {
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
         "targets": {
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/name" },
