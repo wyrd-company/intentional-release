@@ -89,22 +89,7 @@ proposed-design:
   high-level-overview: >-
     The template is a Toha template in `wyrd-company/intentional-release`, the repository that holds the service's code. It renders a chain of small workflows into the repository, one for each step of a release. `version.yml` lands the version commit, tags it and reports Release Started to the service. The service dispatches `release.yml`, which builds the tagged commit once and stages its files, and then each later step at the release's tag, and each workflow reports its result to the service in a job of its own. The interview's answers decide which workflows the template renders, and render into the plan the service follows.
   workflow-chain: >-
-    The template renders one workflow file per step under
-    `.github/workflows/`. `ci.yml` builds and tests on every push.
-    `version.yml` lands the version commit on the default branch, tags it,
-    and sends `ReleaseStarted` with the release plan, as `cut-and-tag`
-    describes. `release.yml`, which the service dispatches first for the
-    release's tag, runs `intentional verify`, builds the release once from
-    the tagged commit, and stages its files, as `builds` describes.
-    `stage.yml` deploys the build to one staging environment, and
-    `deploy.yml` to one production environment, each named by an input.
-    `smoke.yml` smoke tests one environment, or installs one staged file on
-    a clean runner and tests it. `publish-<target>.yml` publishes the staged
-    file to one publish target. `announce.yml` sends the release's
-    announcements. `abandon.yml`, run by hand with a release's version tag,
-    reports `ReleaseAbandoned` for it. On the environment reviewers path,
-    `approve.yml` holds for the production environment's reviewers. The
-    template renders only the files the interview's answers call for.
+    The template renders one workflow file per step under `.github/workflows/`. `ci.yml` builds and tests on every push. `version.yml` lands the version commit on the default branch, tags it, and sends `ReleaseStarted` with the release plan, as `cut-and-tag` describes. `release.yml`, which the service dispatches first for the release's tag, runs `intentional verify`, builds the release once from the tagged commit, and stages its files, as `builds` describes. `stage.yml` deploys the build to one staging environment, and `deploy.yml` to one production environment, each named by an input. `smoke.yml` smoke tests one environment, installs one staged file on a clean runner and tests it, or runs a GitHub Action from the tagged commit. `publish-<target>.yml` publishes the staged file to one publish target. `announce.yml` sends the release's announcements. `abandon.yml`, run by hand with a release's version tag, reports `ReleaseAbandoned` for it. On the environment reviewers path, `approve.yml` holds for the production environment's reviewers. The template renders only the files the interview's answers call for.
   triggers: >-
     `ci.yml` starts on `push`. `version.yml` starts on `workflow_run` of CI
     on the default branch, in one concurrency group, so one cut runs at a
@@ -119,27 +104,7 @@ proposed-design:
     person runs it by hand. A person can send any step's dispatch by hand
     from GitHub to retry or troubleshoot it.
   event-step: >-
-    `version.yml` and every workflow after it end with a report job, which
-    needs the workflow's working job and runs whether it succeeded or
-    failed. Its `intentional-release/report` action sends the workflow's
-    event: `ReleaseStarted` with the release plan from `version.yml` once
-    the tag is pushed; `ReleaseApproved` from `approve.yml` when its working
-    job succeeded; `ReleaseAbandoned` from `abandon.yml`; and
-    `StepSucceeded` or `StepFailed`, with the working job's result, from
-    every other workflow and from `approve.yml` when its working job failed.
-    The result of `release.yml` is its staged files and candidate images
-    with their SHA-256 digests. A working job that dispatch verification
-    stopped succeeds with the output `stopped`, and its report job sends
-    nothing. A `version.yml` that fails before it pushes a tag sends
-    nothing, because no release exists yet, and holds as that failed run in
-    GitHub. The action retries until the service accepts the event, and
-    fails its job if the service does not, so a run whose event never
-    reached the service shows as failed. Because the report is a job of its
-    own, re-running a run's failed jobs sends a lost event again without
-    repeating the step's work, and the service also reads a working job's
-    success from GitHub, as `release-orchestration` describes. The action
-    authenticates with the run's OIDC token, as `repository-trust` defines,
-    and the workflows request the `id-token: write` permission for it.
+    `version.yml` and every workflow after it end with a report job, which needs the workflow's working job and runs whether it succeeded or failed. Its `intentional-release/report` action sends the workflow's event: `ReleaseStarted` with the release plan from `version.yml` once the tag is pushed; `ReleaseApproved` from `approve.yml` when its working job succeeded; `ReleaseAbandoned` from `abandon.yml`; and `StepSucceeded` or `StepFailed`, with the working job's result, from every other workflow and from `approve.yml` when its working job failed. The result of `release.yml` is the commit it built, and its staged files and candidate images with their SHA-256 digests. A working job that dispatch verification stopped succeeds with the output `stopped`, and its report job sends nothing. A `version.yml` that fails before it pushes a tag sends nothing, because no release exists yet, and holds as that failed run in GitHub. The action retries until the service accepts the event, and fails its job if the service does not, so a run whose event never reached the service shows as failed. Because the report is a job of its own, re-running a run's failed jobs sends a lost event again without repeating the step's work, and the service also reads a working job's success from GitHub, as `release-orchestration` describes. The action authenticates with the run's OIDC token, as `repository-trust` defines, and the workflows request the `id-token: write` permission for it.
   cut-and-tag: >-
     Each run of `version.yml` runs `intentional apply` for the pending
     intents, which prepares a release or, over a release still waiting for
@@ -240,40 +205,7 @@ proposed-design:
     uploads that same file. `publish-target-plans` gives the plan for each
     kind of target.
   publish-target-plans: >-
-    Each kind of target, with what is staged, how it is smoke tested and how
-    it is published. GitHub Release binaries: the tarballs attached to the
-    draft GitHub Release, downloaded and run from the draft on a clean
-    runner, and published by publishing the draft with the same files. npm,
-    GitHub Packages' npm registry included: the `npm pack` tarball attached
-    to the draft, installed in a clean folder or through Verdaccio, and
-    published by `npm publish` of the same tarball. PyPI: the wheel and
-    source distribution attached to the draft, installed with `pip` in a
-    clean environment, and published by `twine upload` of the same files.
-    NuGet, GitHub Packages' NuGet registry included, and Chocolatey: the
-    `.nupkg` attached to the draft, installed from a local folder feed, and
-    published by pushing the same file. Containers on Docker Hub, GitHub
-    Container Registry or another registry: the image pushed under a
-    candidate tag, pulled by its digest and tested, and published by adding
-    the release tag to the same digest, with no rebuild. APT and RPM
-    repositories: the `.deb` or `.rpm` attached to the draft, installed with
-    `dpkg` or `rpm` in a clean container, and published by uploading the
-    same file. Package indexes that point at a release's files, Homebrew,
-    Scoop, WinGet and AUR: a formula, manifest or `PKGBUILD` that points at
-    the staged file, installed from a local tap made with `brew tap-new`,
-    from the local manifest, or with `makepkg` in a clean Arch Linux
-    container, and published by updating or submitting the index once the
-    files it points at are public. crates.io: the `.crate` from `cargo
-    package` attached to the draft, built and tested from the extracted
-    crate. `release.yml` and the publish workflow pin the same Cargo
-    version, because Cargo 1.88.0 reproduced the published bytes on another
-    machine and Cargo 1.100.0 did not. Cargo documents that `cargo publish`
-    packages the crate again rather than uploading an existing file, so for
-    crates.io the promise is narrower: publish verification opens only when
-    the checksum crates.io records for the version matches the staged file's
-    digest, as the assumption `cargo-package-is-reproducible` states. When
-    they differ, publish verification for crates.io is refused with the
-    mismatch, and the targets that follow it and the announcement wait, for
-    a person to yank the version and abandon the release.
+    Each kind of target, with what is staged, how it is smoke tested and how it is published. GitHub Release binaries: the tarballs attached to the draft GitHub Release, downloaded and run from the draft on a clean runner, and published by publishing the draft with the same files. npm, GitHub Packages' npm registry included: the `npm pack` tarball attached to the draft, installed in a clean folder or through Verdaccio, and published by `npm publish` of the same tarball. PyPI: the wheel and source distribution attached to the draft, installed with `pip` in a clean environment, and published by `twine upload` of the same files. NuGet, GitHub Packages' NuGet registry included, and Chocolatey: the `.nupkg` attached to the draft, installed from a local folder feed, and published by pushing the same file. Containers on Docker Hub, GitHub Container Registry or another registry: the image pushed under a candidate tag, pulled by its digest and tested, and published by adding the release tag to the same digest, with no rebuild. APT and RPM repositories: the `.deb` or `.rpm` attached to the draft, installed with `dpkg` or `rpm` in a clean container, and published by uploading the same file. Package indexes that point at a release's files, Homebrew, Scoop, WinGet and AUR: a formula, manifest or `PKGBUILD` that points at the staged file, installed from a local tap made with `brew tap-new`, from the local manifest, or with `makepkg` in a clean Arch Linux container, and published by updating or submitting the index once the files it points at are public. crates.io: the `.crate` from `cargo package` attached to the draft, built and tested from the extracted crate. `release.yml` and the publish workflow pin the same Cargo version, because Cargo 1.88.0 reproduced the published bytes on another machine and Cargo 1.100.0 did not. Cargo documents that `cargo publish` packages the crate again rather than uploading an existing file, so for crates.io the promise is narrower: publish verification opens only when the checksum crates.io records for the version matches the staged file's digest, as the assumption `cargo-package-is-reproducible` states. When they differ, publish verification for crates.io is refused with the mismatch, and the targets that follow it and the announcement wait, for a person to yank the version and abandon the release. GitHub Action major tags: the Action is the files of the tagged commit, which the cut pushed under the version tag, and the result of `release.yml` names that commit. `smoke.yml`, which runs at the version tag as `release.yml` does, checks out the tagged commit on a clean runner and runs the Action from it with `uses: ./` and the inputs the interview names. An Action that installs its release's files from the GitHub Release, as Intentional's does, runs after the smoke job has installed the staged files from the draft, and uses an installed file of the version it is asked for instead of downloading one, so the test runs the Action with the files that will be published. The Action is published by pointing its major tag at that same commit, as `package-index-updates` describes.
   stand-in-registries: >-
     For more fidelity, a target can be smoke tested through a stand-in
     registry that runs on the smoke runner, such as Verdaccio for npm or a
@@ -300,26 +232,9 @@ proposed-design:
     Free, Pro and Team plans only for public repositories, so this path
     suits public repositories and private repositories on GitHub Enterprise.
   adoption-interview: >-
-    The interview asks: the publish targets, from npm, crates.io, PyPI,
-    NuGet, Docker Hub, GitHub Container Registry, GitHub Packages, GitHub
-    Release binaries, Chocolatey, Homebrew, WinGet, Scoop, AUR and APT or
-    RPM repositories, and for each whether to smoke test it through a
-    stand-in registry; the deployment environments, in chain order, each
-    marked staging or production; whether the default branch requires pull
-    requests, and if so whether the release pull request takes the stricter
-    path; what a bad release of the repository can reach, as yes-or-no
-    questions; the accountability level, with the level those answers
-    suggest as its default; at the Proven level and above, the release
-    authority and where its key is held; and, at the Gated level, the
-    approval path. Toha records the answers in `.toha.json`.
+    The interview asks: the publish targets, from npm, crates.io, PyPI, NuGet, Docker Hub, GitHub Container Registry, GitHub Packages, GitHub Release binaries, Chocolatey, Homebrew, WinGet, Scoop, AUR, APT or RPM repositories and a GitHub Action's major tag, and for each whether to smoke test it through a stand-in registry; for a GitHub Action, the release unit it is released with, whether it installs the release's files from the GitHub Release, and the inputs its smoke test runs it with; the deployment environments, in chain order, each marked staging or production; whether the default branch requires pull requests, and if so whether the release pull request takes the stricter path; what a bad release of the repository can reach, as yes-or-no questions; the accountability level, with the level those answers suggest as its default; at the Proven level and above, the release authority and where its key is held; and, at the Gated level, the approval path. Toha records the answers in `.toha.json`.
   plan-data: >-
-    The template renders the answers into `.github/intentional/plan.json`,
-    which `version.yml` reads and sends as the plan, adding the release
-    units, versions and tags from the release model. The file holds each
-    publish target with its consumer path and the targets it follows, each
-    environment with its kind and chain position, each gate, the approval
-    path, the level, and the workflow file of each step. The staged files
-    and candidate images reach the saga as the result of `release.yml`.
+    The template renders the answers into `.github/intentional/plan.json`, which `version.yml` reads and sends as the plan, adding the release units, versions and tags from the release model, and the major tag of each GitHub Action from the version of its release unit. The file holds each publish target with its consumer path and the targets it follows, each environment with its kind and chain position, each gate, the approval path, the level, and the workflow file of each step. The commit `release.yml` built, its staged files and its candidate images reach the saga as its result.
   levels: >-
     Every level runs the same chain, the service follows every release and
     dispatches each of its steps, and each level adds checks or gates.
@@ -338,15 +253,7 @@ proposed-design:
     on the chosen path, before every production deployment and publish step,
     and marks template update pull requests for review.
   package-index-updates: >-
-    A package index that points at a release, such as a Homebrew tap, the
-    WinGet manifest repository, a Scoop bucket or an AUR package, is a
-    publish target with its own `publish-<target>.yml`. The workflow writes
-    the release's version, download URL and checksum into the index's
-    manifest, with the credential the owner sets up for that index, and the
-    service verifies the index through its consumer path like any other
-    publish target. An index follows the target its download URL points at,
-    usually the GitHub Release, so it is updated only once those files are
-    public.
+    A package index that points at a release, such as a Homebrew tap, the WinGet manifest repository, a Scoop bucket or an AUR package, is a publish target with its own `publish-<target>.yml`. The workflow writes the release's version, download URL and checksum into the index's manifest, with the credential the owner sets up for that index, and the service verifies the index through its consumer path like any other publish target. An index follows the target its download URL points at, usually the GitHub Release, so it is updated only once those files are public. A GitHub Action's major tag is a package index too, whose entry is a commit rather than a manifest: it tells `uses:` which commit holds the Action. The major tag is the version tag of the Action's release unit cut to its major number, such as `v2` for `v2.3.1` or `0` for `0.5.2`. Its publish workflow points the tag at the commit the result of `release.yml` names, by that commit's SHA, creating the tag for a new major version and moving it otherwise, so the tag names the commit that was built and tested. The workflow does this with its own `GITHUB_TOKEN` and the `contents: write` permission. An Action that installs its release's files from the GitHub Release follows that target, so its tag moves only once those files are public, and an Action whose commit holds everything it runs follows no target.
   adoption-setup: >-
     The interview ends with the setup its answers call for, which the owner
     does once: install the Intentional GitHub App on the repository; at the
