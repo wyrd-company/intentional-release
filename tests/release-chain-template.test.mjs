@@ -1,192 +1,20 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { describe, test } from "node:test";
 import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
-import { after, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import Ajv2020 from "ajv/dist/2020.js";
+  applied,
+  assertValidPlan,
+  filesIn,
+  intentionalAnswers,
+  intentionalModel,
+  render,
+  setupList,
+  template,
+} from "./fixtures/release-chain/render.mjs";
 
 // Renders templates/release-chain with Toha, as a maintainer adopting a
 // repository would, and checks the plan data it writes against the message
 // specification: the plan-data schema and the plan rules of its
 // validation-criteria.
-
-const template = fileURLToPath(
-  new URL("../templates/release-chain", import.meta.url),
-);
-const fixture = (name) =>
-  JSON.parse(
-    readFileSync(
-      new URL(`fixtures/release-chain/${name}`, import.meta.url),
-      "utf8",
-    ),
-  );
-// Intentional's release model, from wyrd-company/intentional 0.5.1.
-const intentionalModel = fixture("intentional-release-model.json");
-const intentionalAnswers = fixture("intentional-answers.json");
-
-const schema = JSON.parse(
-  readFileSync(
-    new URL(
-      "../docs/specifications/release-messages.schema.v1.json",
-      import.meta.url,
-    ),
-    "utf8",
-  ),
-);
-const ajv = new Ajv2020({ allErrors: true, strictTypes: false });
-ajv.addSchema(schema);
-const validatePlanData = ajv.getSchema(`${schema.$id}#/$defs/plan-data`);
-
-const scratch = mkdtempSync(join(tmpdir(), "release-chain-template-"));
-after(() => rmSync(scratch, { recursive: true, force: true }));
-
-// Toha reads its configuration, registry and staged interviews from these,
-// so a run never sees the caller's.
-const isolated = (root) => ({
-  ...process.env,
-  HOME: join(root, "home"),
-  XDG_CONFIG_HOME: join(root, "config"),
-  XDG_DATA_HOME: join(root, "data"),
-  XDG_CACHE_HOME: join(root, "cache"),
-  XDG_STATE_HOME: join(root, "state"),
-  TOHA_USER_CONFIG: join(root, "config", "toha", "config.yml"),
-  TOHA_CONFIG: join(root, "local.yml"),
-});
-
-let runs = 0;
-
-// Applies the template to a new, empty Git repository with the scripted
-// route, and returns Toha's result document and what it wrote.
-const render = (answers, { modelFile } = {}) => {
-  runs += 1;
-  const root = join(scratch, `run-${runs}`);
-  const target = join(root, "repository");
-  mkdirSync(join(root, "home"), { recursive: true });
-  mkdirSync(target, { recursive: true });
-  const git = spawnSync("git", ["init", "--quiet", target]);
-  assert.equal(git.status, 0, `git init: ${git.stderr}`);
-  if (modelFile) {
-    mkdirSync(join(target, ".intentional"));
-    copyFileSync(
-      fileURLToPath(
-        new URL(
-          "fixtures/release-chain/intentional-release-model.json",
-          import.meta.url,
-        ),
-      ),
-      join(target, ".intentional", "release-model.json"),
-    );
-  }
-  const toha = spawnSync(
-    "toha",
-    ["apply", template, target, "--answers", "-"],
-    {
-      input: JSON.stringify({ template, answers }),
-      env: isolated(root),
-      encoding: "utf8",
-    },
-  );
-  assert.ifError(toha.error);
-  assert.ok(
-    toha.stdout.trim().startsWith("{"),
-    `toha wrote a result document: ${toha.stdout}${toha.stderr}`,
-  );
-  const result = JSON.parse(toha.stdout);
-  const read = (path) => JSON.parse(readFileSync(join(target, path), "utf8"));
-  return { exit: toha.status, result, target, read };
-};
-
-const applied = (answers, options) => {
-  const run = render(answers, options);
-  assert.equal(
-    run.exit,
-    0,
-    `toha applied the template: ${JSON.stringify(run.result, null, 2)}`,
-  );
-  assert.equal(run.result.status, "applied");
-  return run;
-};
-
-const filesIn = (directory) =>
-  readdirSync(directory, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => relative(directory, join(entry.parentPath, entry.name)))
-    .filter((path) => !path.startsWith(".git/"))
-    .sort();
-
-// The rules of the specification's validation-criteria that the plan-data
-// schema cannot state. Plan data names release units of the repository's
-// release model, where a plan names the units it carries.
-const planProblems = (plan, releaseUnits) => {
-  const problems = [];
-  const targets = Object.entries(plan.targets);
-  const names = [
-    ...targets.map(([name]) => name),
-    ...plan.environments.map(({ name }) => name),
-  ];
-  if (new Set(names).size !== names.length) {
-    problems.push(`environment and target names repeat: ${names}`);
-  }
-  for (const [name, target] of targets) {
-    if (!releaseUnits.includes(target.release_unit)) {
-      problems.push(`${name} names release unit ${target.release_unit}`);
-    }
-    for (const followed of target.follows) {
-      if (followed === name || !(followed in plan.targets)) {
-        problems.push(`${name} follows ${followed}, which is no other target`);
-      }
-    }
-  }
-  const followsItself = (name, seen = []) =>
-    seen.includes(name) ||
-    (plan.targets[name]?.follows ?? []).some((followed) =>
-      followsItself(followed, [...seen, name]),
-    );
-  for (const [name] of targets) {
-    if (followsItself(name)) problems.push(`${name} follows itself`);
-  }
-  if (plan.gates.includes("publish-verification") !== targets.length > 0) {
-    problems.push("publish-verification is not exactly where a target is");
-  }
-  const steps = ["built"];
-  for (const { name, kind } of plan.environments) {
-    steps.push(
-      kind === "staging" ? `staged:${name}` : `deployed:${name}`,
-      `smoked:${name}`,
-    );
-  }
-  for (const [name] of targets)
-    steps.push(`smoked:${name}`, `published:${name}`);
-  if (plan.approval === "environment-reviewers") steps.push("approved");
-  const named = Object.keys(plan.workflows).filter(
-    (step) => step !== "announced",
-  );
-  if (named.sort().join() !== steps.sort().join()) {
-    problems.push(`workflows name ${named}, not the steps ${steps}`);
-  }
-  return problems;
-};
-
-const assertValidPlan = (plan, releaseUnits) => {
-  assert.ok(validatePlanData(plan), ajv.errorsText(validatePlanData.errors));
-  assert.deepEqual(planProblems(plan, releaseUnits), []);
-};
-
-// The adoption setup the after-apply message lists, one item per line.
-const setupList = (result) =>
-  result.messages
-    .at(-1)
-    .split("\n")
-    .filter((line) => line.startsWith("- "));
 
 const intentionalPlan = {
   level: "tracked",
