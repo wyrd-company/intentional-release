@@ -24,6 +24,7 @@ relationships:
     - publish-target
     - package-index
     - supersession
+    - release-messages
   assumes:
     - queues-delay-a-message-up-to-24-hours
     - queues-and-durable-objects-on-the-chosen-plan

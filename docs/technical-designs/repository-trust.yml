@@ -16,6 +16,7 @@ relationships:
     - release-pull-request
     - release-check
     - accountability-ladder
+    - release-messages
   assumes:
     - workflow-dispatch-needs-only-actions-write
     - github-oidc-token-carries-numeric-ids
