@@ -6,6 +6,7 @@ import { setTimeout } from "node:timers/promises";
 import Ajv2020 from "ajv/dist/2020.js";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createTestHarness } from "wrangler";
+import { readEvent } from "../src/ingress/events.ts";
 import { createIngress } from "../src/ingress/index.ts";
 import {
   installed,
@@ -280,6 +281,27 @@ test("refuses valid credentials when the repository or owner does not match regi
   }
 });
 
+test("accepts a prefixed major tag and a pruned prerelease plan", async () => {
+  const prefixed = structuredClone(started);
+  prefixed.release = "action@0.6.0";
+  prefixed.body.plan.units[0].tag = prefixed.release;
+  prefixed.body.plan.targets.action.consumer_path.tag = "action@0";
+  const prerelease = structuredClone(started);
+  prerelease.body.plan = structuredClone(
+    schema.$defs.plan.examples.find(
+      (plan) => plan.units[0].version === "0.7.0-beta.1",
+    ),
+  );
+  prerelease.release = "0.7.0-beta.1";
+  for (const event of [prefixed, prerelease]) {
+    assert.ok(
+      await readEvent(
+        new Request(`${origin}/v1/events`, post(undefined, event)),
+      ),
+    );
+  }
+});
+
 test("refuses invalid payloads before resolving repository metadata", async (t) => {
   const token = await sign();
   const cases = [
@@ -299,6 +321,22 @@ test("refuses invalid payloads before resolving repository metadata", async (t) 
       "missing release unit",
       withPlan(({ targets }) => {
         targets.npm.release_unit = "missing";
+      }),
+    ],
+    [
+      "prerelease Action major tag",
+      (() => {
+        const event = structuredClone(started);
+        event.release = "0.6.0-beta.1";
+        event.body.plan.units[0].version = event.release;
+        event.body.plan.units[0].tag = event.release;
+        return event;
+      })(),
+    ],
+    [
+      "incorrect Action major tag",
+      withPlan(({ targets }) => {
+        targets.action.consumer_path.tag = "1";
       }),
     ],
     [

@@ -1,8 +1,16 @@
 import { isEvent } from "../../.wrangler/release-message-validators.cjs";
 
 interface ReleasePlan {
-  units: { id: string; tag: string }[];
-  targets: Record<string, { release_unit: string; follows: string[] }>;
+  units: { id: string; version: string; tag: string }[];
+  targets: Record<
+    string,
+    {
+      kind: string;
+      release_unit: string;
+      follows: string[];
+      consumer_path: { tag?: string };
+    }
+  >;
   environments: { name: string; kind: "staging" | "production" }[];
   gates: string[];
   approval?: "release-check" | "environment-reviewers";
@@ -60,6 +68,20 @@ function validPlan(event: ReleaseStarted): boolean {
     steps.add(`smoked:${name}`);
     if (!unitIds.has(target.release_unit)) {
       return false;
+    }
+    if (target.kind === "github-action-major-tag") {
+      const unit = units.find(({ id }) => id === target.release_unit);
+      if (!unit) return false;
+      const [core] = unit.version.split("+");
+      const position = unit.tag.lastIndexOf(unit.version);
+      if (
+        core.includes("-") ||
+        position < 0 ||
+        target.consumer_path.tag !==
+          unit.tag.slice(0, position) + unit.version.split(".")[0]
+      ) {
+        return false;
+      }
     }
     pending.set(name, target.follows.length);
     if (target.follows.length === 0) {

@@ -493,6 +493,12 @@
         {
           "level": "tracked",
           "targets": {
+            "action": {
+              "kind": "github-action-major-tag",
+              "release_unit": "intentional",
+              "follows": ["github-release"],
+              "consumer_path": {}
+            },
             "github-release": {
               "kind": "github-release",
               "release_unit": "intentional",
@@ -518,6 +524,8 @@
           ],
           "workflows": {
             "built": "release.yml",
+            "smoked:action": "smoke.yml",
+            "published:action": "publish-action.yml",
             "smoked:github-release": "smoke.yml",
             "smoked:crates-io": "smoke.yml",
             "published:github-release": "publish-github-release.yml",
