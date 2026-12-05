@@ -23,7 +23,16 @@
         "step": { "$ref": "#/$defs/step" },
         "body": { "type": "object" }
       },
-      "allOf": [{ "$ref": "#/$defs/event-type-rules" }],
+      "allOf": [
+        { "$ref": "#/$defs/event-type-rules" },
+        {
+          "if": {
+            "properties": { "type": { "const": "ReleaseApproved" } },
+            "required": ["type"]
+          },
+          "then": { "required": ["step"] }
+        }
+      ],
       "examples": [
         {
           "type": "ReleaseStarted",
@@ -312,9 +321,8 @@
       }
     },
     "release-approved": {
-      "description": "ReleaseApproved: production is approved, at the Gated level only. approve.yml sends it on the environment reviewers path, and the webhook Worker sends it for a press of Approve production on the release check path. It names the step approved.",
+      "description": "ReleaseApproved: production is approved, at the Gated level only. approve.yml sends it on the environment reviewers path and names its step approved. The webhook Worker sends it for a press of Approve production on the release check path, which has no approved step, and names no step.",
       "type": "object",
-      "required": ["step"],
       "properties": {
         "step": { "const": "approved" },
         "body": { "type": "object" }
@@ -864,6 +872,22 @@
         { "$ref": "#/$defs/event-type-rules" },
         {
           "if": {
+            "properties": { "type": { "const": "ReleaseApproved" } },
+            "required": ["type"]
+          },
+          "then": {
+            "if": {
+              "properties": {
+                "provenance": { "$ref": "#/$defs/webhook-provenance" }
+              },
+              "required": ["provenance"]
+            },
+            "then": { "properties": { "step": false } },
+            "else": { "required": ["step"] }
+          }
+        },
+        {
+          "if": {
             "properties": {
               "type": { "enum": ["DispatchStep", "RerunStep"] }
             },
@@ -1046,7 +1070,6 @@
           "repository_id": 923456789,
           "repository_owner_id": 190123456,
           "release_id": "923456789/v4.2.0",
-          "step": "approved",
           "occurred_at": "2026-12-05T15:30:00Z",
           "provenance": {
             "sender": { "login": "octo-approver", "id": 5123456 }

@@ -352,6 +352,22 @@ const invalid = [
     keyword: "required",
   },
   {
+    name: "approve.yml's ReleaseApproved without its step",
+    definition: "event",
+    message: (({ step, ...rest }) => rest)(
+      clone(examples("event").find(({ type }) => type === "ReleaseApproved")),
+    ),
+    path: "",
+    keyword: "required",
+  },
+  {
+    name: "a button press's ReleaseApproved that names a step",
+    definition: "envelope",
+    message: { ...clone(envelopes.ReleaseApproved), step: "approved" },
+    path: "/step",
+    keyword: "false schema",
+  },
+  {
     name: "a command sent as an event",
     definition: "envelope",
     message: { ...clone(envelopes.DispatchStep), kind: "event" },
