@@ -31,7 +31,7 @@ tasks:
   message-validators:
     internal: true
     cmds:
-      - node scripts/build-message-validators.mjs
+      - pnpm run build:message-validators
 
   typecheck:
     desc: Type-check the Workers against the configured Cloudflare runtime

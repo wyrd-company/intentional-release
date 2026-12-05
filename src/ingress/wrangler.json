@@ -25,8 +25,7 @@
     ]
   },
   "build": {
-    "command": "node ../../scripts/build-message-validators.mjs",
-    "cwd": "src/ingress",
+    "command": "pnpm run build:message-validators",
     "watch_dir": ["../../docs/specifications", "../../scripts"]
   }
 }
