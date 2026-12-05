@@ -10,7 +10,8 @@
   "queues": {
     "consumers": [
       {
-        "queue": "release-messages"
+        "queue": "release-messages",
+        "max_retries": 100
       }
     ]
   },

@@ -40,9 +40,7 @@ test("starts the Workers and exercises the queue and release state bindings", {
     const handled = () =>
       server
         .getLogs()
-        .some(({ message }) =>
-          message.includes("Release message handling is pending"),
-        );
+        .some(({ message }) => message.includes("release-messages: dropped"));
     const deadline = Date.now() + 10_000;
     while (!handled() && Date.now() < deadline) {
       await setTimeout(50);
