@@ -192,31 +192,9 @@ proposed-design:
     repository its token names, and records the run's `actor` as who
     abandoned it.
   release-authority: >-
-    At the Proven level and above the version workflow creates the version
-    commit and tag with the credential of the release authority the
-    interview names. On the release pull request route it also pushes the
-    release branch and opens the release pull request, which needs Pull
-    requests write. The release authority is the only App on the repository
-    with Contents write.
+    At the Proven level and above the version workflow creates the version commit and tag with the credential of the release authority the interview names, and the publish workflow of a GitHub Action's major tag moves that tag with the same credential. On the release pull request route it also pushes the release branch and opens the release pull request, which needs Pull requests write. The release authority is the only App on the repository with Contents write.
   intentional-release-app: >-
-    The Intentional Release App holds the repository permissions Contents
-    write, Pull requests write and Metadata read, and no other. Pull
-    requests write is used only on the release pull request route. The
-    service holds its private key, as the risk
-    `intentional-release-app-key-is-compromised` describes. The version
-    workflow's job calls the service's token endpoint with its OIDC token,
-    and names whether it needs Pull requests write. The service
-    authenticates the token as for an event, and issues a token only to the
-    version workflow on the default branch: the token's `workflow_ref` must
-    name `.github/workflows/version.yml` of the token's repository, and its
-    `ref` the repository's default branch, which the service reads from
-    GitHub at each request. It finds the Intentional Release App's
-    installation on the repository in its registrations, and returns an
-    installation token restricted to that one repository and to Contents
-    write, with Pull requests write added only when asked for. The token
-    expires within an hour, as GitHub's installation tokens do, and the job
-    uses it only to push the version commit, the release branch and the tag,
-    and to open the release pull request.
+    The Intentional Release App holds the repository permissions Contents write, Pull requests write and Metadata read, and no other. Pull requests write is used only on the release pull request route. The service holds its private key, as the risk `intentional-release-app-key-is-compromised` describes. The version workflow's job calls the service's token endpoint with its OIDC token, and names whether it needs Pull requests write, and the publish job of a GitHub Action's major tag calls it the same way. The service authenticates the token as for an event, and issues a token to those two jobs only. For the version workflow, the token's `workflow_ref` must name `.github/workflows/version.yml` of the token's repository, and its `ref` the repository's default branch, which the service reads from GitHub at each request. For the major tag's publish job, the token's `workflow_ref` must name the workflow file the release's plan gives that step, at the version tag of an open release of the token's repository, and the run must be the one that claimed the step at dispatch verification, which the service asks the release's saga. It finds the Intentional Release App's installation on the repository in its registrations, and returns an installation token restricted to that one repository and to Contents write, with Pull requests write added only when the version workflow asks for it. The token expires within an hour, as GitHub's installation tokens do, and the jobs use it only to push the version commit, the release branch and the tag, to open the release pull request, and to move the major tag.
   owner-provided-app: >-
     An owner who provides the release authority App chooses where its
     private key is held, and the template renders the matching step. With
