@@ -13,10 +13,12 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
   applied,
+  filesIn,
   fixturePath,
   intentionalAnswers,
   intentionalModel,
   planProblems,
+  render,
   scratch,
   template,
   validator,
@@ -140,6 +142,64 @@ describe("the rendered workflows", () => {
     for (let mask = 1; mask < 2 ** offered.length; mask += 1) {
       const targets = offered.filter((_, index) => mask & (2 ** index));
       actionlint(renderIntentional({ ...intentionalAnswers, targets }).target);
+    }
+  });
+
+  test("take a recipe action from this repository or pinned to a full commit", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    for (const [id, recipe] of [
+      ["github_release_recipe", "example-org/example-build@v1"],
+      ["github_release_recipe", "example-org/example-build@main"],
+      ["github_release_recipe", `example-org/example-build@${sha.slice(0, 7)}`],
+      ["homebrew_formula_recipe", "example-org/actions/formula@v2.1.0"],
+      [
+        "homebrew_formula_recipe",
+        `example-org/actions/formula@${sha.toUpperCase()}`,
+      ],
+    ]) {
+      const refused = render({
+        release_model: intentionalModel,
+        ...intentionalAnswers,
+        [id]: recipe,
+      });
+      assert.equal(refused.exit, 4, recipe);
+      assert.deepEqual(Object.keys(refused.result.errors), [id], recipe);
+    }
+    const pinned = renderIntentional({
+      ...intentionalAnswers,
+      github_release_recipe: `example-org/example-build@${sha}`,
+      homebrew_formula_recipe: `example-org/actions/formula@${sha}`,
+    }).text(".github/workflows/release.yml");
+    assert.match(
+      pinned,
+      new RegExp(`uses: example-org/example-build@${sha}\n`),
+    );
+    assert.match(
+      pinned,
+      new RegExp(`uses: example-org/actions/formula@${sha}\n`),
+    );
+  });
+
+  test("pin every action they and Intentional's own actions use to a full commit", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      requires_pull_requests: true,
+      release_contents_check: true,
+    });
+    const files = filesIn(rendered.target).filter((path) =>
+      /\.ya?ml$/.test(path),
+    );
+    assert.ok(files.includes(".github/actions/build-release/action.yml"));
+    for (const path of files) {
+      for (const [, reference] of rendered
+        .text(path)
+        .matchAll(/^\s*(?:- )?uses: (\S+)/gm)) {
+        assert.match(
+          reference,
+          /^(\.\/\S+|[\w.-]+\/[\w./-]+@[0-9a-f]{40})$/,
+          `${path}: ${reference}`,
+        );
+      }
     }
   });
 
