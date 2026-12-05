@@ -81,7 +81,9 @@ test("the consumer delivers each release message to the release's saga once", {
     assert.deepEqual(await storage.exec("SELECT seq FROM outbox"), []);
     assert.deepEqual(
       plain(
-        await ask((saga) => saga.verify({ step: "smoked:npm", runId: 7001 })),
+        await ask((saga) =>
+          saga.verify({ step: "smoked:npm", runId: 7001, attempt: 1 }),
+        ),
       ),
       { answer: "stop", reason: "smoked:npm has not been dispatched" },
     );

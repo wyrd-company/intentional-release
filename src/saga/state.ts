@@ -27,17 +27,28 @@ export type FailureCause =
   /** Versioned only: GitHub did not confirm that the dispatch started a run. */
   | { kind: "dispatch-unconfirmed"; message: string };
 
+/** What the saga knows of one attempt of a run. */
+export type AttemptKnown =
+  | { state: "running" }
+  | { state: "succeeded"; result: Record<string, unknown> }
+  | { state: "failed"; cause: FailureCause };
+
 /** A run the saga knows of for a step. */
 export interface RunRecord {
   id: number;
   /** When the saga first learned of the run, or GitHub's creation time. */
   since: string;
-  /** The latest attempt of the run the saga has heard of. */
-  attempt?: number;
   /** Named by the response to one of the step's dispatches. */
   dispatched?: true;
   /** GitHub refused to re-run it. */
   rerunRefused?: true;
+  /**
+   * What the saga knows of each attempt of the run it has seen, by attempt
+   * number. The latest is the run's floor. Written only by attempts.ts.
+   */
+  attempts: Record<string, AttemptKnown>;
+  /** The attempt a re-run the saga asked for will be, while it is awaited. */
+  reserved?: number;
 }
 
 /** The latest `DispatchStep` or `RerunStep` the saga sent for a step. */
@@ -80,12 +91,6 @@ export interface StepRecord {
   claim?: number;
   /** The run whose result counts. */
   run?: number;
-  /**
-   * The step's run's attempts only move forward: events and GitHub reports
-   * from attempts below this one no longer count. It is the latest attempt
-   * the saga has seen, or the next one when the saga has asked for a re-run.
-   */
-  attemptFloor?: number;
   result?: Record<string, unknown>;
   cause?: FailureCause;
   /** The cause a re-run was sent to fix. */

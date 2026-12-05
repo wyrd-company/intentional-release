@@ -8,6 +8,7 @@
 // makes sure of that. It reaches GitHub, publish targets and the release
 // index only through its ports.
 
+import * as attempts from "./attempts.ts";
 import {
   type BuildResult,
   type DispatchStep,
@@ -38,10 +39,12 @@ import type {
 } from "./ports.ts";
 import { rerunEndsAt, retryAction } from "./retry.ts";
 import type {
+  AttemptKnown,
   FailureCause,
   GateRecord,
   ReleaseState,
   ReminderRecord,
+  RunRecord,
   SagaState,
   StepRecord,
 } from "./state.ts";
@@ -112,31 +115,35 @@ const nextDelay = (previous: number | undefined, limit: number): number =>
     ? FIRST_REMINDER_SECONDS
     : Math.min(previous * 2, limit);
 
-type Verdict = "pending" | "succeeded" | { failed: FailureCause };
+const running: AttemptKnown = { state: "running" };
+const failed = (cause: FailureCause): AttemptKnown => ({
+  state: "failed",
+  cause,
+});
 
 /**
- * Judges a step's run from GitHub's report, as `reminders` and `step-states`
- * describe. `claimed` is whether the run's result counts: always at the
- * Versioned level, and at the Tracked level and above only for the run that
- * claimed the step.
+ * What GitHub's report of an attempt says of it, as `reminders` and
+ * `step-states` describe. `claimed` is whether the run's result counts:
+ * always at the Versioned level, and at the Tracked level and above only for
+ * the run that claimed the step.
  */
 const judgeRun = (
   step: string,
   runId: number,
   report: RunReport,
   claimed: boolean,
-): Verdict => {
+): AttemptKnown => {
   if (report.status === "never-started")
-    return { failed: { kind: "never-started" } };
+    return failed({ kind: "never-started" });
   if (!claimed)
     return report.status === "completed"
-      ? { failed: { kind: "not-claimed", runId } }
-      : "pending";
+      ? failed({ kind: "not-claimed", runId })
+      : running;
   const working = report.working;
   if (working === "failure" || working === "cancelled")
-    return { failed: { kind: "job", jobResult: working } };
+    return failed({ kind: "job", jobResult: working });
   if (working === "success") {
-    if (step !== "built") return "succeeded";
+    if (step !== "built") return { state: "succeeded", result: {} };
     // The build's event carries its staged files, so only the event makes
     // `built` succeed; a report job that ended without succeeding fails it.
     const reportJob = report.report;
@@ -146,12 +153,12 @@ const judgeRun = (
       reportJob === "skipped" ||
       (reportJob === "missing" && report.status === "completed")
     )
-      return { failed: { kind: "report-lost" } };
-    return "pending";
+      return failed({ kind: "report-lost" });
+    return running;
   }
   return report.status === "completed"
-    ? { failed: { kind: "job", jobResult: "skipped" } }
-    : "pending";
+    ? failed({ kind: "job", jobResult: "skipped" })
+    : running;
 };
 
 export class Saga {
@@ -214,7 +221,7 @@ export class Saga {
   async verify(request: {
     step: string;
     runId: number;
-    attempt?: number;
+    attempt: number;
   }): Promise<VerificationAnswer> {
     const state = await this.#store.load();
     if (!state) return stop("the release has not started");
@@ -240,14 +247,23 @@ export class Saga {
         `${step.name} has staged its files; only its report can be sent again`,
       );
 
-    const seen = seenAttempt(step);
-    if (
-      request.runId === step.run &&
-      request.attempt !== undefined &&
-      seen !== undefined &&
-      request.attempt < seen
-    )
-      return stop(`a newer attempt of run ${request.runId} exists`);
+    // A run's attempts only move forward: an attempt older than one the
+    // saga has seen, or one GitHub has reported finished, may not run.
+    const known = step.runs.find((run) => run.id === request.runId);
+    if (known) {
+      const floor = attempts.floor(known);
+      if (request.attempt < floor)
+        return stop(
+          `attempt ${floor} of run ${request.runId} has been seen; attempt ${request.attempt} may not run`,
+        );
+      if (
+        (attempts.known(known, request.attempt)?.state ?? "running") !==
+        "running"
+      )
+        return stop(
+          `attempt ${request.attempt} of run ${request.runId} has finished`,
+        );
+    }
 
     switch (step.state) {
       case "expected":
@@ -255,27 +271,18 @@ export class Saga {
       case "succeeded":
         return stop(`${step.name} has already succeeded`);
       case "dispatched":
-        if (step.claim === request.runId) {
-          // A re-run of the claiming run: its new attempt is the one that
-          // counts from now on.
-          if (!this.#observeAttempt(turn, step, request.runId, request.attempt))
-            return { answer: "run" };
-          break;
-        }
-        if (step.claim !== undefined)
+        if (step.claim !== undefined && step.claim !== request.runId)
           return stop(`another run of this release has claimed ${step.name}`);
-        this.#claim(turn, step, request.runId, request.attempt);
+        this.#claim(step, request.runId);
         break;
       case "failed":
         // The first run to ask for a failed step claims it as a retry.
-        this.#claim(turn, step, request.runId, request.attempt);
-        step.state = "dispatched";
-        step.changedAt = turn.now.toISOString();
-        step.cause = undefined;
-        step.retrying = undefined;
-        this.#followUp(turn, step);
+        this.#claim(step, request.runId);
         break;
     }
+    // The attempt that asked is running: evidence like any other, which moves
+    // a failed step back to dispatched.
+    this.#evidence(turn, step, request.runId, request.attempt, running);
     await this.#store.save(state, { outbox: turn.outbox });
     await this.#project(state);
     return { answer: "run" };
@@ -388,28 +395,30 @@ export class Saga {
       // with no run recorded or once the step failed, the first to report.
       if (
         step.state !== "expected" &&
-        (step.run === undefined || step.state === "failed") &&
-        step.run !== run.runId
-      ) {
+        (step.run === undefined || step.state === "failed")
+      )
         step.run = run.runId;
-        step.attemptFloor = undefined;
-      }
     }
-    if (step.run !== run.runId)
-      return record(`run ${run.runId} is not the run of ${step.name}`);
-    if (step.attemptFloor !== undefined && run.attempt < step.attemptFloor)
-      return record(`attempt ${run.attempt} is from before the step's re-run`);
-    this.#observeAttempt(turn, step, run.runId, run.attempt);
-    if (step.state === "succeeded") return `${step.name} has already succeeded`;
 
-    if (envelope.type === "StepSucceeded")
-      this.#succeed(turn, step, envelope.body.result);
-    else
-      this.#fail(turn, step, {
-        kind: "job",
-        jobResult: envelope.body.result.job_result,
-      });
-    return undefined;
+    const succeededBefore = step.state === "succeeded";
+    const known: AttemptKnown =
+      envelope.type === "StepSucceeded"
+        ? { state: "succeeded", result: envelope.body.result }
+        : failed({ kind: "job", jobResult: envelope.body.result.job_result });
+    switch (this.#evidence(turn, step, run.runId, run.attempt, known)) {
+      case "stale":
+        return record(
+          `attempt ${run.attempt} of run ${run.runId} is older than one the saga has seen`,
+        );
+      case "other-run":
+        return record(`run ${run.runId} is not the run of ${step.name}`);
+      case "held":
+        return `a re-run of run ${run.runId} is awaited`;
+      case "applied":
+        return succeededBefore
+          ? `${step.name} has already succeeded`
+          : undefined;
+    }
   }
 
   #succeed(turn: Turn, step: StepRecord, result: Record<string, unknown>) {
@@ -457,45 +466,75 @@ export class Saga {
     );
   }
 
-  #claim(turn: Turn, step: StepRecord, runId: number, attempt?: number) {
-    if (step.run !== runId) step.attemptFloor = undefined;
+  /** The run claims the step and becomes its run, with what is known of it. */
+  #claim(step: StepRecord, runId: number) {
     step.claim = runId;
     step.run = runId;
-    this.#observeAttempt(turn, step, runId, attempt);
   }
 
   /**
-   * Records evidence of an attempt of a run: a verification, an event or
-   * GitHub's report. A run's attempts only move forward, so once an attempt
-   * of the step's run is seen, its earlier attempts' events and reports no
-   * longer count. Returns whether the saga learned a newer attempt.
+   * Every piece of evidence about an attempt of one of the step's runs, a
+   * verification, an event or GitHub's report, comes through here. The run
+   * records it, unless it is about an attempt older than the latest one the
+   * saga has seen. When the run is the step's run and no re-run of it is
+   * awaited, the step then takes what the saga knows of the run's latest
+   * attempt.
    */
-  #observeAttempt(
+  #evidence(
     turn: Turn,
     step: StepRecord,
     runId: number,
-    attempt?: number,
-    createdAt?: string,
-  ): boolean {
-    const before = step.runs.find((run) => run.id === runId)?.attempt;
-    this.#knowRun(turn, step, runId, { attempt, createdAt });
-    if (attempt === undefined || (before !== undefined && attempt <= before))
-      return false;
-    if (runId === step.run && attempt > (step.attemptFloor ?? 0))
-      step.attemptFloor = attempt;
-    return true;
+    attempt: number,
+    evidence: AttemptKnown,
+  ): "stale" | "other-run" | "held" | "applied" {
+    const run = this.#run(turn, step, runId);
+    if (attempts.observe(run, attempt, evidence) === "stale") return "stale";
+    if (runId !== step.run) return "other-run";
+    if (attempts.awaiting(run)) return "held";
+    this.#settle(turn, step, run);
+    return "applied";
   }
 
-  /** Records a run of the step, or what the saga learned about one. */
-  #knowRun(
+  /**
+   * The step takes what the saga knows of its run's latest attempt: its
+   * result, or, while it runs, a failed step goes back to dispatched. A
+   * succeeded step stays succeeded.
+   */
+  #settle(turn: Turn, step: StepRecord, run: RunRecord) {
+    const latest = attempts.latest(run);
+    if (!latest || step.state === "succeeded") return;
+    const { known } = latest;
+    if (known.state === "succeeded") {
+      this.#succeed(turn, step, known.result);
+    } else if (known.state === "failed") {
+      if (
+        step.state !== "failed" ||
+        JSON.stringify(step.cause) !== JSON.stringify(known.cause)
+      )
+        this.#fail(turn, step, known.cause);
+    } else if (step.state === "failed") {
+      step.state = "dispatched";
+      step.changedAt = turn.now.toISOString();
+      step.cause = undefined;
+      step.retrying = undefined;
+      this.#followUp(turn, step);
+    }
+  }
+
+  /** The record of a run of the step, made when the saga first learns of it. */
+  #run(
     turn: Turn,
     step: StepRecord,
     runId: number,
-    facts: { attempt?: number; createdAt?: string; dispatched?: true },
-  ) {
+    facts: { createdAt?: string; dispatched?: true } = {},
+  ): RunRecord {
     let run = step.runs.find((known) => known.id === runId);
     if (!run) {
-      run = { id: runId, since: facts.createdAt ?? turn.now.toISOString() };
+      run = {
+        id: runId,
+        since: facts.createdAt ?? turn.now.toISOString(),
+        attempts: {},
+      };
       step.runs.push(run);
     } else if (
       facts.createdAt &&
@@ -503,9 +542,8 @@ export class Saga {
     ) {
       run.since = facts.createdAt;
     }
-    if (facts.attempt !== undefined && facts.attempt > (run.attempt ?? 0))
-      run.attempt = facts.attempt;
     if (facts.dispatched) run.dispatched = true;
+    return run;
   }
 
   // Dispatching.
@@ -533,7 +571,6 @@ export class Saga {
       // to ask claims the step.
       step.claim = undefined;
       step.run = undefined;
-      step.attemptFloor = undefined;
       step.retrying = undefined;
       step.dispatch = {
         commandId: id,
@@ -557,8 +594,7 @@ export class Saga {
       if (runId === undefined) throw new Error(`${step.name} has no run`);
       if (retry) {
         step.retrying = step.cause?.kind;
-        const known = step.runs.find((run) => run.id === runId);
-        step.attemptFloor = (known?.attempt ?? 1) + 1;
+        attempts.reserve(this.#run(turn, step, runId));
       }
       step.dispatch = {
         commandId: id,
@@ -592,7 +628,10 @@ export class Saga {
     )
       return "the command is no longer current";
 
-    if (command.type === "RerunStep" && !rerunUnseen(step)) {
+    if (
+      command.type === "RerunStep" &&
+      !attempts.awaiting(this.#run(turn, step, command.body.run_id))
+    ) {
       // A newer attempt of the run has already been seen: the re-run has
       // happened, by a person in GitHub, and asking again could start another.
       dispatch.outcome = "started";
@@ -639,7 +678,7 @@ export class Saga {
       case "started":
         dispatch.outcome = "started";
         dispatch.runId = outcome.runId;
-        this.#knowRun(turn, step, outcome.runId, { dispatched: true });
+        this.#run(turn, step, outcome.runId, { dispatched: true });
         // At the Versioned level the step's run is the run the response to
         // its latest dispatch named.
         if (turn.state.plan.level === "versioned" && step.run === undefined)
@@ -681,8 +720,9 @@ export class Saga {
         dispatch.outcome = "started";
         return;
       case "refused": {
-        const run = step.runs.find((known) => known.id === runId);
-        if (run) run.rerunRefused = true;
+        const run = this.#run(turn, step, runId);
+        run.rerunRefused = true;
+        attempts.withdraw(run);
         if (step.retrying === "report-lost") {
           // A new dispatch would build again.
           this.#fail(turn, step, { kind: "report-lost" });
@@ -833,40 +873,54 @@ export class Saga {
       this.#followUp(turn, step, previous);
       return undefined;
     }
-    this.#observeAttempt(turn, step, runId, report.attempt, report.createdAt);
-    const current =
-      report.attempt >= (step.attemptFloor ?? 0) ||
-      this.#rerunNeverArrived(turn, step, report);
+    const run = this.#run(turn, step, runId, { createdAt: report.createdAt });
     const claimed = state.plan.level === "versioned" || step.claim === runId;
-    const verdict = current
-      ? judgeRun(step.name, runId, report, claimed)
-      : "pending";
-    if (verdict === "pending") {
-      this.#followUp(turn, step, previous);
-    } else if (verdict === "succeeded") {
-      if (step.run === undefined) step.run = runId;
-      this.#succeed(turn, step, {});
-    } else {
-      this.#fail(turn, step, verdict.failed);
+    const outcome = this.#evidence(
+      turn,
+      step,
+      runId,
+      report.attempt,
+      judgeRun(step.name, runId, report, claimed),
+    );
+    if (outcome === "other-run") {
+      // The step has no run yet (Tracked and above, before a claim): the
+      // latest attempt of the dispatch's run fails it if GitHub reports it
+      // never started or completed without claiming the step.
+      const latest = attempts.latest(run);
+      if (latest?.known.state === "failed")
+        this.#fail(turn, step, latest.known.cause);
+    } else if (
+      outcome === "held" &&
+      this.#rerunNeverArrived(turn, step, run, report)
+    ) {
+      attempts.withdraw(run);
+      this.#settle(turn, step, run);
     }
+    if (step.state === "dispatched") this.#followUp(turn, step, previous);
     return undefined;
   }
 
   /**
-   * Whether a re-run GitHub did not confirm has evidently not happened: the
-   * saga has seen no attempt of it, and some time after calling GitHub,
-   * GitHub still shows the earlier attempt, completed. The saga then judges
-   * that attempt again, which restores the step's failure. Any evidence of
-   * the newer attempt rules this out.
+   * Whether a re-run GitHub did not confirm has evidently not happened: no
+   * attempt of it has been seen, and some time after the saga called GitHub,
+   * GitHub reports the run's latest attempt the saga has seen, completed. The
+   * saga then gives up the re-run and the step takes that attempt's result.
+   * A report of an older attempt never counts.
    */
-  #rerunNeverArrived(turn: Turn, step: StepRecord, report: RunReport): boolean {
+  #rerunNeverArrived(
+    turn: Turn,
+    step: StepRecord,
+    run: RunRecord,
+    report: RunReport,
+  ): boolean {
     const dispatch = step.dispatch;
     return (
       dispatch?.type === "RerunStep" &&
       dispatch.outcome !== "started" &&
       dispatch.calledAt !== undefined &&
-      rerunUnseen(step) &&
+      attempts.awaiting(run) &&
       report.status === "completed" &&
+      report.attempt === attempts.floor(run) &&
       turn.now.getTime() - Date.parse(dispatch.calledAt) >=
         RERUN_CONFIRM_SECONDS * 1000
     );
@@ -1142,19 +1196,11 @@ const indexedCheckRun = (indexed: string | undefined): number | undefined =>
     ? undefined
     : (JSON.parse(indexed) as ReleaseSummary).checkRunId;
 
-/** The latest attempt of the step's run the saga has seen. */
-const seenAttempt = (step: StepRecord): number | undefined =>
-  step.runs.find((run) => run.id === step.run)?.attempt;
-
-/**
- * Whether the re-run the saga asked for is still unseen: the step's latest
- * dispatch is a re-run, and no attempt of its run at or above the one the
- * re-run reserved has been seen.
- */
-const rerunUnseen = (step: StepRecord): boolean =>
-  step.dispatch?.type === "RerunStep" &&
-  step.attemptFloor !== undefined &&
-  (seenAttempt(step) ?? 0) < step.attemptFloor;
+/** Whether a re-run of the step's run is awaited. */
+const rerunAwaited = (step: StepRecord): boolean => {
+  const run = step.runs.find((known) => known.id === step.run);
+  return run !== undefined && attempts.awaiting(run);
+};
 
 /**
  * Whether the step is a release run that may be putting a version out: a
@@ -1168,7 +1214,8 @@ const isReleaseRun = (step: StepRecord): boolean =>
   step.state === "dispatched" &&
   step.run !== undefined &&
   !(
-    rerunUnseen(step) &&
+    step.dispatch?.type === "RerunStep" &&
+    rerunAwaited(step) &&
     (step.dispatch?.outcome === "queued" ||
       step.dispatch?.outcome === "deferred")
   );

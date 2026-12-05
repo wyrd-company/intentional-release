@@ -246,11 +246,14 @@ describe("step-states", () => {
     const w = await start(world(chain));
     const dispatched = await w.dispatchedRun("built");
     const byHand = 7001;
-    assert.deepEqual(await w.saga.verify({ step: "built", runId: byHand }), {
-      answer: "run",
-    });
     assert.deepEqual(
-      await w.saga.verify({ step: "built", runId: dispatched }),
+      await w.saga.verify({ step: "built", runId: byHand, attempt: 1 }),
+      {
+        answer: "run",
+      },
+    );
+    assert.deepEqual(
+      await w.saga.verify({ step: "built", runId: dispatched, attempt: 1 }),
       {
         answer: "stop",
         reason: "another run of this release has claimed built",
@@ -293,7 +296,7 @@ describe("step-states", () => {
   test("a step whose report was lost succeeds on GitHub's report of its working job", async () => {
     const w = await throughSmokeTests(world(chain));
     const runId = await w.dispatchedRun("published:npm");
-    await w.saga.verify({ step: "published:npm", runId });
+    await w.saga.verify({ step: "published:npm", runId, attempt: 1 });
     w.github.runs.set(runId, {
       status: "completed",
       attempt: 1,
@@ -312,7 +315,7 @@ describe("step-states", () => {
   test("built succeeds only on its event, and fails when its report job ends without succeeding", async () => {
     const w = await start(world(chain));
     const runId = await w.dispatchedRun("built");
-    await w.saga.verify({ step: "built", runId });
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
     const run = {
       status: "pending",
       attempt: 1,
@@ -353,14 +356,18 @@ describe("step-states", () => {
     const w = await start(world(chain));
     await w.complete("built");
     const fromEvent = await w.dispatchedRun("staged:staging");
-    await w.saga.verify({ step: "staged:staging", runId: fromEvent });
+    await w.saga.verify({
+      step: "staged:staging",
+      runId: fromEvent,
+      attempt: 1,
+    });
     await w.send(w.failed("staged:staging", fromEvent, "cancelled"));
     assert.deepEqual((await w.step("staged:staging")).cause, {
       kind: "job",
       jobResult: "cancelled",
     });
     const fromGitHub = await w.dispatchedRun("smoked:npm");
-    await w.saga.verify({ step: "smoked:npm", runId: fromGitHub });
+    await w.saga.verify({ step: "smoked:npm", runId: fromGitHub, attempt: 1 });
     w.github.runs.set(fromGitHub, {
       status: "pending",
       attempt: 1,
@@ -388,12 +395,15 @@ describe("step-states", () => {
   test("the first run to ask for a failed step claims it as a retry and moves it back to dispatched", async () => {
     const w = await start(world(chain));
     const runId = await w.dispatchedRun("built");
-    await w.saga.verify({ step: "built", runId });
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
     await w.send(w.failed("built", runId));
     const byHand = 7002;
-    assert.deepEqual(await w.saga.verify({ step: "built", runId: byHand }), {
-      answer: "run",
-    });
+    assert.deepEqual(
+      await w.saga.verify({ step: "built", runId: byHand, attempt: 1 }),
+      {
+        answer: "run",
+      },
+    );
     const built = await w.step("built");
     assert.equal(built.state, "dispatched");
     assert.equal(built.claim, byHand);
@@ -404,14 +414,18 @@ describe("step-states", () => {
   test("a gate holds a run started by hand as it holds a dispatch", async () => {
     const w = await start(world(chain));
     assert.deepEqual(
-      await w.saga.verify({ step: "deployed:production", runId: 7003 }),
+      await w.saga.verify({
+        step: "deployed:production",
+        runId: 7003,
+        attempt: 1,
+      }),
       {
         answer: "stop",
         reason: "deployed:production waits at the gate all-smoked",
       },
     );
     assert.deepEqual(
-      await w.saga.verify({ step: "smoked:staging", runId: 7004 }),
+      await w.saga.verify({ step: "smoked:staging", runId: 7004, attempt: 1 }),
       {
         answer: "stop",
         reason: "smoked:staging has not been dispatched",
@@ -592,7 +606,7 @@ describe("reminders", () => {
   test("follow-ups of a running step continue with a growing delay, up to an hour", async () => {
     const w = await start(world(chain));
     const runId = await w.dispatchedRun("built");
-    await w.saga.verify({ step: "built", runId });
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
     const delays = [];
     for (let i = 0; i < 8; i += 1) {
       const reminder = w.reminders().find((r) => r.subject === "built");
@@ -689,7 +703,7 @@ describe("failure-and-retry", () => {
     const w = await start(world(chain));
     await w.complete("built");
     const runId = await w.dispatchedRun("staged:staging");
-    await w.saga.verify({ step: "staged:staging", runId });
+    await w.saga.verify({ step: "staged:staging", runId, attempt: 1 });
     await w.send(w.failed("staged:staging", runId));
     await w.completeAll(...smokeTests.slice(1));
     assert.equal((await w.step("smoked:staging")).state, "expected");
@@ -707,7 +721,7 @@ describe("failure-and-retry", () => {
     const w = await start(world(chain));
     await w.complete("built");
     const runId = await w.dispatchedRun("staged:staging");
-    await w.saga.verify({ step: "staged:staging", runId });
+    await w.saga.verify({ step: "staged:staging", runId, attempt: 1 });
     await w.send(w.failed("staged:staging", runId));
     const failedCheck = w.github.lastCheck().checkRunId ?? 9001;
     await w.send(w.press("RetryRequested", "delivery-1"));
@@ -745,7 +759,7 @@ describe("failure-and-retry", () => {
   test("a late event from before the re-run does not fail the step again", async () => {
     const w = await start(world(chain));
     const runId = await w.dispatchedRun("built");
-    await w.saga.verify({ step: "built", runId });
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
     w.github.runs.set(runId, {
       status: "completed",
       attempt: 1,
@@ -767,7 +781,7 @@ describe("failure-and-retry", () => {
     const w = await start(world(chain));
     await w.complete("built");
     const runId = await w.dispatchedRun("staged:staging");
-    await w.saga.verify({ step: "staged:staging", runId });
+    await w.saga.verify({ step: "staged:staging", runId, attempt: 1 });
     await w.send(w.failed("staged:staging", runId));
     w.clock += 31 * DAY * 1000;
     await w.send(w.press("RetryRequested", "delivery-3"));
@@ -776,12 +790,20 @@ describe("failure-and-retry", () => {
     const step = await w.step("staged:staging");
     assert.equal(step.claim, undefined);
     assert.notEqual(step.dispatch.runId, runId);
+    assert.equal(
+      (await w.saga.verify({ step: "staged:staging", runId, attempt: 1 }))
+        .answer,
+      "stop",
+      "the old run's failed attempt has finished",
+    );
     assert.deepEqual(
-      await w.saga.verify({ step: "staged:staging", runId }),
-      {
-        answer: "run",
-      },
-      "the old run may claim again: the first run of the new dispatch to ask",
+      await w.saga.verify({
+        step: "staged:staging",
+        runId: step.dispatch.runId,
+        attempt: 1,
+      }),
+      { answer: "run" },
+      "the first run of the new dispatch to ask claims the step",
     );
   });
 
@@ -804,7 +826,7 @@ describe("failure-and-retry", () => {
   test("a lost build report is re-run without building again; after 30 days the release holds for Abandon", async () => {
     const w = await start(world(chain));
     const runId = await w.dispatchedRun("built");
-    await w.saga.verify({ step: "built", runId });
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
     w.github.runs.set(runId, {
       status: "completed",
       attempt: 1,
@@ -822,7 +844,7 @@ describe("failure-and-retry", () => {
 
     const old = await start(world(chain));
     const oldRun = await old.dispatchedRun("built");
-    await old.saga.verify({ step: "built", runId: oldRun });
+    await old.saga.verify({ step: "built", runId: oldRun, attempt: 1 });
     old.github.runs.set(oldRun, {
       status: "completed",
       attempt: 1,
@@ -843,7 +865,7 @@ describe("failure-and-retry", () => {
     const w = await start(world(chain));
     await w.complete("built");
     const runId = await w.dispatchedRun("staged:staging");
-    await w.saga.verify({ step: "staged:staging", runId });
+    await w.saga.verify({ step: "staged:staging", runId, attempt: 1 });
     await w.send(w.failed("staged:staging", runId));
     w.github.rerunAnswers.push({ outcome: "refused", message: "too old" });
     await w.send(w.press("RetryRequested", "delivery-7"));
@@ -860,7 +882,7 @@ describe("failure-and-retry", () => {
     await w.complete("built");
     for (const step of ["staged:staging", "smoked:npm"]) {
       const runId = await w.dispatchedRun(step);
-      await w.saga.verify({ step, runId });
+      await w.saga.verify({ step, runId, attempt: 1 });
       await w.send(w.failed(step, runId));
     }
     await w.send(w.press("RetryRequested", "delivery-8"));
@@ -909,7 +931,7 @@ describe("release-end", () => {
     const w = await start(world(chain));
     await w.complete("built");
     const runId = await w.dispatchedRun("staged:staging");
-    await w.saga.verify({ step: "staged:staging", runId });
+    await w.saga.verify({ step: "staged:staging", runId, attempt: 1 });
     await w.send(w.failed("staged:staging", runId));
     await w.send(w.press("ReleaseAbandoned", "delivery-9"));
     const state = await w.state();
@@ -927,10 +949,13 @@ describe("release-end", () => {
       (await w.send(w.press("RetryRequested", "delivery-10"))).outcome,
       "ignored",
     );
-    assert.deepEqual(await w.saga.verify({ step: "smoked:npm", runId: 7010 }), {
-      answer: "stop",
-      reason: "the release is abandoned",
-    });
+    assert.deepEqual(
+      await w.saga.verify({ step: "smoked:npm", runId: 7010, attempt: 1 }),
+      {
+        answer: "stop",
+        reason: "the release is abandoned",
+      },
+    );
   });
 
   test("a command queued before the release ended is not sent to GitHub", async () => {
@@ -977,7 +1002,11 @@ describe("release-end", () => {
   test("a release run in progress when the release ended keeps its follow-ups until it finishes", async () => {
     const w = await throughSmokeTests(world(chain));
     const deploy = await w.dispatchedRun("deployed:production");
-    await w.saga.verify({ step: "deployed:production", runId: deploy });
+    await w.saga.verify({
+      step: "deployed:production",
+      runId: deploy,
+      attempt: 1,
+    });
     const unclaimed = await w.dispatchedRun("published:npm");
     await w.send(w.superseded("812345678/0.7.0"));
     assert.equal(w.index.summaries.at(-1).releaseRunInProgress, true);
@@ -1417,5 +1446,79 @@ describe("review round 2: a run's attempts only move forward", () => {
       attempt: 1,
     });
     assert.equal(answer.answer, "stop");
+  });
+});
+
+describe("review round 3: GitHub's reports of attempts", () => {
+  test("an attempt GitHub reported before the run claimed the step still sets its floor", async () => {
+    const w = await throughSmokeTests(world(chain));
+    const runId = await w.dispatchedRun("published:npm");
+    // GitHub reports attempt 2 before any attempt of the run has claimed.
+    w.github.runs.set(runId, {
+      status: "pending",
+      attempt: 2,
+      working: "pending",
+      report: "pending",
+    });
+    await w.wait(60);
+    assert.deepEqual(
+      await w.saga.verify({ step: "published:npm", runId, attempt: 2 }),
+      { answer: "run" },
+    );
+    // A stale read reports attempt 1, completed and failed.
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "failure",
+      report: "success",
+    });
+    await w.wait(120);
+    const step = await w.step("published:npm");
+    assert.equal(step.state, "dispatched");
+    assert.ok(step.reminder, "the follow-up that will see attempt 2 goes on");
+    // Attempt 2 succeeds and its report is lost.
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 2,
+      working: "success",
+      report: "failure",
+    });
+    await w.wait(240);
+    assert.equal((await w.step("published:npm")).state, "succeeded");
+  });
+
+  test("a re-run GitHub never confirmed is reconciled only against the latest attempt seen", async () => {
+    const { w, runId } = await failedPublish();
+    // Attempt 2 runs and is cancelled.
+    await w.saga.verify({ step: "published:npm", runId, attempt: 2 });
+    await w.send(w.failed("published:npm", runId, "cancelled", 2));
+    assert.deepEqual((await w.step("published:npm")).cause, {
+      kind: "job",
+      jobResult: "cancelled",
+    });
+    // Retry's re-run for attempt 3 never reaches GitHub, and GitHub's reads
+    // go on reporting attempt 1.
+    w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
+    await w.send(w.press("RetryRequested", "delivery-t1"));
+    await w.deliver();
+    for (const seconds of [60, 120, 240, 480, 960]) await w.wait(seconds);
+    let step = await w.step("published:npm");
+    assert.equal(
+      step.state,
+      "dispatched",
+      "an older attempt does not reconcile",
+    );
+    assert.ok(step.reminder);
+    // GitHub reports attempt 2 again: the re-run never happened.
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 2,
+      working: "cancelled",
+      report: "success",
+    });
+    await w.wait(1920);
+    step = await w.step("published:npm");
+    assert.equal(step.state, "failed");
+    assert.deepEqual(step.cause, { kind: "job", jobResult: "cancelled" });
   });
 });

@@ -147,11 +147,14 @@ export class ReleaseSaga extends DurableObject<Env> {
     });
   }
 
-  /** Answers dispatch verification for a run, recording its claim. */
+  /**
+   * Answers dispatch verification for a run's attempt (the OIDC token's
+   * `run_id` and `run_attempt`), recording its claim.
+   */
   verify(request: {
     step: string;
     runId: number;
-    attempt?: number;
+    attempt: number;
   }): Promise<VerificationAnswer> {
     return this.#serially(async () => {
       const answer = await this.#saga.verify(request);

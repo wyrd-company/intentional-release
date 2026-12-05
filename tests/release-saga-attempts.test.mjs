@@ -1,0 +1,398 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { AttemptGitHub } from "./support/attempt-github.ts";
+import { World } from "./support/saga-world.ts";
+
+// A property test of how the saga follows a publish step's workflow runs and
+// their attempts. Each seed plays a random interleaving of what GitHub, the
+// people and the queue can do: attempts verifying and finishing, reports
+// arriving late, out of order and twice, people re-running a run in GitHub,
+// stale reads of a run, timers firing, Retry, re-runs GitHub refuses,
+// rate-limits, never receives or never confirms, commands held on the queue,
+// and the release being abandoned at any point. After every action it checks
+// the invariants below; then it plays the release to its end and checks it
+// got there.
+//
+// A failure names its seed and the actions that led to it. Replay one seed
+// with SAGA_PROPERTY_SEED=<seed>; run more with SAGA_PROPERTY_RUNS=<count>.
+
+const STEP = "published:npm";
+const plan = { targets: { npm: { kind: "npm" } } };
+const runs = Number(process.env.SAGA_PROPERTY_RUNS ?? 300);
+const only = process.env.SAGA_PROPERTY_SEED;
+const ACTIONS = 40;
+
+/** A small seeded generator (mulberry32), so a failing seed replays exactly. */
+const generator = (seed) => {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const play = async (seed) => {
+  const random = generator(seed);
+  const pick = (items) => items[Math.floor(random() * items.length)];
+  const github = new AttemptGitHub();
+  const w = new World(plan, { github });
+  const trace = [];
+  const fail = (message) => {
+    throw new Error(
+      `seed ${seed}: ${message}\n  ${trace.join("\n  ")}\n  (replay with SAGA_PROPERTY_SEED=${seed})`,
+    );
+  };
+
+  await w.send(w.releaseStarted());
+  await w.deliver();
+  for (const step of ["built", "smoked:npm"]) {
+    const runId = await w.dispatchedRun(step);
+    await w.complete(step);
+    Object.assign(github.latest(runId), {
+      status: "completed",
+      working: "success",
+      report: "success",
+    });
+  }
+  assert.equal((await w.step(STEP)).state, "dispatched");
+
+  // What the driver knows the saga has accepted: attempts that verified, and
+  // the latest attempt of each run the saga applied evidence from.
+  const verified = new Map();
+  const seen = new Map();
+  const isVerified = (runId, n) => verified.get(runId)?.has(n) ?? false;
+  const raise = (runId, n) =>
+    seen.set(runId, Math.max(seen.get(runId) ?? 0, n));
+  const pending = [];
+  const held = [];
+  let holding = false;
+  let abandoned = false;
+  let deliveries = 0;
+  const floors = new Map();
+  /** The step's runs in GitHub, oldest first. */
+  const runsOfStep = () => github.runsOf.get(STEP) ?? [];
+  /** A run of the step: usually the one the saga counts, or any other. */
+  const someRun = async () => {
+    const counted = (await w.step(STEP)).run;
+    const runs = runsOfStep();
+    return random() < 0.7 && counted !== undefined
+      ? counted
+      : pick([runs.at(-1), ...runs]);
+  };
+
+  // Every message reaches the saga through here. Invariant 2: evidence from
+  // an attempt older than one the saga has accepted never changes the step.
+  const send = w.send.bind(w);
+  w.send = async (envelope) => {
+    if (holding && envelope.kind === "command") {
+      held.push(envelope);
+      trace.push(`  hold ${envelope.type} ${envelope.id}`);
+      return { outcome: "held" };
+    }
+    const before = await w.step(STEP);
+    const floorBefore = new Map(seen);
+    github.lastServed = undefined;
+    const receipt = await send(envelope);
+    for (const line of github.log.splice(0)) trace.push(`  GitHub: ${line}`);
+    const after = await w.step(STEP);
+    let evidence;
+    if (envelope.type === "StepSucceeded" || envelope.type === "StepFailed")
+      evidence = {
+        runId: Number(envelope.provenance.run_id),
+        attempt: Number(envelope.provenance.run_attempt),
+      };
+    else if (envelope.step === STEP && github.lastServed)
+      evidence = github.lastServed;
+    if (evidence && envelope.step === STEP) {
+      trace.push(
+        `  ${envelope.type} about run ${evidence.runId} attempt ${evidence.attempt}: ${receipt.outcome}; step ${before.state} -> ${after.state}`,
+      );
+      const floor = floorBefore.get(evidence.runId) ?? 0;
+      if (
+        evidence.attempt < floor &&
+        (before.state !== after.state ||
+          JSON.stringify(before.cause) !== JSON.stringify(after.cause))
+      )
+        fail(
+          `attempt ${evidence.attempt} of run ${evidence.runId}, older than attempt ${floor}, changed ${STEP} from ${before.state} to ${after.state}`,
+        );
+      // Evidence the saga applied, an event or GitHub's report of the run,
+      // shows the attempt exists.
+      if (receipt.outcome === "applied")
+        raise(evidence.runId, evidence.attempt);
+    }
+    return receipt;
+  };
+
+  const check = async (label) => {
+    const state = await w.state();
+    const step = state.steps[STEP];
+    const open = state.state === "open";
+    // Invariant 1: a run's floor, the latest attempt the saga has seen, never
+    // falls.
+    for (const run of step.runs) {
+      if (!run.attempts) continue;
+      const floor = Math.max(0, ...Object.keys(run.attempts).map(Number));
+      if (floor < (floors.get(run.id) ?? 0))
+        fail(`${label}: the floor of run ${run.id} fell to ${floor}`);
+      floors.set(run.id, floor);
+    }
+    // Invariant 3: once an attempt has verified, the step shows failed only
+    // if that attempt or a newer one failed.
+    if (step.state === "failed" && step.run !== undefined) {
+      const newest = Math.max(0, ...(verified.get(step.run) ?? []));
+      const failedSince = (github.truth.get(step.run) ?? []).some(
+        (attempt) =>
+          attempt.n >= newest &&
+          attempt.status === "completed" &&
+          attempt.working !== "success",
+      );
+      if (newest > 0 && !failedSince)
+        fail(
+          `${label}: ${STEP} shows failed, but attempt ${newest} of run ${step.run} verified and no attempt since has failed`,
+        );
+    }
+    // Invariant 4: a follow-up that could see the step succeed is never
+    // cleared while it may.
+    if (open && step.state === "dispatched" && !step.reminder)
+      fail(`${label}: ${STEP} is dispatched with no follow-up`);
+    if (step.run !== undefined) {
+      const latest = github.latest(step.run);
+      if (
+        latest?.status === "running" &&
+        isVerified(step.run, latest.n) &&
+        (step.state !== "dispatched" ||
+          !step.reminder ||
+          (!open && step.releaseRun !== "in-progress"))
+      )
+        fail(
+          `${label}: attempt ${latest.n} of run ${step.run} verified and is running, but ${STEP} is ${step.state}${step.reminder ? "" : " with no follow-up"}${open ? "" : `, release run ${step.releaseRun}`}`,
+        );
+    }
+  };
+
+  const verify = async (runId, n) => {
+    const answer = await w.saga.verify({ step: STEP, runId, attempt: n });
+    trace.push(`  verify run ${runId} attempt ${n}: ${answer.answer}`);
+    if (answer.answer === "run") {
+      verified.set(runId, (verified.get(runId) ?? new Set()).add(n));
+      raise(runId, n);
+    }
+    return answer;
+  };
+
+  /** The attempt's report job's event, when it sends one. */
+  const report = (runId, attempt) =>
+    attempt.working === "success"
+      ? w.succeeded(STEP, runId, attempt.n)
+      : w.failed(STEP, runId, attempt.working, attempt.n);
+
+  const finish = (runId, attempt, working, reportJob) => {
+    Object.assign(attempt, { status: "completed", working, report: reportJob });
+    // Only an attempt that claimed the step reports; one told to stop, or
+    // one that never asked, sends nothing.
+    if (isVerified(runId, attempt.n) && reportJob === "success")
+      pending.push(report(runId, attempt));
+  };
+
+  const actions = [
+    [
+      6,
+      "verify the latest attempt",
+      async () => {
+        const runId = await someRun();
+        const latest = github.latest(runId);
+        if (latest?.status === "running") await verify(runId, latest.n);
+      },
+    ],
+    [
+      1,
+      "verify an older attempt late",
+      async () => {
+        const runId = await someRun();
+        const latest = github.latest(runId);
+        if (!latest || latest.n < 2) return;
+        const n = 1 + Math.floor(random() * (latest.n - 1));
+        const floor = seen.get(runId) ?? 0;
+        const answer = await verify(runId, n);
+        if (n < floor && answer.answer === "run")
+          fail(`attempt ${n}, older than attempt ${floor}, was told to run`);
+      },
+    ],
+    [
+      4,
+      "finish the latest attempt",
+      async () => {
+        const runId = await someRun();
+        const latest = github.latest(runId);
+        if (latest?.status !== "running") return;
+        const working = isVerified(runId, latest.n)
+          ? pick(["success", "failure", "cancelled"])
+          : pick(["success", "failure"]);
+        const reportJob = pick(["success", "success", "failure"]);
+        finish(runId, latest, working, reportJob);
+        trace.push(
+          `  run ${runId} attempt ${latest.n} ends ${working}, report ${reportJob}`,
+        );
+      },
+    ],
+    [
+      5,
+      "deliver a report",
+      async () => {
+        if (pending.length === 0) return;
+        const index = Math.floor(random() * pending.length);
+        const event = pending[index];
+        if (random() < 0.7) pending.splice(index, 1);
+        await w.send(event);
+        await w.deliver();
+      },
+    ],
+    [
+      2,
+      "re-run the run in GitHub",
+      async () => {
+        const runId = await someRun();
+        if (github.startAttempt(runId))
+          trace.push(
+            `  a person re-runs run ${runId}: attempt ${github.latest(runId).n}`,
+          );
+      },
+    ],
+    [
+      2,
+      "let the next read of the run be stale",
+      async () => {
+        const latest = github.latest(await someRun());
+        if (latest && latest.n > 1) {
+          github.staleRead = 1 + Math.floor(random() * (latest.n - 1));
+          trace.push(`  the next read reports attempt ${github.staleRead}`);
+        }
+      },
+    ],
+    [
+      6,
+      "let time pass",
+      async () => {
+        const seconds = pick([30, 60, 120, 300, 600, 900, 1800, 3600]);
+        trace.push(`  wait ${seconds}s`);
+        await w.wait(seconds);
+      },
+    ],
+    [
+      3,
+      "press Retry",
+      async () => {
+        await w.send(
+          w.press("RetryRequested", `retry-${seed}-${++deliveries}`),
+        );
+        await w.deliver();
+      },
+    ],
+    [
+      2,
+      "script the next re-run",
+      async () => {
+        const script = pick(["lost", "unconfirmed", "rate-limited", "refused"]);
+        github.rerunScript.push(script);
+        trace.push(`  the next re-run is ${script}`);
+      },
+    ],
+    [
+      2,
+      "hold or release commands",
+      async () => {
+        holding = !holding;
+        if (!holding)
+          for (const command of held.splice(0)) await w.send(command);
+        await w.deliver();
+      },
+    ],
+    [
+      1,
+      "abandon the release",
+      async () => {
+        if (abandoned || random() < 0.5) return;
+        abandoned = true;
+        await w.send(w.press("ReleaseAbandoned", `abandon-${seed}`));
+        await w.deliver();
+      },
+    ],
+  ];
+  const total = actions.reduce((sum, [weight]) => sum + weight, 0);
+
+  for (let i = 0; i < ACTIONS; i += 1) {
+    let roll = random() * total;
+    const [, name, act] = actions.find(([weight]) => (roll -= weight) < 0);
+    trace.push(name);
+    await act();
+    await check(name);
+  }
+
+  // Play the release to its end: nothing is held or scripted any more, each
+  // attempt verifies and succeeds, and late reports arrive.
+  trace.push("drain");
+  holding = false;
+  for (const command of held.splice(0)) await w.send(command);
+  github.rerunScript = [];
+  for (let i = 0; i < 30; i += 1) {
+    const state = await w.state();
+    const step = state.steps[STEP];
+    if (
+      state.state === "open"
+        ? step.state === "succeeded"
+        : step.releaseRun !== "in-progress"
+    )
+      break;
+    if (state.state === "open" && step.state === "failed") {
+      await w.send(w.press("RetryRequested", `retry-${seed}-${++deliveries}`));
+      await w.deliver();
+    }
+    for (const runId of runsOfStep()) {
+      const latest = github.latest(runId);
+      if (latest?.status !== "running") continue;
+      if (!isVerified(runId, latest.n)) await verify(runId, latest.n);
+      finish(runId, latest, "success", "success");
+    }
+    for (const event of pending.splice(0)) await w.send(event);
+    await w.wait(3600);
+    await check("drain");
+  }
+  const state = await w.state();
+  const step = state.steps[STEP];
+  if (state.state === "open" && step.state !== "succeeded")
+    fail(`the release never got past ${STEP}: it is ${step.state}`);
+  if (state.state !== "open") {
+    if (step.releaseRun === "in-progress")
+      fail(
+        `${STEP} is still a release run in progress after the release ended`,
+      );
+    if (w.index.summaries.at(-1)?.releaseRunInProgress)
+      fail("the index still sees a release run in progress");
+  }
+};
+
+test(`a publish step's attempts only move forward, over ${only ? `seed ${only}` : `${runs} random interleavings`}`, {
+  timeout: 300_000,
+}, async () => {
+  const seeds = only
+    ? [Number(only)]
+    : Array.from({ length: runs }, (_, i) => i + 1);
+  const failures = [];
+  for (const seed of seeds) {
+    try {
+      await play(seed);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0)
+    assert.fail(
+      `${failures.length} of ${seeds.length} seeds broke an invariant:\n${failures
+        .map((error) => `  ${error.message.split("\n")[0]}`)
+        .join("\n")}\n\nThe first, step by step:\n${failures[0].message}`,
+    );
+});
