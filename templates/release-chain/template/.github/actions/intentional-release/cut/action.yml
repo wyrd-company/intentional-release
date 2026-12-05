@@ -31,6 +31,9 @@ outputs:
   pull-request-body:
     description: A file holding the release pull request's description.
     value: ${{ steps.cut.outputs.pull-request-body }}
+  base:
+    description: The default branch commit release/next is built on.
+    value: ${{ steps.cut.outputs.base }}
 runs:
   using: composite
   steps:

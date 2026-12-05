@@ -62,9 +62,17 @@ jobs:
         env:{% raw %}
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.event.repository.default_branch }}
+          BASE_SHA: ${{ steps.cut.outputs.base }}
           TITLE: ${{ steps.cut.outputs.title }}
           BODY_FILE: ${{ steps.cut.outputs.pull-request-body }}{% endraw %}
         run: |
+          # The default branch must still be release/next's base, or the run
+          # for its newer commit opens or updates the pull request instead.
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE" --jq .object.sha)"
+          if [[ "$tip" != "$BASE_SHA" ]]; then
+            echo "$BASE has moved on from $BASE_SHA to $tip; the run for its newer commit updates the release pull request."
+            exit 0
+          fi
           number="$(gh pr list --head release/next --base "$BASE" --state open --json number --jq '.[0].number // empty')"
           if [[ -n "$number" ]]; then
             gh pr edit "$number" --title "$TITLE" --body-file "$BODY_FILE"

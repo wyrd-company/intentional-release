@@ -186,6 +186,60 @@ describe("the rendered workflows", () => {
     assert.match(route, /gh pr create --head release\/next/);
   });
 
+  test("version.yml opens or updates the release pull request only on an unmoved base", () => {
+    const script = stepScript(
+      renderIntentional({
+        ...intentionalAnswers,
+        requires_pull_requests: true,
+      }).text(".github/workflows/version.yml"),
+      "Open or update the release pull request",
+    );
+    // gh answers the default branch's tip and records the pull request
+    // commands it gets.
+    const bin = mkdtempSync(join(scratch, "gh-"));
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/usr/bin/env bash
+case "$1 $2" in
+  "api repos/o/r/git/ref/heads/main") echo "$FAKE_TIP" ;;
+  "pr list") echo "$FAKE_PR" ;;
+  *) echo "$*" >>"$FAKE_LOG" ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const attempt = (tip, pr = "") => {
+      const log = join(bin, `log-${tip}-${pr}`);
+      writeFileSync(log, "");
+      const result = run("bash", ["-e", "-c", script], {
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_REPOSITORY: "o/r",
+          BASE: "main",
+          BASE_SHA: "base",
+          TITLE: "chore(release): app 1.0.1",
+          BODY_FILE: "body.md",
+          FAKE_TIP: tip,
+          FAKE_PR: pr,
+          FAKE_LOG: log,
+        },
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      return { ...result, calls: readFileSync(log, "utf8") };
+    };
+    const moved = attempt("newer");
+    assert.equal(moved.calls, "");
+    assert.match(moved.stdout, /main has moved on from base to newer/);
+    assert.match(
+      attempt("base").calls,
+      /^pr create --head release\/next --base main --title chore\(release\): app 1\.0\.1 --body-file body\.md$/m,
+    );
+    assert.match(
+      attempt("base", "7").calls,
+      /^pr edit 7 --title chore\(release\): app 1\.0\.1 --body-file body\.md$/m,
+    );
+  });
+
   test("release.yml builds and stages every file Intentional ships", () => {
     const release = renderIntentional().text(".github/workflows/release.yml");
     for (const [name, runner] of [
@@ -763,6 +817,7 @@ describe("the cut on the release pull request route", () => {
     assert.equal(repo.subject("release/next"), "chore(release): app 1.1.0");
     assert.deepEqual(repo.tagsAt("release/next"), []);
     assert.equal(cut.outputs["pull-request"], "true");
+    assert.equal(cut.outputs.base, main);
     assert.equal(cut.outputs.title, "chore(release): app 1.1.0");
     const body = readFileSync(cut.outputs["pull-request-body"], "utf8");
     assert.match(body, /^Merge this pull request when you want to release\./);
@@ -775,6 +830,44 @@ describe("the cut on the release pull request route", () => {
     assert.equal(again.status, 0, again.stderr);
     assert.match(again.stdout, /release\/next already holds this release/);
     assert.equal(repo.at("release/next"), branch);
+  });
+
+  test("leaves release/next alone when the default branch moves during the cut", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    const other = repo.checkout();
+    const cut = repo.cut("pull-request", {
+      env: {
+        AFTER_APPLY: `git -C '${other}' commit --quiet --allow-empty --message moved && git -C '${other}' push --quiet origin HEAD:main`,
+      },
+    });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.match(cut.stdout, /main has moved on/);
+    assert.deepEqual(cut.outputs, {});
+    assert.equal(
+      run("git", ["rev-parse", "--verify", "--quiet", "release/next"], {
+        cwd: repo.origin,
+      }).status,
+      1,
+    );
+  });
+
+  test("does not overwrite a release/next that changed during the cut", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    repo.change("app", "minor", "Add a feature.");
+    // Someone pushes release/next while the next cut runs.
+    const other = repo.checkout();
+    const cut = repo.cut("pull-request", {
+      env: {
+        AFTER_APPLY: `git -C '${other}' commit --quiet --allow-empty --message by-hand && git -C '${other}' push --quiet --force origin HEAD:release/next`,
+      },
+    });
+    assert.notEqual(cut.status, 0);
+    assert.match(cut.stderr, /release\/next changed while this cut ran/);
+    assert.equal(cut.outputs["pull-request"], undefined);
+    assert.equal(repo.subject("release/next"), "by-hand");
   });
 
   test("tags the merged release pull request, though the default branch moved meanwhile", () => {

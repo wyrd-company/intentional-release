@@ -18,6 +18,7 @@
 #   pull-request true when release/next holds a release to merge
 #   title        the release pull request's title
 #   pull-request-body  a file holding the release pull request's description
+#   base         the default branch commit release/next is built on
 
 set -euo pipefail
 
@@ -143,6 +144,13 @@ if [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
   exit 0
 fi
 
+# release/next as this cut found it. The cut updates it only if no one else
+# has since.
+release_branch_was=""
+if [[ "$route" == pull-request ]]; then
+  release_branch_was="$(git ls-remote origin "refs/heads/$release_branch" | cut -f1)"
+fi
+
 pending="$(intentional status --json | jq '.intents | length')"
 
 if ((pending > 0)); then
@@ -167,17 +175,34 @@ if ((pending > 0)); then
         echo "Merge this pull request when you want to release. The next run of version.yml then tags the merged commit and starts the release. Until then, version.yml rebuilds this branch from $default_branch on each push."
         jq --raw-output '.release_units | sort_by(.id)[] | "\n### \(.id) \(.new_version)\n\n\(.release_notes | sub("^## [^\n]*\n+"; ""))"' "$work/intentional-plan.json"
       } >"$work/pull-request.md"
+      # The default branch must still be the base, or the run for its newer
+      # commit rebuilds release/next instead.
+      git fetch --quiet origin "refs/heads/$default_branch"
+      if [[ "$(git rev-parse FETCH_HEAD)" != "$(git rev-parse 'HEAD^1')" ]]; then
+        echo "$default_branch has moved on from $(git rev-parse 'HEAD^1') to $(git rev-parse FETCH_HEAD); the run for its newer commit cuts instead."
+        exit 0
+      fi
+      release_branch_is="$(git ls-remote origin "refs/heads/$release_branch" | cut -f1)"
+      if [[ "$release_branch_is" != "$release_branch_was" ]]; then
+        echo "$release_branch changed while this cut ran, from ${release_branch_was:-nothing} to ${release_branch_is:-nothing}. The next cut rebuilds it." >&2
+        exit 1
+      fi
+      if [[ -n "$release_branch_was" ]] &&
+        git fetch --quiet origin "refs/heads/$release_branch" &&
+        [[ "$(git rev-parse FETCH_HEAD)" == "$release_branch_was" ]] &&
+        [[ "$(git rev-parse "$release_branch_was^{tree}")" == "$(git rev-parse 'HEAD^{tree}')" ]] &&
+        [[ "$(git rev-parse "$release_branch_was^1")" == "$(git rev-parse 'HEAD^1')" ]]; then
+        echo "$release_branch already holds this release."
+      else
+        # The lease refuses the push if release/next changed since the cut
+        # found it.
+        git push --force-with-lease="refs/heads/$release_branch:$release_branch_was" origin "HEAD:refs/heads/$release_branch"
+        echo "Pushed $release_branch: $subject"
+      fi
       output pull-request true
       output title "$subject"
       output pull-request-body "$work/pull-request.md"
-      if git fetch --quiet origin "refs/heads/$release_branch:refs/remotes/origin/$release_branch" 2>/dev/null &&
-        [[ "$(git rev-parse "origin/$release_branch^{tree}")" == "$(git rev-parse 'HEAD^{tree}')" ]] &&
-        [[ "$(git rev-parse "origin/$release_branch^1")" == "$(git rev-parse 'HEAD^1')" ]]; then
-        echo "$release_branch already holds this release."
-      else
-        git push --force origin "HEAD:refs/heads/$release_branch"
-        echo "Pushed $release_branch: $subject"
-      fi
+      output base "$(git rev-parse 'HEAD^1')"
       ;;
   esac
   exit 0
