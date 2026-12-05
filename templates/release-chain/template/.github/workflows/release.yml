@@ -141,21 +141,26 @@ jobs:
         with:{% raw %}
           release: ${{ inputs.release }}{% endraw %}
 {%- if 'github-release' in targets %}
-      - name: Collect the GitHub Release's files
+      - name: Download the builds
         if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:
           pattern: release-files-*{% raw %}
-          path: ${{ env.STAGED }}/github-release{% endraw %}
-          merge-multiple: true
-      - name: Write SHA256SUMS
+          path: ${{ runner.temp }}/builds{% endraw %}
+      - name: Collect the GitHub Release's files and write SHA256SUMS
         if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
-        working-directory: {% raw %}${{ env.STAGED }}/github-release{% endraw %}
         run: |
-          if [[ -e SHA256SUMS ]]; then
-            echo "::error::The build wrote SHA256SUMS, which release.yml writes."
-            exit 1
-          fi
+          # A release's files share one folder, so each name comes from one build.
+          mkdir -p "$STAGED/github-release"
+          while IFS= read -r -d '' file; do
+            name="$(basename "$file")"
+            if [[ "$name" == SHA256SUMS || -e "$STAGED/github-release/$name" ]]; then
+              echo "::error::Two builds wrote $name, or a build wrote SHA256SUMS, which release.yml writes."
+              exit 1
+            fi
+            mv "$file" "$STAGED/github-release/$name"
+          done < <(find "$RUNNER_TEMP/builds" -type f -print0)
+          cd "$STAGED/github-release"
           mapfile -t files < <(find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
           sha256sum -- "${files[@]}" >SHA256SUMS
           cat SHA256SUMS

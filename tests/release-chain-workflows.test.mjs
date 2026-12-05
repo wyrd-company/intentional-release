@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -85,6 +86,25 @@ const renderIntentional = (answers = intentionalAnswers) => {
     );
   }
   return rendered;
+};
+
+// The run script of the step a workflow names, as bash runs it.
+const stepScript = (workflow, name) => {
+  const lines = workflow.split("\n");
+  const start = lines.findIndex(
+    (line) => line.trim().replace(/^- /, "") === `name: ${name}`,
+  );
+  assert.notEqual(start, -1, `the workflow has the step ${name}`);
+  const run = lines.findIndex(
+    (line, index) => index > start && line.trim() === "run: |",
+  );
+  const indent = lines[run].indexOf("run:") + 2;
+  const script = [];
+  for (const line of lines.slice(run + 1)) {
+    if (line.trim() !== "" && line.search(/\S/) < indent) break;
+    script.push(line.slice(indent));
+  }
+  return script.join("\n");
 };
 
 const actionlint = (directory) => {
@@ -203,6 +223,50 @@ describe("the rendered workflows", () => {
       release,
       /uses: \.\/\.github\/actions\/intentional-release\/stage/,
     );
+  });
+
+  test("release.yml writes SHA256SUMS over the builds' files", () => {
+    const script = stepScript(
+      renderIntentional().text(".github/workflows/release.yml"),
+      "Collect the GitHub Release's files and write SHA256SUMS",
+    );
+    const temp = mkdtempSync(join(scratch, "collect-"));
+    const builds = {
+      "release-files-linux/app-linux.tar.gz": "linux",
+      "release-files-macos/app-macos.tar.gz": "macos",
+      "release-files-windows/app-windows.zip": "windows",
+    };
+    for (const [path, content] of Object.entries(builds)) {
+      mkdirSync(join(temp, "builds", path, ".."), { recursive: true });
+      writeFileSync(join(temp, "builds", path), content);
+    }
+    const env = { RUNNER_TEMP: temp, STAGED: join(temp, "staged") };
+    ok("bash", ["-e", "-c", script], { env });
+    const sums = readFileSync(
+      join(temp, "staged/github-release/SHA256SUMS"),
+      "utf8",
+    );
+    const expected = ok(
+      "sha256sum",
+      ["app-linux.tar.gz", "app-macos.tar.gz", "app-windows.zip"],
+      { cwd: join(temp, "staged/github-release") },
+    );
+    assert.equal(sums, `${expected}\n`);
+
+    // Two builds that write the same name fail the job.
+    writeFileSync(
+      join(temp, "builds/release-files-macos/app-linux.tar.gz"),
+      "x",
+    );
+    rmSync(join(temp, "staged"), { recursive: true });
+    mkdirSync(join(temp, "builds/release-files-linux"), { recursive: true });
+    writeFileSync(
+      join(temp, "builds/release-files-linux/app-linux.tar.gz"),
+      "linux",
+    );
+    const twice = run("bash", ["-e", "-c", script], { env });
+    assert.equal(twice.status, 1);
+    assert.match(twice.stdout, /::error::Two builds wrote app-linux\.tar\.gz/);
   });
 
   test("render only the steps of the targets the answers name", () => {
