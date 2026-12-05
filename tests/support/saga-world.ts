@@ -238,7 +238,7 @@ export class World {
   clock = Date.parse("2026-12-05T12:00:00Z");
   queue: Queued[] = [];
   received: { envelope: Envelope; receipt: Receipt }[] = [];
-  github = new FakeGitHub();
+  github: FakeGitHub;
   targets = new FakePublishTargets();
   index = new FakeReleaseIndex();
   store: MemoryStore;
@@ -251,8 +251,8 @@ export class World {
   check?: (message: Envelope) => void;
 
   /**
-   * `options` can name another repository, and a release index port to use
-   * in place of the fake one, such as the Worker's own.
+   * `options` can name another repository, a release index port to use in
+   * place of the fake one, such as the Worker's own, and another GitHub fake.
    */
   constructor(
     shape: PlanShape = {},
@@ -260,8 +260,10 @@ export class World {
       repositoryId?: number;
       repositoryOwnerId?: number;
       releaseIndex?: ReleaseIndex;
+      github?: FakeGitHub;
     } = {},
   ) {
+    this.github = options.github ?? new FakeGitHub();
     this.plan = planFor(shape);
     this.repositoryId = options.repositoryId ?? REPOSITORY_ID;
     this.repositoryOwnerId = options.repositoryOwnerId ?? OWNER_ID;
