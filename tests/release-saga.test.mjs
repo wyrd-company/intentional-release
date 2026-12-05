@@ -1122,3 +1122,63 @@ describe("review round 1: a re-run in GitHub", () => {
     assert.equal((await w.step("published:npm")).state, "succeeded");
   });
 });
+
+describe("review round 1: a re-run GitHub never confirmed", () => {
+  const failedPublish = async () => {
+    const w = await throughSmokeTests(world(chain));
+    const runId = await w.dispatchedRun("published:npm");
+    await w.saga.verify({ step: "published:npm", runId, attempt: 1 });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "failure",
+      report: "success",
+    });
+    await w.send(w.failed("published:npm", runId, "failure", 1));
+    return { w, runId };
+  };
+
+  test("the step fails again, and can be retried, when GitHub still shows the earlier attempt", async () => {
+    const { w, runId } = await failedPublish();
+    w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
+    await w.send(w.press("RetryRequested", "delivery-r1"));
+    await w.deliver();
+    assert.deepEqual(w.github.reruns, [runId]);
+    assert.equal((await w.step("published:npm")).state, "dispatched");
+    for (const seconds of [60, 120, 240, 480]) await w.wait(seconds);
+    const step = await w.step("published:npm");
+    assert.equal(step.state, "failed");
+    assert.deepEqual(step.cause, { kind: "job", jobResult: "failure" });
+    assert.deepEqual(w.github.lastCheck().status.actions, ["retry", "abandon"]);
+  });
+
+  test("a lost build report stays recoverable by its report alone", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "failure",
+    });
+    await w.wait(60);
+    w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
+    await w.send(w.press("RetryRequested", "delivery-r2"));
+    await w.deliver();
+    for (const seconds of [60, 120, 240, 480]) await w.wait(seconds);
+    assert.deepEqual((await w.step("built")).cause, { kind: "report-lost" });
+    await w.send(w.press("RetryRequested", "delivery-r3"));
+    await w.deliver();
+    assert.deepEqual(w.github.reruns, [runId, runId]);
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+  });
+
+  test("a confirmed re-run waits for GitHub to show its attempt", async () => {
+    const { w } = await failedPublish();
+    await w.send(w.press("RetryRequested", "delivery-r4"));
+    await w.deliver();
+    for (const seconds of [60, 120, 240, 480]) await w.wait(seconds);
+    assert.equal((await w.step("published:npm")).state, "dispatched");
+  });
+});

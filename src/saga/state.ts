@@ -51,6 +51,8 @@ export interface DispatchRecord {
    * `unknown`: whether a run started is unknown.
    */
   outcome: "queued" | "calling" | "started" | "deferred" | "unknown";
+  /** When the saga recorded the dispatch. */
+  at: string;
   /** The run the dispatch started, or the run a re-run re-runs. */
   runId?: number;
 }

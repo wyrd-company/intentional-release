@@ -53,6 +53,11 @@ export const FIRST_REMINDER_SECONDS = 60;
 export const MAX_FOLLOW_UP_SECONDS = 60 * 60;
 /** The longest delay the queue holds a message for: 24 hours. */
 export const MAX_REMINDER_SECONDS = 24 * 60 * 60;
+/**
+ * How long a re-run GitHub did not confirm may go without a new attempt
+ * showing before the saga concludes it never reached GitHub.
+ */
+export const RERUN_CONFIRM_SECONDS = 10 * 60;
 
 /** A message for the `release-messages` queue. */
 export interface Outbound {
@@ -493,7 +498,12 @@ export class Saga {
       step.run = undefined;
       step.attemptFloor = undefined;
       step.retrying = undefined;
-      step.dispatch = { commandId: id, type, outcome: "queued" };
+      step.dispatch = {
+        commandId: id,
+        type,
+        outcome: "queued",
+        at: now.toISOString(),
+      };
       const command: DispatchStep = {
         ...base,
         type,
@@ -513,7 +523,13 @@ export class Saga {
         const known = step.runs.find((run) => run.id === runId);
         step.attemptFloor = (known?.attempt ?? 1) + 1;
       }
-      step.dispatch = { commandId: id, type, outcome: "queued", runId };
+      step.dispatch = {
+        commandId: id,
+        type,
+        outcome: "queued",
+        at: now.toISOString(),
+        runId,
+      };
       const command: RerunStep = { ...base, type, body: { run_id: runId } };
       turn.outbox.push({ body: command });
     }
@@ -771,7 +787,8 @@ export class Saga {
     const current =
       step.attemptFloor === undefined ||
       report.attempt === undefined ||
-      report.attempt >= step.attemptFloor;
+      report.attempt >= step.attemptFloor ||
+      this.#rerunNeverArrived(turn, step, report);
     const claimed = state.plan.level === "versioned" || step.claim === runId;
     const verdict = current
       ? judgeRun(step.name, runId, report, claimed)
@@ -785,6 +802,22 @@ export class Saga {
       this.#fail(turn, step, verdict.failed);
     }
     return undefined;
+  }
+
+  /**
+   * Whether a re-run GitHub did not confirm has evidently not happened: some
+   * time after it, GitHub still shows the earlier attempt, completed. The
+   * saga then judges that attempt again, which restores the step's failure.
+   */
+  #rerunNeverArrived(turn: Turn, step: StepRecord, report: RunReport): boolean {
+    const dispatch = step.dispatch;
+    return (
+      dispatch?.type === "RerunStep" &&
+      dispatch.outcome !== "started" &&
+      report.status === "completed" &&
+      turn.now.getTime() - Date.parse(dispatch.at) >=
+        RERUN_CONFIRM_SECONDS * 1000
+    );
   }
 
   async #targetReminder(
