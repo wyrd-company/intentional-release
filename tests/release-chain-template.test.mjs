@@ -395,6 +395,36 @@ describe("release chain template", () => {
     ]);
   });
 
+  test("stops when a package is named more than once", () => {
+    for (const [repeat, label] of [
+      [
+        { npm_packages: ["@example/cli", "@example/cli"] },
+        "A package is named more than once for npm. Start the interview again and name each package once.",
+      ],
+      [
+        { crates_io_packages: ["example", "Example"] },
+        "A crate is named more than once for crates.io. Start the interview again and name each crate once.",
+      ],
+    ]) {
+      const run = render(withModel({ ...intentionalAnswers, ...repeat }));
+      assert.equal(run.result.status, "ended", label);
+      assert.equal(run.result.kind, "stop", label);
+      assert.equal(run.result.label, label);
+      assert.deepEqual(filesIn(run.target), [], label);
+    }
+    // npm package names differ by case, so these are two packages.
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        npm_packages: ["JSONStream", "jsonstream"],
+      }),
+    );
+    assertValidPlan(
+      run.read(".github/intentional/plan.json"),
+      Object.keys(intentionalModel.release_units),
+    );
+  });
+
   test("renders a valid plan for every set of the offered targets", () => {
     const offered = ["github-release", "crates-io", "npm", "homebrew"];
     const answers = {

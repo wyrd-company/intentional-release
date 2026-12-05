@@ -73,6 +73,11 @@ interview:
         validate:
           regex: '^[A-Za-z][A-Za-z0-9_-]*$'
           max: 64
+      # A plan lists each package once, so the interview stops on a repeat.
+      # crates.io treats names that differ only in case as one crate.
+      - flow: stop
+        label: A crate is named more than once for crates.io. Start the interview again and name each crate once.
+        when: crates_io_packages | unique | list | length != crates_io_packages | length
       - id: crates_io_from_release
         type: confirm
         prompt: >-
@@ -108,6 +113,9 @@ interview:
         validate:
           regex: '^(?:@[^\s/@]+/)?[^\s/@]+$'
           max: 214
+      - flow: stop
+        label: A package is named more than once for npm. Start the interview again and name each package once.
+        when: npm_packages | unique(case_sensitive=true) | list | length != npm_packages | length
       - id: npm_stand_in
         type: confirm
         prompt: Smoke test the npm packages through a stand-in registry?
