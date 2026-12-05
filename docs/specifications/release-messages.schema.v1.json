@@ -786,13 +786,18 @@
     },
     "verification-answer": {
       "title": "Dispatch verification answer",
-      "description": "The service's answer to dispatch verification. run: the asking run holds the step's claim and does the step's work. stop: the working job ends before its work and succeeds with the output stopped. reason says why, for the run's log.",
+      "description": "The service's answer to dispatch verification. run: the asking run holds the step's claim and does the step's work. stop: the working job ends before its work and succeeds with the output stopped, and reason says why, for the run's log.",
       "type": "object",
       "required": ["answer"],
       "properties": {
         "answer": { "enum": ["run", "stop"] },
         "reason": { "type": "string", "minLength": 1 }
       },
+      "if": {
+        "properties": { "answer": { "const": "stop" } },
+        "required": ["answer"]
+      },
+      "then": { "required": ["reason"] },
       "examples": [
         { "answer": "run" },
         {

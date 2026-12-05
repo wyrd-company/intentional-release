@@ -307,6 +307,13 @@ const invalid = [
     keyword: "required",
   },
   {
+    name: "a stop answer without its reason",
+    definition: "verification-answer",
+    message: { answer: "stop" },
+    path: "",
+    keyword: "required",
+  },
+  {
     name: "a dispatch verification answer other than run or stop",
     definition: "verification-answer",
     message: { answer: "wait" },
