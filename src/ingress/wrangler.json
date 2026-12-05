@@ -23,5 +23,10 @@
         "script_name": "intentional-release-state"
       }
     ]
+  },
+  "build": {
+    "command": "node ../../scripts/build-message-validators.mjs",
+    "cwd": "src/ingress",
+    "watch_dir": ["../../docs/specifications", "../../scripts"]
   }
 }

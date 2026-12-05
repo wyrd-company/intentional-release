@@ -1,5 +1,126 @@
-export default {
-  fetch() {
-    return new Response(null, { status: 404 });
-  },
-} satisfies ExportedHandler;
+import { type EventEnvelope, enqueueEvent } from "../messages/envelope.ts";
+import { readEvent } from "./events.ts";
+import { createOidcVerifier } from "./oidc.ts";
+import { getRepository, type RepositoryRegistrations } from "./repositories.ts";
+
+interface Env {
+  RELEASE_MESSAGES: Queue<EventEnvelope>;
+  REPOSITORY_REGISTRATIONS?: RepositoryRegistrations;
+}
+
+const refusalStatus = {
+  "invalid-message": 400,
+  unauthenticated: 401,
+  "unregistered-repository": 403,
+  "workflow-not-allowed": 403,
+};
+
+function refuse(error: keyof typeof refusalStatus, detail: string): Response {
+  return Response.json({ error, detail }, { status: refusalStatus[error] });
+}
+
+export function createIngress(
+  fetchGitHub: typeof fetch = (...args) => fetch(...args),
+) {
+  const verifyOidc = createOidcVerifier(fetchGitHub);
+
+  return {
+    async fetch(request, env) {
+      if (new URL(request.url).pathname !== "/v1/events") {
+        return new Response(null, { status: 404 });
+      }
+      if (request.method !== "POST") {
+        return new Response(null, { status: 405, headers: { Allow: "POST" } });
+      }
+
+      try {
+        const identity = await verifyOidc(request.headers.get("Authorization"));
+        if (!identity) {
+          return refuse(
+            "unauthenticated",
+            "A valid GitHub Actions bearer token is required",
+          );
+        }
+
+        const { repositoryId, repositoryOwnerId, provenance } = identity;
+        if (!env.REPOSITORY_REGISTRATIONS) {
+          return new Response(null, { status: 503 });
+        }
+        const registration =
+          await env.REPOSITORY_REGISTRATIONS.getByName(
+            "github",
+          ).getRegistration(repositoryId);
+        if (
+          !registration ||
+          registration.repositoryId !== repositoryId ||
+          registration.repositoryOwnerId !== repositoryOwnerId
+        ) {
+          return refuse(
+            "unregistered-repository",
+            "Repository and owner IDs must match a registration",
+          );
+        }
+
+        const event = await readEvent(request);
+        if (!event) {
+          return refuse(
+            "invalid-message",
+            "Expected a JSON release event conforming to the v1 specification",
+          );
+        }
+
+        // The environment-reviewers approval path belongs to the Gated level.
+        if (event.type === "ReleaseApproved") {
+          return refuse(
+            "workflow-not-allowed",
+            "Workflow approval requires the Gated release service",
+          );
+        }
+        if (event.type === "ReleaseStarted") {
+          const repository = await getRepository(
+            fetchGitHub,
+            repositoryId,
+            repositoryOwnerId,
+          );
+          if (!repository) {
+            return refuse(
+              "unregistered-repository",
+              "The registration no longer matches GitHub",
+            );
+          }
+          const ref = `refs/heads/${repository.defaultBranch}`;
+          if (
+            provenance.ref !== ref ||
+            provenance.workflow_ref !==
+              `${repository.fullName}/.github/workflows/version.yml@${ref}`
+          ) {
+            return refuse(
+              "workflow-not-allowed",
+              "ReleaseStarted requires version.yml on the repository's default branch",
+            );
+          }
+        }
+
+        const { type, release, body } = event;
+        const step = "step" in event ? event.step : undefined;
+        await enqueueEvent(env.RELEASE_MESSAGES, {
+          id: `${provenance.run_id}:${provenance.run_attempt}:${type}`,
+          type,
+          repository_id: repositoryId,
+          repository_owner_id: repositoryOwnerId,
+          release_id: `${repositoryId}/${release}`,
+          ...(step === undefined ? {} : { step }),
+          provenance,
+          body,
+        });
+
+        return new Response(null, { status: 202 });
+      } catch {
+        // A dependency or queue failure leaves the workflow free to resend.
+        return new Response(null, { status: 503 });
+      }
+    },
+  } satisfies ExportedHandler<Env>;
+}
+
+export default createIngress();

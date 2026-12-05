@@ -1,0 +1,128 @@
+import { isEvent } from "../../.wrangler/release-message-validators.cjs";
+
+interface ReleasePlan {
+  units: { id: string; tag: string }[];
+  targets: Record<string, { release_unit: string; follows: string[] }>;
+  environments: { name: string; kind: "staging" | "production" }[];
+  gates: string[];
+  approval?: "release-check" | "environment-reviewers";
+  workflows: Record<string, string>;
+}
+
+interface ReleaseStarted {
+  type: "ReleaseStarted";
+  release: string;
+  body: { plan: ReleasePlan };
+}
+
+type WorkflowEvent =
+  | ReleaseStarted
+  | {
+      type:
+        | "StepSucceeded"
+        | "StepFailed"
+        | "ReleaseApproved"
+        | "ReleaseAbandoned";
+      release: string;
+      step?: string;
+      body: Record<string, unknown>;
+    };
+
+function validPlan(event: ReleaseStarted): boolean {
+  const { units, targets, environments, gates, approval, workflows } =
+    event.body.plan;
+  const unitIds = new Set(units.map(({ id }) => id));
+  if (unitIds.size !== units.length || units[0].tag !== event.release) {
+    return false;
+  }
+
+  const targetNames = Object.keys(targets);
+  const names = new Set(targetNames);
+  const steps = new Set(["built"]);
+  for (const { name, kind } of environments) {
+    if (names.has(name)) {
+      return false;
+    }
+    names.add(name);
+    steps.add(`smoked:${name}`);
+    steps.add(kind === "staging" ? `staged:${name}` : `deployed:${name}`);
+  }
+
+  if (gates.includes("publish-verification") !== targetNames.length > 0) {
+    return false;
+  }
+
+  const dependants = new Map(targetNames.map((name) => [name, [] as string[]]));
+  const pending = new Map<string, number>();
+  const ready: string[] = [];
+  for (const [name, target] of Object.entries(targets)) {
+    steps.add(`published:${name}`);
+    steps.add(`smoked:${name}`);
+    if (!unitIds.has(target.release_unit)) {
+      return false;
+    }
+    pending.set(name, target.follows.length);
+    if (target.follows.length === 0) {
+      ready.push(name);
+    }
+    for (const predecessor of target.follows) {
+      const list = dependants.get(predecessor);
+      if (!list) {
+        return false;
+      }
+      list.push(name);
+    }
+  }
+
+  // Every target must become ready after visiting its predecessors.
+  for (let index = 0; index < ready.length; index += 1) {
+    for (const name of dependants.get(ready[index]) ?? []) {
+      const remaining = (pending.get(name) ?? 0) - 1;
+      pending.set(name, remaining);
+      if (remaining === 0) {
+        ready.push(name);
+      }
+    }
+  }
+  if (ready.length !== targetNames.length) {
+    return false;
+  }
+
+  if (approval === "environment-reviewers") {
+    steps.add("approved");
+  }
+  const plannedSteps = Object.keys(workflows).filter(
+    (step) => step !== "announced",
+  );
+  return (
+    plannedSteps.length === steps.size &&
+    plannedSteps.every((step) => steps.has(step))
+  );
+}
+
+export async function readEvent(
+  request: Request,
+): Promise<WorkflowEvent | undefined> {
+  const mediaType = request.headers.get("Content-Type")?.split(";")[0].trim();
+  if (mediaType?.toLowerCase() !== "application/json") {
+    return undefined;
+  }
+
+  let body: unknown;
+  try {
+    const text = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: false,
+    }).decode(await request.arrayBuffer());
+    body = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!isEvent(body)) {
+    return undefined;
+  }
+  const event = body as WorkflowEvent;
+  return event.type !== "ReleaseStarted" || validPlan(event)
+    ? event
+    : undefined;
+}

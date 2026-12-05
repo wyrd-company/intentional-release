@@ -28,9 +28,15 @@ tasks:
           var: WORKERS
         cmd: "{{.WRANGLER}} deploy --dry-run --config src/{{.ITEM}}/wrangler.json --outdir '{{.ROOT_DIR}}/dist/{{.ITEM}}'"
 
+  message-validators:
+    internal: true
+    cmds:
+      - node scripts/build-message-validators.mjs
+
   typecheck:
     desc: Type-check the Workers against the configured Cloudflare runtime
     cmds:
+      - task: message-validators
       - mkdir -p .wrangler
       - "{{.WRANGLER}} types --config src/state/wrangler.json --include-env false .wrangler/runtime.d.ts"
       - pnpm exec tsc
@@ -61,8 +67,9 @@ tasks:
       - lefthook install
 
   test:
-    desc: Run the local Cloudflare integration test
+    desc: Run the message and local Cloudflare tests
     cmds:
+      - task: message-validators
       - node --test tests/*.test.mjs
 
   licenses:
