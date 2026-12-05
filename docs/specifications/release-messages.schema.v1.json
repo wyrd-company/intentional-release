@@ -1208,7 +1208,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 255,
-      "pattern": "^(?![./])(?!.*(?:\\.\\.|@\\{|//|/\\.))(?!.*[./]$)(?!.*\\.lock$)(?!@$)[^\\x00-\\x20\\x7f~^:?*\\[\\\\]+$"
+      "pattern": "^(?![./])(?!.*(?:\\.\\.|@\\{|//|/\\.))(?!.*[./]$)(?!.*\\.lock(?:/|$))(?!@$)[^\\x00-\\x20\\x7f~^:?*\\[\\\\]+$"
     },
     "release-id": {
       "description": "A release id: the repository's numeric ID and the release's version tag, joined by /.",
