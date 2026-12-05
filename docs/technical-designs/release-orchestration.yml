@@ -152,6 +152,8 @@ proposed-design:
     its release check in GitHub: they approve production, retry a failed
     step or abandon the release with the check's buttons, and they can also
     re-run a workflow or run the abandon workflow by hand.
+  hosting: >-
+    The service is written in TypeScript and runs on Cloudflare Workers, with Cloudflare Queues and Durable Objects, on the company's Cloudflare account. Its Workers serve HTTPS at `release.intentional.foo`: workflows send their events and calls there and request their OIDC tokens with it as the audience, and the Intentional GitHub App's webhooks are delivered there. Its code lives in `wyrd-company/intentional-release`.
   flow: >-
     Every release takes the same path, and a level adds gates to it. The
     version commit lands on the default branch, the landed commit is tagged,
