@@ -1,0 +1,34 @@
+# Contributing to Intentional Release
+
+## Reporting an issue
+
+Use [GitHub Issues](https://github.com/wyrd-company/intentional-release/issues) to report a bug or propose a change. For a bug, include the steps to reproduce it and what you expected to happen.
+
+## Setting up
+
+Use the Node.js version in [.node-version](.node-version), Python 3.11 or later, [Task](https://taskfile.dev/installation/) 3.55.0, and [uv](https://docs.astral.sh/uv/getting-started/installation/). Corepack reads the pnpm version from [package.json](package.json). Task uses uv to run the pinned Markdown and YAML tools.
+
+```sh
+corepack enable
+task setup
+```
+
+Install [Lefthook](https://lefthook.dev/installation/) and run `task hooks:install` to enable formatting and lint checks before commits and validate commit subjects.
+
+## Making a change
+
+Create a branch from the branch your pull request will target and use [Conventional Commits](https://www.conventionalcommits.org/). In the pull request, describe the change, link the issue it serves and include the checks you ran.
+
+## Checking a change
+
+Run `task check` before pushing. It runs the same project checks as pull request CI.
+
+| Command | Result |
+| --- | --- |
+| `task build` | Bundles all four Workers into `dist/` using Wrangler's dry run. |
+| `task typecheck` | Generates the Cloudflare runtime types and checks the TypeScript. |
+| `task lint` | Checks source, Markdown and YAML. |
+| `task test` | Runs the Workers locally and exercises queue delivery and both Durable Object bindings. |
+| `task dev` | Starts the local Wrangler runtime with the ingress Worker as the HTTP entry point. |
+
+The service currently has placeholder handlers.

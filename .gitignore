@@ -160,3 +160,7 @@ vite.config.ts.timestamp-*
 .wrangler/
 .dev.vars
 .dev.vars.*
+
+# Linter caches
+.rumdl_cache/
+.ryl_cache/

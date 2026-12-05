@@ -6,6 +6,8 @@ env:
 vars:
   WORKERS: ingress webhook consumer state
   WRANGLER: pnpm exec wrangler
+  RUMDL: uvx --no-build --exclude-newer '3 days' --from rumdl==0.3.10 rumdl
+  RYL: uvx --no-build --exclude-newer '3 days' --from ryl==0.30.0 ryl
 
 tasks:
   default:
@@ -34,14 +36,29 @@ tasks:
       - pnpm exec tsc
 
   lint:
-    desc: Check source and JSON formatting and lint rules
+    desc: Check source, Markdown and YAML lint and formatting
     cmds:
       - pnpm exec biome ci .
+      - "{{.RUMDL}} check ."
+      - "{{.RYL}} check ."
+      - "{{.RYL}} format --check ."
+
+  lint:commit-msg:
+    desc: Check a Conventional Commit message
+    cmds:
+      - node scripts/check-commit-message.mjs {{.CLI_ARGS}}
 
   format:
-    desc: Format source and JSON
+    desc: Format source, Markdown and YAML
     cmds:
       - pnpm exec biome check --write .
+      - "{{.RUMDL}} fmt ."
+      - "{{.RYL}} format ."
+
+  hooks:install:
+    desc: Install the Lefthook Git hooks
+    cmds:
+      - lefthook install
 
   test:
     desc: Run the local Cloudflare integration test
