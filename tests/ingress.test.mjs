@@ -302,6 +302,29 @@ test("accepts a prefixed major tag and a pruned prerelease plan", async () => {
   }
 });
 
+test("prerelease pruning removes Action dependencies from remaining targets", async () => {
+  const event = structuredClone(started);
+  event.release = "0.6.0-beta.1";
+  event.body.plan.units[0].version = event.release;
+  event.body.plan.units[0].tag = event.release;
+  event.body.plan.targets.homebrew.follows.push("action");
+  delete event.body.plan.targets.action;
+  delete event.body.plan.workflows["smoked:action"];
+  delete event.body.plan.workflows["published:action"];
+  const read = () =>
+    readEvent(new Request(`${origin}/v1/events`, post(undefined, event)));
+  assert.equal(
+    await read(),
+    undefined,
+    "a dangling Action dependency is refused",
+  );
+  event.body.plan.targets.homebrew.follows =
+    event.body.plan.targets.homebrew.follows.filter(
+      (name) => name !== "action",
+    );
+  assert.ok(await read(), "the pruned plan is accepted");
+});
+
 test("refuses invalid payloads before resolving repository metadata", async (t) => {
   const token = await sign();
   const cases = [
