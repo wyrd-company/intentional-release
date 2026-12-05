@@ -23,6 +23,19 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: false
+      - name: Install Toha for the release chain template's tests
+        env:
+          TOHA_VERSION: "0.5.1"
+          TOHA_SHA256: 764891a397e7d3b83d6ae775bc9fa0a3dfea01d90292f27dcce134b11e54b2ad
+        run: |
+          archive="$RUNNER_TEMP/toha.tar.gz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            "https://github.com/wyrd-company/toha/releases/download/$TOHA_VERSION/toha_${TOHA_VERSION}_linux_x86_64.tar.gz"
+          echo "$TOHA_SHA256  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/toha"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/toha" ./toha
+          echo "$RUNNER_TEMP/toha" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/toha/toha" --version
       - run: corepack enable
       - run: task setup
       - run: task check
