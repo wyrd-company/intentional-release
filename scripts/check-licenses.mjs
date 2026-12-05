@@ -11,6 +11,11 @@ const allowed = new Set([
 ]);
 
 const licenses = JSON.parse(readFileSync(0, "utf8"));
+if (!Object.values(licenses).some((packages) => packages.length > 0)) {
+  console.error("The pnpm license report contains no packages");
+  process.exit(1);
+}
+
 for (const [license, packages] of Object.entries(licenses)) {
   if (allowed.has(license)) {
     continue;
