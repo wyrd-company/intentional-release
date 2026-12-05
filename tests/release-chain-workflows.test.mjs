@@ -269,6 +269,65 @@ describe("the rendered workflows", () => {
     assert.match(twice.stdout, /::error::Two builds wrote app-linux\.tar\.gz/);
   });
 
+  test("release.yml reports the stage's result, or the first failure", () => {
+    const script = stepScript(
+      renderIntentional().text(".github/workflows/release.yml"),
+      "Choose the event",
+    );
+    const event = (env) => {
+      const temp = mkdtempSync(join(scratch, "event-"));
+      const output = join(temp, "output");
+      writeFileSync(output, "");
+      ok("bash", ["-e", "-c", script], {
+        env: { GITHUB_OUTPUT: output, ...env },
+      });
+      const outputs = Object.fromEntries(
+        readFileSync(output, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => [
+            line.slice(0, line.indexOf("=")),
+            line.slice(line.indexOf("=") + 1),
+          ]),
+      );
+      const message = {
+        type: outputs.type,
+        release: "1.0.0",
+        step: "built",
+        body: JSON.parse(outputs.body),
+      };
+      validateEvent(message);
+      return message;
+    };
+    const result = {
+      targets: {
+        npm: { files: [{ name: "app-1.0.0.tgz", sha256: "a".repeat(64) }] },
+      },
+    };
+    assert.deepEqual(
+      event({
+        RESULTS: JSON.stringify(["success", "success", "success"]),
+        STAGE: "success",
+        RESULT: JSON.stringify(result),
+      }).body,
+      { result },
+    );
+    for (const [results, jobResult] of [
+      [["success", "failure", "skipped"], "failure"],
+      [["success", "cancelled", "skipped"], "cancelled"],
+      [["failure", "skipped", "skipped"], "failure"],
+      [["success", "success", "skipped"], "skipped"],
+    ]) {
+      const failed = event({
+        RESULTS: JSON.stringify(results),
+        STAGE: results[2],
+        RESULT: "",
+      });
+      assert.equal(failed.type, "StepFailed");
+      assert.deepEqual(failed.body, { result: { job_result: jobResult } });
+    }
+  });
+
   test("render only the steps of the targets the answers name", () => {
     const release = renderIntentional({
       ...intentionalAnswers,
@@ -679,6 +738,28 @@ describe("the cut on the release pull request route", () => {
     assert.deepEqual(again.outputs, {});
   });
 
+  test("tags a squash-merged release pull request", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    const merge = repo.checkout();
+    ok("git", ["fetch", "--quiet", "origin", "release/next"], { cwd: merge });
+    ok("git", ["merge", "--quiet", "--squash", "FETCH_HEAD"], { cwd: merge });
+    ok(
+      "git",
+      ["commit", "--quiet", "--message", "chore(release): app 1.0.1 (#7)"],
+      {
+        cwd: merge,
+      },
+    );
+    ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: merge });
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.deepEqual(repo.tagsAt("main"), ["1.0.1"]);
+    releaseStarted(cut.outputs);
+  });
+
   test("folds a change that merged before the release pull request into it", () => {
     const repo = repository({ requiresPullRequests: true });
     repo.change("app", "patch", "Fix the app.");
@@ -705,6 +786,34 @@ describe("the cut on the release pull request route", () => {
     const body = readFileSync(fold.outputs["pull-request-body"], "utf8");
     assert.match(body, /- Add a feature\./);
     assert.match(body, /- Fix the app\./);
+  });
+});
+
+describe("release.yml's packages", () => {
+  test("packs each npm package from the folder the release model names", () => {
+    const repo = repository();
+    const directory = repo.checkout();
+    const script = stepScript(
+      readFileSync(join(directory, ".github/workflows/release.yml"), "utf8"),
+      "Pack the npm packages",
+    );
+    const staged = join(repo.root, "staged");
+    ok("bash", ["-e", "-c", script], {
+      cwd: directory,
+      env: { STAGED: staged, PACKAGES: JSON.stringify(["@example/app"]) },
+    });
+    assert.deepEqual(ok("ls", [join(staged, "npm")]).split("\n"), [
+      "example-app-1.0.0.tgz",
+    ]);
+    const unknown = run("bash", ["-e", "-c", script], {
+      cwd: directory,
+      env: { STAGED: staged, PACKAGES: JSON.stringify(["@example/other"]) },
+    });
+    assert.notEqual(unknown.status, 0);
+    assert.match(
+      unknown.stderr,
+      /names 0 package\.json files for @example\/other/,
+    );
   });
 });
 
