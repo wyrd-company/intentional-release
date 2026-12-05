@@ -19,12 +19,14 @@ export interface Attempt {
 
 /**
  * What GitHub does with the next re-run request: `started` re-runs and says
- * so; `unconfirmed` re-runs but its answer is lost; `lost` never reaches
- * GitHub; `rate-limited` and `refused` do nothing.
+ * so; `unconfirmed` re-runs but its answer is lost; `slow` reaches GitHub,
+ * its answer is lost, and the new attempt appears only after `slowSeconds`;
+ * `lost` never reaches GitHub; `rate-limited` and `refused` do nothing.
  */
 export type RerunScript =
   | "started"
   | "unconfirmed"
+  | "slow"
   | "lost"
   | "rate-limited"
   | "refused";
@@ -41,6 +43,25 @@ export class AttemptGitHub extends FakeGitHub {
   lastServed?: { runId: number; attempt: number };
   /** What GitHub did with each re-run request, for a test's trace. */
   log: string[] = [];
+  /** The clock, in milliseconds, for re-runs whose attempt appears later. */
+  now: () => number = () => 0;
+  /** How long a `slow` re-run's attempt takes to appear. */
+  slowSeconds = 240;
+  /** Re-runs GitHub has accepted whose attempt has not appeared yet. */
+  appearing = new Map<number, number>();
+  /** The latest attempt GitHub started for each run at the saga's request. */
+  requested = new Map<number, number>();
+  /** When set, the next read reports the latest attempt as still running. */
+  lagRead = false;
+
+  /** Starts the attempts whose re-runs have come due. */
+  tick() {
+    for (const [runId, at] of this.appearing) {
+      if (at > this.now()) continue;
+      this.appearing.delete(runId);
+      this.startAttempt(runId);
+    }
+  }
 
   async dispatchWorkflow(request: {
     workflow: string;
@@ -59,11 +80,19 @@ export class AttemptGitHub extends FakeGitHub {
     return answer;
   }
 
+  /** Whether GitHub would re-run the run now. */
+  canRerun(runId: number): boolean {
+    const latest = this.truth.get(runId)?.at(-1);
+    return latest?.status === "completed" && !this.appearing.has(runId);
+  }
+
   /** Starts the run's next attempt, as a re-run does; false if GitHub would not. */
   startAttempt(runId: number): boolean {
     const attempts = this.truth.get(runId);
     const latest = attempts?.at(-1);
     if (!attempts || !latest || latest.status !== "completed") return false;
+    const due = this.appearing.get(runId);
+    if (due !== undefined && due > this.now()) return false;
     attempts.push({
       n: latest.n + 1,
       status: "running",
@@ -74,6 +103,7 @@ export class AttemptGitHub extends FakeGitHub {
   }
 
   latest(runId: number): Attempt | undefined {
+    this.tick();
     return this.truth.get(runId)?.at(-1);
   }
 
@@ -94,10 +124,19 @@ export class AttemptGitHub extends FakeGitHub {
       did("lost before reaching GitHub");
       return { outcome: "unknown", message: "no answer" };
     }
-    if (!this.startAttempt(request.runId)) {
+    this.tick();
+    if (!this.canRerun(request.runId)) {
       did("refused: the run is not completed");
       return { outcome: "refused", message: "the run is not completed" };
     }
+    const next = (this.truth.get(request.runId)?.at(-1)?.n ?? 0) + 1;
+    this.requested.set(request.runId, next);
+    if (script === "slow") {
+      this.appearing.set(request.runId, this.now() + this.slowSeconds * 1000);
+      did(`attempt ${next} appears in ${this.slowSeconds}s, answer lost`);
+      return { outcome: "unknown", message: "no answer" };
+    }
+    this.startAttempt(request.runId);
     const attempt = this.latest(request.runId)?.n;
     did(
       script === "started"
@@ -111,6 +150,7 @@ export class AttemptGitHub extends FakeGitHub {
 
   async readRun(request: { runId: number }): Promise<RunReport> {
     this.reads.push(request.runId);
+    this.tick();
     const attempts = this.truth.get(request.runId);
     if (!attempts) throw new Error(`GitHub has no run ${request.runId}`);
     const latest = attempts[attempts.length - 1];
@@ -120,6 +160,16 @@ export class AttemptGitHub extends FakeGitHub {
       latest;
     this.staleRead = undefined;
     this.lastServed = { runId: request.runId, attempt: served.n };
+    if (this.lagRead && served === latest) {
+      // GitHub has not caught up: the attempt still shows as running.
+      this.lagRead = false;
+      return {
+        status: "pending",
+        attempt: served.n,
+        working: "pending",
+        report: "pending",
+      };
+    }
     return {
       status: served.status === "running" ? "pending" : "completed",
       attempt: served.n,

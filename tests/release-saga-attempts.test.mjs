@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { RERUN_CONFIRM_SECONDS } from "../src/saga/saga.ts";
 import { AttemptGitHub } from "./support/attempt-github.ts";
 import { World } from "./support/saga-world.ts";
 
@@ -39,6 +40,7 @@ const play = async (seed) => {
   const pick = (items) => items[Math.floor(random() * items.length)];
   const github = new AttemptGitHub();
   const w = new World(plan, { github });
+  github.now = () => w.clock;
   const trace = [];
   const fail = (message) => {
     throw new Error(
@@ -72,6 +74,28 @@ const play = async (seed) => {
   let abandoned = false;
   let deliveries = 0;
   const floors = new Map();
+  /** The latest attempt the saga had seen of a run when Retry re-ran it. */
+  const retriedFrom = new Map();
+  const sagaFloor = (step, runId) => {
+    const run = step.runs.find((known) => known.id === runId);
+    return run ? Math.max(0, ...Object.keys(run.attempts).map(Number)) : 0;
+  };
+  const violations = [];
+
+  // Invariant 5: GitHub is never asked to start another run of the step
+  // while an attempt that claimed it is running.
+  const dispatchWorkflow = github.dispatchWorkflow.bind(github);
+  github.dispatchWorkflow = async (request) => {
+    if (request.inputs.step === STEP)
+      for (const runId of runsOfStep()) {
+        const latest = github.latest(runId);
+        if (latest?.status === "running" && isVerified(runId, latest.n))
+          violations.push(
+            `${STEP} was dispatched again while attempt ${latest.n} of run ${runId}, which claimed it, was running`,
+          );
+      }
+    return dispatchWorkflow(request);
+  };
   /** The step's runs in GitHub, oldest first. */
   const runsOfStep = () => github.runsOf.get(STEP) ?? [];
   /** A run of the step: usually the one the saga counts, or any other. */
@@ -106,6 +130,40 @@ const play = async (seed) => {
       };
     else if (envelope.step === STEP && github.lastServed)
       evidence = github.lastServed;
+    if (
+      envelope.type === "RetryRequested" &&
+      before.state === "failed" &&
+      after.state === "dispatched" &&
+      after.dispatch?.type === "RerunStep"
+    )
+      retriedFrom.set(after.run, sagaFloor(after, after.run));
+    // Invariant 7: once Retry has asked for a re-run, no report about the
+    // attempt it re-runs, or an older one, fails the step again before the
+    // re-run has had ten minutes from the saga's call to show.
+    const calledAt = before.dispatch?.calledAt;
+    if (
+      evidence &&
+      envelope.step === STEP &&
+      before.state === "dispatched" &&
+      after.state === "failed" &&
+      retriedFrom.has(evidence.runId) &&
+      evidence.attempt <= retriedFrom.get(evidence.runId) &&
+      (calledAt === undefined ||
+        w.clock - Date.parse(calledAt) < RERUN_CONFIRM_SECONDS * 1000)
+    )
+      fail(
+        `attempt ${evidence.attempt} of run ${evidence.runId}, which Retry re-ran, failed ${STEP} again before the re-run could show`,
+      );
+    if (after.state !== "dispatched" || after.dispatch?.type !== "RerunStep")
+      retriedFrom.clear();
+    // Invariant 6: only Retry, or an attempt that verifies, brings a failed
+    // step back; no report does.
+    if (
+      before.state === "failed" &&
+      after.state === "dispatched" &&
+      envelope.type !== "RetryRequested"
+    )
+      fail(`a ${envelope.type} brought ${STEP} back from failed`);
     if (evidence && envelope.step === STEP) {
       trace.push(
         `  ${envelope.type} about run ${evidence.runId} attempt ${evidence.attempt}: ${receipt.outcome}; step ${before.state} -> ${after.state}`,
@@ -128,6 +186,7 @@ const play = async (seed) => {
   };
 
   const check = async (label) => {
+    if (violations.length > 0) fail(`${label}: ${violations[0]}`);
     const state = await w.state();
     const step = state.steps[STEP];
     const open = state.state === "open";
@@ -274,6 +333,14 @@ const play = async (seed) => {
       },
     ],
     [
+      1,
+      "let the next read lag behind",
+      async () => {
+        github.lagRead = true;
+        trace.push("  the next read reports the latest attempt as running");
+      },
+    ],
+    [
       6,
       "let time pass",
       async () => {
@@ -296,8 +363,15 @@ const play = async (seed) => {
       2,
       "script the next re-run",
       async () => {
-        const script = pick(["lost", "unconfirmed", "rate-limited", "refused"]);
+        const script = pick([
+          "lost",
+          "unconfirmed",
+          "slow",
+          "rate-limited",
+          "refused",
+        ]);
         github.rerunScript.push(script);
+        if (script === "slow") github.slowSeconds = pick([60, 120, 240, 300]);
         trace.push(`  the next re-run is ${script}`);
       },
     ],
@@ -324,9 +398,18 @@ const play = async (seed) => {
   ];
   const total = actions.reduce((sum, [weight]) => sum + weight, 0);
 
-  for (let i = 0; i < ACTIONS; i += 1) {
+  /** An action drawn at random, in proportion to its weight. */
+  const draw = () => {
     let roll = random() * total;
-    const [, name, act] = actions.find(([weight]) => (roll -= weight) < 0);
+    for (const action of actions) {
+      roll -= action[0];
+      if (roll < 0) return action;
+    }
+    return actions[actions.length - 1];
+  };
+
+  for (let i = 0; i < ACTIONS; i += 1) {
+    const [, name, act] = draw();
     trace.push(name);
     await act();
     await check(name);
