@@ -1,0 +1,21 @@
+{
+  "targets": ["github-release", "crates-io", "npm", "homebrew"],
+  "github_release_unit": "intentional",
+  "crates_io_unit": "intentional",
+  "crates_io_packages": ["intentional-core", "intentional-cli"],
+  "crates_io_from_release": false,
+  "npm_unit": "intentional",
+  "npm_packages": ["@wyrd-company/intentional"],
+  "npm_stand_in": false,
+  "npm_from_release": true,
+  "homebrew_unit": "intentional",
+  "homebrew_tap": "wyrd-company/homebrew-tools",
+  "homebrew_formula": "Formula/intentional.rb",
+  "homebrew_from_release": true,
+  "announce": true,
+  "requires_pull_requests": false,
+  "reaches_users": true,
+  "reaches_pipelines": true,
+  "reaches_accounts": false,
+  "level": "tracked"
+}

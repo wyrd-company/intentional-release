@@ -6,7 +6,7 @@ Use [GitHub Issues](https://github.com/wyrd-company/intentional-release/issues) 
 
 ## Setting up
 
-Use the Node.js version in [.node-version](.node-version), Python 3.11 or later, [Task](https://taskfile.dev/installation/) 3.55.0, and [uv](https://docs.astral.sh/uv/getting-started/installation/). Corepack reads the pnpm version from [package.json](package.json). Task uses uv to run the pinned Markdown and YAML tools.
+Use the Node.js version in [.node-version](.node-version), Python 3.11 or later, [Task](https://taskfile.dev/installation/) 3.55.0, [uv](https://docs.astral.sh/uv/getting-started/installation/), and [Toha](https://wyrd.foo/docs/toha/install/) 0.5.1, which the release chain template's tests run. Corepack reads the pnpm version from [package.json](package.json). Task uses uv to run the pinned Markdown and YAML tools.
 
 ```sh
 corepack enable
@@ -28,7 +28,7 @@ Run `task check` before pushing. It runs the same project checks as pull request
 | `task build` | Bundles all four Workers into `dist/` using Wrangler's dry run. |
 | `task typecheck` | Generates the Cloudflare runtime types and checks the TypeScript. |
 | `task lint` | Checks source, Markdown and YAML. |
-| `task test` | Runs the Workers locally and exercises queue delivery and both Durable Object bindings, and validates the [message specification](docs/specifications/release-messages.yml)'s examples and invalid messages against its schema. |
+| `task test` | Runs the Workers locally and exercises queue delivery and both Durable Object bindings, and validates the [message specification](docs/specifications/release-messages.yml)'s examples and invalid messages against its schema. Renders the [release chain template](templates/release-chain/template.yml) with Toha and validates the plan data it writes. |
 | `task dev` | Starts the local Wrangler runtime with the ingress Worker as the HTTP entry point. |
 
 The service currently has placeholder handlers.
