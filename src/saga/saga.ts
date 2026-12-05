@@ -963,7 +963,10 @@ export class Saga {
         cause: order.cause,
         waitsFor: order.newer,
       });
-    else gate.waitsFor = order.waitsFor;
+    else if (order.waitsFor !== gate.waitsFor) {
+      gate.waitsFor = order.waitsFor;
+      gate.changedAt = turn.now.toISOString();
+    }
     return false;
   }
 

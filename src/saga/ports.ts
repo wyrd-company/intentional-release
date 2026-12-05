@@ -118,7 +118,7 @@ export interface PublishTargets {
 /** The `release-order` gate's answer from the release index. */
 export type ReleaseOrder =
   | { state: "open" }
-  | { state: "waiting"; waitsFor: string }
+  | { state: "waiting"; waitsFor?: string }
   | { state: "refused"; cause: string; newer: string };
 
 /** What the release index keeps about one release. */
