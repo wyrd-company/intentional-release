@@ -1,0 +1,28 @@
+name: Install Intentional
+description: >-
+  Installs the Intentional release this template pins, checked against the SHA-256 digest the template records for it, and puts it on PATH. Runs on Linux.
+runs:
+  using: composite
+  steps:
+    - name: Install Intentional {{ intentional.version }}
+      shell: bash
+      env:
+        INTENTIONAL_VERSION: {{ intentional.version | tojson }}
+        INTENTIONAL_SHA256_X86_64: {{ intentional.sha256["linux-x86_64"] | tojson }}
+        INTENTIONAL_SHA256_ARM64: {{ intentional.sha256["linux-arm64"] | tojson }}
+      run: |
+        set -euo pipefail
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) asset=intentional-linux-x86_64; digest="$INTENTIONAL_SHA256_X86_64" ;;
+          Linux-aarch64 | Linux-arm64) asset=intentional-linux-arm64; digest="$INTENTIONAL_SHA256_ARM64" ;;
+          *) echo "::error::Intentional is installed on Linux x86_64 or arm64 runners only."; exit 1 ;;
+        esac
+        directory="$RUNNER_TEMP/intentional-$INTENTIONAL_VERSION"
+        mkdir -p "$directory"
+        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+          --retry 5 --retry-all-errors --output "$directory/$asset.tar.gz" \
+          "https://github.com/wyrd-company/intentional/releases/download/$INTENTIONAL_VERSION/$asset.tar.gz"
+        echo "$digest  $directory/$asset.tar.gz" | sha256sum --check --strict
+        tar --extract --gzip --file "$directory/$asset.tar.gz" --directory "$directory" --strip-components 1 "$asset/intentional"
+        echo "$directory" >> "$GITHUB_PATH"
+        "$directory/intentional" --version

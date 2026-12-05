@@ -74,6 +74,19 @@ const intentionalPlan = {
   },
 };
 
+// What the template writes for Intentional's answers.
+const intentionalFiles = [
+  ".github/actions/intentional-release/install/action.yml",
+  ".github/actions/intentional-release/report/action.yml",
+  ".github/actions/intentional-release/report/index.mjs",
+  ".github/actions/intentional-release/service.mjs",
+  ".github/actions/intentional-release/stage/action.yml",
+  ".github/actions/intentional-release/stage/index.mjs",
+  ".github/actions/intentional-release/verify/action.yml",
+  ".github/actions/intentional-release/verify/index.mjs",
+  ".github/intentional/plan.json",
+];
+
 const intentionalSetup = [
   "- Install the Intentional GitHub App on this repository. Installing it registers the repository with Intentional Release.",
   "- On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: intentional-core, intentional-cli.",
@@ -89,13 +102,11 @@ const withModel = (answers, model = intentionalModel) => ({
 describe("release chain template", () => {
   test("renders Intentional's answers into an empty repository", () => {
     const run = applied(withModel(intentionalAnswers));
-    assert.deepEqual(run.result.files, [
-      { action: "create", path: ".github/intentional/plan.json" },
-    ]);
-    assert.deepEqual(filesIn(run.target), [
-      ".github/intentional/plan.json",
-      ".toha.json",
-    ]);
+    assert.deepEqual(
+      run.result.files.map(({ action, path }) => `${action} ${path}`),
+      intentionalFiles.map((path) => `create ${path}`),
+    );
+    assert.deepEqual(filesIn(run.target), [...intentionalFiles, ".toha.json"]);
     const plan = run.read(".github/intentional/plan.json");
     assertValidPlan(plan, Object.keys(intentionalModel.release_units));
     assert.deepEqual(plan, intentionalPlan);

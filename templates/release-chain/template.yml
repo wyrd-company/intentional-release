@@ -6,9 +6,26 @@ description: >-
 # wyrd-company/intentional 0.5.1, crates/core/schemas/release-model.schema.yml.
 schemas: schemas
 
+# Copied byte for byte: these files hold no Jinja, and the tests run them as
+# they are.
+static:
+  - .github/actions/intentional-release/service.mjs
+  - .github/actions/intentional-release/*/index.mjs
+  - .github/actions/intentional-release/stage/action.yml
+
 data:
   # The accountability levels this version of the template renders.
   rendered_levels: [tracked]
+  # Intentional Release's URL, which is also the audience of the OIDC token
+  # each workflow signs in with.
+  service_url: https://release.intentional.foo
+  # The Intentional the workflows install, with the SHA-256 digest of each of
+  # its Linux archives.
+  intentional:
+    version: "0.5.1"
+    sha256:
+      linux-x86_64: b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2
+      linux-arm64: e445b2d8a1dabe3b5172f4c9c914826c4b2c92ccabd3e8fc02f9d2a2dc978033
 
 interview:
   - message: >-
