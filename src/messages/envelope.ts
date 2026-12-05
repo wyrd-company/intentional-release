@@ -9,7 +9,7 @@ export interface WorkflowProvenance {
   actor: string;
 }
 
-interface WebhookProvenance {
+export interface WebhookProvenance {
   sender: { login: string; id: number };
 }
 

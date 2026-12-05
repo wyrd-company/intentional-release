@@ -3,6 +3,18 @@
 // its schema). The ingress and webhook Workers validate what they accept
 // against the schema; the saga reads envelopes from its own queue and checks
 // only the members it relies on.
+//
+// The envelope's common members and its provenance come from the Workers'
+// envelope (src/messages/envelope.ts); this module adds each message type's
+// body. The import is type-only, so the saga loads no Worker code.
+
+import type {
+  EventEnvelope,
+  WebhookProvenance,
+  WorkflowProvenance,
+} from "../messages/envelope.ts";
+
+export type { WebhookProvenance, WorkflowProvenance };
 
 export type Level = "versioned" | "tracked" | "proven" | "gated";
 
@@ -64,31 +76,21 @@ export interface BuildResult {
 
 export type JobResult = "failure" | "cancelled" | "skipped";
 
-export interface WorkflowProvenance {
-  workflow_ref: string;
-  ref: string;
-  sha: string;
-  run_id: string;
-  run_attempt: string;
-  actor: string;
-}
-
-export interface WebhookProvenance {
-  sender: { login: string; id: number };
-}
-
-interface Message<Kind extends "event" | "command", Type extends string, Body> {
-  id: string;
+/**
+ * An envelope of one message type: the members every envelope carries, with
+ * the type's kind, body and provenance. Messages the service makes itself
+ * carry no provenance.
+ */
+type Message<
+  Kind extends "event" | "command",
+  Type extends string,
+  Body,
+> = Omit<EventEnvelope, "kind" | "type" | "provenance" | "body"> & {
   kind: Kind;
   type: Type;
-  repository_id: number;
-  repository_owner_id: number;
-  release_id: string;
-  step?: string;
-  occurred_at: string;
   provenance?: WorkflowProvenance | WebhookProvenance;
   body: Body;
-}
+};
 
 export type ReleaseStarted = Message<"event", "ReleaseStarted", { plan: Plan }>;
 
