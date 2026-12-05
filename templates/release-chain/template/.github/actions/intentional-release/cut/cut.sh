@@ -65,12 +65,12 @@ units_of() {
     | if any(.[]; .tag == null) then error("a release unit has no primary tag") else . end' "$1"
 }
 
-# The release plan ReleaseStarted carries: the plan data with the release's
-# units, and only the publish targets whose release unit the release
-# carries, with their steps. A target follows only targets the plan keeps,
-# and publish-verification is a gate only when a target is kept.
+# The release plan ReleaseStarted carries: the plan data in the file given,
+# with the release's units, and only the publish targets whose release unit
+# the release carries, with their steps. A target follows only targets the
+# plan keeps, and publish-verification is a gate only when a target is kept.
 release_plan() {
-  jq --compact-output --argjson units "$1" '
+  jq --compact-output --argjson units "$2" '
     ($units | map(.id)) as $carried
     | (.targets | with_entries(select(.value.release_unit as $unit | $carried | index($unit)))) as $kept
     | ([.targets | keys[] | select(. as $name | $kept | has($name) | not)]) as $dropped
@@ -83,21 +83,23 @@ release_plan() {
           | [$dropped[] | "smoked:\(.)", "published:\(.)"]
           | index($step)
           | not)))
-      }' "$plan_data"
+      }' "$1"
 }
 
-# Tags the release a plan names, pushes its tags with the branch updates
-# given, all or none, and writes the step outputs that report it.
+# Tags the release a plan names at the commit checked out in the directory
+# given, pushes its tags with the branch updates given, all or none, and
+# writes the step outputs that report it. The plan data comes from that
+# commit too, as release.yml reads it at the tag.
 tag_and_push() {
-  local plan="$1"
-  shift
+  local plan="$1" directory="$2"
+  shift 2
   local units release_plan_json event_body release tags=()
   # Everything the report needs is worked out before anything is pushed.
   units="$(units_of "$plan")"
   release="$(jq --raw-output '.[0].tag' <<<"$units")"
-  release_plan_json="$(release_plan "$units")"
+  release_plan_json="$(release_plan "$directory/$plan_data" "$units")"
   event_body="$(jq --compact-output --null-input --argjson plan "$release_plan_json" '{plan: $plan}')"
-  intentional tag --plan "$plan"
+  intentional --directory "$directory" tag --plan "$plan"
   while IFS= read -r tag; do
     tags+=("refs/tags/$tag")
   done < <(jq --raw-output '.tags[].name' "$plan")
@@ -157,7 +159,7 @@ if ((pending > 0)); then
   case "$route" in
     direct)
       # The version commit and its tags land together, or not at all.
-      tag_and_push "$work/intentional-plan.json" "HEAD:refs/heads/$default_branch"
+      tag_and_push "$work/intentional-plan.json" . "HEAD:refs/heads/$default_branch"
       echo "Released: $subject"
       ;;
     pull-request)
@@ -205,5 +207,10 @@ if ((missing == 0)); then
   echo "No intent is pending, and the last release, $(summary "$work/intentional-plan.json"), is tagged."
   exit 0
 fi
-echo "Tagging $(summary "$work/intentional-plan.json"), planned from $planned_from and landed in $commit."
-tag_and_push "$work/intentional-plan.json"
+# The tag goes on the commit that landed the release, not on a later commit
+# of the default branch.
+echo "Tagging $(summary "$work/intentional-plan.json") at $commit, which landed it, planned from $planned_from."
+rm -rf "$work/landed"
+git worktree add --quiet --detach "$work/landed" "$commit"
+tag_and_push "$work/intentional-plan.json" "$work/landed"
+git worktree remove --force "$work/landed"

@@ -738,6 +738,34 @@ describe("the cut on the release pull request route", () => {
     assert.deepEqual(again.outputs, {});
   });
 
+  test("tags the commit that landed the release pull request, not a later one", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    const merge = repo.checkout();
+    ok("git", ["fetch", "--quiet", "origin", "release/next"], { cwd: merge });
+    ok(
+      "git",
+      ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", "Merge release/next"],
+      { cwd: merge },
+    );
+    ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: merge });
+    const landed = repo.at("main");
+    // A change with no intent lands before version.yml runs for the merge.
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(repo.at("1.0.1^{commit}"), landed);
+    assert.deepEqual(repo.tagsAt("main"), []);
+    releaseStarted(cut.outputs);
+    const verified = JSON.parse(
+      run("intentional", ["verify", "1.0.1", "--json"], {
+        cwd: repo.checkout(),
+      }).stdout,
+    );
+    assert.equal(verified.verified, true, JSON.stringify(verified));
+  });
+
   test("tags a squash-merged release pull request", () => {
     const repo = repository({ requiresPullRequests: true });
     repo.change("app", "patch", "Fix the app.");
