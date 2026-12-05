@@ -81,7 +81,13 @@ function post(token, event, contentType = "application/json") {
   };
 }
 
-function capture({ send, github = metadata, failJwks = false } = {}) {
+function capture({
+  send,
+  github = metadata,
+  metadataStatus = 200,
+  signingKeys = () => jwks,
+  failJwks = false,
+} = {}) {
   const messages = [];
   const lookups = [];
   const outbound = [];
@@ -91,9 +97,9 @@ function capture({ send, github = metadata, failJwks = false } = {}) {
       case `${issuer}/.well-known/jwks`:
         return failJwks
           ? new Response(null, { status: 503 })
-          : Response.json(jwks);
+          : Response.json(signingKeys());
       case `https://api.github.com/repositories/${registration.repositoryId}`:
-        return Response.json(github);
+        return Response.json(github, { status: metadataStatus });
       default:
         assert.fail(`Unexpected GitHub request: ${url}`);
     }
@@ -325,6 +331,7 @@ test("only the repository's version.yml on its current default branch can start 
       workflow_ref: provenance.workflow_ref.replace("/trunk", "/main"),
       ref: "refs/heads/main",
     },
+    "wrong ref with the correct workflow ref": { ref: "refs/heads/main" },
   };
   for (const [name, claims] of Object.entries(cases)) {
     await t.test(name, async () => {
@@ -351,6 +358,91 @@ test("only the repository's version.yml on its current default branch can start 
     "workflow-not-allowed",
     worker.messages,
   );
+});
+
+test("ReleaseStarted requires matching repository metadata and retries a failed read", async (t) => {
+  const token = await sign();
+  for (const [name, github] of [
+    ["repository ID", { ...metadata, id: 42 }],
+    ["owner ID", { ...metadata, owner: { id: 42 } }],
+  ]) {
+    await t.test(`mismatched ${name}`, async () => {
+      const worker = capture({ github });
+      await assertRefused(
+        await worker.send(token, started),
+        403,
+        "unregistered-repository",
+        worker.messages,
+      );
+    });
+  }
+
+  const logs = t.mock.method(console, "error", () => {});
+  const unavailable = capture({ metadataStatus: 429 });
+  assert.equal((await unavailable.send(token, started)).status, 503);
+  assert.deepEqual(unavailable.messages, []);
+  assert.match(JSON.stringify(logs.mock.calls[0]?.arguments ?? []), /HTTP 429/);
+});
+
+test("dependency failures log the failed step without raw error text", async (t) => {
+  const secret = "test-raw-error-marker";
+  const bodyMarker = "test-request-body-marker";
+  const event = {
+    ...succeeded,
+    body: { ...succeeded.body, marker: bodyMarker },
+  };
+  const logs = t.mock.method(console, "error", () => {});
+  const token = await sign();
+  const missingRegistration = capture();
+  delete missingRegistration.env.REPOSITORY_REGISTRATIONS;
+  const cases = [
+    ["signing keys", capture({ failJwks: true })],
+    ["registration", missingRegistration],
+    [
+      "queue",
+      capture({
+        send() {
+          const error = new Error(secret);
+          error.name = secret;
+          throw error;
+        },
+      }),
+    ],
+  ];
+  for (const [index, [step, worker]] of cases.entries()) {
+    assert.equal((await worker.send(token, event)).status, 503);
+    const output = JSON.stringify(logs.mock.calls[index]?.arguments ?? []);
+    assert.ok(output.includes(step), output);
+    assert.ok(!output.includes(secret), output);
+    assert.ok(!output.includes(token), output);
+    assert.ok(!output.includes(bodyMarker), output);
+  }
+  assert.equal(logs.mock.callCount(), cases.length);
+});
+
+test("OIDC reloads the signing keys after a short cooldown", async (t) => {
+  const next = await generateKeyPair("RS256");
+  const rotated = await exportJWK(next.publicKey);
+  const nextKid = "github-actions-next-key";
+  const token = await sign({}, next.privateKey, { kid: nextKid });
+  let keySet = jwks;
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const worker = capture({ signingKeys: () => keySet });
+  assert.equal((await worker.send(await sign(), succeeded)).status, 202);
+
+  keySet = {
+    keys: [
+      ...jwks.keys,
+      { ...rotated, kid: nextKid, alg: "RS256", use: "sig" },
+    ],
+  };
+  assert.equal((await worker.send(token, succeeded)).status, 401);
+  assert.equal(worker.outbound.length, 1);
+
+  now += 5000;
+  assert.equal((await worker.send(token, succeeded)).status, 202);
+  assert.equal(worker.outbound.length, 2);
 });
 
 test("temporary failures are retryable and 202 waits for queue acceptance", async () => {

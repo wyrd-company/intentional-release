@@ -1,5 +1,6 @@
 import { type EventEnvelope, enqueueEvent } from "../messages/envelope.ts";
 import { readEvent } from "./events.ts";
+import { IngressFailure, logIngressFailure } from "./failures.ts";
 import { createOidcVerifier } from "./oidc.ts";
 import { getRepository, type RepositoryRegistrations } from "./repositories.ts";
 
@@ -33,6 +34,7 @@ export function createIngress(
         return new Response(null, { status: 405, headers: { Allow: "POST" } });
       }
 
+      let step = "signing keys or token verification";
       try {
         const identity = await verifyOidc(request.headers.get("Authorization"));
         if (!identity) {
@@ -43,8 +45,11 @@ export function createIngress(
         }
 
         const { repositoryId, repositoryOwnerId, provenance } = identity;
+        step = "registration";
         if (!env.REPOSITORY_REGISTRATIONS) {
-          return new Response(null, { status: 503 });
+          throw new IngressFailure(
+            "Repository registration binding is missing",
+          );
         }
         const registration =
           await env.REPOSITORY_REGISTRATIONS.getByName(
@@ -61,6 +66,7 @@ export function createIngress(
           );
         }
 
+        step = "event validation";
         const event = await readEvent(request);
         if (!event) {
           return refuse(
@@ -77,6 +83,7 @@ export function createIngress(
           );
         }
         if (event.type === "ReleaseStarted") {
+          step = "repository metadata";
           const repository = await getRepository(
             fetchGitHub,
             repositoryId,
@@ -102,21 +109,22 @@ export function createIngress(
         }
 
         const { type, release, body } = event;
-        const step = "step" in event ? event.step : undefined;
+        const eventStep = "step" in event ? event.step : undefined;
+        step = "queue";
         await enqueueEvent(env.RELEASE_MESSAGES, {
           id: `${provenance.run_id}:${provenance.run_attempt}:${type}`,
           type,
           repository_id: repositoryId,
           repository_owner_id: repositoryOwnerId,
           release_id: `${repositoryId}/${release}`,
-          ...(step === undefined ? {} : { step }),
+          ...(eventStep === undefined ? {} : { step: eventStep }),
           provenance,
           body,
         });
 
         return new Response(null, { status: 202 });
-      } catch {
-        // A dependency or queue failure leaves the workflow free to resend.
+      } catch (error) {
+        logIngressFailure(step, error);
         return new Response(null, { status: 503 });
       }
     },

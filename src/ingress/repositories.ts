@@ -1,3 +1,5 @@
+import { IngressFailure } from "./failures.ts";
+
 interface RepositoryRegistration {
   installationId: number;
   repositoryId: number;
@@ -28,7 +30,9 @@ export async function getRepository(
     },
   );
   if (!response.ok) {
-    throw new Error("GitHub repository metadata is unavailable");
+    throw new IngressFailure(
+      `GitHub repository metadata returned HTTP ${response.status}`,
+    );
   }
   const repository = await response.json<{
     id?: number;
@@ -43,7 +47,7 @@ export async function getRepository(
     typeof repository.default_branch !== "string" ||
     !repository.default_branch
   ) {
-    throw new Error("GitHub repository metadata is incomplete");
+    throw new IngressFailure("GitHub repository metadata is incomplete");
   }
   if (
     repository.id !== repositoryId ||

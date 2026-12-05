@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, customFetch, errors, jwtVerify } from "jose";
 import { isWorkflowProvenance } from "../../.wrangler/release-message-validators.cjs";
 import type { WorkflowProvenance } from "../messages/envelope.ts";
+import { IngressFailure } from "./failures.ts";
 
 const issuer = "https://token.actions.githubusercontent.com";
 const audience = "https://release.intentional.foo";
@@ -21,7 +22,16 @@ function numericId(claim: unknown): number | undefined {
 
 export function createOidcVerifier(fetchGitHub: typeof fetch) {
   const jwks = createRemoteJWKSet(new URL("/.well-known/jwks", issuer), {
-    [customFetch]: (url, options) => fetchGitHub(url, options),
+    cooldownDuration: 5000,
+    [customFetch]: async (url, options) => {
+      const response = await fetchGitHub(url, options);
+      if (response.status !== 200) {
+        throw new IngressFailure(
+          `GitHub signing keys returned HTTP ${response.status}`,
+        );
+      }
+      return response;
+    },
   });
 
   return async (
