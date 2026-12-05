@@ -339,6 +339,62 @@ describe("release chain template", () => {
     );
   });
 
+  test("a skipped release unit question supplies its default over a null answer", () => {
+    const model = structuredClone(intentionalModel);
+    delete model.release_units["intentional-docs"];
+    const run = applied(
+      withModel(
+        {
+          ...intentionalAnswers,
+          github_release_unit: null,
+          crates_io_unit: null,
+          npm_unit: null,
+          homebrew_unit: null,
+        },
+        model,
+      ),
+    );
+    assert.deepEqual(
+      run.read(".github/intentional/plan.json"),
+      intentionalPlan,
+    );
+  });
+
+  test("an explicit null answer is refused or still renders a valid plan", () => {
+    // Toha takes an explicit null as an empty answer and skips the defaults,
+    // so every answer the plan needs must be required.
+    const refused = [];
+    for (const id of [
+      ...Object.keys(intentionalAnswers),
+      "release_contents_check",
+    ]) {
+      const run = render(withModel({ ...intentionalAnswers, [id]: null }));
+      if (run.exit === 4) {
+        assert.deepEqual(run.result.errors, { [id]: ["is required"] }, id);
+        assert.deepEqual(filesIn(run.target), [], id);
+        refused.push(id);
+      } else {
+        assert.equal(run.exit, 0, id);
+        assertValidPlan(
+          run.read(".github/intentional/plan.json"),
+          Object.keys(intentionalModel.release_units),
+        );
+      }
+    }
+    assert.deepEqual(refused.sort(), [
+      "crates_io_packages",
+      "crates_io_unit",
+      "github_release_unit",
+      "homebrew_formula",
+      "homebrew_tap",
+      "homebrew_unit",
+      "level",
+      "npm_packages",
+      "npm_unit",
+      "targets",
+    ]);
+  });
+
   test("renders a valid plan for every set of the offered targets", () => {
     const offered = ["github-release", "crates-io", "npm", "homebrew"];
     const answers = {

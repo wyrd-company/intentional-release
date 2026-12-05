@@ -33,6 +33,7 @@ interview:
     # In chain order. A target can follow only the GitHub Release, which
     # follows nothing, so no target follows itself.
     options: [github-release, crates-io, npm, homebrew]
+    required: true
     validate:
       min: 1
 
@@ -47,6 +48,7 @@ interview:
         prompt: Which release unit's files does the GitHub Release carry?
         options: release_units
         default: "{{ release_units[0] }}"
+        required: true
         when: release_units | length > 1
       - id: github_release_target
         computed: >-
@@ -60,10 +62,12 @@ interview:
         prompt: Which release unit's version do the crates on crates.io carry?
         options: release_units
         default: "{{ release_units[0] }}"
+        required: true
         when: release_units | length > 1
       - id: crates_io_packages
         type: text
         prompt: Name a crate the release publishes to crates.io (empty to finish)
+        required: true
         loop:
           min: 1
         validate:
@@ -89,12 +93,14 @@ interview:
         prompt: Which release unit's version do the npm packages carry?
         options: release_units
         default: "{{ release_units[0] }}"
+        required: true
         when: release_units | length > 1
       - id: npm_packages
         type: text
         prompt: Name a package the release publishes to npm (empty to finish)
         description: >-
           The default is each package the release unit's npm projections name in the release model.
+        required: true
         loop:
           min: 1
         default: >-
@@ -128,6 +134,7 @@ interview:
         prompt: Which release unit does the Homebrew formula install?
         options: release_units
         default: "{{ release_units[0] }}"
+        required: true
         when: release_units | length > 1
       - id: homebrew_tap
         type: text
@@ -217,6 +224,7 @@ interview:
     description: >-
       You can pick any offered level, above or below the suggestion. To change it later, answer the interview again; the change arrives as changed workflow files.
     options: rendered_levels
+    required: true
     default: >-
       {{ suggested_level if suggested_level in rendered_levels else rendered_levels[0] }}
 
