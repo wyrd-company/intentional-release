@@ -1522,3 +1522,44 @@ describe("review round 3: GitHub's reports of attempts", () => {
     assert.deepEqual(step.cause, { kind: "job", jobResult: "cancelled" });
   });
 });
+
+describe("review round 3: a fresh dispatch a run has overtaken", () => {
+  for (const held of ["queued", "rate-limited"]) {
+    test(`a dispatch ${held} while a run claims the step is not sent to GitHub`, async () => {
+      const w = await throughSmokeTests(world(chain));
+      const runId = await w.dispatchedRun("published:npm");
+      // Attempt 1 completes without claiming the step, which fails it.
+      w.github.runs.set(runId, {
+        status: "completed",
+        attempt: 1,
+        working: "failure",
+        report: "skipped",
+      });
+      await w.wait(60);
+      assert.equal((await w.step("published:npm")).cause.kind, "not-claimed");
+      if (held === "rate-limited")
+        w.github.dispatchAnswers.push({
+          outcome: "rate-limited",
+          retryAfterSeconds: 600,
+        });
+      // Retry dispatches the step again; before the dispatch is sent, a
+      // person re-runs the old run and attempt 2 claims the step.
+      await w.send(w.press("RetryRequested", `delivery-u-${held}`));
+      const command = w.queue.find((m) => m.body.type === "DispatchStep");
+      if (held === "queued") w.queue.splice(w.queue.indexOf(command), 1);
+      else await w.deliver();
+      const dispatched = w.github.dispatches.length;
+      assert.deepEqual(
+        await w.saga.verify({ step: "published:npm", runId, attempt: 2 }),
+        { answer: "run" },
+      );
+      if (held === "queued") await w.send(command.body);
+      await w.wait(600);
+      assert.equal(w.github.dispatches.length, dispatched, "no second run");
+      const step = await w.step("published:npm");
+      assert.equal(step.claim, runId);
+      assert.equal(step.dispatch.outcome, "started");
+      assert.ok(step.reminder);
+    });
+  }
+});

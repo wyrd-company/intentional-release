@@ -628,6 +628,12 @@ export class Saga {
     )
       return "the command is no longer current";
 
+    if (command.type === "DispatchStep" && step.claim !== undefined) {
+      // A run has claimed the step since the dispatch was queued: a run by
+      // hand, or a person's re-run. Another run would only be told to stop.
+      this.#supersede(step);
+      return "a run has claimed the step since the dispatch was queued";
+    }
     if (
       command.type === "RerunStep" &&
       !attempts.awaiting(this.#run(turn, step, command.body.run_id))
@@ -741,6 +747,16 @@ export class Saga {
     }
   }
 
+  /**
+   * A fresh dispatch is no longer needed: a run claimed the step while it
+   * waited, and the step follows that run.
+   */
+  #supersede(step: StepRecord) {
+    if (!step.dispatch) return;
+    step.dispatch.outcome = "started";
+    step.dispatch.runId = step.claim;
+  }
+
   /** Delays a rate-limited dispatch with a reminder. */
   #defer(turn: Turn, step: StepRecord, retryAfterSeconds: number) {
     if (step.dispatch) step.dispatch.outcome = "deferred";
@@ -841,10 +857,15 @@ export class Saga {
         return undefined;
       }
       if (outcome === "deferred" && step.dispatch) {
-        // A re-run whose newer attempt has been seen meanwhile is not sent
-        // to GitHub when its command arrives.
-        this.#dispatch(turn, step, step.dispatch.type);
-        return undefined;
+        if (step.dispatch.type === "DispatchStep" && step.claim !== undefined) {
+          // A run claimed the step while the dispatch waited: follow it up.
+          this.#supersede(step);
+        } else {
+          // A re-run whose newer attempt has been seen meanwhile is not sent
+          // to GitHub when its command arrives.
+          this.#dispatch(turn, step, step.dispatch.type);
+          return undefined;
+        }
       }
     }
 
