@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -25,6 +26,54 @@ const validator = (definition) => {
 const examples = (definition) => schema.$defs[definition].examples ?? [];
 
 const clone = (value) => structuredClone(value);
+
+// Tags at the edges of Git's ref name rules, including U+2028 and U+2029,
+// which a regular expression's "." does not match.
+const tagCases = [
+  "0.5.1",
+  "v1.2.3",
+  "intentional@1.2.3",
+  "crates/core/v1.0.0",
+  "a.lockb",
+  "a./b",
+  "-x",
+  "@",
+  "\u00e91.0",
+  "release\u2028v1",
+  "a\u2029b",
+  "\u2028",
+  "a.\u2028lock",
+  "",
+  "v1:2",
+  "a..b",
+  "x.lock",
+  "releases/v1.lock",
+  "x.lock/y",
+  "a b",
+  ".hidden",
+  "a/.b",
+  "a/",
+  "a.",
+  "a@{b",
+  "a\\b",
+  "a~1",
+  "a^",
+  "a?",
+  "a*",
+  "a[b",
+  "/a",
+  "a//b",
+  "release\u2028/v1.lock",
+  "x\u2029.lock",
+  "a\u2028..b",
+  "a\u2029/.b",
+  "x\u2028.",
+  "x\u2029/",
+  "a\u2028//b",
+  "a\u2029@{b",
+  "a\u2028.lock/y",
+  "\u2028.lock",
+];
 
 describe("release messages schema", () => {
   test("compiles under JSON Schema 2020-12 with unknown keywords refused", () => {
@@ -81,48 +130,35 @@ describe("release messages schema", () => {
     );
   });
 
+  test("the tag grammar refuses exactly the tags Git refuses", () => {
+    const tag = validator("tag");
+    for (const name of tagCases) {
+      const git = spawnSync("git", ["check-ref-format", `refs/tags/${name}`]);
+      assert.ok(
+        git.status === 0 || git.status === 1,
+        `git check-ref-format ran: ${git.error ?? git.stderr}`,
+      );
+      assert.equal(
+        tag(name),
+        git.status === 0,
+        `tag and git check-ref-format agree on ${JSON.stringify(name)}`,
+      );
+    }
+    assert.ok(tagCases.some((name) => tag(name)));
+    assert.ok(tagCases.some((name) => !tag(name)));
+  });
+
   test("a release id's tag follows the tag grammar", () => {
     const tag = validator("tag");
     const releaseId = validator("release-id");
-    const tags = [
-      "0.5.1",
-      "v1.2.3",
-      "intentional@1.2.3",
-      "crates/core/v1.0.0",
-      "a.lockb",
-      "t".repeat(255),
-      "t".repeat(256),
-      "",
-      "v1:2",
-      "a..b",
-      "x.lock",
-      "releases/v1.lock",
-      "x.lock/y",
-      "a b",
-      ".hidden",
-      "a/.b",
-      "a/",
-      "a.",
-      "@",
-      "a@{b",
-      "a\\b",
-      "a~1",
-      "a^",
-      "a?",
-      "a*",
-      "a[b",
-      "/a",
-      "a//b",
-    ];
-    for (const name of tags) {
+    // Git sets no length limit; the tag grammar stops at 255 characters.
+    for (const name of [...tagCases, "t".repeat(255), "t".repeat(256)]) {
       assert.equal(
         releaseId(`812345678/${name}`),
         tag(name),
         `release id and tag agree on ${JSON.stringify(name)}`,
       );
     }
-    assert.ok(tags.some((name) => tag(name)));
-    assert.ok(tags.some((name) => !tag(name)));
   });
 
   test("a plan's data is the plan without its release units", () => {
@@ -440,6 +476,23 @@ const invalid = [
       release_id: "812345678/releases/v1.lock",
     },
     path: "/release_id",
+    keyword: "pattern",
+  },
+  {
+    name: "a release id whose tag hides .lock behind a line separator",
+    definition: "envelope",
+    message: {
+      ...clone(envelopes.StepFailed),
+      release_id: "812345678/release\u2028/v1.lock",
+    },
+    path: "/release_id",
+    keyword: "pattern",
+  },
+  {
+    name: "a release tag that hides .lock behind a line separator",
+    definition: "event",
+    message: { ...clone(stepFailed), release: "release\u2029/v1.lock" },
+    path: "/release",
     keyword: "pattern",
   },
   {
