@@ -8,9 +8,9 @@ import {
 } from "../saga/saga.ts";
 import type { SagaState } from "../saga/state.ts";
 import type { ReleaseStatus } from "../saga/status.ts";
-import { sagaPorts } from "./ports.ts";
+import { type SagaEnv, sagaPorts } from "./ports.ts";
 
-interface Env {
+interface Env extends SagaEnv {
   RELEASE_MESSAGES: Queue<unknown>;
 }
 
@@ -121,7 +121,7 @@ class DurableSagaStore implements SagaStore {
  */
 export class ReleaseSaga extends DurableObject<Env> {
   #store = new DurableSagaStore(this.ctx.storage, this.env.RELEASE_MESSAGES);
-  #saga = new Saga(this.#store, sagaPorts());
+  #saga = new Saga(this.#store, sagaPorts(this.env));
   #turns: Promise<unknown> = Promise.resolve();
 
   #serially<T>(work: () => Promise<T>): Promise<T> {

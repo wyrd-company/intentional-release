@@ -245,12 +245,27 @@ export class World {
   saga: Saga;
   plan: Plan;
   releaseId: string;
+  repositoryId: number;
+  repositoryOwnerId: number;
   /** Called with every message the saga sends, to check it. */
   check?: (message: Envelope) => void;
 
-  constructor(shape: PlanShape = {}) {
+  /**
+   * `options` can name another repository, and a release index port to use
+   * in place of the fake one, such as the Worker's own.
+   */
+  constructor(
+    shape: PlanShape = {},
+    options: {
+      repositoryId?: number;
+      repositoryOwnerId?: number;
+      releaseIndex?: ReleaseIndex;
+    } = {},
+  ) {
     this.plan = planFor(shape);
-    this.releaseId = `${REPOSITORY_ID}/${this.plan.units[0].tag}`;
+    this.repositoryId = options.repositoryId ?? REPOSITORY_ID;
+    this.repositoryOwnerId = options.repositoryOwnerId ?? OWNER_ID;
+    this.releaseId = `${this.repositoryId}/${this.plan.units[0].tag}`;
     this.store = new MemoryStore((message) => {
       this.check?.(message.body);
       this.queue.push({
@@ -261,7 +276,7 @@ export class World {
     this.saga = new Saga(this.store, {
       github: this.github,
       publishTargets: this.targets,
-      releaseIndex: this.index,
+      releaseIndex: options.releaseIndex ?? this.index,
       now: () => new Date(this.clock),
     });
   }
@@ -335,8 +350,8 @@ export class World {
     fields: Pick<Envelope, "id" | "type" | "kind" | "body"> & Partial<Envelope>,
   ): Envelope {
     return {
-      repository_id: REPOSITORY_ID,
-      repository_owner_id: OWNER_ID,
+      repository_id: this.repositoryId,
+      repository_owner_id: this.repositoryOwnerId,
       release_id: this.releaseId,
       occurred_at: new Date(this.clock).toISOString(),
       ...fields,

@@ -1,6 +1,9 @@
-// The ports the release saga uses in the Worker. GitHub (task 10), publish
-// checks (task 12) and the release index (task 9) are not built yet; until
-// they are, each stand-in below holds the release rather than act on a guess.
+// The ports the release saga uses in the Worker. The release index records
+// each release's check run, which the webhook Worker reads to find the
+// release a pressed button belongs to. GitHub (task 10), publish checks
+// (task 12) and the rest of the release index (task 9) are not built yet;
+// until they are, each stand-in below holds the release rather than act on a
+// guess.
 
 import type {
   GitHub,
@@ -8,6 +11,11 @@ import type {
   ReleaseIndex,
   SagaPorts,
 } from "../saga/ports.ts";
+import type { ReleaseIndex as ReleaseIndexObject } from "./release-index.ts";
+
+export interface SagaEnv {
+  RELEASE_INDEX: DurableObjectNamespace<ReleaseIndexObject>;
+}
 
 const notYet = "the service cannot call GitHub yet";
 
@@ -34,18 +42,31 @@ const pendingPublishTargets: PublishTargets = {
   },
 };
 
-/** Keeps `release-order` waiting, so nothing reaches production or a registry. */
-const pendingReleaseIndex: ReleaseIndex = {
+/**
+ * The release index of the release's repository, one Durable Object per
+ * repository named by its numeric ID, which the release id begins with.
+ * It records the release's current check run. Until task 9 builds the rest,
+ * it learns nothing else and keeps `release-order` waiting, so nothing
+ * reaches production or a registry.
+ */
+export const releaseIndexOf = (
+  namespace: SagaEnv["RELEASE_INDEX"],
+): ReleaseIndex => ({
   async releaseChanged() {},
-  async recordReleaseCheck() {},
+  async recordReleaseCheck(releaseId, checkRunId) {
+    const repositoryId = releaseId.slice(0, releaseId.indexOf("/"));
+    await namespace
+      .getByName(repositoryId)
+      .recordReleaseCheck(releaseId, checkRunId);
+  },
   async releaseOrder() {
     return { state: "waiting" };
   },
-};
+});
 
-export const sagaPorts = (): SagaPorts => ({
+export const sagaPorts = (env: SagaEnv): SagaPorts => ({
   github: pendingGitHub,
   publishTargets: pendingPublishTargets,
-  releaseIndex: pendingReleaseIndex,
+  releaseIndex: releaseIndexOf(env.RELEASE_INDEX),
   now: () => new Date(),
 });
