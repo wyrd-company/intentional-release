@@ -76,6 +76,10 @@ const intentionalPlan = {
 
 // What the template writes for Intentional's answers.
 const intentionalFiles = [
+  ".github/actions/intentional-release/cut/action.yml",
+  ".github/actions/intentional-release/cut/cut.sh",
+  ".github/actions/intentional-release/describe/action.yml",
+  ".github/actions/intentional-release/describe/describe.sh",
   ".github/actions/intentional-release/install/action.yml",
   ".github/actions/intentional-release/report/action.yml",
   ".github/actions/intentional-release/report/index.mjs",
@@ -85,10 +89,15 @@ const intentionalFiles = [
   ".github/actions/intentional-release/verify/action.yml",
   ".github/actions/intentional-release/verify/index.mjs",
   ".github/intentional/plan.json",
+  ".github/workflows/abandon.yml",
+  ".github/workflows/release.yml",
+  ".github/workflows/version.yml",
 ];
 
 const intentionalSetup = [
   "- Install the Intentional GitHub App on this repository. Installing it registers the repository with Intentional Release.",
+  "- Add the action ./.github/actions/build-release, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. release.yml runs it for each of x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-pc-windows-msvc.",
+  "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, it writes to output a formula for version that installs the GitHub Release files in files-directory from release's GitHub Release.",
   "- On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: intentional-core, intentional-cli.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: @wyrd-company/intentional.",
   "- Let publish-homebrew.yml push to wyrd-company/homebrew-tools: add a deploy key with write access to that repository, and save its private key in this repository as the Actions secret HOMEBREW_TAP_DEPLOY_KEY.",
@@ -221,10 +230,14 @@ describe("release chain template", () => {
       }
     }
     assert.deepEqual(refused.sort(), [
+      "ci_workflow",
       "crates_io_packages",
       "crates_io_unit",
+      "github_release_builds",
+      "github_release_recipe",
       "github_release_unit",
       "homebrew_formula",
+      "homebrew_formula_recipe",
       "homebrew_tap",
       "homebrew_unit",
       "level",
@@ -234,11 +247,20 @@ describe("release chain template", () => {
     ]);
   });
 
-  test("stops when a package is named more than once", () => {
+  test("stops when a package or build is named more than once", () => {
     for (const [repeat, label] of [
       [
         { npm_packages: ["@example/cli", "@example/cli"] },
         "A package is named more than once for npm. Start the interview again and name each package once.",
+      ],
+      [
+        {
+          github_release_builds: [
+            "linux ubuntu-latest",
+            "linux ubuntu-24.04-arm",
+          ],
+        },
+        "A build is named more than once for the GitHub Release. Start the interview again and name each build once.",
       ],
       [
         { crates_io_packages: ["example", "Example"] },
@@ -267,6 +289,7 @@ describe("release chain template", () => {
   test("renders a valid plan for every set of the offered targets", () => {
     const offered = ["github-release", "crates-io", "npm", "homebrew"];
     const answers = {
+      github_release_builds: ["linux ubuntu-latest"],
       crates_io_packages: ["example"],
       npm_packages: ["@example/cli"],
       homebrew_tap: "example/homebrew-tap",
@@ -295,6 +318,7 @@ describe("release chain template", () => {
     const run = applied(
       withModel({
         targets: ["github-release", "homebrew"],
+        github_release_builds: ["linux ubuntu-latest"],
         homebrew_tap: "example/homebrew-tap",
       }),
     );
@@ -321,14 +345,18 @@ describe("release chain template", () => {
       "- In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.";
     const stricterItem =
       "- In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.";
-    const [app, ...credentials] = intentionalSetup;
+    const [app, build, formula, ...credentials] = intentionalSetup;
     assert.deepEqual(setupList(route.result), [
       app,
+      build,
+      formula,
       actionsItem,
       ...credentials,
     ]);
     assert.deepEqual(setupList(stricter.result), [
       app,
+      build,
+      formula,
       actionsItem,
       stricterItem,
       ...credentials,

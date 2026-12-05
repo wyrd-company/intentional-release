@@ -1,6 +1,13 @@
 {
   "targets": ["github-release", "crates-io", "npm", "homebrew"],
   "github_release_unit": "intentional",
+  "github_release_builds": [
+    "x86_64-unknown-linux-gnu ubuntu-latest",
+    "aarch64-unknown-linux-gnu ubuntu-latest",
+    "aarch64-apple-darwin macos-latest",
+    "x86_64-pc-windows-msvc windows-latest"
+  ],
+  "github_release_recipe": "./.github/actions/build-release",
   "crates_io_unit": "intentional",
   "crates_io_packages": ["intentional-core", "intentional-cli"],
   "crates_io_from_release": false,
@@ -11,8 +18,11 @@
   "homebrew_unit": "intentional",
   "homebrew_tap": "wyrd-company/homebrew-tools",
   "homebrew_formula": "Formula/intentional.rb",
+  "homebrew_formula_recipe": "./.github/actions/homebrew-formula",
   "homebrew_from_release": true,
   "announce": true,
+  "ci_workflow": "CI",
+  "after_apply": "cargo update --workspace",
   "requires_pull_requests": false,
   "reaches_users": true,
   "reaches_pipelines": true,

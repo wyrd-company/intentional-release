@@ -1,0 +1,275 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+#
+# The step built. Intentional Release dispatches this workflow first for each
+# release, at the release's version tag. It verifies the release with
+# `intentional verify`, builds the tagged commit once, stages the files each
+# publish target ships on the release's draft GitHub Release, and reports
+# them, with their SHA-256 digests, as the result of built. A person can run
+# it by hand at the release's tag, with the same inputs, to retry it.
+name: Release build
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release's version tag. Run the workflow at that tag.
+        required: true
+        type: string
+      step:
+        description: The step to run, built.
+        required: true
+        type: string
+        default: built
+
+permissions:
+  contents: read
+
+jobs:
+  describe:
+    name: Verify the release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:{% raw %}
+      stopped: ${{ steps.verify.outputs.answer == 'stop' }}
+      targets: ${{ steps.describe.outputs.targets }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the step
+        env:{% raw %}
+          STEP: ${{ inputs.step }}{% endraw %}
+        run: |
+          if [[ "$STEP" != built ]]; then
+            echo "::error::release.yml runs the step built, not $STEP."
+            exit 1
+          fi
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      - id: describe
+        if: steps.verify.outputs.answer == 'run'
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+{%- if 'github-release' in targets %}
+
+  build:
+    # The GitHub Release's files, from this repository's build action.{% raw %}
+    name: Build ${{ matrix.name }}
+    needs: describe
+    if: needs.describe.outputs.stopped != 'true' && contains(fromJSON(needs.describe.outputs.targets), 'github-release'){% endraw %}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+{%- for build in github_release_builds %}
+          - name: {{ build | split(" ") | first | tojson }}
+            runner: {{ build | split(" ") | last | tojson }}
+{%- endfor %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      - name: Build
+        if: steps.verify.outputs.answer == 'run'
+        uses: {{ github_release_recipe }}
+        with:{% raw %}
+          target: ${{ matrix.name }}
+          output-directory: ${{ runner.temp }}/release-files{% endraw %}
+      - if: steps.verify.outputs.answer == 'run'
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: release-files-${{ matrix.name }}
+          path: ${{ runner.temp }}/release-files/{% endraw %}
+          if-no-files-found: error
+          retention-days: 1
+{%- endif %}
+
+  stage:
+    name: Stage
+{%- if 'github-release' in targets %}
+    needs: [describe, build]
+    if: >-{% raw %}
+      always() && needs.describe.result == 'success' && needs.describe.outputs.stopped != 'true' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped'){% endraw %}
+{%- else %}
+    needs: describe
+    if: needs.describe.outputs.stopped != 'true'
+{%- endif %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    outputs:{% raw %}
+      stopped: ${{ steps.verify.outputs.answer == 'stop' }}
+      result: ${{ steps.stage.outputs.result }}
+    env:
+      TARGETS: ${{ needs.describe.outputs.targets }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Make the staging folder
+        # One folder per publish target, named as in the plan.
+        run: |
+          mkdir -p "$RUNNER_TEMP/staged"
+          echo "STAGED=$RUNNER_TEMP/staged" >>"$GITHUB_ENV"
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      - id: describe
+        if: steps.verify.outputs.answer == 'run'
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+{%- if 'github-release' in targets %}
+      - name: Collect the GitHub Release's files
+        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          pattern: release-files-*{% raw %}
+          path: ${{ env.STAGED }}/github-release{% endraw %}
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
+        working-directory: {% raw %}${{ env.STAGED }}/github-release{% endraw %}
+        run: |
+          if [[ -e SHA256SUMS ]]; then
+            echo "::error::The build wrote SHA256SUMS, which release.yml writes."
+            exit 1
+          fi
+          mapfile -t files < <(find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          sha256sum -- "${files[@]}" >SHA256SUMS
+          cat SHA256SUMS
+{%- endif %}
+{%- if 'homebrew' in targets %}
+      - name: Write the Homebrew formula
+        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'homebrew')
+        uses: {{ homebrew_formula_recipe }}
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+          version: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ homebrew_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          files-directory: ${{ env.STAGED }}/github-release
+          output: ${{ env.STAGED }}/homebrew/{% endraw %}{{ homebrew_formula | split("/") | last }}
+{%- endif %}
+{%- if 'crates-io' in targets %}
+      - name: Set up Cargo {{ cargo_version }}
+        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'crates-io')
+        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
+        with:
+          toolchain: {{ cargo_version | tojson }}
+      - name: Package the crates
+        # The pinned Cargo packages them, as publish-crates-io.yml does, so
+        # the crate crates.io records can match the staged one.
+        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'crates-io')
+        env:
+          CARGO_VERSION: {{ cargo_version | tojson }}
+          CRATES: {{ crates_io_packages | join(" ") | tojson }}
+        run: |{% raw %}
+          read -r -a crates <<<"$CRATES"
+          packages=()
+          for crate in "${crates[@]}"; do
+            packages+=(--package "$crate")
+          done
+          cargo "+$CARGO_VERSION" package --locked --no-verify "${packages[@]}"
+          mkdir -p "$STAGED/crates-io"
+          for crate in "${crates[@]}"; do
+            mapfile -t files < <(find target/package -maxdepth 1 -name "$crate-[0-9]*.crate")
+            if [[ "${#files[@]}" -ne 1 ]]; then
+              echo "::error::cargo package wrote ${#files[@]} crate files for $crate."
+              exit 1
+            fi
+            cp "${files[0]}" "$STAGED/crates-io/"
+          done{% endraw %}
+{%- endif %}
+{%- if 'npm' in targets %}
+      - uses: actions/setup-node@{{ actions["setup-node"] }}
+        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'npm')
+        with:
+          node-version: {{ node_version | tojson }}
+      - name: Pack the npm packages
+        # Each package's folder is the folder of its package.json, which the
+        # release model's npm projection names.
+        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'npm')
+        env:
+          PACKAGES: {{ npm_packages | tojson | tojson }}
+        run: |
+          mkdir -p "$STAGED/npm"
+          while IFS= read -r package; do
+            folder="$(jq --raw-output --arg name "$package" '
+              [.release_units[].projections[] | select(.adapter == "npm" and .native_identity == $name) | .workspace_file]
+              | unique
+              | if length == 1 then .[0] | sub("/?package\\.json$"; "") | if . == "" then "." else . end
+                else error("the release model names \(length) package.json files for \($name)") end
+            ' .intentional/release-model.json)"
+            npm pack "./$folder" --pack-destination "$STAGED/npm"
+          done < <(jq --raw-output '.[]' <<<"$PACKAGES")
+{%- endif %}
+      - id: stage
+        name: Stage the files on the draft GitHub Release
+        if: steps.verify.outputs.answer == 'run'
+        uses: ./.github/actions/intentional-release/stage
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          directory: ${{ env.STAGED }}
+          notes: ${{ steps.describe.outputs.notes }}{% endraw %}
+
+  report:
+    name: Report
+{%- if 'github-release' in targets %}
+    needs: [describe, build, stage]
+{%- else %}
+    needs: [describe, stage]
+{%- endif %}
+    # Whether the work succeeded or failed, unless dispatch verification
+    # stopped it.
+    if: always() && needs.describe.outputs.stopped != 'true' && needs.stage.outputs.stopped != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - id: event
+        name: Choose the event
+        env:{% raw %}
+          RESULTS: ${{ toJSON(needs.*.result) }}
+          STAGE: ${{ needs.stage.result }}
+          RESULT: ${{ needs.stage.outputs.result }}{% endraw %}
+        run: |
+          if [[ "$STAGE" == success ]]; then
+            echo "type=StepSucceeded" >>"$GITHUB_OUTPUT"
+            jq --compact-output --null-input --argjson result "$RESULT" '"body=\({result: $result} | tojson)"' --raw-output >>"$GITHUB_OUTPUT"
+          else
+            # The first of failure, cancelled and skipped among the jobs.
+            result="$(jq --raw-output '[.[] | select(. == "failure")] + [.[] | select(. == "cancelled")] + ["skipped"] | first' <<<"$RESULTS")"
+            echo "type=StepFailed" >>"$GITHUB_OUTPUT"
+            echo "body={\"result\":{\"job_result\":\"$result\"}}" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/intentional-release/report
+        with:{% raw %}
+          type: ${{ steps.event.outputs.type }}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}
+          body: ${{ steps.event.outputs.body }}{% endraw %}

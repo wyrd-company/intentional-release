@@ -11,6 +11,9 @@ schemas: schemas
 static:
   - .github/actions/intentional-release/service.mjs
   - .github/actions/intentional-release/*/index.mjs
+  - .github/actions/intentional-release/*/*.sh
+  - .github/actions/intentional-release/cut/action.yml
+  - .github/actions/intentional-release/describe/action.yml
   - .github/actions/intentional-release/stage/action.yml
 
 data:
@@ -26,6 +29,20 @@ data:
     sha256:
       linux-x86_64: b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2
       linux-arm64: e445b2d8a1dabe3b5172f4c9c914826c4b2c92ccabd3e8fc02f9d2a2dc978033
+  # The Cargo that packages the crates in release.yml, which
+  # publish-crates-io.yml pins too. Cargo 1.88.0 cannot package a crate before
+  # the workspace crates it depends on are published; 1.90.0 packages them
+  # together.
+  cargo_version: "1.90.0"
+  # The Node.js that packs npm packages.
+  node_version: "24"
+  # The actions the workflows use, pinned to a commit.
+  actions:
+    checkout: "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
+    upload-artifact: "cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
+    download-artifact: "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
+    setup-node: "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0"
+    rust-toolchain: "df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-15"
 
 interview:
   - message: >-
@@ -67,6 +84,29 @@ interview:
         default: "{{ release_units[0] }}"
         required: true
         when: release_units | length > 1
+      - id: github_release_builds
+        type: text
+        prompt: Name a build of the GitHub Release's files and the runner it runs on, such as linux-x86_64 ubuntu-latest (empty to finish)
+        description: >-
+          release.yml runs each build once, on its runner, and attaches what the builds write to the release's draft GitHub Release, with a SHA256SUMS file it writes over them.
+        required: true
+        loop:
+          min: 1
+        validate:
+          regex: '^[A-Za-z0-9][A-Za-z0-9._-]* [A-Za-z0-9][A-Za-z0-9._-]*$'
+          max: 128
+      - flow: stop
+        label: A build is named more than once for the GitHub Release. Start the interview again and name each build once.
+        when: github_release_builds | map('split', ' ') | map('first') | unique | list | length != github_release_builds | length
+      - id: github_release_recipe
+        type: text
+        prompt: Which action builds the GitHub Release's files for one build?
+        description: >-
+          A composite action in this repository, or one pinned in another. release.yml runs it in a checkout of the tagged commit with the inputs target, the build's name, and output-directory, the folder to write the build's files to.
+        default: ./.github/actions/build-release
+        required: true
+        validate:
+          regex: '^(\./[A-Za-z0-9._/-]+|[A-Za-z0-9-]+/[A-Za-z0-9._/-]+@[A-Za-z0-9._/-]+)$'
       - id: github_release_target
         computed: >-
           {"name": "github-release", "kind": "github-release", "release_unit": github_release_unit, "follows": [], "consumer_path": {}}
@@ -176,6 +216,15 @@ interview:
         required: true
         validate:
           regex: '^[^/\s]\S*$'
+      - id: homebrew_formula_recipe
+        type: text
+        prompt: Which action writes the Homebrew formula?
+        description: >-
+          A composite action in this repository, or one pinned in another. release.yml runs it in a checkout of the tagged commit, after the builds, with the inputs release, version, files-directory, the folder that holds the GitHub Release's files, and output, the file to write the formula to. The formula is staged on the draft GitHub Release, smoke tested and pushed to the tap as it is.
+        default: ./.github/actions/homebrew-formula
+        required: true
+        validate:
+          regex: '^(\./[A-Za-z0-9._/-]+|[A-Za-z0-9-]+/[A-Za-z0-9._/-]+@[A-Za-z0-9._/-]+)$'
       - id: homebrew_from_release
         type: confirm
         prompt: Does the formula download its files from the GitHub Release?
@@ -198,6 +247,24 @@ interview:
     description: >-
       announce.yml runs last, once the service has seen the release at every publish target.
     default: true
+
+  - id: ci_workflow
+    type: text
+    prompt: Which workflow builds and tests each push to the default branch?
+    description: >-
+      Its name, as its name key gives it. version.yml cuts a release each time this workflow succeeds for a push to the default branch.
+    default: CI
+    required: true
+    validate:
+      max: 128
+
+  - id: after_apply
+    type: text
+    prompt: Which command brings files that follow the versions, such as a lockfile, up to date? (empty for none)
+    description: >-
+      version.yml runs it after intentional apply writes a release's versions, and commits what it changes with the version commit. For a Rust workspace with a Cargo.lock, cargo update --workspace.
+    validate:
+      max: 512
 
   - id: requires_pull_requests
     type: confirm
@@ -266,6 +333,12 @@ messages:
     Commit the rendered files. Then set up, once:
 
     - Install the Intentional GitHub App on this repository. Installing it registers the repository with Intentional Release.
+    {%- if 'github-release' in targets %}
+    - Add the action {{ github_release_recipe }}, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. release.yml runs it for each of {{ github_release_builds | map('split', ' ') | map('first') | join(', ') }}.
+    {%- endif %}
+    {%- if 'homebrew' in targets %}
+    - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version, files-directory and output, it writes to output a formula for version that installs the GitHub Release files in files-directory from release's GitHub Release.
+    {%- endif %}
     {%- if requires_pull_requests %}
     - In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.
     {%- endif %}
