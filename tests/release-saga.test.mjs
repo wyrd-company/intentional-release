@@ -1065,3 +1065,34 @@ describe("Gated level (not in this slice)", () => {
     );
   });
 });
+
+describe("review round 1 regressions", () => {
+  test("a plan with production and no publish target dispatches production only after the build", async () => {
+    const w = await start(
+      world({ environments: [{ name: "prod", kind: "production" }] }),
+    );
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+    assert.equal(await gateState(w, "all-smoked"), "waiting");
+    await w.complete("built");
+    assert.deepEqual(w.github.stepsDispatched(), ["built", "deployed:prod"]);
+  });
+
+  test("a plan with staging and no publish target completes and announces only after its staging work", async () => {
+    const w = await start(
+      world({
+        environments: [{ name: "staging", kind: "staging" }],
+        announced: true,
+      }),
+    );
+    assert.equal((await w.state()).state, "open");
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+    assert.equal(await gateState(w, "release-complete"), "waiting");
+    await w.completeAll("built", "staged:staging");
+    assert.equal((await w.step("announced")).state, "expected");
+    await w.complete("smoked:staging");
+    assert.equal(await gateState(w, "release-complete"), "open");
+    assert.equal((await w.step("announced")).state, "dispatched");
+    await w.complete("announced");
+    assert.equal((await w.state()).state, "completed");
+  });
+});

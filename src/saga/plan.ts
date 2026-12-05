@@ -31,7 +31,7 @@ export interface PlanRules {
   steps: string[];
   rules: Map<string, StepRule>;
   gates: GateKey[];
-  /** The steps `all-smoked` waits for. */
+  /** The steps `all-smoked` waits for: the build, staging and smoke tests. */
   allSmoked: string[];
   /** The steps `release-complete` waits for, besides publish verification. */
   production: string[];
@@ -109,7 +109,10 @@ export const planRules = (plan: Plan): PlanRules => {
     stepRule.after = stepRule.after.filter((step) => rules.has(step));
   }
 
+  // The build is what every smoke test tests, so `all-smoked` waits for it
+  // even when the plan has no staging environment or publish target.
   const allSmoked = [
+    "built",
     ...staging.flatMap((environment) => [
       `staged:${environment}`,
       `smoked:${environment}`,

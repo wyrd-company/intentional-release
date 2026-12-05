@@ -913,6 +913,9 @@ export class Saga {
       const complete = gate("release-complete");
       if (
         complete.state === "waiting" &&
+        // Promotion follows the smoke tests, so a release with nothing to
+        // promote completes only once its build and staging work succeeded.
+        allSmoked.state === "open" &&
         rules.production.every(succeeded) &&
         rules.targets.every(
           (target) => gate(publishVerification(target)).state === "open",
