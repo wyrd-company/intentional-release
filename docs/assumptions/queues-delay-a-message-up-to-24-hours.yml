@@ -3,15 +3,14 @@ relationships:
   references:
     - release-orchestration
     - reminder
-description: >-
-  A Cloudflare Queues producer sends a message with a delay of up to 24
-  hours, and a consumer retries a message with a delay of up to 24 hours, so
-  a reminder is a delayed message to the service's own queue, and a reminder
-  that waits longer is sent again when it arrives.
+description: A Cloudflare Queues producer sends a message with a delay of up to 24 hours, and a consumer retries a message with a delay of up to 24 hours, so a reminder is a delayed message to the service's own queue, and a reminder that waits longer is sent again when it arrives.
 end-descendant-type: spike
 evidence:
-  - Cloudflare's Queues documentation on batching and retries states
-    "Messages can be delayed by up to 24 hours", for delaying on send and on
-    retry (read 2026-11-29).
-  - Not yet run. A spike sends a delayed message and a delayed retry and
-    observes their delivery times.
+  - Cloudflare's Queues documentation on batching and retries states "Messages can be delayed by up to 24 hours", for delaying on send and on retry (read 2026-11-29). The live releases below exercised 60-second producer delays. https://developers.cloudflare.com/queues/configuration/batching-retries/
+  - In diagnostic release 0.0.6, the outbox sent undelayed dispatches and delayed follow-up reminders in one batch. Cloudflare Queues delivered the second undelayed command with a delayed reminder when the reminder came due. The smoke runs started 64 seconds apart and the publish runs 61 seconds apart. https://github.com/wyrd-company/intentional-release-test/runs/146199499443
+  - The outbox sends each delay value in separate batches, shortest first. Deploy put commit 9a2d05f in service for diagnostic release 0.0.7. https://github.com/wyrd-company/intentional-release/pull/43 https://github.com/wyrd-company/intentional-release/actions/runs/47689106850
+  - Diagnostic release 0.0.7 completed at 19:11:26Z on 2026-12-06. https://github.com/wyrd-company/intentional-release-test/runs/146208019362
+  - The 0.0.7 smoke runs started at 19:07:53Z and 19:07:56Z, 3 seconds apart. https://github.com/wyrd-company/intentional-release-test/actions/runs/47689509335 https://github.com/wyrd-company/intentional-release-test/actions/runs/47689513845
+  - The 0.0.7 publish runs started at 19:08:41Z and 19:08:44Z, 3 seconds apart. https://github.com/wyrd-company/intentional-release-test/actions/runs/47689593570 https://github.com/wyrd-company/intentional-release-test/actions/runs/47689598296
+  - In 0.0.7 each pair of commands arrived in a two-message batch. The 60-second follow-up reminders arrived afterwards in their own batch and the saga ignored them as stale. Every run completed on attempt 1. The Worker trace recorded zero deferred, unconfirmed or unsent dispatches and zero exceptions. The 60-second interval before the docs hook was the publish-verification wait.
+  - Queue events in the Worker tail record batch sizes. The order of the saga's receive calls and the run start times identify the likely dispatch messages in each batch. The stale reminder log lines record those reminders' IDs.
