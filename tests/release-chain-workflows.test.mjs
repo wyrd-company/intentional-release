@@ -71,7 +71,7 @@ describe("the tools the workflows are checked with", () => {
     assert.match(ok("intentional", ["--version"]), /^intentional 0\.5\.1$/);
     assert.match(ok("actionlint", ["--version"]), /^\d+\.\d+\.\d+/);
     // actionlint checks run: scripts with shellcheck only when it finds it.
-    assert.match(ok("shellcheck", ["--version"]), /version: /);
+    assert.match(ok("shellcheck", ["--version"]), /^version: 0\.11\.0$/m);
     // The recipe action tests read rendered workflows back with yq.
     assert.match(ok("yq", ["--version"]), /version v4\./);
     ok("jq", ["--version"]);
@@ -223,6 +223,17 @@ describe("the rendered workflows", () => {
         );
       }
     }
+  });
+
+  test("pass ShellCheck for every rendered release action shell script", () => {
+    const { target } = renderIntentional();
+    const scripts = filesIn(target).filter(
+      (path) =>
+        path.startsWith(".github/actions/intentional-release/") &&
+        path.endsWith(".sh"),
+    );
+    assert.ok(scripts.length > 0);
+    ok("shellcheck", scripts, { cwd: target });
   });
 
   test("copy the actions' scripts unchanged", () => {

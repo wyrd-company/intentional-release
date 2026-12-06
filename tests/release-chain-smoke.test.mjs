@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   applied,
@@ -125,6 +125,103 @@ test("npm downloaders receive the staged file convention only when selected", ()
       fromRelease,
     );
   }
+});
+
+test("npm publishes the staged Windows prerelease with a local tag and native config paths", () => {
+  const { target } = applied(answers);
+  const fixtures = mkdtempSync(join(scratch, "npm-smoke-"));
+  const runner = join(fixtures, "runner");
+  const log = join(fixtures, "calls.jsonl");
+  mkdirSync(runner);
+  const commands = {
+    cygpath: `
+case "$1:$2" in
+  -u:"$RUNNER_TEMP") printf '%s\n' "$POSIX_RUNNER" ;;
+  -m:"$POSIX_RUNNER"/npm.*) printf 'D:/a/_temp/%s\n' "\${2##*/}" ;;
+  *) exit 1 ;;
+esac`,
+    curl: `
+case "\${!#}" in
+  http://127.0.0.1:4873/-/ping) ;;
+  http://127.0.0.1:4873/-/user/org.couchdb.user:smoke) printf '%s\n' '{"token":"fixture-token"}' ;;
+  *) exit 1 ;;
+esac`,
+    node: '[[ "$*" == *" --listen 127.0.0.1:4873 --config "* ]]',
+    npm: `
+jq -nc --args \\
+  --arg user "$npm_config_userconfig" --arg global "$npm_config_globalconfig" --arg cache "$npm_config_cache" \\
+  '{args: $ARGS.positional, user: $user, global: $global, cache: $cache}' -- "$@" >>"$NPM_LOG"
+if [[ "$1" == install && "\${!#}" == "@wyrd-company/intentional@$VERSION" ]]; then
+  package="$3/node_modules/@wyrd-company/intentional"
+  mkdir -p "$package"
+  jq -cn --arg version "$VERSION" '{name: "@wyrd-company/intentional", version: $version}' >"$package/package.json"
+fi`,
+  };
+  for (const [name, script] of Object.entries(commands)) {
+    writeFileSync(
+      join(fixtures, name),
+      `#!/bin/bash\nset -euo pipefail\n${script}\n`,
+      { mode: 0o755 },
+    );
+  }
+
+  const version = "1.2.3-beta.1";
+  const run = spawnSync(
+    "bash",
+    [".github/actions/intentional-release/download/smoke-npm.sh"],
+    {
+      cwd: target,
+      env: {
+        ...process.env,
+        PATH: `${fixtures}:${process.env.PATH}`,
+        RUNNER_OS: "Windows",
+        RUNNER_TEMP: String.raw`D:\a\_temp`,
+        POSIX_RUNNER: runner,
+        NPM_LOG: log,
+        VERDACCIO_VERSION: "6.11.4",
+        VERSION: version,
+      },
+      encoding: "utf8",
+      timeout: 5000,
+    },
+  );
+  assert.ifError(run.error);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const calls = readFileSync(log, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const registry = "http://127.0.0.1:4873";
+  const publish = calls.find(({ args }) => args[0] === "publish");
+  assert.deepEqual(publish?.args, [
+    "publish",
+    "--registry",
+    registry,
+    "--tag",
+    "smoke",
+    "--ignore-scripts",
+    join(runner, "staged", `wyrd-company-intentional-${version}.tgz`),
+  ]);
+
+  const registryDir = calls[0].args[2];
+  const windowsWork = `D:/a/_temp/${basename(dirname(registryDir))}`;
+  for (const { user, global, cache } of calls) {
+    assert.deepEqual(
+      [user, global, cache],
+      [
+        `${windowsWork}/npmrc`,
+        `${windowsWork}/npm-globalrc`,
+        `${windowsWork}/cache`,
+      ],
+    );
+  }
+  assert.ok(
+    calls.some(
+      ({ args }) =>
+        args[0] === "install" &&
+        args.at(-1) === `@wyrd-company/intentional@${version}`,
+    ),
+  );
 });
 
 const step = (script, cwd, env) => {
