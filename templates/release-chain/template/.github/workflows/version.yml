@@ -66,25 +66,25 @@ jobs:
           TITLE: ${{ steps.cut.outputs.title }}
           BODY_FILE: ${{ steps.cut.outputs.pull-request-body }}{% endraw %}
         run: |
-          # The default branch must still be release/next's base, or the run
+          # The default branch must still be intentional-release/next's base, or the run
           # for its newer commit opens or updates the pull request instead.
           tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE" --jq .object.sha)"
           if [[ "$tip" != "$BASE_SHA" ]]; then
             echo "$BASE has moved on from $BASE_SHA to $tip; the run for its newer commit updates the release pull request."
             exit 0
           fi
-          number="$(gh pr list --head release/next --base "$BASE" --state open --json number --jq '.[0].number // empty')"
+          number="$(gh pr list --head intentional-release/next --base "$BASE" --state open --json number --jq '.[0].number // empty')"
           if [[ -n "$number" ]]; then
             gh pr edit "$number" --title "$TITLE" --body-file "$BODY_FILE"
           else
-            gh pr create --head release/next --base "$BASE" --title "$TITLE" --body-file "$BODY_FILE"
+            gh pr create --head intentional-release/next --base "$BASE" --title "$TITLE" --body-file "$BODY_FILE"
           fi
       # After the release pull request shows the problem, the run fails, so a
       # refused release hook shows on the default branch too.
       - name: Fail while a release hook is refused
         if: steps.cut.outputs.hooks-refused == 'true'
         run: |
-          echo "::error::A release hook of release/next is refused, and version.yml will not tag the release once it is merged. The release pull request's description says what to change."
+          echo "::error::A release hook of intentional-release/next is refused, and version.yml will not tag the release once it is merged. The release pull request's description says what to change."
           exit 1
 {%- endif %}
 

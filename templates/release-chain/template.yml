@@ -436,7 +436,7 @@ interview:
     type: confirm
     prompt: Does the default branch require a pull request for every change?
     description: >-
-      If it does, version.yml lands each version commit through a release pull request from the branch release/next, and you merge that pull request when you want to release. If it does not, version.yml commits the version to the default branch itself.
+      If it does, version.yml lands each version commit through a release pull request from the branch intentional-release/next, and you merge that pull request when you want to release. If it does not, version.yml commits the version to the default branch itself.
     default: false
 
   - id: release_contents_check

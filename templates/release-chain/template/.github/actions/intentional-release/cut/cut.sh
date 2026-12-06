@@ -15,15 +15,15 @@
 #   release      the release's version tag, once its tags are pushed
 #   units        the release units it carries, as JSON
 #   event-body   the body of ReleaseStarted, with the release plan
-#   pull-request true when release/next holds a release to merge
+#   pull-request true when intentional-release/next holds a release to merge
 #   title        the release pull request's title
 #   pull-request-body  a file holding the release pull request's description
-#   base         the default branch commit release/next is built on
-#   hooks-refused  true when hooks.sh refused a release hook of release/next
+#   base         the default branch commit intentional-release/next is built on
+#   hooks-refused  true when hooks.sh refused a release hook of intentional-release/next
 #
 # Before it tags a commit, cut.sh checks the release hooks of that commit
 # with hooks.sh, and on the release pull request route it checks
-# release/next's version commit each time it rebuilds the branch.
+# intentional-release/next's version commit each time it rebuilds the branch.
 
 set -euo pipefail
 
@@ -32,7 +32,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 route="${1:?route is required: direct or pull-request}"
 default_branch="${2:?the default branch is required}"
 work="${3:?a work directory is required}"
-release_branch="release/next"
+release_branch="intentional-release/next"
 plan_data=".github/intentional/plan.json"
 model=".intentional/release-model.json"
 
@@ -155,7 +155,7 @@ if [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
   exit 0
 fi
 
-# release/next as this cut found it. The cut updates it only if no one else
+# intentional-release/next as this cut found it. The cut updates it only if no one else
 # has since.
 release_branch_was=""
 if [[ "$route" == pull-request ]]; then
@@ -188,7 +188,7 @@ if ((pending > 0)); then
         echo "Merge this pull request when you want to release. The next run of version.yml then tags the merged commit and starts the release. Until then, version.yml rebuilds this branch from $default_branch on each push."
         jq --raw-output '.release_units | sort_by(.id)[] | "\n### \(.id) \(.new_version)\n\n\(.release_notes | sub("^## [^\n]*\n+"; ""))"' "$work/intentional-plan.json"
       } >"$work/pull-request.md"
-      # release/next's version commit is the release pull request's
+      # intentional-release/next's version commit is the release pull request's
       # candidate. A refused release hook still updates the branch, puts the
       # problem at the top of the pull request and fails version.yml's run,
       # but does not block the merge.
@@ -210,7 +210,7 @@ if ((pending > 0)); then
         mv "$work/pull-request-checked.md" "$work/pull-request.md"
       fi
       # The default branch must still be the base, or the run for its newer
-      # commit rebuilds release/next instead.
+      # commit rebuilds intentional-release/next instead.
       git fetch --quiet origin "refs/heads/$default_branch"
       if [[ "$(git rev-parse FETCH_HEAD)" != "$(git rev-parse 'HEAD^1')" ]]; then
         echo "$default_branch has moved on from $(git rev-parse 'HEAD^1') to $(git rev-parse FETCH_HEAD); the run for its newer commit cuts instead."
@@ -228,7 +228,7 @@ if ((pending > 0)); then
         [[ "$(git rev-parse "$release_branch_was^1")" == "$(git rev-parse 'HEAD^1')" ]]; then
         echo "$release_branch already holds this release."
       else
-        # The lease refuses the push if release/next changed since the cut
+        # The lease refuses the push if intentional-release/next changed since the cut
         # found it.
         git push --force-with-lease="refs/heads/$release_branch:$release_branch_was" origin "HEAD:refs/heads/$release_branch"
         echo "Pushed $release_branch: $subject"

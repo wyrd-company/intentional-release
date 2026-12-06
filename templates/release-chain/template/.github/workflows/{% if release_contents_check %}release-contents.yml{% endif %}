@@ -3,7 +3,7 @@
 # The check Release contents. On the release pull request, it runs
 # `intentional status` on GitHub's merge preview whenever the pull request's
 # branch changes, and fails when merging would leave a pending intent: one
-# that merged after version.yml last rebuilt release/next. Every other pull
+# that merged after version.yml last rebuilt intentional-release/next. Every other pull
 # request passes it. Make it a required check, and require branches to be up
 # to date before they merge, so the release pull request merges only once
 # version.yml has rebuilt it.
@@ -21,21 +21,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Pass a pull request that is not the release pull request
-        if: github.head_ref != 'release/next' || github.event.pull_request.head.repo.full_name != github.repository
+        if: github.head_ref != 'intentional-release/next' || github.event.pull_request.head.repo.full_name != github.repository
         run: echo "This is not the release pull request, so it releases nothing."
       - uses: actions/checkout@{{ actions.checkout }}
-        if: github.head_ref == 'release/next' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.head_ref == 'intentional-release/next' && github.event.pull_request.head.repo.full_name == github.repository
         with:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/intentional-release/install
-        if: github.head_ref == 'release/next' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.head_ref == 'intentional-release/next' && github.event.pull_request.head.repo.full_name == github.repository
       - name: Check that merging leaves no pending intent
-        if: github.head_ref == 'release/next' && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.head_ref == 'intentional-release/next' && github.event.pull_request.head.repo.full_name == github.repository
         run: |
           pending="$(intentional status --json | jq --raw-output '.intents | join(", ")')"
           if [[ -n "$pending" ]]; then
-            echo "::error::Merging would leave pending intents the release does not list: $pending. version.yml folds them in when it next rebuilds release/next."
+            echo "::error::Merging would leave pending intents the release does not list: $pending. version.yml folds them in when it next rebuilds intentional-release/next."
             exit 1
           fi
           echo "Merging releases every pending intent."
