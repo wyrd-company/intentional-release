@@ -1,10 +1,13 @@
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
 # One dispatch tests one target. Only the download job can read drafts with
 # a write token. Test jobs receive the files as a run artifact.
-{% macro smoke_files(download=true) %}
+{% macro smoke_files(download=true, full_history=false) %}
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{%- if full_history %}
+          fetch-depth: 0
+{%- endif %}
       - id: verify
         uses: ./.github/actions/intentional-release/verify
         with:{% raw %}
@@ -279,7 +282,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-{{ smoke_files() if github_action_from_release else smoke_files(false) }}
+{{ smoke_files(download=github_action_from_release, full_history=true) }}
 {%- if github_action_from_release %}
       - name: Install the staged build on PATH
         if: steps.verify.outputs.answer == 'run'

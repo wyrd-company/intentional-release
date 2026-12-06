@@ -205,6 +205,8 @@ test("the tagged Action runs after the staged build has been installed on its na
     ],
   });
   const { action, report } = readWorkflow(rendered, "smoke").jobs;
+  assert.match(action.steps[0].uses, /^actions\/checkout@/);
+  assert.equal(action.steps[0].with["fetch-depth"], 0);
   assert.equal(action["runs-on"], "ubuntu-24.04-arm");
   assert.ok(report.needs.includes("action"));
   assert.equal(action.steps.at(-3).with.path, `\${{ runner.temp }}/staged`);
@@ -281,6 +283,8 @@ test("a self-contained Action needs no draft assets or smoke inputs", () => {
     github_action_smoke_inputs: [],
   });
   const { action, download } = readWorkflow(rendered, "smoke").jobs;
+  assert.match(action.steps[0].uses, /^actions\/checkout@/);
+  assert.equal(action.steps[0].with["fetch-depth"], 0);
   const target = "github-action-major-tag";
   const result = step(
     download.steps.find(({ id }) => id === "select").run,
