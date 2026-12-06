@@ -102,6 +102,10 @@ interview:
       - flow: stop
         label: A build is named more than once for the GitHub Release. Start the interview again and name each build once.
         when: github_release_builds | map('split', ' ') | map('first') | unique | list | length != github_release_builds | length
+      - id: github_release_smoke_runners
+        computed: github_release_builds | map('split', ' ') | map('last') | unique | list
+      - id: github_release_smoke_systems
+        computed: github_release_smoke_runners | map('lower') | map('split', '-') | map('first') | list
       - id: github_release_recipe
         type: text
         prompt: Which action builds the GitHub Release's files for one build?
@@ -245,9 +249,13 @@ interview:
         type: confirm
         prompt: Does the formula download its files from the GitHub Release?
         description: >-
-          If it does, the formula is updated only once the GitHub Release is public.
+          If it does, the formula is updated only once the GitHub Release is public. Its smoke test uses the first configured smoke runner for each available system, from labels beginning with ubuntu, linux or macos, with a hyphen before any suffix.
         default: true
         when: "'github-release' in targets"
+      - flow: stop
+        label: The formula needs a Linux or macOS smoke runner for its GitHub Release archives. Name one with a label beginning with ubuntu, linux or macos, with a hyphen before any suffix.
+        when: >-
+          'github-release' in targets and homebrew_from_release and 'ubuntu' not in github_release_smoke_systems and 'linux' not in github_release_smoke_systems and 'macos' not in github_release_smoke_systems
       - id: homebrew_target
         computed: >-
           {"name": "homebrew", "kind": "homebrew", "release_unit": homebrew_unit, "follows": ["github-release"] if homebrew_from_release and 'github-release' in targets else [], "consumer_path": {"repository": homebrew_tap, "path": homebrew_formula}}

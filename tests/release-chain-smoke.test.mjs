@@ -127,6 +127,28 @@ test("npm downloaders receive the staged file convention only when selected", ()
   }
 });
 
+test("Homebrew follows the release smoke runners for its supported platforms", () => {
+  const matrix = (github_release_builds) =>
+    readWorkflow(applied({ ...answers, github_release_builds }), "smoke").jobs
+      .homebrew.strategy.matrix.runner;
+  assert.deepEqual(matrix(["aarch64-apple-darwin macos-latest macos-15"]), [
+    "macos-15",
+  ]);
+  assert.deepEqual(matrix(intentionalAnswers.github_release_builds), [
+    "ubuntu-latest",
+    "macos-latest",
+  ]);
+  const unsupported = render({
+    ...answers,
+    github_release_builds: ["x86_64-pc-windows-msvc windows-latest"],
+  });
+  assert.equal(unsupported.result.kind, "stop");
+  assert.match(
+    unsupported.result.label,
+    /formula needs a Linux or macOS smoke runner/,
+  );
+});
+
 test("npm publishes the staged Windows prerelease with a local tag and native config paths", () => {
   const { target } = applied(answers);
   const fixtures = mkdtempSync(join(scratch, "npm-smoke-"));

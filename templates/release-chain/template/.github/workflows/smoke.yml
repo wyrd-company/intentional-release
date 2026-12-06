@@ -200,7 +200,7 @@ jobs:
       matrix:
 {%- if 'github-release' in targets and npm_from_release %}
         runner:
-{%- for runner in github_release_builds | map('split', ' ') | map('last') | unique %}
+{%- for runner in github_release_smoke_runners %}
           - {{ runner | tojson }}
 {%- endfor %}
 {%- else %}
@@ -235,7 +235,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macos-latest]{% raw %}
+{%- if 'github-release' in targets and homebrew_from_release %}
+        runner:
+{%- for runner in github_release_smoke_runners if runner | lower | split("-") | first in ["ubuntu", "linux"] %}
+{%- if loop.first %}
+          - {{ runner | tojson }}
+{%- endif %}
+{%- endfor %}
+{%- for runner in github_release_smoke_runners if runner | lower | split("-") | first == "macos" %}
+{%- if loop.first %}
+          - {{ runner | tojson }}
+{%- endif %}
+{%- endfor %}
+{%- else %}
+        runner: [ubuntu-latest, macos-latest]
+{%- endif %}{% raw %}
     runs-on: ${{ matrix.runner }}{% endraw %}
     permissions:
       contents: read
