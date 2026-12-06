@@ -3,7 +3,11 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { actionReference, ref } from "../scripts/action-reference-pattern.mjs";
+import {
+  actionReference,
+  forJavaScript,
+  ref,
+} from "../scripts/action-reference-pattern.mjs";
 import {
   applied,
   filesIn,
@@ -15,10 +19,12 @@ import {
 } from "./fixtures/release-chain/render.mjs";
 
 // The build and formula action answers, github_release_recipe and
-// homebrew_formula_recipe: which references the template takes, that the
-// refs it takes are the ones Git takes, and that whatever it takes renders
-// as one YAML scalar. A recipe is the owner's own code, so a remote one is
-// taken at any ref, as the operator ruled for D4 on PR 17.
+// homebrew_formula_recipe, which share one pattern. A recipe is the owner's
+// own code, so a remote one is taken at any ref, as the operator ruled for
+// D4 on PR 17. These tests check that the refs the pattern takes are the
+// ones Git takes, that Toha takes exactly what the pattern takes, and that
+// every answer it takes reads back from the rendered workflow, through a
+// YAML parser, as exactly itself.
 
 const sha = "0123456789abcdef0123456789abcdef01234567";
 
@@ -30,12 +36,6 @@ export const recipeAnswers = [
   ["./ci/build/", true, "a folder, with a trailing slash"],
   ["./ci/...build", true, "a folder beginning with three dots"],
   ["./...", true, "a folder of three dots"],
-  [
-    "example-org/example-build/a/...folder@main",
-    true,
-    "a remote folder beginning with three dots",
-  ],
-  ["example-org/...repo@main", true, "a repository beginning with three dots"],
   ["example-org/example-build@v1", true, "a tag"],
   ["example-org/example-build@main", true, "a branch"],
   [`example-org/example-build@${sha}`, true, "a commit"],
@@ -46,6 +46,12 @@ export const recipeAnswers = [
     "a folder, at a ref with a slash",
   ],
   ["ex-ample/my.repo_1/sub/dir@v2", true, "names with -, ., _ and folders"],
+  [
+    "example-org/example-build/a/...folder@main",
+    true,
+    "a remote folder beginning with three dots",
+  ],
+  ["example-org/...repo@main", true, "a repository beginning with three dots"],
   ["example-org/example-build@lock", true, "a ref named lock"],
   [
     "example-org/example-build@v1.lock.1",
@@ -65,6 +71,47 @@ export const recipeAnswers = [
     "a quote and a hash, which Git allows",
   ],
   ["example-org/example-build@é", true, "a character beyond ASCII"],
+  ["example-org/example-build@\u{1F600}", true, "a character beyond U+FFFF"],
+  [
+    "example-org/example-build@a\u00A0b",
+    true,
+    "U+00A0, the first character YAML carries after the C1 controls",
+  ],
+  [
+    "example-org/example-build@a\u2027b",
+    true,
+    "U+2027, beside the line separator",
+  ],
+  [
+    "example-org/example-build@a\u202Ab",
+    true,
+    "U+202A, beside the paragraph separator",
+  ],
+  [
+    "example-org/example-build@a\uD7FFb",
+    true,
+    "U+D7FF, the last before the surrogates",
+  ],
+  [
+    "example-org/example-build@a\uE000b",
+    true,
+    "U+E000, the first after the surrogates",
+  ],
+  [
+    "example-org/example-build@a\uFEFFb",
+    true,
+    "U+FEFF, a byte order mark inside the ref",
+  ],
+  [
+    "example-org/example-build@a\uFFFDb",
+    true,
+    "U+FFFD, the last before U+FFFE",
+  ],
+  [
+    "example-org/example-build@\u{10FFFF}",
+    true,
+    "U+10FFFF, the last code point",
+  ],
   ["example-org/example-build@release..candidate", false, "a ref with .."],
   ["example-org/example-build@.", false, "a ref that is a dot"],
   [
@@ -99,6 +146,47 @@ export const recipeAnswers = [
     false,
     "a newline, which would add a line to the workflow",
   ],
+  [
+    "example-org/example-build@a\u007Fz",
+    false,
+    "DEL, which Git and YAML refuse",
+  ],
+  [
+    "example-org/example-build@a\u0080z",
+    false,
+    "U+0080, a C1 control, which YAML cannot carry",
+  ],
+  [
+    "example-org/example-build@a\u0085z",
+    false,
+    "U+0085, a line break to YAML 1.1 readers",
+  ],
+  ["example-org/example-build@a\u009Fz", false, "U+009F, the last C1 control"],
+  [
+    "example-org/example-build@a\u2028z",
+    false,
+    "U+2028, a line break to YAML 1.1 readers",
+  ],
+  [
+    "example-org/example-build@a\u2029z",
+    false,
+    "U+2029, a line break to YAML 1.1 readers",
+  ],
+  [
+    "example-org/example-build@a\uFFFEz",
+    false,
+    "U+FFFE, which YAML cannot carry",
+  ],
+  [
+    "example-org/example-build@a\uFFFFz",
+    false,
+    "U+FFFF, which YAML cannot carry",
+  ],
+  [
+    "example-org/example-build@a\uD800z",
+    false,
+    "a lone surrogate, which no JSON or YAML answer can hold",
+  ],
   ["example-org/example-build", false, "a remote action with no @ and ref"],
   ["example-build@v1", false, "no owner"],
   ["https://github.com/example-org/example-build@v1", false, "a URL"],
@@ -106,14 +194,51 @@ export const recipeAnswers = [
   [".", false, "a dot, not ./"],
   ["./..", false, "a folder outside the repository"],
   ["./a/../b", false, "a .. folder"],
+  ["./ci/.", false, "a local folder named ."],
   ["-example/example-build@v1", false, "an owner beginning with a hyphen"],
   ["example-/example-build@v1", false, "an owner ending with a hyphen"],
   ["ex--ample/example-build@v1", false, "an owner with two hyphens in a row"],
   ["example-org/..@v1", false, "a repository named .."],
   ["example-org/./build@v1", false, "a folder named ."],
-  ["./ci/.", false, "a local folder named ."],
   ["example-org/example-build/../x@main", false, "a remote folder named .."],
 ];
+
+const pattern = forJavaScript(actionReference);
+
+// An answer as a message shows it, with every character outside printable
+// ASCII written as \u{...}, so none is hidden.
+const show = (answer) =>
+  `"${[...answer]
+    .map((character) => {
+      const code = character.codePointAt(0);
+      return code > 0x20 && code < 0x7f && character !== '"'
+        ? character
+        : `\\u{${code.toString(16).toUpperCase()}}`;
+    })
+    .join("")}"`;
+const refPattern = forJavaScript(`^${ref}$`);
+
+// Characters YAML carries literally in a double-quoted scalar: YAML 1.2's
+// printable set, less the C0 controls an answer could hold, and less
+// U+0085, U+2028 and U+2029, which YAML 1.1 readers take as line breaks.
+const yamlCarries = (text) =>
+  [...text].every((character) => {
+    const code = character.codePointAt(0);
+    return (
+      code >= 0x20 &&
+      !(code >= 0x7f && code <= 0x9f) &&
+      code !== 0x2028 &&
+      code !== 0x2029 &&
+      !(code >= 0xd800 && code <= 0xdfff) &&
+      code !== 0xfffe &&
+      code !== 0xffff
+    );
+  });
+// Whether the template takes an answer. JavaScript's u flag reads a lone
+// surrogate as a character the pattern allows, but Toha never sees one: no
+// JSON or YAML answers document can hold it.
+const takes = (answer) =>
+  !/\p{Surrogate}/u.test(answer) && pattern.test(answer);
 
 const git = (name) =>
   spawnSync("git", ["check-ref-format", "--allow-onelevel", name]).status === 0;
@@ -135,14 +260,135 @@ const renderIntentional = (answers) => {
   return rendered;
 };
 
-// The value of the uses: line that names the action, read back as YAML
-// reads a double-quoted scalar, which JSON's string syntax is.
-const usesOf = (release, quotedAnswer) => {
-  const line = release
-    .split("\n")
-    .find((candidate) => candidate.trim() === `uses: ${quotedAnswer}`);
-  assert.ok(line, `release.yml has the line uses: ${quotedAnswer}`);
-  return JSON.parse(line.trim().slice("uses: ".length));
+// The uses: values of the build and formula steps, as a YAML parser, yq,
+// reads them from the rendered release.yml.
+const usesValues = (target) => {
+  const yq = spawnSync(
+    "yq",
+    [
+      "--output-format=json",
+      '[(.jobs.build.steps[] | select(.name == "Build") | .uses), (.jobs.stage.steps[] | select(.name == "Write the Homebrew formula") | .uses)]',
+      join(target, ".github/workflows/release.yml"),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(yq.status, 0, `yq reads release.yml: ${yq.stderr}`);
+  return JSON.parse(yq.stdout);
+};
+
+const actionlint = (target) => {
+  for (const action of ["build-release", "homebrew-formula"]) {
+    cpSync(
+      fixturePath(`intentional-actions/${action}`),
+      join(target, ".github", "actions", action),
+      { recursive: true },
+    );
+  }
+  return spawnSync(
+    "actionlint",
+    ["-no-color", ".github/workflows/release.yml"],
+    {
+      cwd: target,
+      encoding: "utf8",
+    },
+  );
+};
+
+// Gives an answer to both recipe questions and checks the outcome: Toha
+// takes it exactly when the pattern does, and then the rendered workflow
+// reads back, through yq, with both uses: values exactly the answer; or Toha
+// refuses it and writes nothing.
+const checkAnswer = (answer, { lint = false } = {}) => {
+  const taken = takes(answer);
+  const run = render({
+    release_model: intentionalModel,
+    ...intentionalAnswers,
+    github_release_recipe: answer,
+    homebrew_formula_recipe: answer,
+  });
+  const shown = show(answer);
+  if (taken) {
+    assert.equal(run.exit, 0, `Toha takes ${shown}`);
+    assert.deepEqual(usesValues(run.target), [answer, answer], shown);
+    if (lint) {
+      const result = actionlint(run.target);
+      assert.equal(result.status, 0, `${shown}: ${result.stdout}`);
+    }
+  } else {
+    assert.notEqual(run.exit, 0, `Toha refuses ${shown}`);
+    if (run.exit === 4) {
+      for (const id of Object.keys(run.result.errors)) {
+        assert.ok(
+          ["github_release_recipe", "homebrew_formula_recipe"].includes(id),
+          `${shown}: ${id}`,
+        );
+      }
+    }
+    assert.deepEqual(filesIn(run.target), [], shown);
+  }
+  return taken;
+};
+
+// A deterministic stream of answers, so a failure names its seed: mostly
+// remote answers whose folders and refs mix ASCII, the characters around
+// the refused ranges, a sample of other printable characters, and the
+// characters the ref rules turn on.
+const generatedAnswers = (count, seed) => {
+  let state = seed;
+  const random = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+  const pick = (items) => items[Math.floor(random() * items.length)];
+  const ascii = Array.from({ length: 95 }, (_, i) =>
+    String.fromCharCode(32 + i),
+  );
+  const neighbours = [
+    0x7e, 0x7f, 0x80, 0x84, 0x85, 0x86, 0x9f, 0xa0, 0x2027, 0x2028, 0x2029,
+    0x202a, 0xd7ff, 0xe000, 0xfeff, 0xfffd, 0xfffe, 0xffff, 0x10000, 0x10ffff,
+  ].map((code) => String.fromCodePoint(code));
+  const printable = [
+    ..."é\u00DF\u4E2D\u{1F600}\u0301\u200B\u202E\u00AD\u3000\uFF1A",
+  ];
+  const structural = [..."alock.@{/-_0"];
+  const segmentCharacters = [..."ab.-_"];
+  const refCharacter = () => {
+    const roll = random();
+    if (roll < 0.5) return pick(structural);
+    if (roll < 0.75) return pick(ascii);
+    if (roll < 0.88) return pick(printable);
+    return pick(neighbours);
+  };
+  const run = (characters, min, max) =>
+    Array.from({ length: min + Math.floor(random() * (max - min + 1)) }, () =>
+      pick(characters),
+    ).join("");
+  const answers = [];
+  for (let index = 0; index < count; index += 1) {
+    const folders = Array.from({ length: Math.floor(random() * 3) }, () =>
+      run(segmentCharacters, 1, 5),
+    );
+    if (random() < 0.15) {
+      answers.push(`./${folders.join("/")}`);
+      continue;
+    }
+    const refText = Array.from(
+      { length: 1 + Math.floor(random() * 8) },
+      refCharacter,
+    ).join("");
+    answers.push(
+      [
+        pick(["example-org", "o", "ex-ample"]),
+        run(segmentCharacters, 1, 5),
+        ...folders,
+      ]
+        .join("/")
+        .concat(`@${refText}`),
+    );
+  }
+  return answers;
 };
 
 describe("recipe action answers", () => {
@@ -154,39 +400,33 @@ describe("recipe action answers", () => {
     assert.equal(text.match(/regex: \*action-reference\n/g)?.length, 1);
   });
 
-  test("take and refuse the answers the table lists", () => {
+  test("take and refuse the answers the table lists, each reading back as itself", () => {
     for (const [answer, taken, why] of recipeAnswers) {
-      for (const id of ["github_release_recipe", "homebrew_formula_recipe"]) {
-        const run = render({
-          release_model: intentionalModel,
-          ...intentionalAnswers,
-          [id]: answer,
-        });
-        if (taken) {
-          assert.equal(run.exit, 0, `${id} takes ${answer}: ${why}`);
-          assert.equal(
-            usesOf(
-              run.text(".github/workflows/release.yml"),
-              JSON.stringify(answer),
-            ),
-            answer,
-          );
-        } else {
-          assert.equal(run.exit, 4, `${id} refuses ${answer}: ${why}`);
-          assert.deepEqual(Object.keys(run.result.errors), [id], answer);
-          assert.deepEqual(filesIn(run.target), [], answer);
-        }
-      }
+      assert.equal(takes(answer), taken, `${show(answer)}: ${why}`);
+      checkAnswer(answer, { lint: taken && /[^\x20-\x7e]/.test(answer) });
     }
   });
 
-  test("take a ref exactly when Git takes it as a ref name", () => {
-    const refPattern = new RegExp(`^${ref}$`);
+  test("every answer the pattern takes renders as exactly itself, and Toha refuses every other", () => {
+    const answers = generatedAnswers(220, 20261206);
+    let taken = 0;
+    for (const [index, answer] of answers.entries()) {
+      if (checkAnswer(answer, { lint: index % 20 === 0 })) taken += 1;
+    }
+    // Neither side of the property is vacuous.
+    assert.ok(taken >= 60, `${taken} of ${answers.length} taken`);
+    assert.ok(
+      answers.length - taken >= 60,
+      `${answers.length - taken} refused`,
+    );
+  });
+
+  test("take a ref exactly when Git takes it as a ref name and YAML carries it", () => {
     // Each ref in the table, then every ref of up to three characters from
     // those the rules turn on.
     const refs = recipeAnswers
       .map(([answer]) => refOf(answer))
-      .filter((name) => name !== undefined);
+      .filter((name) => name !== undefined && !/\p{Surrogate}/u.test(name));
     const alphabet = [..."alock.@{/"];
     let level = [""];
     for (let length = 1; length <= 3; length += 1) {
@@ -194,15 +434,9 @@ describe("recipe action answers", () => {
       refs.push(...level);
     }
     const disagreements = refs.filter(
-      (name) => refPattern.test(name) !== git(name),
+      (name) => refPattern.test(name) !== (git(name) && yamlCarries(name)),
     );
     assert.deepEqual(disagreements, []);
-    // The table's verdict for a remote answer is its ref's verdict, except
-    // where the owner or repository is what it refuses.
-    for (const [answer, taken] of recipeAnswers) {
-      const name = refOf(answer);
-      if (taken && name !== undefined) assert.ok(git(name), answer);
-    }
   });
 
   test("render any answer they take as one YAML scalar", () => {
@@ -212,10 +446,12 @@ describe("recipe action answers", () => {
       github_release_recipe: answer,
       homebrew_formula_recipe: `${answer}-formula`,
     });
-    const release = rendered.text(".github/workflows/release.yml");
-    assert.equal(usesOf(release, JSON.stringify(answer)), answer);
+    assert.deepEqual(usesValues(rendered.target), [
+      answer,
+      `${answer}-formula`,
+    ]);
     // The step goes on as before: its with: follows the uses: line.
-    const lines = release.split("\n");
+    const lines = rendered.text(".github/workflows/release.yml").split("\n");
     const index = lines.findIndex(
       (line) => line.trim() === `uses: ${JSON.stringify(answer)}`,
     );

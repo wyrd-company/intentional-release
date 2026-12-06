@@ -10,10 +10,20 @@
 // separated by single slashes, none beginning with a dot or ending with
 // .lock; no .., no @{, no ASCII control character, space, ~ ^ : ? * [ or \;
 // not ending with a slash or a dot; and not @ alone.
+//
+// Every character of an answer must also be one YAML carries literally in
+// a double-quoted scalar, as release.yml writes it: in YAML 1.2's printable
+// set, so not a C0 or C1 control character, DEL, U+FFFE or U+FFFF, and not
+// U+0085, U+2028 or U+2029, which YAML 1.1 readers take as line breaks.
+// Surrogates cannot reach the pattern: JSON and YAML answers cannot hold a
+// lone one, and Toha refuses the answers document. The pattern writes code
+// points as \x{...}, as Rust's regex crate reads them; with the u flag,
+// JavaScript reads them as \u{...}, which forJavaScript() gives.
 
 import { pathToFileURL } from "node:url";
 
-const forbidden = String.raw`\x00-\x20\x7f~^:?*\[\\`;
+// Characters no ref holds: Git's, then the ones YAML cannot carry.
+const forbidden = String.raw`\x00-\x20\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}~^:?*\[\\`;
 
 // A ref character other than / . @ and {, and other than the ones given.
 const ordinary = (...also) => `[^${forbidden}/.@{${also.join("")}]`;
@@ -58,6 +68,10 @@ const local = String.raw`\./(?:${segment}(?:/${segment})*/?)?`;
 const remote = `${owner}/${segment}(?:/${segment})*@${ref}`;
 
 export const actionReference = `^(?:${local}|${remote})$`;
+
+// A pattern as JavaScript reads it, with the u flag.
+export const forJavaScript = (pattern) =>
+  new RegExp(pattern.replace(/\\x\{([0-9a-f]+)\}/g, "\\u{$1}"), "u");
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   console.log(actionReference);
