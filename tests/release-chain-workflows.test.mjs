@@ -70,6 +70,8 @@ describe("the tools the workflows are checked with", () => {
     assert.match(ok("actionlint", ["--version"]), /^\d+\.\d+\.\d+/);
     // actionlint checks run: scripts with shellcheck only when it finds it.
     assert.match(ok("shellcheck", ["--version"]), /version: /);
+    // The recipe action tests read rendered workflows back with yq.
+    assert.match(ok("yq", ["--version"]), /version v4\./);
     ok("jq", ["--version"]);
   });
 });
