@@ -826,6 +826,25 @@ describe("a release hook's workflow", () => {
     assert.equal(jobs.report.needs, "hook");
     assert.equal(jobs.report.if, "always()");
     actionlint(rendered.target);
+    // Its header says a re-run runs the hook again, which it does here.
+    const header = rendered.text(".github/workflows/run-docs.yml");
+    assert.match(
+      header,
+      /# that includes the hook job runs the hook's workflow again/,
+    );
+    assert.doesNotMatch(header, /does no work of the hook's/);
+  });
+
+  test("at the Tracked level, says a re-run of failed jobs does no work of the hook's", () => {
+    const header = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    }).text(".github/workflows/run-docs.yml");
+    assert.match(
+      header,
+      /# hook's jobs, does no work of the hook's, because the hook job runs only in/,
+    );
+    assert.doesNotMatch(header, /runs the hook's workflow again/);
   });
 
   test("reports StepSucceeded for a successful hook and StepFailed with any other result", () => {

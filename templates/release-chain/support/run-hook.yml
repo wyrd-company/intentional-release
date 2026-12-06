@@ -10,10 +10,15 @@
 # Intentional Release dispatches it at that unit's version tag, with the
 # inputs release, the release's version tag, and step. {{ workflow }} runs
 # from the tagged commit as a reusable workflow, with this repository's
-# secrets and the permissions the hook job grants. To retry it in GitHub,
-# re-run all of a run's jobs: a re-run of its failed jobs does no work of the
-# hook's{% if level != "versioned" %}, because the hook job runs only in the attempt whose own verify
-# job asked Intentional Release{% endif %}.
+# secrets and the permissions the hook job grants.
+{%- if level != "versioned" %} To retry it in GitHub,
+# re-run all of a run's jobs: a re-run of its failed jobs, or of one of the
+# hook's jobs, does no work of the hook's, because the hook job runs only in
+# the attempt whose own verify job asked Intentional Release.
+{%- else %} A re-run of its jobs
+# that includes the hook job runs the hook's workflow again, without asking
+# Intentional Release.
+{%- endif %}
 name: Release hook {{ name }}
 
 on:
