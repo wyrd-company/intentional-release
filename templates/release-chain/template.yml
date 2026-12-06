@@ -254,6 +254,17 @@ interview:
       announce.yml runs last, once the service has seen the release at every publish target.
     default: true
 
+  - id: announce_recipe
+    when: announce
+    type: text
+    prompt: Which action announces the release?
+    description: >-
+      A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository@ref or owner/repository/folder@ref, where ref is any tag, branch or commit Git accepts as a ref name. announce.yml runs it after the release is complete.
+    default: ./.github/actions/announce-release
+    required: true
+    validate:
+      regex: *action-reference
+
   - id: ci_workflow
     type: text
     prompt: Which workflow builds and tests each push to the default branch?
@@ -359,4 +370,7 @@ messages:
     {%- endif %}
     {%- if 'homebrew' in targets %}
     - Let publish-homebrew.yml push to {{ homebrew_tap }}: add a deploy key with write access to that repository, and save its private key in this repository as the Actions secret HOMEBREW_TAP_DEPLOY_KEY.
+    {%- endif %}
+    {%- if announce %}
+    - Add the action {{ announce_recipe }}. It takes release (the release's tag), release-url (the public GitHub Release URL, or empty when there is no GitHub Release target), and notes (the Markdown release notes). If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.
     {%- endif %}

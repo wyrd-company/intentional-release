@@ -18,8 +18,8 @@ import {
   template,
 } from "./fixtures/release-chain/render.mjs";
 
-// The build and formula action answers, github_release_recipe and
-// homebrew_formula_recipe, which share one pattern. A recipe is the owner's
+// The build, formula and announcement recipe answers share one pattern.
+// A recipe is the owner's
 // own code, so a remote one is taken at any ref, as the operator ruled for
 // D4 on PR 17. These tests check that the refs the pattern takes are the
 // ones Git takes, that Toha takes exactly what the pattern takes, and that
@@ -250,7 +250,11 @@ const refOf = (answer) =>
 
 const renderIntentional = (answers) => {
   const rendered = applied({ release_model: intentionalModel, ...answers });
-  for (const action of ["build-release", "homebrew-formula"]) {
+  for (const action of [
+    "announce-release",
+    "build-release",
+    "homebrew-formula",
+  ]) {
     cpSync(
       fixturePath(`intentional-actions/${action}`),
       join(rendered.target, ".github", "actions", action),
@@ -260,24 +264,33 @@ const renderIntentional = (answers) => {
   return rendered;
 };
 
-// The uses: values of the build and formula steps, as a YAML parser, yq,
-// reads them from the rendered release.yml.
-const usesValues = (target) => {
-  const yq = spawnSync(
-    "yq",
+// Read the uses: values as YAML after Toha renders each recipe answer.
+const usesValues = (target) =>
+  [
     [
-      "--output-format=json",
+      "release.yml",
       '[(.jobs.build.steps[] | select(.name == "Build") | .uses), (.jobs.prepare.steps[] | select(.name == "Write the Homebrew formula") | .uses)]',
-      join(target, ".github/workflows/release.yml"),
     ],
-    { encoding: "utf8" },
-  );
-  assert.equal(yq.status, 0, `yq reads release.yml: ${yq.stderr}`);
-  return JSON.parse(yq.stdout);
-};
+    [
+      "announce.yml",
+      '[.jobs.announce.steps[] | select(.name == "Send the announcement") | .uses]',
+    ],
+  ].flatMap(([file, query]) => {
+    const yq = spawnSync(
+      "yq",
+      ["--output-format=json", query, join(target, ".github/workflows", file)],
+      { encoding: "utf8" },
+    );
+    assert.equal(yq.status, 0, `yq reads ${file}: ${yq.stderr}`);
+    return JSON.parse(yq.stdout);
+  });
 
 const actionlint = (target) => {
-  for (const action of ["build-release", "homebrew-formula"]) {
+  for (const action of [
+    "announce-release",
+    "build-release",
+    "homebrew-formula",
+  ]) {
     cpSync(
       fixturePath(`intentional-actions/${action}`),
       join(target, ".github", "actions", action),
@@ -286,7 +299,11 @@ const actionlint = (target) => {
   }
   return spawnSync(
     "actionlint",
-    ["-no-color", ".github/workflows/release.yml"],
+    [
+      "-no-color",
+      ".github/workflows/release.yml",
+      ".github/workflows/announce.yml",
+    ],
     {
       cwd: target,
       encoding: "utf8",
@@ -294,10 +311,9 @@ const actionlint = (target) => {
   );
 };
 
-// Gives an answer to both recipe questions and checks the outcome: Toha
-// takes it exactly when the pattern does, and then the rendered workflow
-// reads back, through yq, with both uses: values exactly the answer; or Toha
-// refuses it and writes nothing.
+// Gives the same answer to each recipe question. Toha takes it exactly
+// when the pattern does. Each rendered uses: value then reads back through
+// yq as that answer. A refused answer writes no files.
 const checkAnswer = (answer, { lint = false } = {}) => {
   const taken = takes(answer);
   const run = render({
@@ -305,11 +321,12 @@ const checkAnswer = (answer, { lint = false } = {}) => {
     ...intentionalAnswers,
     github_release_recipe: answer,
     homebrew_formula_recipe: answer,
+    announce_recipe: answer,
   });
   const shown = show(answer);
   if (taken) {
     assert.equal(run.exit, 0, `Toha takes ${shown}`);
-    assert.deepEqual(usesValues(run.target), [answer, answer], shown);
+    assert.deepEqual(usesValues(run.target), [answer, answer, answer], shown);
     if (lint) {
       const result = actionlint(run.target);
       assert.equal(result.status, 0, `${shown}: ${result.stdout}`);
@@ -319,7 +336,11 @@ const checkAnswer = (answer, { lint = false } = {}) => {
     if (run.exit === 4) {
       for (const id of Object.keys(run.result.errors)) {
         assert.ok(
-          ["github_release_recipe", "homebrew_formula_recipe"].includes(id),
+          [
+            "github_release_recipe",
+            "homebrew_formula_recipe",
+            "announce_recipe",
+          ].includes(id),
           `${shown}: ${id}`,
         );
       }
@@ -392,12 +413,12 @@ const generatedAnswers = (count, seed) => {
 };
 
 describe("recipe action answers", () => {
-  test("template.yml holds the pattern scripts/action-reference-pattern.mjs builds, for both answers", () => {
+  test("template.yml holds the pattern scripts/action-reference-pattern.mjs builds, for all recipe answers", () => {
     const text = readFileSync(join(template, "template.yml"), "utf8");
     const anchored = text.match(/regex: &action-reference '([^']*)'\n/);
     assert.ok(anchored, "the build action's pattern is the anchor");
     assert.equal(anchored[1], actionReference);
-    assert.equal(text.match(/regex: \*action-reference\n/g)?.length, 1);
+    assert.equal(text.match(/regex: \*action-reference\n/g)?.length, 2);
   });
 
   test("take and refuse the answers the table lists, each reading back as itself", () => {
@@ -445,10 +466,12 @@ describe("recipe action answers", () => {
       ...intentionalAnswers,
       github_release_recipe: answer,
       homebrew_formula_recipe: `${answer}-formula`,
+      announce_recipe: `${answer}-announce`,
     });
     assert.deepEqual(usesValues(rendered.target), [
       answer,
       `${answer}-formula`,
+      `${answer}-announce`,
     ]);
     // The step goes on as before: its with: follows the uses: line.
     const lines = rendered.text(".github/workflows/release.yml").split("\n");

@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   applied,
+  fixturePath,
   intentionalAnswers,
   intentionalModel,
   scratch,
@@ -324,4 +325,83 @@ test("isolates draft downloads from npm publishing and the tap deploy key", () =
       file === "publish-homebrew" ? ["Checkout the tap's default branch"] : [],
     );
   }
+});
+
+test("passes the tag, public release link and notes to the announcement recipe with its own secret", () => {
+  const parsed = workflow("announce");
+  const { announce, report } = parsed.jobs;
+  assert.equal(announce.permissions.contents, "read");
+  assert.equal(report.permissions.contents, "read");
+  const recipe = announce.steps.find(
+    (step) => step.name === "Send the announcement",
+  );
+  assert.equal(recipe.uses, intentionalAnswers.announce_recipe);
+  assert.equal(recipe.if, "steps.verify.outputs.answer == 'run'");
+  assert.deepEqual(Object.keys(recipe.with).sort(), [
+    "notes",
+    "release",
+    "release-url",
+  ]);
+  const secret = "INTENTIONAL_ANNOUNCEMENT_SECRET";
+  const holders = Object.values(parsed.jobs).flatMap((job) =>
+    job.steps.filter((step) => JSON.stringify(step).includes(secret)),
+  );
+  assert.deepEqual(holders, [recipe]);
+  delete recipe.env;
+  assert.ok(!JSON.stringify(parsed).includes(secret));
+});
+
+test("prepares multiline notes and omits the GitHub Release link on a target-free release", () => {
+  const work = temp("announce");
+  const notesPath = join(work, "notes.md");
+  const output = join(work, "output");
+  const summary = join(work, "summary");
+  const notes = "### Features\n\n- Make releases easier to follow.\n";
+  writeFileSync(notesPath, notes);
+  const prepare = script("announce", "announce", "Prepare announcement inputs");
+  const releaseOutput = (targets) => {
+    writeFileSync(output, "");
+    passed(
+      bash(prepare, {
+        env: {
+          GITHUB_OUTPUT: output,
+          GITHUB_REPOSITORY: sourceRepo,
+          GITHUB_SERVER_URL: "https://github.example",
+          NOTES: notesPath,
+          STAGING_TAG: "docs@1.2.3",
+          TARGETS: JSON.stringify(targets),
+        },
+      }),
+    );
+    const [url, delimiter, ...rest] = readFileSync(output, "utf8").split("\n");
+    assert.match(delimiter, /^notes<<[0-9a-f]{32}$/);
+    assert.equal(rest.at(-2), delimiter.slice("notes<<".length));
+    assert.equal(rest.slice(0, -2).join("\n"), notes);
+    return url.slice("url=".length);
+  };
+  const url = releaseOutput(["github-release", "npm"]);
+  assert.equal(
+    url,
+    "https://github.example/example/project/releases/tag/docs%401.2.3",
+  );
+  assert.equal(releaseOutput([]), "");
+
+  const fixture = fixturePath(
+    "intentional-actions/announce-release/action.yml",
+  );
+  const runRecipe = passed(run("yq", ["-r", ".runs.steps[0].run", fixture]));
+  passed(
+    bash(runRecipe, {
+      env: {
+        GITHUB_STEP_SUMMARY: summary,
+        RELEASE: releaseTag,
+        RELEASE_URL: url,
+        NOTES: notes,
+      },
+    }),
+  );
+  const message = readFileSync(summary, "utf8");
+  assert.ok(message.includes(releaseTag));
+  assert.ok(message.includes(url));
+  assert.ok(message.includes(notes));
 });

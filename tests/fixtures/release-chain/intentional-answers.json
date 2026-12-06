@@ -21,6 +21,7 @@
   "homebrew_formula_recipe": "./.github/actions/homebrew-formula",
   "homebrew_from_release": true,
   "announce": true,
+  "announce_recipe": "./.github/actions/announce-release",
   "ci_workflow": "CI",
   "after_apply": "cargo update --workspace",
   "requires_pull_requests": false,

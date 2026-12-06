@@ -82,7 +82,11 @@ describe("the tools the workflows are checked with", () => {
 // would.
 const renderIntentional = (answers = intentionalAnswers) => {
   const rendered = applied({ release_model: intentionalModel, ...answers });
-  for (const action of ["build-release", "homebrew-formula"]) {
+  for (const action of [
+    "announce-release",
+    "build-release",
+    "homebrew-formula",
+  ]) {
     cpSync(
       fixturePath(`intentional-actions/${action}`),
       join(rendered.target, ".github", "actions", action),

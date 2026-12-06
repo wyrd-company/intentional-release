@@ -91,6 +91,7 @@ const intentionalFiles = [
   ".github/actions/intentional-release/verify/index.mjs",
   ".github/intentional/plan.json",
   ".github/workflows/abandon.yml",
+  ".github/workflows/announce.yml",
   ".github/workflows/publish-crates-io.yml",
   ".github/workflows/publish-github-release.yml",
   ".github/workflows/publish-homebrew.yml",
@@ -106,6 +107,7 @@ const intentionalSetup = [
   "- On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: intentional-core, intentional-cli.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: @wyrd-company/intentional.",
   "- Let publish-homebrew.yml push to wyrd-company/homebrew-tools: add a deploy key with write access to that repository, and save its private key in this repository as the Actions secret HOMEBREW_TAP_DEPLOY_KEY.",
+  "- Add the action ./.github/actions/announce-release. It takes release (the release's tag), release-url (the public GitHub Release URL, or empty when there is no GitHub Release target), and notes (the Markdown release notes). If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.",
 ];
 
 const withModel = (answers, model = intentionalModel) => ({
@@ -235,6 +237,7 @@ describe("release chain template", () => {
       }
     }
     assert.deepEqual(refused.sort(), [
+      "announce_recipe",
       "ci_workflow",
       "crates_io_packages",
       "crates_io_unit",
@@ -323,6 +326,10 @@ describe("release chain template", () => {
         assert.equal(plan.workflows[`smoked:${name}`], "smoke.yml");
       }
       assert.equal("announced" in plan.workflows, announce, `${targets}`);
+      assert.equal(
+        workflowFiles.includes(".github/workflows/announce.yml"),
+        announce,
+      );
     }
   });
 

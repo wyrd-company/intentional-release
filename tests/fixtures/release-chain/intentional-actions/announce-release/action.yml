@@ -1,0 +1,28 @@
+name: Announce Intentional in the job summary
+description: Shows the release and its notes in this workflow run.
+inputs:
+  release:
+    description: The release's tag.
+    required: true
+  release-url:
+    description: The public GitHub Release URL, when the release has one.
+    default: ""
+  notes:
+    description: The release notes as Markdown.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        RELEASE: ${{ inputs.release }}
+        RELEASE_URL: ${{ inputs.release-url }}
+        NOTES: ${{ inputs.notes }}
+      run: |
+        {
+          printf '## Intentional %s\n\n' "$RELEASE"
+          if [[ -n "$RELEASE_URL" ]]; then
+            printf '[GitHub Release](%s)\n\n' "$RELEASE_URL"
+          fi
+          printf '%s\n' "$NOTES"
+        } >>"$GITHUB_STEP_SUMMARY"
