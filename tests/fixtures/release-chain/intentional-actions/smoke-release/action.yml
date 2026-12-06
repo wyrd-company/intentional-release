@@ -46,3 +46,8 @@ runs:
         test "$("$executable" --version)" = "intentional $VERSION"
         "$executable" init --help | grep -F -- '--take-over'
         "$executable" tag --help | grep -F -- '--baseline'
+        bin_dir="$install_dir/$name"
+        if [[ "${RUNNER_OS:-}" == Windows ]]; then
+          bin_dir="$(cygpath -w "$bin_dir")"
+        fi
+        echo "$bin_dir" >> "$GITHUB_PATH"

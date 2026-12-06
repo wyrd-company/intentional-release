@@ -10,6 +10,7 @@ schemas: schemas
 # they are.
 static:
   - .github/actions/intentional-release/service.mjs
+  - .github/actions/intentional-release/release-targets.jq
   - .github/actions/intentional-release/*/index.mjs
   - .github/actions/intentional-release/*/*.sh
   - .github/actions/intentional-release/cut/action.yml
@@ -95,10 +96,10 @@ interview:
     type: multiselect
     prompt: Where do people get what this repository releases?
     description: >-
-      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, and homebrew for a formula in a Homebrew tap. Each staged file is installed and tested before it is published, and the service checks that every target serves the release before it calls the release complete.
+      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, and github-action-major-tag for a floating major version tag of the Action at this repository's root. Each target is smoke tested before it is published, and the service checks that every target serves the release before it calls the release complete.
     # In chain order. A target can follow only the GitHub Release, which
     # follows nothing, so no target follows itself.
-    options: [github-release, crates-io, npm, homebrew]
+    options: [github-release, crates-io, npm, homebrew, github-action-major-tag]
     required: true
     validate:
       min: 1
@@ -291,10 +292,56 @@ interview:
         computed: >-
           {"name": "homebrew", "kind": "homebrew", "release_unit": homebrew_unit, "follows": ["github-release"] if homebrew_from_release and 'github-release' in targets else [], "consumer_path": {"repository": homebrew_tap, "path": homebrew_formula}}
 
+  - group: github_action
+    when: "'github-action-major-tag' in targets"
+    nodes:
+      - id: github_action_unit
+        type: select
+        prompt: Which release unit versions the Action at the repository root?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        required: true
+        when: release_units | length > 1
+      - id: github_action_from_release
+        type: confirm
+        prompt: Does the Action install its release's files from the GitHub Release?
+        description: >-
+          If it does, its floating tag moves once the GitHub Release is public. The smoke test puts the staged files on PATH and runs the Action with its install inputs at their defaults.
+        default: false
+      - flow: stop
+        label: Select the github-release target to smoke test an Action that installs its files from the GitHub Release.
+        when: github_action_from_release and 'github-release' not in targets
+      - message: The Action's unit {{ github_action_unit }} and the GitHub Release's unit {{ github_release_unit }} must be the same for the Action to install the files of its own release.
+        when: github_action_from_release and github_action_unit != github_release_unit
+      - flow: stop
+        label: Choose the same release unit for the Action and its GitHub Release.
+        when: github_action_from_release and github_action_unit != github_release_unit
+      - id: github_action_smoke_runner
+        computed: >-
+          github_release_smoke_runners | default([], true) | select('in', linux_x64_smoke_runners + ['ubuntu-22.04-arm', 'ubuntu-24.04-arm', 'ubuntu-26.04-arm', 'linux-arm64', 'linux-aarch64']) | first | default('')
+      - flow: stop
+        label: Configure a Linux smoke runner for a GitHub Release build that supplies the Action's staged files.
+        when: github_action_from_release and not github_action_smoke_runner
+      - id: github_action_smoke_inputs
+        type: text
+        prompt: Enter an Action smoke test input as name=value (empty to finish)
+        description: Leave the inputs that choose what the Action installs at their defaults.
+        loop:
+          min: 0
+        validate:
+          regex: '^[A-Za-z_][A-Za-z0-9_-]*=[^\r\n]*$'
+      - flow: stop
+        label: A smoke test input is named more than once for the Action. Start the interview again and name each input once.
+        when: >-
+          github_action_smoke_inputs | map('split', '=', 1) | map('first') | unique | list | length != github_action_smoke_inputs | length
+      - id: github_action_target
+        computed: >-
+          {"name": "github-action-major-tag", "kind": "github-action-major-tag", "release_unit": github_action_unit, "follows": ["github-release"] if github_action_from_release else [], "consumer_path": {}}
+
   # The plan's publish targets, in chain order.
   - id: plan_targets
     computed: >-
-      [github_release_target, crates_io_target, npm_target, homebrew_target] | select | list
+      [github_release_target, crates_io_target, npm_target, homebrew_target, github_action_target] | select | list
 
   - id: announce
     type: confirm
@@ -456,6 +503,9 @@ messages:
     {%- endif %}
     {%- if 'github-release' in targets %}
     - Add the action {{ github_release_smoke_recipe }}, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.
+    {%- endif %}
+    {%- if 'github-action-major-tag' in targets and github_action_from_release %}
+    - Have {{ github_release_smoke_recipe }} add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.
     {%- endif %}
     {%- if 'homebrew' in targets %}
     - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version, files-directory and output, it writes to output a formula for version that installs the GitHub Release files in files-directory from release's GitHub Release.
