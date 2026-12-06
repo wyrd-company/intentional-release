@@ -13,6 +13,7 @@ import {
   retryPressed,
   uninstalled,
 } from "./fixtures/github-webhooks.mjs";
+import { World } from "./support/saga-world.ts";
 
 const schema = JSON.parse(
   readFileSync(
@@ -1030,6 +1031,201 @@ test("signed ingress and webhook requests reach the queue through workerd's GitH
         body: {},
       },
     );
+  } catch (error) {
+    server.debug();
+    throw error;
+  } finally {
+    await server.close();
+  }
+});
+
+test("dispatch verification claims a step for one run through the ingress and the release's saga", {
+  timeout: 90_000,
+}, async () => {
+  const production = JSON.parse(
+    readFileSync(new URL("../src/ingress/wrangler.json", import.meta.url)),
+  );
+  const server = createTestHarness({
+    workers: [
+      {
+        config: {
+          name: "ingress-verification-test",
+          main: "tests/fixtures/ingress-queue.mjs",
+          compatibility_date: production.compatibility_date,
+          compatibility_flags: production.compatibility_flags,
+          durable_objects: production.durable_objects,
+          send_metrics: false,
+          vars: { GITHUB_JWKS: jwks, GITHUB_REGISTRATION: registration },
+        },
+      },
+      { configPath: "src/consumer/wrangler.json" },
+      { configPath: "src/state/wrangler.json" },
+    ],
+  });
+  const until = async (check, what) => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const value = await check();
+      if (value) return value;
+      assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+      await setTimeout(100);
+    }
+  };
+
+  try {
+    await server.listen();
+    const ingress = server.getWorker("ingress-verification-test");
+    const state = server.getWorker("intentional-release-state");
+    const { REPOSITORY_REGISTRATIONS } = await ingress.getEnv();
+    const { RELEASE_MESSAGES } = await state.getEnv();
+    await REPOSITORY_REGISTRATIONS.getByName("github").apply("install-1", {
+      action: "register",
+      installationId: registration.installationId,
+      repositoryOwnerId: registration.repositoryOwnerId,
+      repositoryIds: [registration.repositoryId],
+    });
+
+    // A Tracked release with staging and production. The Workers cannot
+    // call GitHub yet (task 10), so the saga's dispatch of the build is
+    // refused and the build fails: a person's run by hand takes it from
+    // there.
+    const release = new World(
+      {
+        environments: [
+          { name: "staging", kind: "staging" },
+          { name: "production", kind: "production" },
+        ],
+        targets: { npm: { kind: "npm" } },
+      },
+      {
+        repositoryId: registration.repositoryId,
+        repositoryOwnerId: registration.repositoryOwnerId,
+      },
+    );
+    await RELEASE_MESSAGES.send(release.releaseStarted());
+    const storage = await ingress.getDurableObjectStorage("RELEASE_SAGAS", {
+      name: release.releaseId,
+    });
+    const saved = async () => {
+      const [row] = await storage.exec("SELECT state FROM saga");
+      return row && JSON.parse(row.state);
+    };
+    await until(
+      async () => (await saved())?.steps.built.state === "failed",
+      "the build's dispatch to be refused",
+    );
+
+    const run = (workflow, runId, attempt, tag = "0.6.0") =>
+      atTag(workflow, tag, {
+        run_id: String(runId),
+        run_attempt: String(attempt),
+      });
+    const ask = async (token, step) => {
+      const response = await ingress.fetch(
+        "/v1/dispatch-verification",
+        post(token, { release: "0.6.0", step }),
+      );
+      return { status: response.status, body: await response.json() };
+    };
+    const answered = (body) => ({ status: 200, body });
+    const refused = (detail) => ({
+      status: 403,
+      body: { error: "workflow-not-allowed", detail },
+    });
+
+    // The first run to ask claims the failed build, and asking again, as a
+    // job does when an answer is lost, gets the same answer.
+    const claimant = 7001;
+    assert.deepEqual(
+      await ask(await run("release.yml", claimant, 1), "built"),
+      answered({ answer: "run" }),
+    );
+    assert.deepEqual(
+      await ask(await run("release.yml", claimant, 1), "built"),
+      answered({ answer: "run" }),
+    );
+    // A later run is told to stop.
+    assert.deepEqual(
+      await ask(await run("release.yml", 7002, 1), "built"),
+      answered({
+        answer: "stop",
+        reason: "another run of this release has claimed built",
+      }),
+    );
+    // A re-run of the claiming run is the same run and keeps its claim; its
+    // earlier attempt may then not run.
+    assert.deepEqual(
+      await ask(await run("release.yml", claimant, 2), "built"),
+      answered({ answer: "run" }),
+    );
+    assert.deepEqual(
+      await ask(await run("release.yml", claimant, 1), "built"),
+      answered({
+        answer: "stop",
+        reason: `attempt 2 of run ${claimant} has been seen; attempt 1 may not run`,
+      }),
+    );
+    // A run of another workflow of the repository, at the release's tag or
+    // not, is refused, as is the build's own workflow off the tag.
+    assert.deepEqual(
+      await ask(await run("publish.yml", 7003, 1), "built"),
+      refused("built runs only from .github/workflows/release.yml"),
+    );
+    assert.equal(
+      (await ask(await run("release.yml", 7003, 1, "0.5.0"), "built")).status,
+      403,
+    );
+    // A gate holds a run by hand as it holds a dispatch.
+    assert.deepEqual(
+      await ask(await run("deploy.yml", 7004, 1), "deployed:production"),
+      answered({
+        answer: "stop",
+        reason: "deployed:production waits at the gate all-smoked",
+      }),
+    );
+
+    let built = (await saved()).steps.built;
+    assert.equal(built.state, "dispatched");
+    assert.equal(built.claim, claimant);
+    assert.equal(built.run, claimant);
+    assert.deepEqual(Object.keys(built.runs[0].attempts), ["1", "2"]);
+    assert.deepEqual(
+      built.runs.map(({ id }) => id),
+      [claimant],
+      "a run told to stop or refused is not recorded with the step",
+    );
+
+    // The step counts only the claiming run's work: the stopped run's report
+    // is recorded without effect, and the claiming run's makes it succeed.
+    const report = async (runId, attempt) => {
+      const succeeded = release.succeeded("built", runId, attempt);
+      const response = await ingress.fetch(
+        "/v1/events",
+        post(await run("release.yml", runId, attempt), {
+          type: succeeded.type,
+          release: "0.6.0",
+          step: "built",
+          body: succeeded.body,
+        }),
+      );
+      assert.equal(response.status, 202);
+    };
+    await report(7002, 1);
+    built = await until(async () => {
+      const step = (await saved()).steps.built;
+      return step.ignored.length > 0 ? step : undefined;
+    }, "the stopped run's report to reach the saga");
+    assert.equal(built.state, "dispatched");
+    assert.deepEqual(
+      built.ignored.map(({ runId }) => runId),
+      [7002],
+    );
+    await report(claimant, 2);
+    built = await until(async () => {
+      const step = (await saved()).steps.built;
+      return step.state === "succeeded" ? step : undefined;
+    }, "the claiming run's report to reach the saga");
+    assert.equal(built.run, claimant);
   } catch (error) {
     server.debug();
     throw error;
