@@ -396,6 +396,38 @@ describe("a late older release", () => {
     assert.equal(await stepState(older, "deployed:production"), "expected");
   });
 
+  test("a late prerelease with nothing to promote is refused, does not complete or announce, and keeps Abandon", async () => {
+    const repo = repository();
+    // A prerelease's Action major-tag target is left out of its plan, so this
+    // one has nothing to deploy or publish: only its build and announcement.
+    const stable = release(repo, [unit("action", "1.0.0", "v1.0.0")], {
+      announced: true,
+    });
+    const candidate = release(
+      repo,
+      [unit("action", "1.0.0-rc.1", "v1.0.0-rc.1")],
+      { announced: true },
+    );
+    await start(repo, stable);
+    await start(repo, candidate);
+    await candidate.complete("built");
+    await repo.deliver();
+    assert.equal((await orderGate(candidate)).state, "refused");
+    const state = await candidate.state();
+    assert.equal(state.gates["release-complete"].state, "waiting");
+    assert.equal(state.steps.announced.state, "expected");
+    assert.equal(state.state, "open");
+    const shown = candidate.github.lastCheck().status;
+    assert.equal(shown.conclusion, "failure");
+    assert.deepEqual(shown.actions, ["abandon"]);
+
+    await candidate.send(
+      candidate.press("ReleaseAbandoned", "delivery-abandon"),
+    );
+    assert.equal((await candidate.state()).state, "abandoned");
+    assert.equal(await stepState(candidate, "announced"), "expected");
+  });
+
   test("a release the index learns of late is placed after the releases it already knows", async () => {
     const repo = repository();
     const older = release(repo, [unit("intentional", "0.6.0")]);

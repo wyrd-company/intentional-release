@@ -567,6 +567,26 @@ describe("gates", () => {
     );
     assert.equal((await w.step("deployed:production")).state, "dispatched");
   });
+
+  test("a release with nothing to promote completes and announces only once release-order opens", async () => {
+    const w = await start(world({ announced: true }));
+    w.index.order = { state: "waiting", waitsFor: "812345678/0.5.2" };
+    await w.complete("built");
+    assert.equal(await gateState(w, "all-smoked"), "open");
+    assert.equal(await gateState(w, "release-complete"), "waiting");
+    assert.equal((await w.step("announced")).state, "expected");
+    w.index.order = { state: "open" };
+    await w.send(
+      w.envelope({
+        id: "812345678/0.6.0:Reminder:release-order:index-1",
+        kind: "event",
+        type: "Reminder",
+        body: { gate: "release-order" },
+      }),
+    );
+    assert.equal(await gateState(w, "release-complete"), "open");
+    assert.equal((await w.step("announced")).state, "dispatched");
+  });
 });
 
 describe("reminders", () => {
