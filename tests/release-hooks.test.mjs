@@ -114,18 +114,22 @@ const report = (w, runId, hook, attempt = 1) =>
     hook,
   });
 
-/** An event of the hook's report job, sent from its run at the unit's tag. */
-const hookEvent = (w, type, step, runId, attempt = 1) => {
+/**
+ * An event of the hook's report job, sent from its run of the hook's
+ * workflow at the unit's tag, or from another `workflow` or `ref`.
+ */
+const hookEvent = (w, type, step, runId, attempt = 1, from = {}) => {
   const hook = w.plan.hooks[step.slice("ran:".length)];
   const tag = w.plan.units.find((unit) => unit.id === hook.release_unit).tag;
-  const ref = `refs/tags/${tag}`;
+  const ref = from.ref ?? `refs/tags/${tag}`;
+  const workflow = from.workflow ?? w.plan.workflows[step];
   return w.envelope({
     id: `${runId}:${attempt}:${type}`,
     kind: "event",
     type,
     step,
     provenance: {
-      workflow_ref: `wyrd-company/intentional/.github/workflows/${w.plan.workflows[step]}@${ref}`,
+      workflow_ref: `wyrd-company/intentional/.github/workflows/${workflow}@${ref}`,
       ref,
       sha: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
       run_id: String(runId),
@@ -638,5 +642,47 @@ describe("dispatch-verification: a hook's run is held to its release unit's tag"
       await w.saga.verify({ step: "ran:docs", runId: 7001, attempt: 1 }),
       { answer: "stop", reason: "the release has not started" },
     );
+  });
+});
+
+describe("review round 1: what a Versioned hook's report may adopt", () => {
+  test("a report from another workflow, or from the hook's workflow at another ref, adopts no run", async () => {
+    for (const [name, from] of [
+      ["another hook's workflow", { workflow: "run-product-page.yml" }],
+      ["the release's tag", { ref: "refs/tags/0.5.2" }],
+      ["a branch", { ref: "refs/heads/main" }],
+    ]) {
+      const w = world({ ...intentional, level: "versioned" });
+      await toProduction(w);
+      await w.complete("published:github-release");
+      w.github.dispatchAnswers.push({
+        outcome: "unknown",
+        message: "no answer",
+      });
+      w.targets.answers.set("github-release", { state: "serving" });
+      await w.wait(FIRST_REMINDER_SECONDS);
+      assert.equal(
+        (await w.step("ran:docs")).cause?.kind,
+        "dispatch-unconfirmed",
+        name,
+      );
+
+      // A run that is not the docs hook's reports ran:docs; its jobs show
+      // success.
+      report(w, 7201, "success");
+      await w.send(hookEvent(w, "StepSucceeded", "ran:docs", 7201, 1, from));
+      await w.wait(FIRST_REMINDER_SECONDS);
+      const step = await w.step("ran:docs");
+      assert.equal(step.state, "failed", name);
+      assert.equal(step.run, undefined, name);
+      assert.ok(!w.github.hookReads.includes(7201), name);
+
+      // The hook's own workflow at its unit's tag is adopted.
+      report(w, 7202, "success");
+      await w.send(hookEvent(w, "StepSucceeded", "ran:docs", 7202));
+      await w.deliver();
+      assert.equal((await w.step("ran:docs")).state, "succeeded", name);
+      assert.equal((await w.step("ran:docs")).run, 7202, name);
+    }
   });
 });

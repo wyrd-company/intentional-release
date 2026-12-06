@@ -8,6 +8,7 @@
 // makes sure of that. It reaches GitHub, publish targets and the release
 // index only through its ports.
 
+import { workflowAt } from "../messages/workflow-ref.ts";
 import * as attempts from "./attempts.ts";
 import {
   type BuildResult,
@@ -504,6 +505,7 @@ export class Saga {
       return reason;
     };
 
+    const hook = isHookStep(step.name);
     if (state.state !== "open") {
       // An ended saga records only the result of a release run that was in
       // progress when the release ended.
@@ -515,15 +517,16 @@ export class Saga {
       if (
         step.state !== "expected" &&
         (step.run === undefined || step.state === "failed")
-      )
-        step.run = run.runId;
+      ) {
+        if (!hook) step.run = run.runId;
+        else if (this.#adopts(state, step, envelope)) step.run = run.runId;
+      }
     }
 
     const succeededBefore = step.state === "succeeded";
     // A release hook's report job sends its event while it is still running,
     // so the event settles nothing: it shows only that its attempt runs, and
     // the saga reads GitHub's jobs at once (`hook-settlement`).
-    const hook = isHookStep(step.name);
     const known: AttemptKnown = hook
       ? running
       : envelope.type === "StepSucceeded"
@@ -551,6 +554,23 @@ export class Saga {
           ? `${step.name} has already succeeded`
           : undefined;
     }
+  }
+
+  /**
+   * Whether a release hook's report makes its run the step's run at the
+   * Versioned level (`dispatching`): a run of the hook's own workflow at its
+   * release unit's tag, as dispatch verification would hold it.
+   */
+  #adopts(
+    state: SagaState,
+    step: StepRecord,
+    envelope: StepSucceeded | StepFailed,
+  ): boolean {
+    const at = workflowAt(envelope.provenance.workflow_ref);
+    return (
+      at !== undefined &&
+      notTheStep(state, step, at.workflow, at.tag) === undefined
+    );
   }
 
   #succeed(turn: Turn, step: StepRecord, result: Record<string, unknown>) {
