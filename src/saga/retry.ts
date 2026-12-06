@@ -7,7 +7,8 @@ import type { StepRecord } from "./state.ts";
 export const RERUN_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
- * `rerun`: re-run the failed jobs of the step's run, keeping its claim.
+ * `rerun`: re-run the step's run, keeping its claim: its failed jobs, or
+ * for `ran:<hook>` all its jobs (`failure-and-retry`).
  * `dispatch`: dispatch the step again, clearing its claim.
  * `leave`: Retry cannot fix the step.
  */
@@ -42,6 +43,9 @@ export const retryAction = (step: StepRecord, now: Date): RetryAction => {
         ? "rerun"
         : "leave";
     case "job":
+    // A hook's attempt that did no work has no failed job, but a re-run of
+    // all its jobs asks again.
+    case "no-work":
       // `approved` fails only when a reviewer rejected it or its wait ended.
       return step.name !== "approved" && canRerun(step, now)
         ? "rerun"

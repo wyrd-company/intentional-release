@@ -38,6 +38,16 @@ export interface PlanTarget {
   consumer_path: Record<string, unknown>;
 }
 
+/**
+ * A release hook: a workflow of the repository's own that runs as the step
+ * `ran:<hook>` in each release that carries its release unit, at that unit's
+ * version tag, behind the publish targets it follows.
+ */
+export interface PlanHook {
+  release_unit: string;
+  follows: string[];
+}
+
 export interface PlanEnvironment {
   name: string;
   kind: "staging" | "production";
@@ -48,6 +58,8 @@ export interface Plan {
   units: ReleaseUnit[];
   targets: Record<string, PlanTarget>;
   environments: PlanEnvironment[];
+  /** The release hooks, keyed by name; a plan from an earlier template has none. */
+  hooks?: Record<string, PlanHook>;
   gates: GateName[];
   approval?: "release-check" | "environment-reviewers";
   workflows: Record<string, string>;

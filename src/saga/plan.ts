@@ -33,7 +33,10 @@ export interface PlanRules {
   gates: GateKey[];
   /** The steps `all-smoked` waits for: the build, staging and smoke tests. */
   allSmoked: string[];
-  /** The steps `release-complete` waits for, besides publish verification. */
+  /**
+   * The steps `release-complete` waits for, besides publish verification:
+   * each production deployment and its smoke test, and each release hook.
+   */
   production: string[];
   /** The publish targets, each verified through its consumer path. */
   targets: string[];
@@ -97,6 +100,25 @@ export const planRules = (plan: Plan): PlanRules => {
     );
     rule(`smoked:${environment}`, [`deployed:${environment}`]);
   });
+  // A release hook is a production step behind the same gates as a publish
+  // step, and the verification of each target it follows that the plan has
+  // (`release-hooks` in release-workflow-templates.yml). A hook whose release
+  // unit the plan does not have gets no step; the ingress refuses such a plan.
+  const hooks = Object.entries(plan.hooks ?? {}).filter(([, hook]) =>
+    plan.units.some((unit) => unit.id === hook.release_unit),
+  );
+  for (const [hook, { follows }] of hooks) {
+    rule(
+      `ran:${hook}`,
+      [],
+      [
+        ...promotionGates,
+        ...follows
+          .filter((followed) => Object.hasOwn(plan.targets, followed))
+          .map((followed) => publishVerification(followed)),
+      ],
+    );
+  }
   // `approved` (Gated level) is not in this slice: a Gated release waits at
   // its `approval` gate, and approve.yml is not dispatched.
   rule("announced", [], ["release-complete"]);
@@ -119,12 +141,13 @@ export const planRules = (plan: Plan): PlanRules => {
     ]),
     ...targets.map((target) => `smoked:${target}`),
   ].filter((step) => rules.has(step));
-  const productionSteps = production
-    .flatMap((environment) => [
+  const productionSteps = [
+    ...production.flatMap((environment) => [
       `deployed:${environment}`,
       `smoked:${environment}`,
-    ])
-    .filter((step) => rules.has(step));
+    ]),
+    ...hooks.map(([hook]) => `ran:${hook}`),
+  ].filter((step) => rules.has(step));
 
   const gates: GateKey[] = [
     "all-smoked",
@@ -145,11 +168,34 @@ export const planRules = (plan: Plan): PlanRules => {
 };
 
 /**
- * A release run is the run of a production deployment or a publish step, the
- * only steps that can put a version out.
+ * A release run is the run of a production deployment, a publish step or a
+ * release hook, the steps that can put a version out.
  */
 export const isReleaseRunStep = (step: string): boolean =>
-  step.startsWith("deployed:") || step.startsWith("published:");
+  step.startsWith("deployed:") ||
+  step.startsWith("published:") ||
+  isHookStep(step);
+
+/**
+ * Whether the step runs a release hook, `ran:<hook>`, which settles only as
+ * `hook-settlement` in release-orchestration.yml describes.
+ */
+export const isHookStep = (step: string): boolean => step.startsWith("ran:");
+
+/**
+ * The tag the saga dispatches the step at: for `ran:<hook>` the version tag
+ * of the hook's release unit, and for any other step the release's version
+ * tag, the tag of the plan's first release unit (`dispatching`).
+ */
+export const dispatchTag = (plan: Plan, step: string): string => {
+  const hook = isHookStep(step)
+    ? plan.hooks?.[step.slice("ran:".length)]
+    : undefined;
+  const unit = hook
+    ? plan.units.find((each) => each.id === hook.release_unit)
+    : undefined;
+  return (unit ?? plan.units[0]).tag;
+};
 
 /** The publish target a `published:<target>` step publishes to. */
 export const publishedTarget = (step: string): string | undefined =>

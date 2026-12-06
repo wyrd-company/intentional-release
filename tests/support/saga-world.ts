@@ -10,7 +10,9 @@ import type {
   Level,
   Plan,
   PlanEnvironment,
+  PlanHook,
   PlanTarget,
+  ReleaseUnit,
 } from "../../src/saga/messages.ts";
 import type {
   DispatchOutcome,
@@ -212,6 +214,9 @@ export interface PlanShape {
   targets?: Record<string, Partial<PlanTarget> & { kind: string }>;
   announced?: boolean;
   tag?: string;
+  /** Release units after the first, `intentional`, whose tag is `tag`. */
+  units?: ReleaseUnit[];
+  hooks?: Record<string, Partial<PlanHook>>;
 }
 
 const consumerPath = (kind: string): Record<string, unknown> => {
@@ -247,13 +252,22 @@ export const planFor = (shape: PlanShape = {}): Plan => {
     workflows[`smoked:${name}`] = "smoke.yml";
     workflows[`published:${name}`] = "publish.yml";
   }
+  const hooks: Record<string, PlanHook> = {};
+  for (const [name, hook] of Object.entries(shape.hooks ?? {})) {
+    hooks[name] = { release_unit: "intentional", follows: [], ...hook };
+    workflows[`ran:${name}`] = `run-${name}.yml`;
+  }
   if (shape.announced) workflows.announced = "announce.yml";
   const tag = shape.tag ?? "0.6.0";
   return {
     level,
-    units: [{ id: "intentional", version: tag.replace(/^v/, ""), tag }],
+    units: [
+      { id: "intentional", version: tag.replace(/^v/, ""), tag },
+      ...(shape.units ?? []),
+    ],
     targets,
     environments,
+    ...(shape.hooks ? { hooks } : {}),
     gates: [
       "all-smoked",
       "release-order",

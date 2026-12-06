@@ -62,6 +62,8 @@ export const describeCause = (cause: FailureCause): string => {
       return "GitHub did not start the run";
     case "not-claimed":
       return `run ${cause.runId} completed without claiming the step`;
+    case "no-work":
+      return "no job of the hook's workflow ran in the run's latest attempt";
     case "report-lost":
       return cause.rerunnable === false
         ? "the build's report did not arrive, and GitHub has no failed job to re-run for it"

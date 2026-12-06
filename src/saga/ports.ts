@@ -184,7 +184,7 @@ export interface ReleaseSummary {
   state: ReleaseStatus["state"];
   units: ReleaseUnit[];
   startedAt: string;
-  /** Whether a production deployment or publish run is in progress. */
+  /** Whether a production deployment, publish or release hook run is in progress. */
   releaseRunInProgress: boolean;
   checkRunId?: number;
 }

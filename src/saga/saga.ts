@@ -23,7 +23,9 @@ import {
   workflowRun,
 } from "./messages.ts";
 import {
+  dispatchTag,
   type GateKey,
+  isHookStep,
   isReleaseRunStep,
   type PlanRules,
   planRules,
@@ -32,6 +34,7 @@ import {
 } from "./plan.ts";
 import type {
   DispatchOutcome,
+  HookRunReport,
   ReleaseSummary,
   RerunOutcome,
   RunReport,
@@ -126,8 +129,9 @@ const stop = (reason: string): VerificationAnswer => ({
 const later = (now: Date, seconds: number): string =>
   new Date(now.getTime() + seconds * 1000).toISOString();
 
+/** The next delay; after none, or after a follow-up sent at once, the first. */
 const nextDelay = (previous: number | undefined, limit: number): number =>
-  previous === undefined
+  previous === undefined || previous <= 0
     ? FIRST_REMINDER_SECONDS
     : Math.min(previous * 2, limit);
 
@@ -177,6 +181,42 @@ const judgeRun = (
   return report.status === "completed"
     ? failed({ kind: "job", jobResult: "skipped" })
     : running;
+};
+
+/** GitHub's report of a step's run, and what it says of its latest attempt. */
+interface RunRead {
+  report: Pick<RunReport, "status" | "attempt" | "createdAt">;
+  judge: (claimed: boolean) => AttemptKnown;
+}
+
+/**
+ * What GitHub's report of a release hook's run says of its latest attempt, as
+ * `hook-settlement` describes: nothing until GitHub reports the attempt
+ * completed with every job of it completed, and then what the attempt's own
+ * jobs show. `claimed` is as for `judgeRun`.
+ */
+const judgeHookRun = (
+  runId: number,
+  report: HookRunReport,
+  claimed: boolean,
+): AttemptKnown => {
+  if (report.status !== "completed") return running;
+  switch (report.hook) {
+    case "never-started":
+      return failed({ kind: "never-started" });
+    case "pending":
+      return running;
+  }
+  if (!claimed) return failed({ kind: "not-claimed", runId });
+  switch (report.hook) {
+    case "success":
+      return { state: "succeeded", result: {} };
+    case "failure":
+    case "cancelled":
+      return failed({ kind: "job", jobResult: report.hook });
+    case "missing":
+      return failed({ kind: "no-work" });
+  }
 };
 
 export class Saga {
@@ -449,11 +489,24 @@ export class Saga {
     }
 
     const succeededBefore = step.state === "succeeded";
-    const known: AttemptKnown =
-      envelope.type === "StepSucceeded"
+    // A release hook's report job sends its event while it is still running,
+    // so the event settles nothing: it shows only that its attempt runs, and
+    // the saga reads GitHub's jobs at once (`hook-settlement`).
+    const hook = isHookStep(step.name);
+    const known: AttemptKnown = hook
+      ? running
+      : envelope.type === "StepSucceeded"
         ? { state: "succeeded", result: envelope.body.result }
         : failed({ kind: "job", jobResult: envelope.body.result.job_result });
-    switch (this.#evidence(turn, step, run.runId, run.attempt, known)) {
+    const outcome = this.#evidence(turn, step, run.runId, run.attempt, known);
+    if (hook && outcome === "applied") {
+      step.reports = [
+        ...(step.reports ?? []),
+        { ...run, type: envelope.type, at: turn.now.toISOString() },
+      ];
+      if (step.state === "dispatched") this.#followUpNow(turn, step);
+    }
+    switch (outcome) {
       case "stale":
         return record(
           `attempt ${run.attempt} of run ${run.runId} is older than one the saga has seen`,
@@ -641,7 +694,8 @@ export class Saga {
         type,
         body: {
           workflow: step.workflow,
-          ref: state.tag,
+          // A release hook runs at its release unit's tag (`dispatching`).
+          ref: dispatchTag(state.plan, step.name),
           inputs: { release: state.tag, step: step.name },
         },
       };
@@ -723,12 +777,17 @@ export class Saga {
       this.#dispatched(turn, step, outcome);
     } else {
       let outcome: RerunOutcome;
+      const request = {
+        repositoryId,
+        repositoryOwnerId,
+        runId: command.body.run_id,
+      };
       try {
-        outcome = await this.#ports.github.rerunFailedJobs({
-          repositoryId,
-          repositoryOwnerId,
-          runId: command.body.run_id,
-        });
+        // A release hook's run is re-run whole, so its `verify` job asks
+        // again (`dispatching`); any other step's failed jobs alone.
+        outcome = await (isHookStep(step.name)
+          ? this.#ports.github.rerunAllJobs(request)
+          : this.#ports.github.rerunFailedJobs(request));
       } catch (error) {
         outcome = { outcome: "unknown", message: String(error) };
       }
@@ -904,6 +963,15 @@ export class Saga {
     );
   }
 
+  /**
+   * Sends a follow-up of the step's run at once: a release hook's event
+   * prompts a read of GitHub's jobs (`hook-settlement`). The follow-up after
+   * it starts the growing delay again.
+   */
+  #followUpNow(turn: Turn, step: StepRecord) {
+    step.reminder = this.#remind(turn, { step: step.name }, 0);
+  }
+
   async #reminder(turn: Turn, reminder: Reminder): Promise<string | undefined> {
     if (reminder.step !== undefined)
       return this.#stepReminder(turn, reminder.step, reminder.id);
@@ -976,18 +1044,14 @@ export class Saga {
       return undefined;
     }
 
-    let report: RunReport;
+    let read: RunRead;
     try {
-      report = await this.#ports.github.readRun({
-        repositoryId: state.repositoryId,
-        repositoryOwnerId: state.repositoryOwnerId,
-        runId,
-        step: step.name,
-      });
+      read = await this.#readRun(state, step, runId);
     } catch {
       this.#followUp(turn, step, previous);
       return undefined;
     }
+    const { report } = read;
     const run = this.#run(turn, step, runId, { createdAt: report.createdAt });
     const claimed = state.plan.level === "versioned" || step.claim === runId;
     const outcome = this.#evidence(
@@ -995,7 +1059,7 @@ export class Saga {
       step,
       runId,
       report.attempt,
-      judgeRun(step.name, runId, report, claimed),
+      read.judge(claimed),
     );
     if (outcome === "other-run") {
       // The step has no run yet (Tracked and above, before a claim): the
@@ -1016,6 +1080,38 @@ export class Saga {
   }
 
   /**
+   * Reads the step's run from GitHub: a release hook's from its latest
+   * attempt's own jobs, as `hook-settlement` describes, and any other step's
+   * by its working and report jobs, as `reminders` describes.
+   */
+  async #readRun(
+    state: SagaState,
+    step: StepRecord,
+    runId: number,
+  ): Promise<RunRead> {
+    const request = {
+      repositoryId: state.repositoryId,
+      repositoryOwnerId: state.repositoryOwnerId,
+      runId,
+    };
+    if (isHookStep(step.name)) {
+      const report = await this.#ports.github.readHookRun(request);
+      return {
+        report,
+        judge: (claimed) => judgeHookRun(runId, report, claimed),
+      };
+    }
+    const report = await this.#ports.github.readRun({
+      ...request,
+      step: step.name,
+    });
+    return {
+      report,
+      judge: (claimed) => judgeRun(step.name, runId, report, claimed),
+    };
+  }
+
+  /**
    * Whether a re-run GitHub did not confirm has evidently not happened: no
    * attempt of it has been seen, and some time after the saga called GitHub,
    * GitHub reports the run's latest attempt the saga has seen, completed. The
@@ -1026,7 +1122,7 @@ export class Saga {
     turn: Turn,
     step: StepRecord,
     run: RunRecord,
-    report: RunReport,
+    report: Pick<RunReport, "status" | "attempt">,
   ): boolean {
     const dispatch = step.dispatch;
     return (
@@ -1383,10 +1479,11 @@ const rerunAwaited = (step: StepRecord): boolean => {
 
 /**
  * Whether the step is a release run that may be putting a version out: a
- * production deployment or publish step with a run whose result counts,
- * unless its latest dispatch is a re-run still to reach GitHub (queued or
- * deferred) and no newer attempt of the run has been seen, so
- * the run's last attempt has completed.
+ * production deployment, publish step or release hook with a run whose
+ * result counts, unless its latest dispatch is a re-run still to reach
+ * GitHub (queued or deferred) and no newer attempt of the run has been seen,
+ * so the run's last attempt has completed. A release hook's step stays
+ * dispatched until `hook-settlement` settles it.
  */
 const isReleaseRun = (step: StepRecord): boolean =>
   isReleaseRunStep(step.name) &&

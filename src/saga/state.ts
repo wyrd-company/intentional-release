@@ -18,6 +18,11 @@ export type FailureCause =
   | { kind: "never-started" }
   /** The run completed without claiming the step (Tracked and above). */
   | { kind: "not-claimed"; runId: number }
+  /**
+   * `ran:<hook>` only: the run's latest attempt completed with no job of the
+   * hook's workflow, so the hook did no work, whatever GitHub concluded.
+   */
+  | { kind: "no-work" }
   /** `built` only: the build's report job completed without succeeding. */
   /**
    * `built` only: the build's report job completed without succeeding.
@@ -101,6 +106,11 @@ export interface StepRecord {
   retrying?: FailureCause["kind"];
   /** Events from runs other than the step's run, recorded without effect. */
   ignored: { runId: number; type: string; at: string }[];
+  /**
+   * `ran:<hook>` only: the events of the step's run, recorded with the step.
+   * They settle nothing; each prompts a follow-up (`hook-settlement`).
+   */
+  reports?: { runId: number; attempt: number; type: string; at: string }[];
   /** A release run in progress when the release ended, and whether it has finished. */
   releaseRun?: "in-progress" | "finished";
   /** The next follow-up of the step's run. */
