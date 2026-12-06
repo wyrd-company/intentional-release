@@ -112,12 +112,18 @@ function workingState(jobs: Map<string, Job>, step: string): JobState {
   return "success";
 }
 
-export async function readWorkflowRun(
+interface RunFacts {
+  attempt: number;
+  createdAt: string;
+  status: string;
+  conclusion?: string;
+}
+
+async function readRunFacts(
   repository: GitHubSagaRepository,
+  path: string,
   runId: number,
-  step: string,
-): Promise<RunReport> {
-  const path = `/actions/runs/${runId}`;
+): Promise<RunFacts> {
   const response = await repository.request(path);
   requireOk(response, "workflow run");
   const run = await response.json<{
@@ -135,9 +141,24 @@ export async function readWorkflowRun(
     !(run.status === "completed" || pendingStates.has(run.status))
   )
     throw new DependencyFailure("GitHub returned incomplete run data");
+  return {
+    attempt,
+    createdAt: run.created_at,
+    status: run.status,
+    conclusion: run.conclusion,
+  };
+}
 
+export async function readWorkflowRun(
+  repository: GitHubSagaRepository,
+  runId: number,
+  step: string,
+): Promise<RunReport> {
+  const path = `/actions/runs/${runId}`;
+  const run = await readRunFacts(repository, path, runId);
+  const { attempt } = run;
   const jobs = await readJobs(repository, path, attempt);
-  const facts = { attempt, createdAt: run.created_at };
+  const facts = { attempt, createdAt: run.createdAt };
   if (
     run.status === "completed" &&
     (run.conclusion === "startup_failure" || jobs.size === 0)
