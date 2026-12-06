@@ -183,6 +183,24 @@ const judgeRun = (
     : running;
 };
 
+/**
+ * Why a run of `workflow` at `tag` is not a run of the step, as dispatch
+ * verification holds it (`dispatch-verification` in repository-trust.yml):
+ * the step's workflow file, at the tag the saga dispatches the step at.
+ */
+const notTheStep = (
+  state: SagaState,
+  step: StepRecord,
+  workflow: string,
+  tag: string,
+): string | undefined => {
+  if (workflow !== step.workflow)
+    return `${step.name} runs only from .github/workflows/${step.workflow}`;
+  const planned = dispatchTag(state.plan, step.name);
+  if (tag !== planned) return `${step.name} runs only at refs/tags/${planned}`;
+  return undefined;
+};
+
 /** GitHub's report of a step's run, and what it says of its latest attempt. */
 interface RunRead {
   report: Pick<RunReport, "status" | "attempt" | "createdAt">;
@@ -377,13 +395,12 @@ export class Saga {
   }): Promise<string | undefined> {
     const state = await this.#store.load();
     if (!state || !Object.hasOwn(state.steps, request.step)) return undefined;
-    const { name, workflow } = state.steps[request.step];
-    if (request.workflow !== workflow)
-      return `${name} runs only from .github/workflows/${workflow}`;
-    const tag = dispatchTag(state.plan, name);
-    if ((request.tag ?? state.tag) !== tag)
-      return `${name} runs only at refs/tags/${tag}`;
-    return undefined;
+    return notTheStep(
+      state,
+      state.steps[request.step],
+      request.workflow,
+      request.tag ?? state.tag,
+    );
   }
 
   /** The release's status, from the saga's storage. */

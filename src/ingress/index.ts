@@ -1,6 +1,7 @@
 import { DependencyFailure, logDependencyFailure } from "../failures.ts";
 import { createGitHubApp, type GitHubAppEnv } from "../github/app.ts";
 import { type EventQueue, enqueueEvent } from "../messages/envelope.ts";
+import { workflowAt } from "../messages/workflow-ref.ts";
 import type { ReleaseSaga } from "../state/index.ts";
 import type {
   Registration,
@@ -12,7 +13,7 @@ import {
   numericId,
   type WorkflowIdentity,
 } from "./oidc.ts";
-import { readVerificationRequest, workflowAt } from "./verification.ts";
+import { readVerificationRequest } from "./verification.ts";
 
 interface Env extends GitHubAppEnv {
   RELEASE_EVENTS: EventQueue;
