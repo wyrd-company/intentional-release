@@ -506,21 +506,45 @@ const play = async (seed) => {
   }
 
   // Play the release to its end: nothing is held or scripted any more, each
-  // attempt verifies and succeeds, and late reports arrive.
+  // running attempt verifies and succeeds, and every report on its way
+  // arrives, before the drain judges where the release stands.
   trace.push("drain");
   holding = false;
-  for (const command of held.splice(0)) await w.send(command);
   github.rerunScript = [];
   /**
+   * Whether GitHub, as modeled, could still recover the build's report: an
+   * attempt running or about to start, a report on its way, or a failed
+   * report job it would re-run.
+   */
+  const recoveryLeft = (step) =>
+    pending.length > 0 ||
+    held.length > 0 ||
+    runsOfStep().some(
+      (runId) =>
+        github.latest(runId)?.status === "running" ||
+        github.appearing.has(runId),
+    ) ||
+    (step.run !== undefined && github.canRerun(step.run));
+  /**
    * The one hold the design leaves for a person: a build whose report was
-   * lost, once GitHub will not re-run its report job, waits to be abandoned,
-   * as a new dispatch would build again.
+   * lost, once GitHub can no longer recover it, waits to be abandoned, as a
+   * new dispatch would build again.
    */
   const holdsForAbandon = (step) =>
     step.state === "failed" &&
     step.cause?.kind === "report-lost" &&
-    step.runs.find((run) => run.id === step.run)?.rerunRefused === true;
+    !recoveryLeft(step);
   for (let i = 0; i < 30; i += 1) {
+    for (const command of held.splice(0)) await w.send(command);
+    for (const runId of runsOfStep()) {
+      const latest = github.latest(runId);
+      if (latest?.status !== "running") continue;
+      await finish(runId, latest, { working: "success", report: "sent" });
+    }
+    for (const event of pending.splice(0)) await w.send(event);
+    await w.deliver();
+    await w.wait(3600);
+    await check("drain");
     const state = await w.state();
     const step = state.steps[STEP];
     if (
@@ -533,14 +557,6 @@ const play = async (seed) => {
       await w.send(w.press("RetryRequested", `retry-${seed}-${++deliveries}`));
       await w.deliver();
     }
-    for (const runId of runsOfStep()) {
-      const latest = github.latest(runId);
-      if (latest?.status !== "running") continue;
-      await finish(runId, latest, { working: "success", report: "sent" });
-    }
-    for (const event of pending.splice(0)) await w.send(event);
-    await w.wait(3600);
-    await check("drain");
   }
   const state = await w.state();
   const step = state.steps[STEP];
