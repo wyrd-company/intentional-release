@@ -12,7 +12,7 @@ export interface WorkflowIdentity {
   provenance: WorkflowProvenance;
 }
 
-function numericId(claim: unknown): number | undefined {
+export function numericId(claim: unknown): number | undefined {
   if (typeof claim !== "string" || !/^[1-9][0-9]*$/.test(claim)) {
     return undefined;
   }

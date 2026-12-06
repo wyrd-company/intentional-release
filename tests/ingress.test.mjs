@@ -26,6 +26,9 @@ const schema = JSON.parse(
 const ajv = new Ajv2020({ strictTypes: false });
 ajv.addSchema(schema);
 const validateEnvelope = ajv.getSchema(`${schema.$id}#/$defs/envelope`);
+const validateAnswer = ajv.getSchema(
+  `${schema.$id}#/$defs/verification-answer`,
+);
 
 const origin = "https://release.intentional.foo";
 const issuer = "https://token.actions.githubusercontent.com";
@@ -100,10 +103,12 @@ function capture({
   metadataStatus = 200,
   signingKeys = () => jwks,
   failJwks = false,
+  verify = async () => ({ answer: "run" }),
 } = {}) {
   const messages = [];
   const lookups = [];
   const outbound = [];
+  const verifications = [];
   const handler = createIngress(async (url, init) => {
     outbound.push(String(url));
     switch (String(url)) {
@@ -161,6 +166,16 @@ function capture({
         };
       },
     },
+    RELEASE_SAGAS: {
+      getByName(name) {
+        return {
+          async verify(request) {
+            verifications.push({ saga: name, ...request });
+            return verify(request);
+          },
+        };
+      },
+    },
   };
   return {
     env,
@@ -168,9 +183,18 @@ function capture({
     lookups,
     messages,
     outbound,
+    verifications,
     send: (token, event, contentType) =>
       handler.fetch(
         new Request(`${origin}/v1/events`, post(token, event, contentType)),
+        env,
+      ),
+    ask: (token, request, contentType) =>
+      handler.fetch(
+        new Request(
+          `${origin}/v1/dispatch-verification`,
+          post(token, request, contentType),
+        ),
         env,
       ),
   };
@@ -584,6 +608,216 @@ test("temporary failures are retryable and 202 waits for queue acceptance", asyn
     send: () => Promise.reject(new Error("queue unavailable")),
   });
   assert.equal((await failed.send(token, succeeded)).status, 503);
+});
+
+// Dispatch verification: POST /v1/dispatch-verification.
+
+/** A run of the step's workflow, dispatched at the release's tag. */
+const atTag = (workflow, tag = "0.6.0", claims = {}) =>
+  sign({
+    workflow_ref: `example/release/.github/workflows/${workflow}@refs/tags/${tag}`,
+    ref: `refs/tags/${tag}`,
+    ...claims,
+  });
+const asking = { release: "0.6.0", step: "published:npm" };
+
+async function assertAnswer(response, expected) {
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("Content-Type"), /^application\/json/);
+  const answer = await response.json();
+  assert.ok(validateAnswer(answer), ajv.errorsText(validateAnswer.errors));
+  assert.deepEqual(answer, expected);
+}
+
+test("dispatch verification asks the release's saga for the token's run attempt", async () => {
+  for (const expected of [
+    { answer: "run" },
+    { answer: "stop", reason: "another run of this release has claimed it" },
+  ]) {
+    const worker = capture({ verify: async () => expected });
+    const token = await atTag("publish.yml", "0.6.0", {
+      run_id: "734561295",
+      run_attempt: "2",
+    });
+    // The body names only the release and the step; anything else it
+    // claims about the run or the repository is ignored.
+    await assertAnswer(
+      await worker.ask(token, {
+        ...asking,
+        run_id: "1",
+        run_attempt: "9",
+        repository_id: 9999,
+      }),
+      expected,
+    );
+    assert.deepEqual(worker.lookups, [registration.repositoryId]);
+    assert.deepEqual(worker.verifications, [
+      {
+        saga: `${registration.repositoryId}/0.6.0`,
+        step: "published:npm",
+        runId: 734561295,
+        attempt: 2,
+        workflow: "publish.yml",
+      },
+    ]);
+    assert.deepEqual(worker.messages, []);
+  }
+});
+
+test("dispatch verification refuses a run whose workflow is not at the release's tag", async (t) => {
+  const cases = {
+    "a branch": { workflow_ref: "release.yml@refs/heads/trunk" },
+    "another release's tag": { workflow_ref: "release.yml@refs/tags/0.6.1" },
+    "a tag the release's tag begins": {
+      workflow_ref: "release.yml@refs/tags/0.6.0.1",
+    },
+    "a pull request": { workflow_ref: "release.yml@refs/pull/7/merge" },
+    "a branch named like the tag": {
+      workflow_ref: "release.yml@refs/heads/0.6.0",
+    },
+  };
+  for (const [name, { workflow_ref }] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const worker = capture();
+      const token = await sign({
+        workflow_ref: `example/release/.github/workflows/${workflow_ref}`,
+        ref: workflow_ref.slice(workflow_ref.indexOf("@") + 1),
+      });
+      const response = await worker.ask(token, { ...asking, step: "built" });
+      await assertRefused(response, 403, "workflow-not-allowed", []);
+      assert.deepEqual(worker.verifications, [], "the saga is not asked");
+    });
+  }
+});
+
+test("dispatch verification reads a workflow at a tag that holds @", async () => {
+  const worker = capture();
+  await assertAnswer(
+    await worker.ask(await atTag("publish-action.yml", "action@2.3.1"), {
+      release: "action@2.3.1",
+      step: "published:action",
+    }),
+    { answer: "run" },
+  );
+  assert.deepEqual(
+    worker.verifications.map(({ saga, workflow }) => ({ saga, workflow })),
+    [
+      {
+        saga: `${registration.repositoryId}/action@2.3.1`,
+        workflow: "publish-action.yml",
+      },
+    ],
+  );
+});
+
+test("dispatch verification passes on the saga's refusal of another workflow", async () => {
+  const detail = "published:npm runs only from .github/workflows/publish.yml";
+  const worker = capture({
+    verify: async () => ({ refused: "workflow-not-allowed", detail }),
+  });
+  const response = await worker.ask(await atTag("ci.yml"), asking);
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), {
+    error: "workflow-not-allowed",
+    detail,
+  });
+  assert.deepEqual(
+    worker.verifications.map(({ workflow }) => workflow),
+    ["ci.yml"],
+  );
+});
+
+test("dispatch verification makes the same token checks as an event before asking the saga", async () => {
+  const other = await generateKeyPair("RS256");
+  const unauthenticated = {
+    missing: undefined,
+    "invalid signature": await sign(
+      {
+        workflow_ref:
+          "example/release/.github/workflows/publish.yml@refs/tags/0.6.0",
+        ref: "refs/tags/0.6.0",
+      },
+      other.privateKey,
+    ),
+    "wrong audience": await atTag("publish.yml", "0.6.0", {
+      aud: "https://example.test",
+    }),
+    expired: await atTag("publish.yml", "0.6.0", {
+      exp: Math.floor(Date.now() / 1000) - 60,
+    }),
+    "unsafe run id": await atTag("publish.yml", "0.6.0", {
+      run_id: "9007199254740993",
+    }),
+  };
+  for (const [name, token] of Object.entries(unauthenticated)) {
+    const worker = capture();
+    const response = await worker.ask(token, asking);
+    await assertRefused(response, 401, "unauthenticated", []);
+    assert.deepEqual(worker.verifications, [], name);
+  }
+  for (const claims of [
+    { repository_id: "42" },
+    { repository_owner_id: "42" },
+  ]) {
+    const worker = capture();
+    const response = await worker.ask(
+      await atTag("publish.yml", "0.6.0", claims),
+      asking,
+    );
+    await assertRefused(response, 403, "unregistered-repository", []);
+    assert.deepEqual(worker.verifications, []);
+  }
+});
+
+test("dispatch verification refuses a request that fails its definition", async (t) => {
+  const token = await atTag("publish.yml");
+  const cases = {
+    "not JSON": ["{", "application/json"],
+    "another media type": [asking, "text/plain"],
+    "no step": [{ release: "0.6.0" }],
+    "no release": [{ step: "built" }],
+    "an unknown step": [{ ...asking, step: "deployed" }],
+    "a release that is not a tag": [{ ...asking, release: "0.6.0:built" }],
+    "an array": [[asking]],
+  };
+  for (const [name, [request, contentType]] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const worker = capture();
+      const response = await worker.ask(token, request, contentType);
+      await assertRefused(response, 400, "invalid-message", []);
+      assert.deepEqual(worker.verifications, []);
+    });
+  }
+});
+
+test("dispatch verification gives no answer when the saga cannot be asked", async (t) => {
+  const logs = t.mock.method(console, "error", () => {});
+  const token = await atTag("publish.yml");
+  const secret = "test-raw-error-marker";
+  const failing = capture({
+    verify: async () => {
+      throw new Error(secret);
+    },
+  });
+  assert.equal((await failing.ask(token, asking)).status, 503);
+  const unbound = capture();
+  delete unbound.env.RELEASE_SAGAS;
+  assert.equal((await unbound.ask(token, asking)).status, 503);
+  assert.equal(logs.mock.callCount(), 2);
+  for (const { arguments: logged } of logs.mock.calls) {
+    const output = JSON.stringify(logged);
+    assert.ok(output.includes("release saga"), output);
+    assert.ok(!output.includes(secret), output);
+    assert.ok(!output.includes(token), output);
+  }
+
+  const { handler, env } = capture();
+  const get = await handler.fetch(
+    new Request(`${origin}/v1/dispatch-verification`),
+    env,
+  );
+  assert.equal(get.status, 405);
+  assert.equal(get.headers.get("Allow"), "POST");
 });
 
 test("signed ingress and webhook requests reach the queue through workerd's GitHub client", {

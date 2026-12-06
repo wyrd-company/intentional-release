@@ -1,16 +1,23 @@
 import { DependencyFailure, logDependencyFailure } from "../failures.ts";
 import { createGitHubApp, type GitHubAppEnv } from "../github/app.ts";
 import { type EventQueue, enqueueEvent } from "../messages/envelope.ts";
+import type { ReleaseSaga } from "../state/index.ts";
 import type {
   Registration,
   RepositoryRegistrations,
 } from "../state/repository-registrations.ts";
 import { readEvent } from "./events.ts";
-import { createOidcVerifier, type WorkflowIdentity } from "./oidc.ts";
+import {
+  createOidcVerifier,
+  numericId,
+  type WorkflowIdentity,
+} from "./oidc.ts";
+import { readVerificationRequest, workflowAtTag } from "./verification.ts";
 
 interface Env extends GitHubAppEnv {
   RELEASE_EVENTS: EventQueue;
   REPOSITORY_REGISTRATIONS?: DurableObjectNamespace<RepositoryRegistrations>;
+  RELEASE_SAGAS?: DurableObjectNamespace<ReleaseSaga>;
 }
 
 const refusalStatus = {
@@ -100,8 +107,62 @@ export function createIngress(
     return new Response(null, { status: 202 });
   }
 
+  /**
+   * `POST /v1/dispatch-verification`: answers a run that asks whether it may
+   * do a step's work, as `dispatch-verification` in repository-trust.yml
+   * describes. The release's saga answers for the asking attempt, the
+   * token's `run_id` and `run_attempt`, and records it with the run.
+   */
+  async function verifyDispatch(call: WorkflowCall): Promise<Response> {
+    const { request, env, identity, waitingOn } = call;
+    const { repositoryId, provenance } = identity;
+    waitingOn("verification request validation");
+    const asked = await readVerificationRequest(request);
+    if (!asked) {
+      return refuse(
+        "invalid-message",
+        "Expected a JSON dispatch verification request conforming to the v1 specification",
+      );
+    }
+    const runId = numericId(provenance.run_id);
+    const attempt = numericId(provenance.run_attempt);
+    if (runId === undefined || attempt === undefined) {
+      return refuse(
+        "unauthenticated",
+        "The token's run_id and run_attempt must be numeric IDs",
+      );
+    }
+    // The release's tag is checked here, where no plan is needed, so the
+    // refusal holds whether or not the release has started. The saga's
+    // Durable Object checks the workflow file against the plan.
+    const workflow = workflowAtTag(provenance.workflow_ref, asked.release);
+    if (workflow === undefined) {
+      return refuse(
+        "workflow-not-allowed",
+        `Dispatch verification for ${asked.release} requires a workflow at refs/tags/${asked.release}`,
+      );
+    }
+
+    waitingOn("release saga");
+    if (!env.RELEASE_SAGAS) {
+      throw new DependencyFailure("Release saga binding is missing");
+    }
+    const verification = await env.RELEASE_SAGAS.getByName(
+      `${repositoryId}/${asked.release}`,
+    ).verify({ step: asked.step, runId, attempt, workflow });
+    if ("refused" in verification) {
+      return refuse(verification.refused, verification.detail);
+    }
+    return Response.json(
+      verification.answer === "run"
+        ? { answer: "run" }
+        : { answer: "stop", reason: verification.reason },
+    );
+  }
+
   const routes = new Map<string, (call: WorkflowCall) => Promise<Response>>([
     ["/v1/events", receiveEvent],
+    ["/v1/dispatch-verification", verifyDispatch],
   ]);
 
   return {

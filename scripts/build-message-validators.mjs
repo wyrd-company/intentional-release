@@ -20,6 +20,7 @@ ajv.addSchema(schema);
 
 const definitions = {
   isEvent: "event",
+  isVerificationRequest: "verification-request",
   isWorkflowProvenance: "workflow-provenance",
 };
 const refs = Object.fromEntries(
