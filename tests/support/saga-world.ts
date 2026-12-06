@@ -15,6 +15,7 @@ import type {
 import type {
   DispatchOutcome,
   GitHub,
+  HookRunReport,
   PublishCheck,
   PublishTargets,
   ReleaseIndex,
@@ -77,7 +78,14 @@ export class MemoryStore implements SagaStore {
 export class FakeGitHub implements GitHub {
   dispatches: { workflow: string; ref: string; step: string }[] = [];
   reruns: number[] = [];
+  /** Runs whose every job GitHub was asked to re-run. */
+  fullReruns: number[] = [];
   reads: number[] = [];
+  /** The steps each read of a run by its working job was for. */
+  readSteps: string[] = [];
+  /** Release hooks' runs, as their latest attempts' jobs show them. */
+  hookRuns = new Map<number, HookRunReport>();
+  hookReads: number[] = [];
   checks: { checkRunId?: number; status: ReleaseStatus }[] = [];
   runs = new Map<number, RunReport>();
   nextRunId = 5001;
@@ -106,6 +114,12 @@ export class FakeGitHub implements GitHub {
       working: "pending",
       report: "pending",
     });
+    if (request.inputs.step.startsWith("ran:"))
+      this.hookRuns.set(runId, {
+        status: "pending",
+        attempt: 1,
+        hook: "pending",
+      });
     return { outcome: "started", runId };
   }
 
@@ -114,8 +128,21 @@ export class FakeGitHub implements GitHub {
     return this.rerunAnswers.shift() ?? { outcome: "started" };
   }
 
-  async readRun(request: { runId: number }): Promise<RunReport> {
+  async rerunAllJobs(request: { runId: number }): Promise<RerunOutcome> {
+    this.fullReruns.push(request.runId);
+    return this.rerunAnswers.shift() ?? { outcome: "started" };
+  }
+
+  async readHookRun(request: { runId: number }): Promise<HookRunReport> {
+    this.hookReads.push(request.runId);
+    const report = this.hookRuns.get(request.runId);
+    if (!report) throw new Error(`GitHub has no hook run ${request.runId}`);
+    return report;
+  }
+
+  async readRun(request: { runId: number; step?: string }): Promise<RunReport> {
     this.reads.push(request.runId);
+    if (request.step !== undefined) this.readSteps.push(request.step);
     const report = this.runs.get(request.runId);
     if (!report) throw new Error(`GitHub has no run ${request.runId}`);
     return report;

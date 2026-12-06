@@ -65,6 +65,38 @@ export interface RunReport {
   report: JobState;
 }
 
+/**
+ * The state of a release hook's run, read from its latest attempt's own jobs,
+ * as `hook-settlement` in docs/technical-designs/release-orchestration.yml
+ * describes. GitHub's conclusion of the attempt plays no part: it marks an
+ * attempt whose `hook` job was skipped `success`.
+ */
+export interface HookRunReport {
+  /**
+   * `completed` once GitHub reports the latest attempt completed with every
+   * job of that attempt completed; `pending` until then.
+   */
+  status: "pending" | "completed";
+  /** The run attempt GitHub reports on: the run's latest. */
+  attempt: number;
+  /** When GitHub created the run, an RFC 3339 time. */
+  createdAt?: string;
+  /**
+   * What the completed attempt's jobs show. `never-started`: it lists no job
+   * at all. Otherwise the result of its `hook / …` jobs, the jobs of the
+   * hook's workflow: `success` when each succeeded or was skipped, `failure`
+   * or `cancelled` when any failed or was cancelled, and `missing` when it
+   * lists none, so the hook did no work. `pending` while it has not completed.
+   */
+  hook:
+    | "pending"
+    | "success"
+    | "failure"
+    | "cancelled"
+    | "missing"
+    | "never-started";
+}
+
 export interface RepositoryRef {
   repositoryId: number;
 }
@@ -86,10 +118,21 @@ export interface GitHub {
   rerunFailedJobs(
     request: GitHubRepositoryRef & { runId: number },
   ): Promise<RerunOutcome>;
+  /**
+   * Re-runs every job of a run, with `POST …/runs/{run_id}/rerun`: a release
+   * hook's Retry, so its `verify` job asks again.
+   */
+  rerunAllJobs(
+    request: GitHubRepositoryRef & { runId: number },
+  ): Promise<RerunOutcome>;
   /** Reads a run's state, job by job. */
   readRun(
     request: GitHubRepositoryRef & { runId: number; step: string },
   ): Promise<RunReport>;
+  /** Reads a release hook's run from its latest attempt's own jobs. */
+  readHookRun(
+    request: GitHubRepositoryRef & { runId: number },
+  ): Promise<HookRunReport>;
   /**
    * Creates the release check on the tagged commit when `checkRunId` is not
    * given, or updates that check run, to show the status. Returns the check

@@ -8,7 +8,7 @@ import {
 } from "./app.ts";
 import { publishReleaseCheck } from "./release-check.ts";
 import { positiveInteger } from "./responses.ts";
-import { readWorkflowRun } from "./run.ts";
+import { readHookRun, readWorkflowRun } from "./run.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const noRegistration =
@@ -132,6 +132,21 @@ export function createSagaGitHub(
         if (response.status === 201) return { outcome: "started" } as const;
         return mutationRefusal(response);
       });
+    },
+
+    rerunAllJobs({ runId, ...identity }) {
+      return mutate(identity, async (github, signal) => {
+        const response = await github.request(`/actions/runs/${runId}/rerun`, {
+          method: "POST",
+          signal,
+        });
+        if (response.status === 201) return { outcome: "started" } as const;
+        return mutationRefusal(response);
+      });
+    },
+
+    async readHookRun({ runId, ...identity }) {
+      return readHookRun(await repository(identity, "actions"), runId);
     },
 
     async readRun({ runId, step, ...identity }) {

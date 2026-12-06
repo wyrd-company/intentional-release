@@ -1,11 +1,17 @@
 import { DependencyFailure } from "../failures.ts";
-import type { JobState, RunReport } from "../saga/ports.ts";
+import type { HookRunReport, JobState, RunReport } from "../saga/ports.ts";
 import type { GitHubSagaRepository } from "./app.ts";
 import { hasNextPage, positiveInteger, requireOk } from "./responses.ts";
 
 // The release-chain workflows expose these names to the saga's run follow-up.
 // See the report job and builds in docs/technical-designs/release-workflow-templates.yml.
 export const RELEASE_JOB_NAMES = { report: "Report", stage: "Stage" } as const;
+
+// A release hook's `run-<hook>.yml` calls the hook's workflow from its job
+// `hook`, so GitHub lists that workflow's jobs as `hook / <name>`, and a
+// skipped call as one job named `hook`. See `hook-jobs` in
+// docs/technical-designs/release-workflow-templates.yml.
+export const HOOK_JOB_PREFIX = "hook / ";
 
 interface Job {
   name: string;
@@ -146,6 +152,73 @@ async function readRunFacts(
     createdAt: run.created_at,
     status: run.status,
     conclusion: run.conclusion,
+  };
+}
+
+/** Every job GitHub lists for one attempt of a run, and only that attempt. */
+async function readAttemptJobs(
+  repository: GitHubSagaRepository,
+  path: string,
+  attempt: number,
+): Promise<{ name: string; state: JobState }[]> {
+  const jobs: { name: string; state: JobState }[] = [];
+  for (let page = 1; ; page++) {
+    const response = await repository.request(
+      `${path}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
+    );
+    requireOk(response, "workflow run attempt jobs");
+    const body = await response.json<{
+      jobs?: { name: string; status: string; conclusion: string | null }[];
+    }>();
+    if (!Array.isArray(body?.jobs))
+      throw new DependencyFailure("GitHub returned incomplete job data");
+    for (const job of body.jobs) {
+      if (typeof job?.name !== "string")
+        throw new DependencyFailure("GitHub returned incomplete job data");
+      jobs.push({
+        name: job.name,
+        state: jobState(job.status, job.conclusion),
+      });
+    }
+    if (!hasNextPage(response)) return jobs;
+  }
+}
+
+/**
+ * Reads a release hook's run as `hook-settlement` in
+ * docs/technical-designs/release-orchestration.yml describes: only once
+ * GitHub reports the latest attempt completed, and then from that attempt's
+ * own jobs, never from the run's conclusion or an earlier attempt's jobs.
+ */
+export async function readHookRun(
+  repository: GitHubSagaRepository,
+  runId: number,
+): Promise<HookRunReport> {
+  const path = `/actions/runs/${runId}`;
+  const run = await readRunFacts(repository, path, runId);
+  const facts = { attempt: run.attempt, createdAt: run.createdAt };
+  const pending = { ...facts, status: "pending", hook: "pending" } as const;
+  if (run.status !== "completed") return pending;
+
+  const jobs = await readAttemptJobs(repository, path, run.attempt);
+  // GitHub concludes such an attempt `startup_failure`; the jobs decide.
+  if (jobs.length === 0)
+    return { ...facts, status: "completed", hook: "never-started" };
+  if (jobs.some(({ state }) => state === "pending")) return pending;
+  const hook = jobs
+    .filter(({ name }) => name.startsWith(HOOK_JOB_PREFIX))
+    .map(({ state }) => state);
+  return {
+    ...facts,
+    status: "completed",
+    hook:
+      hook.length === 0
+        ? "missing"
+        : hook.includes("failure")
+          ? "failure"
+          : hook.includes("cancelled")
+            ? "cancelled"
+            : "success",
   };
 }
 

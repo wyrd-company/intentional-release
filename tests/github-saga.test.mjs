@@ -571,3 +571,212 @@ test("the check projects a failure, Retry and Abandon, and clears actions for te
     assert.match(body.output.text, /npm.*refused · checksum mismatch/);
   }
 });
+
+// A release hook's run, as `hook-settlement` in
+// docs/technical-designs/release-orchestration.yml reads it: from the latest
+// attempt's own jobs, once GitHub reports that attempt completed.
+
+const fullRerunPath = `${runPath}/rerun`;
+const attemptJobsPath = (attempt) =>
+  `${runPath}/attempts/${attempt}/jobs?per_page=100&page=`;
+
+test("a hook's follow-up waits while its latest attempt runs, even when one of its jobs has failed", async () => {
+  for (const status of ["queued", "in_progress", "waiting"]) {
+    const { github, calls } = fixture({
+      [runPath]: json({
+        id: 6001,
+        run_attempt: 1,
+        status,
+        conclusion: null,
+        created_at: createdAt,
+      }),
+    });
+    assert.deepEqual(await github.readHookRun({ ...identity, runId: 6001 }), {
+      status: "pending",
+      attempt: 1,
+      createdAt,
+      hook: "pending",
+    });
+    assert.ok(
+      calls.every(({ path }) => !path.includes("/jobs")),
+      "no job of a running attempt is read",
+    );
+  }
+});
+
+test("a hook's completed attempt is judged by its own hook jobs, never by the run's conclusion", async () => {
+  const verify = job("verify", "success", 2);
+  const report = job("report", "success", 2);
+  for (const [conclusion, jobs, expected] of [
+    // A re-run of failed jobs carried `verify` over: `hook` is one skipped
+    // job, and GitHub concludes the attempt success.
+    ["success", [verify, job("hook", "skipped", 2), report], "missing"],
+    [
+      "success",
+      [verify, job("hook / Publish", "success", 2), report],
+      "success",
+    ],
+    [
+      "failure",
+      [
+        verify,
+        job("hook / Publish", "success", 2),
+        job("hook / Feature", "skipped", 2),
+        job("report", "failure", 2),
+      ],
+      "success",
+    ],
+    [
+      "failure",
+      [
+        verify,
+        job("hook / Fast fail", "failure", 2),
+        job("hook / Slow publish", "success", 2),
+        report,
+      ],
+      "failure",
+    ],
+    [
+      "cancelled",
+      [verify, job("hook / Publish", "cancelled", 2), report],
+      "cancelled",
+    ],
+    [
+      "failure",
+      [
+        verify,
+        job("hook / Publish", "cancelled", 2),
+        job("hook / Feature", "failure", 2),
+        report,
+      ],
+      "failure",
+    ],
+    // `verify` failed before it asked: nothing of the hook's ran.
+    [
+      "failure",
+      [job("verify", "failure", 2), job("hook", "skipped", 2)],
+      "missing",
+    ],
+    // GitHub could not start the attempt: no jobs at all.
+    ["startup_failure", [], "never-started"],
+  ]) {
+    const { github } = fixture({
+      [runPath]: json({
+        id: 6001,
+        run_attempt: 2,
+        status: "completed",
+        conclusion,
+        created_at: createdAt,
+      }),
+      // Only this attempt's jobs are served: a read of the run's jobs
+      // across attempts has no recorded response and fails the test.
+      [`${attemptJobsPath(2)}1`]: json({ jobs }),
+    });
+    assert.deepEqual(
+      await github.readHookRun({ ...identity, runId: 6001 }),
+      {
+        status: "completed",
+        attempt: 2,
+        createdAt,
+        hook: expected,
+      },
+      `${conclusion}: ${jobs.map(({ name }) => name).join(", ")}`,
+    );
+  }
+});
+
+test("a hook's attempt with a job still to finish has not completed, and a failure on a later page counts", async () => {
+  const pending = fixture({
+    [runPath]: json({
+      id: 6001,
+      run_attempt: 1,
+      status: "completed",
+      conclusion: "failure",
+      created_at: createdAt,
+    }),
+    [`${attemptJobsPath(1)}1`]: json({
+      jobs: [job("hook / Fast fail", "failure"), job("report", null)],
+    }),
+  });
+  assert.deepEqual(
+    await pending.github.readHookRun({ ...identity, runId: 6001 }),
+    { status: "pending", attempt: 1, createdAt, hook: "pending" },
+  );
+
+  const paged = fixture({
+    [runPath]: json({
+      id: 6001,
+      run_attempt: 1,
+      status: "completed",
+      conclusion: "failure",
+      created_at: createdAt,
+    }),
+    [`${attemptJobsPath(1)}1`]: json(
+      { jobs: [job("verify", "success"), job("hook / A", "success")] },
+      { headers: next },
+    ),
+    [`${attemptJobsPath(1)}2`]: json({
+      jobs: [job("hook / B", "failure"), job("report", "success")],
+    }),
+  });
+  assert.equal(
+    (await paged.github.readHookRun({ ...identity, runId: 6001 })).hook,
+    "failure",
+  );
+});
+
+test("a hook's retry re-runs every job of the run, never only its failed jobs", async () => {
+  for (const [reply, expected] of [
+    [empty(201), { outcome: "started" }],
+    [empty(403), { outcome: "refused", message: "HTTP 403" }],
+    [
+      empty(429, { "retry-after": "41" }),
+      { outcome: "rate-limited", retryAfterSeconds: 41 },
+    ],
+    [empty(502), { outcome: "unknown", message: "HTTP 502" }],
+    [
+      new TypeError("network"),
+      { outcome: "unknown", message: "No confirmed GitHub response" },
+    ],
+  ]) {
+    const { github, calls } = fixture({ [fullRerunPath]: reply });
+    assert.deepEqual(
+      await github.rerunAllJobs({ ...identity, runId: 6001 }),
+      expected,
+    );
+    assert.deepEqual(calls.at(-1), {
+      path: fullRerunPath,
+      method: "POST",
+      body: undefined,
+    });
+    assert.ok(calls.every(({ path }) => path !== rerunPath));
+  }
+
+  const { github, calls } = fixture({ [repositoryPath]: empty(503) });
+  assert.deepEqual(await github.rerunAllJobs({ ...identity, runId: 6001 }), {
+    outcome: "not-sent",
+  });
+  assert.deepEqual(
+    calls.map(({ path }) => path),
+    [tokenPath, repositoryPath],
+  );
+});
+
+test("a hook's whole re-run gets its own deadline after a slow installation-token exchange", async (t) => {
+  const clock = delayedResponses(t, {
+    [tokenPath]: 9_700,
+    [fullRerunPath]: 600,
+  });
+  const { github, calls } = fixture({ [fullRerunPath]: empty(201) }, clock);
+  assert.deepEqual(await github.rerunAllJobs({ ...identity, runId: 6001 }), {
+    outcome: "started",
+  });
+  assert.deepEqual(
+    calls.map(({ path }) => path),
+    [tokenPath, repositoryPath, fullRerunPath],
+  );
+  assert.deepEqual(
+    clock.deadlines.map(({ at }) => at),
+    [10_000, 19_700],
+  );
+});
