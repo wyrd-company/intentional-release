@@ -43,6 +43,8 @@ interface Queued {
 export class MemoryStore implements SagaStore {
   saved?: string;
   applied = new Set<string>();
+  /** Messages saved and not yet sent. */
+  outbox: Outbound[] = [];
   #send: (message: Outbound) => void;
 
   constructor(send: (message: Outbound) => void) {
@@ -63,7 +65,12 @@ export class MemoryStore implements SagaStore {
   ): Promise<void> {
     this.saved = JSON.stringify(state);
     if (effects.applied !== undefined) this.applied.add(effects.applied);
-    for (const message of effects.outbox ?? []) this.#send(message);
+    this.outbox.push(...structuredClone(effects.outbox ?? []));
+  }
+
+  async flush(): Promise<boolean> {
+    for (const message of this.outbox.splice(0)) this.#send(message);
+    return true;
   }
 }
 

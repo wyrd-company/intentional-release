@@ -82,6 +82,42 @@ const orderReminders = (w) =>
     .filter(({ envelope }) => envelope.body.gate === "release-order")
     .map(({ envelope }) => envelope.id);
 
+/**
+ * Interrupts the release's start right after its first save commits, as a
+ * reset of its Durable Object would: the saga has state, and nothing has
+ * registered it or gone out for it. Returns the ReleaseStarted, which the
+ * consumer will deliver again.
+ */
+const interruptStart = async (repo, w) => {
+  const save = w.store.save.bind(w.store);
+  let interrupted = false;
+  w.store.save = async (...args) => {
+    await save(...args);
+    if (interrupted) return;
+    interrupted = true;
+    throw new Error("the Durable Object was reset");
+  };
+  const started = w.releaseStarted(4001 + repo.releases.indexOf(w));
+  await assert.rejects(w.send(started), /was reset/);
+  w.store.save = save;
+  assert.ok(await w.store.load(), "the saga has state");
+  return started;
+};
+
+/** Pauses the release's calls to create or update its check until resumed. */
+const pauseChecks = (w) => {
+  let resume;
+  const paused = new Promise((resolve) => {
+    resume = resolve;
+  });
+  const publish = w.github.publishReleaseCheck.bind(w.github);
+  w.github.publishReleaseCheck = async (request) => {
+    await paused;
+    return publish(request);
+  };
+  return resume;
+};
+
 /** Plays the release's production deployment and its smoke test. */
 const promote = async (repo, w) => {
   await w.completeAll("deployed:production", "smoked:production");
@@ -245,7 +281,7 @@ describe("release-order", () => {
     assert.equal(await stepState(third, "deployed:production"), "dispatched");
   });
 
-  test("a release asks again a minute later when the index has not heard of it", async () => {
+  test("a release the index has not heard of holds everything it would send until the index has it", async () => {
     const repo = repository();
     const w = release(repo, [unit("intentional", "0.6.0")]);
     // Every summary the saga sends is lost until the index is restored.
@@ -254,27 +290,27 @@ describe("release-order", () => {
       throw new Error("the summary was lost");
     };
     await start(repo, w);
-    await w.complete("built");
+    assert.equal(await stepState(w, "built"), "dispatched");
+    assert.deepEqual(w.queue, [], "the build's dispatch is held");
+    assert.deepEqual(w.github.dispatches, []);
+    assert.deepEqual(w.github.checks, []);
+    assert.equal(await w.saga.project(), false);
     await assert.rejects(
       repo.index.releaseOrder(w.releaseId),
       /has not heard of/,
     );
-    assert.deepEqual(await orderGate(w), {
-      gate: "release-order",
-      state: "waiting",
-    });
-    assert.ok(
-      w
-        .reminders()
-        .some((r) => r.subject === "release-order" && r.delaySeconds === 60),
-    );
 
+    // The index is restored; the saga's host settles it again.
     repo.index.releaseChanged = told;
-    await repo.wait(60);
+    assert.equal(await w.saga.project(), true);
+    await repo.deliver();
     assert.deepEqual(
       (await repo.index.list()).map((summary) => summary.releaseId),
       [w.releaseId],
     );
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+    assert.equal(w.github.checks[0].checkRunId, undefined, "check created");
+    await w.complete("built");
     assert.equal((await orderGate(w)).state, "open");
     assert.equal(await stepState(w, "deployed:production"), "dispatched");
   });
@@ -546,6 +582,152 @@ describe("a late older release", () => {
     assert.equal((await orderGate(older)).state, "open");
   });
 
+  test("a release whose start was interrupted keeps its place when a run's verification reaches it first", async () => {
+    const repo = repository();
+    const older = release(repo, [
+      unit("intentional", "0.6.0"),
+      unit("action", "1.4.0", "action@1.4.0"),
+    ]);
+    const newer = release(repo, [unit("intentional", "0.7.0")]);
+    await interruptStart(repo, older);
+    // Before the consumer delivers the start again, a maintainer runs the
+    // build by hand, and its run asks to verify its dispatch. The older
+    // saga's first call to GitHub does not answer until the newer release
+    // has registered.
+    const resume = pauseChecks(older);
+    // The saga's Durable Object answers the run, then settles the saga.
+    const verifying = older.saga
+      .verify({ step: "built", runId: 7001, attempt: 1 })
+      .then(async (answer) => {
+        await older.saga.project();
+        return answer;
+      });
+    await new Promise((resolve) => setImmediate(resolve));
+    await newer.send(newer.releaseStarted(4002));
+    await newer.deliver();
+    resume();
+    assert.deepEqual(await verifying, {
+      answer: "stop",
+      reason: "built has not been dispatched",
+    });
+    assert.deepEqual(
+      (await repo.index.list()).map((summary) => summary.releaseId),
+      [older.releaseId, newer.releaseId],
+    );
+    await newer.complete("built");
+    assert.deepEqual(await orderGate(newer), {
+      gate: "release-order",
+      state: "waiting",
+      waitsFor: older.releaseId,
+    });
+  });
+
+  describe("after an interrupted start, nothing goes out until the index has the release", () => {
+    // Everything that can reach a saga between a start interrupted after its
+    // first save and the consumer's next delivery of it. Each is followed by
+    // the saga's host settling it, as its Durable Object does after every
+    // call and on its alarm.
+    const entries = {
+      "the consumer delivers the start again": (w, started) => w.send(started),
+      "a run started by hand verifies its dispatch": (w) =>
+        w.saga.verify({ step: "built", runId: 7001, attempt: 1 }),
+      "a run started by hand reports its step": (w) =>
+        w.send(w.failed("built", 7001)),
+      "abandon.yml run by hand reports the release abandoned": (w) =>
+        w.send(
+          w.fromWorkflow("ReleaseAbandoned", 7002, 1, "abandon.yml", {
+            body: {},
+          }),
+        ),
+      "a webhook reports a press on the release check": (w) =>
+        w.send(w.press("RetryRequested", "delivery-retry")),
+      "a reminder arrives": (w) =>
+        w.send(
+          w.envelope({
+            id: `${w.releaseId}:Reminder:release-order:index-1`,
+            kind: "event",
+            type: "Reminder",
+            body: { gate: "release-order" },
+          }),
+        ),
+      "a supersession arrives": (w) => w.send(w.superseded("812345678/0.7.0")),
+      "the host's alarm settles the saga": () => undefined,
+    };
+
+    /** The release's calls out, in order: the index, GitHub and the queue. */
+    const watch = (repo, w) => {
+      const calls = [];
+      const changed = repo.index.releaseChanged.bind(repo.index);
+      repo.index.releaseChanged = async (summary) => {
+        if (summary.releaseId === w.releaseId) calls.push("index");
+        return changed(summary);
+      };
+      for (const method of [
+        "dispatchWorkflow",
+        "rerunFailedJobs",
+        "readRun",
+        "publishReleaseCheck",
+      ]) {
+        const call = w.github[method].bind(w.github);
+        w.github[method] = async (request) => {
+          calls.push(`github:${method}`);
+          return call(request);
+        };
+      }
+      const flush = w.store.flush.bind(w.store);
+      w.store.flush = async () => {
+        if (w.store.outbox.length > 0) calls.push("queue");
+        return flush();
+      };
+      return calls;
+    };
+
+    const interrupted = async () => {
+      const repo = repository();
+      const w = release(repo, [unit("intentional", "0.6.0")]);
+      const started = await interruptStart(repo, w);
+      return { repo, w, started };
+    };
+
+    for (const [name, enter] of Object.entries(entries)) {
+      test(`${name}: the release registers before any call to GitHub or the queue`, async () => {
+        const { repo, w, started } = await interrupted();
+        const calls = watch(repo, w);
+        await enter(w, started);
+        assert.equal(await w.saga.project(), true);
+        assert.equal(calls[0], "index", calls.join(", "));
+        assert.ok(
+          calls.some((call) => call === "github:publishReleaseCheck"),
+          "its effects then go out",
+        );
+        assert.deepEqual(
+          (await repo.index.list()).map((summary) => summary.releaseId),
+          [w.releaseId],
+        );
+      });
+
+      test(`${name}: with the index unreachable, nothing goes out until it can register`, async () => {
+        const { repo, w, started } = await interrupted();
+        const calls = watch(repo, w);
+        repo.unreachable = true;
+        await enter(w, started);
+        assert.equal(await w.saga.project(), false);
+        assert.deepEqual(calls, []);
+        assert.deepEqual(w.queue, []);
+        assert.deepEqual(w.github.checks, []);
+        assert.deepEqual(await repo.index.list(), []);
+
+        repo.unreachable = false;
+        assert.equal(await w.saga.project(), true);
+        assert.equal(calls[0], "index", calls.join(", "));
+        assert.deepEqual(
+          (await repo.index.list()).map((summary) => summary.releaseId),
+          [w.releaseId],
+        );
+      });
+    }
+  });
+
   test("a release whose saga cannot reach the index to register it is placed when the index first hears of it", async () => {
     const repo = repository();
     const older = release(repo, [unit("intentional", "0.6.0")]);
@@ -554,8 +736,13 @@ describe("a late older release", () => {
     // register it until the newer one has registered.
     repo.unreachable = true;
     await start(repo, older);
+    assert.deepEqual(older.github.dispatches, [], "nothing goes out yet");
     repo.unreachable = false;
     await start(repo, newer);
+    // The older saga's host settles it again: it registers, then sends what
+    // it held.
+    assert.equal(await older.saga.project(), true);
+    await repo.deliver();
     await older.complete("built");
     await repo.deliver();
     assert.deepEqual(

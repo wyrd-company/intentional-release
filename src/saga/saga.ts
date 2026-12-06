@@ -73,12 +73,15 @@ export interface SagaStore {
   isApplied(id: string): Promise<boolean>;
   /**
    * Saves the state, the key of the message applied and the messages to
-   * send, together. The store sends the messages once they are saved.
+   * send, together. It sends nothing: the saga sends the messages with
+   * `flush` once it may.
    */
   save(
     state: SagaState,
     effects?: { applied?: string; outbox?: Outbound[] },
   ): Promise<void>;
+  /** Sends the saved messages not yet sent; false if some could not be. */
+  flush(): Promise<boolean>;
 }
 
 export type Receipt =
@@ -215,7 +218,7 @@ export class Saga {
       applied: envelope.id,
       outbox: turn.outbox,
     });
-    await this.#project(state);
+    await this.#effects(state);
     return ignored === undefined
       ? { outcome: "applied" }
       : { outcome: "ignored", reason: ignored };
@@ -291,7 +294,7 @@ export class Saga {
     // a failed step back to dispatched.
     this.#evidence(turn, step, request.runId, request.attempt, running);
     await this.#store.save(state, { outbox: turn.outbox });
-    await this.#project(state);
+    await this.#effects(state);
     return { answer: "run" };
   }
 
@@ -314,12 +317,14 @@ export class Saga {
   }
 
   /**
-   * Shows the release's status on its release check and tells the release
-   * index what changed. Returns false when either is still to do.
+   * Sends what the saga has saved and not yet sent: its messages, its release
+   * check and its summary to the release index, once the index has
+   * registered the release. Returns false when some is still to do, for
+   * the saga's host to call again later.
    */
   async project(): Promise<boolean> {
     const state = await this.#store.load();
-    return state ? this.#project(state) : true;
+    return state ? this.#effects(state) : true;
   }
 
   #start(envelope: ReleaseStarted): SagaState {
@@ -1219,6 +1224,26 @@ export class Saga {
   }
 
   // What others see.
+
+  /**
+   * The one way out for what the saga does, and the guard on it. Its
+   * messages carry every command and reminder, so every GitHub dispatch,
+   * re-run and run read follows from them; its release check is its first
+   * call to GitHub. The release index orders a repository's releases by when
+   * it learns of them, so none of this goes out until the index has
+   * registered the release. Until then it is held, saved, and the next call
+   * to the saga, or its host's retry, tries again. Returns false when
+   * something is still to do.
+   */
+  async #effects(state: SagaState): Promise<boolean> {
+    if (state.indexed === undefined) {
+      if (!(await this.#register(state))) return false;
+      await this.#store.save(state);
+    }
+    const sent = await this.#store.flush();
+    const shown = await this.#project(state);
+    return sent && shown;
+  }
 
   /**
    * Tells the repository's release index of the release, unless it has

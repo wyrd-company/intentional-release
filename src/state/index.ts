@@ -32,8 +32,9 @@ export type Verification =
 /**
  * Keeps a saga's state, the keys of the messages it applied and the messages
  * it has still to send in the Durable Object's SQLite storage. A save writes
- * all three in one transaction, then sends the messages: if sending fails,
- * they stay in the outbox until a later turn or the alarm sends them.
+ * all three in one transaction; the saga sends the messages with `flush`
+ * once it may, and they stay in the outbox until then, or until a later
+ * turn or the alarm sends them when sending fails.
  */
 class DurableSagaStore implements SagaStore {
   #storage: DurableObjectStorage;
@@ -81,7 +82,6 @@ class DurableSagaStore implements SagaStore {
         );
       this.#outbox.add(outbox);
     });
-    if (outbox.length > 0) await this.flush();
   }
 
   /** Sends what the outbox holds; returns false if some could not be sent. */
@@ -106,11 +106,12 @@ export class ReleaseSaga extends DurableObject<Env> {
     return turn;
   }
 
-  /** Sends the outbox and the release's status; retries later on failure. */
+  /**
+   * Sends what the saga holds to send, its outbox and its status, once its
+   * release is registered; retries later when some is still to do.
+   */
   async #settle() {
-    const sent = await this.#store.flush();
-    const shown = await this.#saga.project();
-    if (!sent || !shown)
+    if (!(await this.#saga.project()))
       await this.ctx.storage.setAlarm(Date.now() + RESEND_AFTER_MS);
   }
 

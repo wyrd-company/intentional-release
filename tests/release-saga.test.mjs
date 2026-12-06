@@ -642,7 +642,7 @@ describe("gates", () => {
     assert.deepEqual(await w.send(started), { outcome: "duplicate" });
   });
 
-  test("release-order is asked only once the index has the release", async () => {
+  test("nothing goes out, and release-order is not asked, until the index has the release", async () => {
     const w = world({
       environments: [{ name: "production", kind: "production" }],
     });
@@ -655,22 +655,30 @@ describe("gates", () => {
     await w.send(w.releaseStarted());
     await w.deliver();
     assert.equal((await w.step("built")).state, "dispatched");
-    await w.complete("built");
+    // Meanwhile a maintainer runs the build by hand, and it succeeds.
+    assert.deepEqual(
+      await w.saga.verify({ step: "built", runId: 7001, attempt: 1 }),
+      { answer: "run" },
+    );
+    await w.send(w.succeeded("built", 7001));
     assert.equal(await gateState(w, "all-smoked"), "open");
     assert.equal(w.index.asked, 0);
     assert.equal(await gateState(w, "release-order"), "waiting");
     assert.equal((await w.step("deployed:production")).state, "expected");
-    assert.ok(
-      w
-        .reminders()
-        .some((r) => r.subject === "release-order" && r.delaySeconds === 60),
-    );
+    assert.deepEqual(w.queue, []);
+    assert.deepEqual(w.github.dispatches, []);
+    assert.deepEqual(w.github.checks, []);
 
+    // The index is reachable again, and the saga's host settles it: what it
+    // held goes out. The build's held dispatch is no longer current, and the
+    // next turn asks release-order.
     w.index.releaseChanged = changed;
-    await w.wait(60);
+    assert.equal(await w.saga.project(), true);
+    await w.deliver();
+    assert.equal(w.github.checks[0].checkRunId, undefined, "check created");
     assert.equal(w.index.asked, 1);
     assert.equal(await gateState(w, "release-order"), "open");
-    assert.equal((await w.step("deployed:production")).state, "dispatched");
+    assert.deepEqual(w.github.stepsDispatched(), ["deployed:production"]);
   });
 
   test("a release with nothing to promote completes and announces only once release-order opens", async () => {
