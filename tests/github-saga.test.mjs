@@ -49,6 +49,7 @@ function fixture(replies = {}, options = {}) {
       assert.equal(init.redirect, "manual");
       assert.ok(init.signal instanceof AbortSignal);
       assert.equal(init.headers["x-github-api-version"], "2026-03-10");
+      options.beforeResponse?.(path, init.signal);
       if (path === tokenPath) {
         assert.match(
           init.headers.authorization,
@@ -106,6 +107,38 @@ test("dispatch records the returned run ID and sends the full tag ref through a 
       body: { ref: "refs/tags/v0.7.0", inputs: dispatchInput.inputs },
     },
   ]);
+});
+
+test("dispatch gets its own deadline after a slow installation-token exchange", async (t) => {
+  let now = 0;
+  const deadlines = [];
+  t.mock.method(AbortSignal, "timeout", (duration) => {
+    const controller = new AbortController();
+    deadlines.push({ controller, at: now + duration });
+    return controller.signal;
+  });
+  const { github } = fixture(
+    { [dispatchPath]: json({ workflow_run_id: 6001 }) },
+    {
+      beforeResponse(path, signal) {
+        if (path === tokenPath) now += 9_700;
+        if (path === dispatchPath) now += 600;
+        for (const { controller, at } of deadlines) {
+          if (now >= at) controller.abort();
+        }
+        signal.throwIfAborted();
+      },
+    },
+  );
+
+  assert.deepEqual(await github.dispatchWorkflow(dispatchInput), {
+    outcome: "started",
+    runId: 6001,
+  });
+  assert.deepEqual(
+    deadlines.map(({ at }) => at),
+    [10_000, 19_700],
+  );
 });
 
 test("a missing registration or changed owner cannot dispatch a run", async () => {

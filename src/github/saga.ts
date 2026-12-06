@@ -71,7 +71,7 @@ export function createSagaGitHub(
 
   async function mutate<T>(
     identity: Parameters<typeof repository>[0],
-    send: (github: GitHubSagaRepository) => Promise<T>,
+    send: (github: GitHubSagaRepository, signal: AbortSignal) => Promise<T>,
   ) {
     let github: GitHubSagaRepository;
     try {
@@ -88,7 +88,8 @@ export function createSagaGitHub(
       return { outcome: "not-sent" } as const;
     }
     try {
-      return await send(github);
+      // Start the POST's deadline after authentication and repository lookup.
+      return await send(github, AbortSignal.timeout(REQUEST_TIMEOUT_MS));
     } catch (error) {
       if (error instanceof GitHubRateLimit) return rateLimited(error);
       return {
@@ -100,10 +101,10 @@ export function createSagaGitHub(
 
   return {
     dispatchWorkflow({ workflow, ref, inputs, ...identity }) {
-      return mutate(identity, async (github) => {
+      return mutate(identity, async (github, signal) => {
         const response = await github.request(
           `/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
-          { method: "POST", body: { ref: `refs/tags/${ref}`, inputs } },
+          { method: "POST", signal, body: { ref: `refs/tags/${ref}`, inputs } },
         );
         if (response.status === 404)
           return {
@@ -123,10 +124,10 @@ export function createSagaGitHub(
     },
 
     rerunFailedJobs({ runId, ...identity }) {
-      return mutate(identity, async (github) => {
+      return mutate(identity, async (github, signal) => {
         const response = await github.request(
           `/actions/runs/${runId}/rerun-failed-jobs`,
-          { method: "POST" },
+          { method: "POST", signal },
         );
         if (response.status === 201) return { outcome: "started" } as const;
         return mutationRefusal(response);

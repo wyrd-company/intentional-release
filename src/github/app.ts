@@ -96,7 +96,7 @@ export interface GitHubSagaRepository {
   fullName: string;
   request(
     path: string,
-    options?: Pick<CallOptions, "method" | "body">,
+    options?: Pick<CallOptions, "method" | "body" | "signal">,
   ): Promise<Response>;
 }
 
