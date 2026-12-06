@@ -28,6 +28,14 @@ export const recipeAnswers = [
   ["./", true, "the action at the repository's root"],
   ["./.github/actions/build-release", true, "a folder of this repository"],
   ["./ci/build/", true, "a folder, with a trailing slash"],
+  ["./ci/...build", true, "a folder beginning with three dots"],
+  ["./...", true, "a folder of three dots"],
+  [
+    "example-org/example-build/a/...folder@main",
+    true,
+    "a remote folder beginning with three dots",
+  ],
+  ["example-org/...repo@main", true, "a repository beginning with three dots"],
   ["example-org/example-build@v1", true, "a tag"],
   ["example-org/example-build@main", true, "a branch"],
   [`example-org/example-build@${sha}`, true, "a commit"],
@@ -103,6 +111,8 @@ export const recipeAnswers = [
   ["ex--ample/example-build@v1", false, "an owner with two hyphens in a row"],
   ["example-org/..@v1", false, "a repository named .."],
   ["example-org/./build@v1", false, "a folder named ."],
+  ["./ci/.", false, "a local folder named ."],
+  ["example-org/example-build/../x@main", false, "a remote folder named .."],
 ];
 
 const git = (name) =>

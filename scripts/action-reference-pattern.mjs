@@ -48,11 +48,11 @@ const lastComponentNotAt = String.raw`(?:${wordNotAt}(?:(?:\.${word})*\.(?:${wor
 export const ref = `(?:(?:${component}/)+${lastComponent}|${lastComponentNotAt})`;
 
 // A path segment or repository name: letters, digits, dots, underscores and
-// hyphens, other than . and .. . An owner: letters, digits and single
-// hyphens, not at either end. Name lengths are not checked: a name too long
-// to exist fails when the workflow runs, as any name that does not exist
-// does.
-const segment = String.raw`\.{0,2}[A-Za-z0-9_-][A-Za-z0-9._-]*`;
+// hyphens, other than exactly . and .. . An owner: letters, digits and
+// single hyphens, not at either end. Name lengths are not checked: a name
+// too long to exist fails when the workflow runs, as any name that does not
+// exist does.
+const segment = String.raw`(?:\.{3,}[A-Za-z0-9._-]*|\.{0,2}[A-Za-z0-9_-][A-Za-z0-9._-]*)`;
 const owner = "[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*";
 const local = String.raw`\./(?:${segment}(?:/${segment})*/?)?`;
 const remote = `${owner}/${segment}(?:/${segment})*@${ref}`;
