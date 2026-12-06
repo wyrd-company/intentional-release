@@ -196,6 +196,9 @@ if ((pending > 0)); then
       : >"$work/hooks-refused.md"
       if ! HOOKS_REFUSALS="$work/hooks-refused.md" bash "$here/hooks.sh" . candidate; then
         hooks_refused=true
+        if [[ ! -s "$work/hooks-refused.md" ]]; then
+          echo "- The release hook check failed without naming a problem. version.yml's log for this run says where it stopped." >>"$work/hooks-refused.md"
+        fi
         {
           echo "> [!WARNING]"
           echo "> version.yml will not tag this release once it is merged, because a release hook's workflow is refused. Fix it before you merge:"

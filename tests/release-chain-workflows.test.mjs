@@ -1638,6 +1638,76 @@ describe("the hook check before a release is tagged", () => {
     assert.match(elsewhere.errors[0], /not a workflow of this repository/);
   });
 
+  test("warns of a workflow that is not a hook and cannot be read, and goes on", () => {
+    const unreadable = "name: Broken\non: [push,\njobs: {\n";
+    for (const configured of [{}, docsHookAt("  workflow_call:")]) {
+      const check = checkHooks({
+        ...configured,
+        workflows: {
+          ...(configured.workflows ?? {}),
+          "broken.yml": unreadable,
+        },
+      });
+      assert.equal(check.status, 0, check.errors.join("\n"));
+      assert.deepEqual(check.errors, []);
+      assert.equal(check.warnings.length, 1);
+      assert.match(
+        check.warnings[0],
+        /file=\.github\/workflows\/broken\.yml::\.github\/workflows\/broken\.yml cannot be read as YAML.*so the cut goes on/,
+      );
+    }
+  });
+
+  test("refuses, by name, a hook's workflow, its run workflow or the plan data that cannot be read", () => {
+    const unreadable = "name: Broken\non: [push,\njobs: {\n";
+    const hooked = checkHooks({
+      ...docsHookAt("  workflow_call:"),
+      workflows: { "publish-docs.yml": unreadable },
+    });
+    assert.equal(hooked.status, 1);
+    assert.match(
+      hooked.errors[0],
+      /cannot read \.github\/workflows\/publish-docs\.yml, the workflow of the release hook docs, as YAML/,
+    );
+    assert.match(hooked.refusals, /publish-docs\.yml/);
+
+    const wrapper = checkHooks(docsHookAt("  workflow_call:"));
+    const broken = checkHooks({
+      hooks: { docs: { release_unit: "app-docs", follows: [] } },
+      wrappers: { docs: "[unfinished" },
+      workflows: { "publish-docs.yml": callable },
+    });
+    assert.equal(wrapper.status, 0);
+    assert.equal(broken.status, 1);
+    assert.match(
+      broken.errors[0],
+      /cannot read \.github\/workflows\/run-docs\.yml as YAML/,
+    );
+
+    const plan = checkHooks({ workflows: { "publish-docs.yml": callable } });
+    assert.equal(plan.status, 0);
+    const directory = mkdtempSync(join(scratch, "hooks-plan-"));
+    mkdirSync(join(directory, ".github/intentional"), { recursive: true });
+    mkdirSync(join(directory, ".github/workflows"));
+    writeFileSync(
+      join(directory, ".github/intentional/plan.json"),
+      "{ not json",
+    );
+    const unreadablePlan = run("bash", [
+      join(
+        template,
+        "template/.github/actions/intentional-release/cut/hooks.sh",
+      ),
+      directory,
+      "direct",
+    ]);
+    assert.equal(unreadablePlan.status, 1);
+    assert.match(
+      unreadablePlan.stdout,
+      /cannot read \.github\/intentional\/plan\.json as JSON/,
+    );
+  });
+
   test("says how each phase's refusal is fixed", () => {
     const broken = docsHookAt("  workflow_dispatch:");
     assert.match(
@@ -1717,6 +1787,48 @@ describe("the cut with release hooks", () => {
     assert.equal(fixed.status, 0, fixed.stdout + fixed.stderr);
     assert.deepEqual(repo.tagsAt("main"), ["1.1.0"]);
     assert.equal(fixed.outputs.release, "1.1.0");
+  });
+
+  test("on the default branch route, releases although a workflow that is not a hook cannot be read", () => {
+    const repo = repository({
+      workflows: { "broken.yml": "name: Broken\non: [push,\njobs: {\n" },
+    });
+    repo.change("app", "minor", "Add a feature.");
+    const cut = repo.cut("direct");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.deepEqual(repo.tagsAt("main"), ["1.1.0"]);
+    assert.match(cut.stdout, /broken\.yml cannot be read as YAML/);
+  });
+
+  test("on the release pull request route, names an unreadable hook workflow on the release pull request, and never leaves the warning empty", () => {
+    const repo = repository({
+      requiresPullRequests: true,
+      hooks: [docsHook],
+      workflows: { "publish-docs.yml": "name: Docs\non: [workflow_call,\n" },
+    });
+    repo.change("app", "minor", "Add a feature.");
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs["hooks-refused"], "true");
+    assert.match(
+      readFileSync(cut.outputs["pull-request-body"], "utf8"),
+      /> - `\.github\/workflows\/publish-docs\.yml`: version\.yml cannot read/,
+    );
+
+    // A check that fails without naming a problem still names one.
+    repo.change("app", "patch", "Fix the app.");
+    const directory = repo.checkout();
+    writeFileSync(
+      join(directory, ".github/actions/intentional-release/cut/hooks.sh"),
+      "exit 1\n",
+    );
+    const silent = repo.cut("pull-request", { directory });
+    assert.equal(silent.status, 0, silent.stdout + silent.stderr);
+    assert.equal(silent.outputs["hooks-refused"], "true");
+    assert.match(
+      readFileSync(silent.outputs["pull-request-body"], "utf8"),
+      /> - The release hook check failed without naming a problem\./,
+    );
   });
 
   test("on the release pull request route, flags a refused hook on the release pull request without blocking it", () => {
