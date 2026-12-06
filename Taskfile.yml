@@ -4,7 +4,7 @@ env:
   WRANGLER_SEND_METRICS: "false"
 
 vars:
-  WORKERS: ingress webhook consumer state
+  WORKERS: state consumer ingress webhook
   WRANGLER: pnpm exec wrangler
   RUMDL: uvx --no-build --exclude-newer '3 days' --from rumdl==0.3.10 rumdl
   RYL: uvx --no-build --exclude-newer '3 days' --from ryl==0.30.0 ryl
@@ -27,6 +27,13 @@ tasks:
       - for:
           var: WORKERS
         cmd: "{{.WRANGLER}} deploy --dry-run --config src/{{.ITEM}}/wrangler.json --outdir '{{.ROOT_DIR}}/dist/{{.ITEM}}'"
+
+  deploy:
+    desc: Deploy the state Worker, queue consumer, ingress, and webhook in that order
+    cmds:
+      - for:
+          var: WORKERS
+        cmd: "{{.WRANGLER}} deploy --config src/{{.ITEM}}/wrangler.json"
 
   message-validators:
     internal: true

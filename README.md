@@ -4,6 +4,14 @@ Intentional release apparatus. The service follows a release from its version ta
 
 For local setup and service checks, see [Contributing](CONTRIBUTING.md).
 
+## Running the service
+
+After [setting up the project](CONTRIBUTING.md#setting-up), run `task dev` to start all four Workers locally. Run `task build` to bundle them without deploying.
+
+The [Deploy workflow](.github/workflows/deploy.yml) deploys the service to [release.intentional.foo](https://release.intentional.foo) when a change lands on `epic/tracked-intentional`. It deploys the Worker that owns the Durable Objects first, then the queue consumer, then the ingress and webhook Workers.
+
+In the repository's GitHub settings, the `release-deploy` environment allows the `epic/tracked-intentional` branch and holds the `CLOUDFLARE_API_TOKEN` environment secret. At go-live, change the workflow's push trigger and the environment's allowed branch to `main`.
+
 ## Adopting the release chain template
 
 The [release chain template](templates/release-chain/template.yml) is a [Toha](https://wyrd.foo/docs/toha/) template. It interviews you about a repository that versions its releases with [Intentional](https://github.com/wyrd-company/intentional), and writes the plan Intentional Release follows for each release into `.github/intentional/plan.json`. The [release workflow templates design](docs/technical-designs/release-workflow-templates.yml) describes the chain it belongs to.
