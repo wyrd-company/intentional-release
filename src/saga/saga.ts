@@ -490,7 +490,13 @@ export class Saga {
     const run = this.#run(turn, step, runId);
     if (attempts.observe(run, attempt, evidence) === "stale") return "stale";
     if (runId !== step.run) return "other-run";
-    if (attempts.awaiting(run)) return "held";
+    if (attempts.awaiting(run)) {
+      // A re-run is asked only of an attempt that failed. Once the latest
+      // attempt seen has succeeded after all (the build's event arriving after
+      // GitHub showed its report job failed), the re-run is not needed.
+      if (attempts.latest(run)?.known.state !== "succeeded") return "held";
+      attempts.withdraw(run);
+    }
     this.#settle(turn, step, run);
     return "applied";
   }

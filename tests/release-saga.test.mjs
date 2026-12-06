@@ -1563,3 +1563,61 @@ describe("review round 3: a fresh dispatch a run has overtaken", () => {
     });
   }
 });
+
+describe("review round 4: a build's report job ends badly after its event left", () => {
+  const reportCancelled = async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
+    // The report job sent the build's event, which waits on the queue, and
+    // then GitHub cancelled the job.
+    const event = w.succeeded("built", runId, 1);
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "cancelled",
+    });
+    await w.wait(60);
+    assert.deepEqual((await w.step("built")).cause, { kind: "report-lost" });
+    return { w, runId, event };
+  };
+
+  test("the event delivered after the poll still completes the build with its staged files", async () => {
+    const { w, event } = await reportCancelled();
+    assert.deepEqual(await w.send(event), { outcome: "applied" });
+    await w.deliver();
+    const built = await w.step("built");
+    assert.equal(built.state, "succeeded");
+    assert.deepEqual(built.result, w.buildResult());
+    assert.equal((await w.step("staged:staging")).state, "dispatched");
+  });
+
+  test("the event delivered after Retry asked to re-send the report completes the build, and the re-run is not sent", async () => {
+    const { w, event } = await reportCancelled();
+    await w.send(w.press("RetryRequested", "delivery-v1"));
+    const command = w.queue.find((m) => m.body.type === "RerunStep");
+    w.queue.splice(w.queue.indexOf(command), 1);
+    await w.send(event);
+    await w.send(command.body);
+    await w.deliver();
+    assert.equal((await w.step("built")).state, "succeeded");
+    assert.deepEqual(w.github.reruns, []);
+    assert.equal((await w.step("staged:staging")).state, "dispatched");
+  });
+
+  test("a report job GitHub shows cancelled after the event was applied leaves the build succeeded", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
+    await w.send(w.succeeded("built", runId, 1));
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "cancelled",
+    });
+    await w.wait(60);
+    assert.equal((await w.step("built")).state, "succeeded");
+  });
+});
