@@ -11,6 +11,7 @@ relationships:
     - staged-file
     - publish-target
     - package-index
+    - release-hook
     - release-check
     - supersession
     - intentional-release
@@ -102,8 +103,7 @@ rules:
               run.
   - rule: Production waits for smoke tests
     description: >-
-      Production deployment and publishing wait until every staging deployment
-      and every smoke test of the staged build has succeeded.
+      Production deployment, publishing and release hooks wait until every staging deployment and every smoke test of the staged build has succeeded.
     scenarios:
       production-waits-for-staging:
         steps:
@@ -115,6 +115,32 @@ rules:
           - and: >-
               The release check shows which staging environment it is waiting
               on.
+  - rule: Own workflows run in the release
+    description: >-
+      A workflow of the repository's own that the maintainer named as a release hook runs as a step of each release that carries the hook's release unit, at that unit's version tag. It starts once publishing may start and the publish targets it follows serve the release. The release is announced and complete only once every hook has succeeded.
+    scenarios:
+      hook-runs-after-the-target-it-follows:
+        steps:
+          - given: >-
+              The maintainer named the repository's docs workflow as a release hook for the release's unit, following the GitHub Release.
+          - and: The release plan's publish targets include the GitHub Release.
+          - when: The GitHub Release serves the release's files.
+          - then: >-
+              Intentional Release starts the docs workflow for the release, at the version tag of the hook's release unit.
+          - and: The release check shows the docs workflow as a step of the release.
+      hook-of-another-unit:
+        steps:
+          - given: A release hook runs for the release unit docs.
+          - when: A release that carries only the release unit app runs.
+          - then: The release has no step for the hook, and its workflow does not run.
+      failed-hook-holds-the-release:
+        steps:
+          - given: Every publish target serves the release.
+          - when: The release's docs hook fails.
+          - then: >-
+              The release check shows the hook as failed, with a link to its run, and offers Retry.
+          - and: The release is not announced.
+          - and: When a retry of the hook succeeds, the release is announced and complete.
   - rule: Published means available
     description: >-
       A publish target counts as published only once it serves the released
