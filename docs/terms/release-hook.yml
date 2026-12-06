@@ -1,0 +1,8 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+    - release-orchestration
+title: Release hook
+description: >-
+  A workflow of the repository's own that Intentional Release runs as a step of each release of one release unit, at that unit's version tag.

@@ -1,0 +1,19 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - release-orchestration
+    - repository-trust
+    - release-hook
+description: >-
+  When the Intentional GitHub App dispatches a workflow at a version tag, and that workflow's job calls a reusable workflow from the same commit with `uses: ./.github/workflows/<file>`: the called workflow's jobs see `github.ref` as `refs/tags/<tag>`, `github.ref_name` as the tag, `github.ref_type` as `tag` and `github.sha` as the tagged commit, as a push of that tag gives them; they receive the repository's secrets through `secrets: inherit`; GitHub reports them as jobs of the caller's run, so the jobs API and a later job's `needs.<job>.result` give their result; re-running the run's failed jobs re-runs a failed called job with the outputs of the caller's jobs that succeeded; and an OIDC token requested in a job of the caller names the caller's file and the tag in `workflow_ref`.
+end-descendant-type: spike
+evidence:
+  - >-
+    GitHub's "Reusing workflow configurations" reference says that if a reusable workflow is triggered by a caller workflow, "the `github` context is always associated with the caller workflow", that a called workflow "uses the name of its caller workflow in ${{ github.workflow }}", that `GITHUB_TOKEN` permissions passed from the caller "can be only downgraded (not elevated) by the called workflow", and that a calling job that omits `permissions` gives the called workflow the default `GITHUB_TOKEN` permissions (read 2026-12-05). https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
+  - >-
+    GitHub's "Reuse workflows" guide says callers in the same organization or enterprise can pass secrets with `secrets: inherit`, that inherited secrets reach only the directly called workflow, and that at most ten levels of workflows connect: the caller and up to nine reusable workflows (read 2026-12-05). https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows
+  - >-
+    GitHub's `GITHUB_TOKEN` concepts page says events triggered by the `GITHUB_TOKEN` will not create a new workflow run, except that `workflow_dispatch` and `repository_dispatch` events always create workflow runs (read 2026-12-05). https://docs.github.com/en/actions/concepts/security/github_token
+  - >-
+    Not yet tested on GitHub: the `github.ref_type` and `github.sha` a called workflow sees in a run dispatched at a tag, the shape in which the jobs API lists a called workflow's jobs, and what a re-run of failed jobs does with a called workflow. A spike on wyrd-company/intentional-release-test, with a dispatched workflow shaped like `run-<hook>.yml` and a called workflow that prints its `github` context, fails one job on its first attempt and succeeds on a re-run, proves or refutes them.
