@@ -258,6 +258,23 @@ const play = async (seed) => {
         fail(
           `${label}: attempt ${latest.n} of run ${step.run} verified and is running, but ${STEP} is ${step.state}${step.reminder ? "" : " with no follow-up"}${open ? "" : `, release run ${step.releaseRun}`}`,
         );
+      // An open build also still needs its report: while the report job of
+      // the latest attempt the saga has seen still runs, the build stays
+      // dispatched with a follow-up. A report-only re-run carries a working
+      // job that succeeded and does not verify again.
+      if (
+        STEP === "built" &&
+        open &&
+        latest?.status === "running" &&
+        latest.working === "success" &&
+        latest.report === "pending" &&
+        sagaFloor(step, step.run) >= latest.n &&
+        step.state !== "succeeded" &&
+        (step.state !== "dispatched" || !step.reminder)
+      )
+        fail(
+          `${label}: the report job of attempt ${latest.n} of run ${step.run}, which the saga has seen, is still running, but built is ${step.state}${step.reminder ? "" : " with no follow-up"}`,
+        );
     }
   };
 

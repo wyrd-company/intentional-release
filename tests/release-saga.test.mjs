@@ -1621,3 +1621,35 @@ describe("review round 4: a build's report job ends badly after its event left",
     assert.equal((await w.step("built")).state, "succeeded");
   });
 });
+
+describe("review round 5: a report-only re-run of the build", () => {
+  test("keeps the build dispatched while its report job runs, and the report completes it", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "failure",
+    });
+    await w.wait(60);
+    assert.deepEqual((await w.step("built")).cause, { kind: "report-lost" });
+    await w.send(w.press("RetryRequested", "delivery-w1"));
+    await w.deliver();
+    // GitHub re-runs only the report job: attempt 2 carries the working
+    // job's success, and its report job runs.
+    w.github.runs.set(runId, {
+      status: "pending",
+      attempt: 2,
+      working: "success",
+      report: "pending",
+    });
+    for (const seconds of [60, 120, 240, 480]) await w.wait(seconds);
+    const built = await w.step("built");
+    assert.equal(built.state, "dispatched");
+    assert.ok(built.reminder);
+    await w.send(w.succeeded("built", runId, 2));
+    assert.equal((await w.step("built")).state, "succeeded");
+  });
+});
