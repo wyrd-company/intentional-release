@@ -102,8 +102,8 @@ jobs:
           retention-days: 30
 {%- endif %}
 
-  stage:
-    name: Stage
+  prepare:
+    name: Prepare the staged files
 {%- if 'github-release' in targets %}
     needs: [describe, build]
     if: >-{% raw %}
@@ -115,23 +115,18 @@ jobs:
 {%- endif %}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       id-token: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
-      result: ${{ steps.stage.outputs.result }}
-    env:
+      staging-tag: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+    env:{% raw %}
       TARGETS: ${{ needs.describe.outputs.targets }}{% endraw %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Make the staging folder
-        # One folder per publish target, named as in the plan.
-        run: |
-          mkdir -p "$RUNNER_TEMP/staged"
-          echo "STAGED=$RUNNER_TEMP/staged" >>"$GITHUB_ENV"
       - id: verify
         uses: ./.github/actions/intentional-release/verify
         with:{% raw %}
@@ -142,6 +137,14 @@ jobs:
         uses: ./.github/actions/intentional-release/describe
         with:{% raw %}
           release: ${{ inputs.release }}{% endraw %}
+      - name: Prepare the staging folder and release notes
+        if: steps.verify.outputs.answer == 'run'
+        env:{% raw %}
+          NOTES: ${{ steps.describe.outputs.notes }}{% endraw %}
+        run: |
+          mkdir -p "$RUNNER_TEMP/prepared-release/files"
+          echo "STAGED=$RUNNER_TEMP/prepared-release/files" >>"$GITHUB_ENV"
+          cp -- "$NOTES" "$RUNNER_TEMP/prepared-release/release-notes.md"
 {%- if 'github-release' in targets %}
       - name: Download the builds
         if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
@@ -247,25 +250,67 @@ jobs:
             npm pack "./$folder" --pack-destination "$STAGED/npm"
           done < <(jq --raw-output '.[]' <<<"$PACKAGES")
 {%- endif %}
+      - name: Save the prepared files for the staging job
+        if: steps.verify.outputs.answer == 'run'
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: prepared-release-files
+          path: ${{ runner.temp }}/prepared-release/{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  stage:
+    name: Stage
+    needs: prepare
+    if: needs.prepare.outputs.stopped != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    outputs:{% raw %}
+      stopped: ${{ steps.verify.outputs.answer == 'stop' }}
+      result: ${{ steps.stage.outputs.result }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      - name: Download the prepared files
+        if: steps.verify.outputs.answer == 'run'
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: prepared-release-files
+          path: ${{ runner.temp }}/prepared-release{% endraw %}
+      - name: Ensure the staging folder exists for target-free releases
+        if: steps.verify.outputs.answer == 'run'
+        run: mkdir -p "$RUNNER_TEMP/prepared-release/files"
       - id: stage
         name: Stage the files on the draft GitHub Release
         if: steps.verify.outputs.answer == 'run'
         uses: ./.github/actions/intentional-release/stage
         with:{% raw %}
-          release: ${{ steps.describe.outputs.staging-tag }}
-          directory: ${{ env.STAGED }}
-          notes: ${{ steps.describe.outputs.notes }}{% endraw %}
+          release: ${{ needs.prepare.outputs.staging-tag }}
+          directory: ${{ runner.temp }}/prepared-release/files
+          notes: ${{ runner.temp }}/prepared-release/release-notes.md{% endraw %}
 
   report:
     name: Report
 {%- if 'github-release' in targets %}
-    needs: [describe, build, stage]
+    needs: [describe, build, prepare, stage]
 {%- else %}
-    needs: [describe, stage]
+    needs: [describe, prepare, stage]
 {%- endif %}
     # Whether the work succeeded or failed, unless dispatch verification
     # stopped it.
-    if: always() && needs.describe.outputs.stopped != 'true' && needs.stage.outputs.stopped != 'true'
+    if: >-
+      always() && needs.describe.outputs.stopped != 'true' && needs.prepare.outputs.stopped != 'true' &&
+      needs.stage.outputs.stopped != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

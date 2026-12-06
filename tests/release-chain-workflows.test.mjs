@@ -404,6 +404,35 @@ esac
     assert.match(twice.stdout, /::error::Two builds wrote app-linux\.tar\.gz/);
   });
 
+  test("gives the formula recipe a read token and uploads its output to the stage job", () => {
+    const rendered = renderIntentional();
+    const jobs = JSON.parse(
+      ok("yq", ["-o=json", ".jobs", ".github/workflows/release.yml"], {
+        cwd: rendered.target,
+      }),
+    );
+    assert.equal(jobs.prepare.permissions.contents, "read");
+    assert.ok(
+      jobs.prepare.steps.some(
+        (step) => step.uses === intentionalAnswers.homebrew_formula_recipe,
+      ),
+    );
+    assert.equal(jobs.stage.permissions.contents, "write");
+    assert.ok(
+      jobs.stage.steps.every(
+        (step) => step.uses !== intentionalAnswers.homebrew_formula_recipe,
+      ),
+    );
+    assert.equal(
+      jobs.prepare.steps.find((step) =>
+        step.uses?.startsWith("actions/upload-artifact@"),
+      ).with.name,
+      jobs.stage.steps.find((step) =>
+        step.uses?.startsWith("actions/download-artifact@"),
+      ).with.name,
+    );
+  });
+
   test("release.yml stages nothing unless every build wrote its files", () => {
     const script = stepScript(
       renderIntentional().text(".github/workflows/release.yml"),
@@ -540,7 +569,7 @@ esac
     assert.doesNotMatch(release, /homebrew/);
     assert.doesNotMatch(release, /SHA256SUMS/);
     assert.match(release, /npm pack/);
-    assert.match(release, /needs: \[describe, stage\]/);
+    assert.match(release, /needs: \[describe, prepare, stage\]/);
   });
 
   test("install the pinned Intentional, checked against its digests", () => {
@@ -1173,7 +1202,7 @@ describe("the release's description in release.yml", () => {
     );
     assert.equal(
       stage.with.release,
-      `\${{ steps.describe.outputs.staging-tag }}`,
+      `\${{ needs.prepare.outputs.staging-tag }}`,
     );
   });
 

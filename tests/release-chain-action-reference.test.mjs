@@ -267,7 +267,7 @@ const usesValues = (target) => {
     "yq",
     [
       "--output-format=json",
-      '[(.jobs.build.steps[] | select(.name == "Build") | .uses), (.jobs.stage.steps[] | select(.name == "Write the Homebrew formula") | .uses)]',
+      '[(.jobs.build.steps[] | select(.name == "Build") | .uses), (.jobs.prepare.steps[] | select(.name == "Write the Homebrew formula") | .uses)]',
       join(target, ".github/workflows/release.yml"),
     ],
     { encoding: "utf8" },
