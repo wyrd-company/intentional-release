@@ -3,7 +3,7 @@ description: >-
   Applies the pending intents and lands the version commit by the repository's route, and tags a landed release once no intent is pending, with intentional tag --plan. Runs in a checkout of the default branch with its full history and tags, and Git signed in to push.
 inputs:
   route:
-    description: direct to commit the version to the default branch, or pull-request to land it through the release pull request from release/next.
+    description: direct to commit the version to the default branch, or pull-request to land it through the release pull request from intentional-release/next.
     required: true
   default-branch:
     description: The repository's default branch.
@@ -23,7 +23,7 @@ outputs:
     description: The body of ReleaseStarted, with the release plan, as JSON.
     value: ${{ steps.cut.outputs.event-body }}
   pull-request:
-    description: true when release/next holds a release to merge.
+    description: true when intentional-release/next holds a release to merge.
     value: ${{ steps.cut.outputs.pull-request }}
   title:
     description: The release pull request's title.
@@ -32,10 +32,10 @@ outputs:
     description: A file holding the release pull request's description.
     value: ${{ steps.cut.outputs.pull-request-body }}
   base:
-    description: The default branch commit release/next is built on.
+    description: The default branch commit intentional-release/next is built on.
     value: ${{ steps.cut.outputs.base }}
   hooks-refused:
-    description: true when a release hook of release/next's version commit is refused, which fails version.yml's run once the release pull request is updated.
+    description: true when a release hook of intentional-release/next's version commit is refused, which fails version.yml's run once the release pull request is updated.
     value: ${{ steps.cut.outputs.hooks-refused }}
 runs:
   using: composite

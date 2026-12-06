@@ -26,8 +26,9 @@ toha apply gh:wyrd-company/intentional-release#templates/release-chain .
 
 The interview asks:
 
-- where people get what the repository releases: GitHub Release binaries, crates.io, npm or a Homebrew tap, and for each target its release unit, its packages or its tap, and whether it downloads files from the GitHub Release, so it is published after the GitHub Release is public;
+- where people get what the repository releases: GitHub Release binaries, crates.io, npm, a Homebrew tap or a floating major version tag for the GitHub Action at the repository root, and for each target its release unit, its packages or its tap, and whether it downloads files from the GitHub Release, so it is published after the GitHub Release is public;
 - for the GitHub Release, each build of its files with the runner it runs on, and the action that builds them; for Homebrew, the action that writes the formula;
+- for the root Action, the inputs to use in its smoke test, with inputs that select the installed version left at their defaults;
 - whether to smoke test the npm packages through a stand-in registry;
 - whether each release is announced;
 - the repository's own workflows to run in each release as release hooks, one line each, as [Release hooks](#release-hooks) describes;
@@ -44,7 +45,7 @@ Once it has written the files, the template lists the setup your answers call fo
 | File | What it does |
 | --- | --- |
 | `.github/intentional/plan.json` | The plan data: each publish target, the gates and the workflow of each step. |
-| `.github/workflows/version.yml` | Runs when your CI workflow succeeds for a push to the default branch. It applies the pending intents and runs your after-apply command. Then it commits the version to the default branch, or to `release/next` for the release pull request. Once the version commit has landed, it tags it with `intentional tag --plan` and reports Release Started with the release plan. |
+| `.github/workflows/version.yml` | Runs when your CI workflow succeeds for a push to the default branch. It applies the pending intents and runs your after-apply command. Then it commits the version to the default branch, or to `intentional-release/next` for the release pull request. Once the version commit has landed, it tags it with `intentional tag --plan` and reports Release Started with the release plan. |
 | `.github/workflows/release.yml` | The first step of each release, which Intentional Release dispatches at the release's tag. It checks the release with `intentional verify`. It runs your build action once for each GitHub Release build, and writes `SHA256SUMS`. It packages the crates with the pinned Cargo, packs the npm packages and runs your formula action. Then it stages everything on the release's draft GitHub Release and reports the staged files with their SHA-256 digests. |
 | `.github/workflows/abandon.yml` | Run by hand with a release's version tag to abandon that release. |
 | `.github/workflows/release-contents.yml` | The check `Release contents`, on the release pull request's stricter path. It fails when merging the release pull request would leave a pending intent. |
@@ -53,7 +54,9 @@ Once it has written the files, the template lists the setup your answers call fo
 
 At the Tracked level, each job that does a step's work first asks Intentional Release whether this run may do it. A run that Intentional Release tells to stop does nothing and reports nothing. So when you run a step by hand, the same gates hold it as hold a dispatched step.
 
-A release names only the publish targets whose release unit it carries. A release that carries only a unit no target publishes, such as a documentation unit, has no publish target.
+A release names only the publish targets whose release unit it carries. A release that carries only a unit no target publishes, such as a documentation unit, has no publish target. The Action's floating tag moves on stable releases of its unit, including major version zero.
+
+The release pull request uses `intentional-release/next`. Its candidate marker keeps the workflow files GitHub needs to authorize the tag push after the pull request merges. With the stricter check, the merge preview must have that same workflow tree and leave no intent pending. If the release has an Action floating tag, an anchor branch keeps the tagged commit's workflow files available until the publisher moves the floating tag. Allow GitHub Actions to create, force-push and delete branches matching `intentional-release/**/*`.
 
 The build action is a composite action that release.yml runs in a checkout of the tagged commit. Name it as `./` or `./` and a folder of this repository, or as `owner/repository@ref` or `owner/repository/folder@ref` for one in another repository, where `ref` is any tag, branch or commit Git accepts as a ref name. Every character must also be one YAML carries as it is in a quoted value: no control characters, U+FFFE, U+FFFF, U+0085, U+2028 or U+2029. The formula action is named the same way. [`scripts/action-reference-pattern.mjs`](scripts/action-reference-pattern.mjs) builds the pattern the template checks these names with. It takes the inputs `target`, the build's name, and `output-directory`, the folder to write that build's files to. The formula action takes the inputs `release`, `version`, `files-directory`, the folder that holds the GitHub Release's files, and `output`, the file to write the formula to. [`tests/fixtures/release-chain/intentional-actions`](tests/fixtures/release-chain/intentional-actions) holds Intentional's own build and formula actions.
 
@@ -134,7 +137,7 @@ Inside a hook, `github.workflow` is the name of `run-<hook>.yml`, and both `inpu
 Before it tags a release, `version.yml` checks each hook's workflow at the commit it tags. It refuses one that does not declare `workflow_call`, needs an input, or starts on a tag push, a tag's creation or a GitHub Release, and its log says what to change:
 
 - On the default branch route, it checks the version commit before it pushes the commit and its tags together, so a refused hook lands nothing. Fix the workflow on the default branch, and the next cut releases.
-- On the release pull request route, each rebuild of `release/next` checks the release pull request. A refused hook puts the problem at the top of the pull request's description and fails the run, but does not block the merge. Once the pull request has merged, `version.yml` refuses to tag a landed commit whose hook is refused, every time it runs. Land the fix with an intent for a release unit the release carries, such as `intentional add --release-unit app:patch --message "Run the docs workflow in each release."`, so the next run folds it into the waiting release, then merge the release pull request again.
+- On the release pull request route, each rebuild of `intentional-release/next` checks the release pull request. A refused hook puts the problem at the top of the pull request's description and fails the run, but does not block the merge. Once the pull request has merged, `version.yml` refuses to tag a landed commit whose hook is refused, every time it runs. Land the fix with an intent for a release unit the release carries, such as `intentional add --release-unit app:patch --message "Run the docs workflow in each release."`, so the next run folds it into the waiting release, then merge the release pull request again.
 
 For every other workflow that starts on a tag push, a tag's creation or a GitHub Release, `version.yml` writes a warning to its job summary, which says what the trigger does at the repository's level, and goes on.
 

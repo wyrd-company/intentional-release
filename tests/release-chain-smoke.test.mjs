@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   applied,
+  fixturePath,
   intentionalAnswers,
   intentionalModel,
   render,
@@ -49,7 +50,7 @@ test("only the verified draft downloader holds a write token", () => {
   const upload = jobs.download.steps.find(({ uses }) =>
     uses?.startsWith("actions/upload-artifact@"),
   );
-  for (const name of ["binaries", "crates", "npm", "homebrew"]) {
+  for (const name of ["binaries", "crates", "npm", "homebrew", "action"]) {
     const download = jobs[name].steps.find(({ uses }) =>
       uses?.startsWith("actions/download-artifact@"),
     );
@@ -129,8 +130,14 @@ test("npm downloaders receive the staged file convention only when selected", ()
 });
 
 const homebrewMatrix = (github_release_builds) =>
-  readWorkflow(applied({ ...answers, github_release_builds }), "smoke").jobs
-    .homebrew.strategy.matrix.runner;
+  readWorkflow(
+    applied({
+      ...answers,
+      targets: ["github-release", "homebrew"],
+      github_release_builds,
+    }),
+    "smoke",
+  ).jobs.homebrew.strategy.matrix.runner;
 
 test("Homebrew follows the release smoke runners for its supported platforms", () => {
   assert.deepEqual(
@@ -180,6 +187,126 @@ test("the interview refuses Homebrew when the only build is ARM Linux", () => {
     unsupported.result.label,
     /Homebrew needs an x86-64 Linux or macOS archive/,
   );
+});
+
+test("the tagged Action runs after the staged build has been installed on its native runner", () => {
+  const rendered = applied({
+    ...answers,
+    targets: ["github-release", "github-action-major-tag"],
+    github_release_builds: [
+      "mac-arm macos-latest",
+      "aarch64-unknown-linux-gnu ubuntu-latest Ubuntu-24.04-ARM",
+      "x86_64-unknown-linux-gnu ubuntu-latest",
+    ],
+    github_action_smoke_inputs: [
+      "command=check",
+      'working-directory=./a=b "c"',
+      "true=",
+    ],
+  });
+  const { action, report } = readWorkflow(rendered, "smoke").jobs;
+  assert.equal(action["runs-on"], "ubuntu-24.04-arm");
+  assert.ok(report.needs.includes("action"));
+  assert.equal(action.steps.at(-3).with.path, `\${{ runner.temp }}/staged`);
+  assert.equal(action.steps.at(-2).uses, answers.github_release_smoke_recipe);
+  assert.deepEqual(action.steps.at(-2).with, {
+    target: "aarch64-unknown-linux-gnu",
+    version: `\${{ needs.download.outputs.version }}`,
+    "files-directory": `\${{ runner.temp }}/staged/github-release`,
+  });
+  assert.equal(action.steps.at(-1).uses, "./");
+  assert.deepEqual(action.steps.at(-1).with, {
+    command: "check",
+    "working-directory": './a=b "c"',
+    true: "",
+  });
+  for (const entry of action.steps.slice(-3)) {
+    assert.equal(entry.if, "steps.verify.outputs.answer == 'run'");
+  }
+});
+
+test("the Intentional smoke recipe puts the executable from the staged archive on PATH", () => {
+  const recipe = spawnSync(
+    "yq",
+    [
+      ".runs.steps[0].run",
+      fixturePath("intentional-actions/smoke-release/action.yml"),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(recipe.status, 0, recipe.stderr);
+  const root = mkdtempSync(join(scratch, "action-path-"));
+  const artifact = "intentional-linux-x86_64";
+  mkdirSync(join(root, artifact));
+  writeFileSync(
+    join(root, artifact, "intentional"),
+    '#!/bin/bash\nif [[ "$1" == --version ]]; then echo "intentional 0.5.2"; else echo "--take-over --baseline"; fi\n',
+    { mode: 0o755 },
+  );
+  const packed = spawnSync("tar", ["-czf", `${artifact}.tar.gz`, artifact], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  assert.equal(packed.status, 0, packed.stderr);
+  const pathFile = join(root, "path");
+  const installed = spawnSync("bash", ["-e", "-c", recipe.stdout], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      TARGET: "x86_64-unknown-linux-gnu",
+      VERSION: "0.5.2",
+      FILES: root,
+      RUNNER_OS: "Linux",
+      RUNNER_TEMP: root,
+      GITHUB_PATH: pathFile,
+    },
+  });
+  assert.equal(installed.status, 0, installed.stderr);
+  const path = readFileSync(pathFile, "utf8").trim();
+  const binary = spawnSync("intentional", ["--version"], {
+    env: { ...process.env, PATH: `${path}:${process.env.PATH}` },
+    encoding: "utf8",
+  });
+  assert.equal(binary.status, 0, binary.stderr);
+  assert.equal(binary.stdout.trim(), "intentional 0.5.2");
+});
+
+test("a self-contained Action needs no draft assets or smoke inputs", () => {
+  const rendered = applied({
+    ...answers,
+    targets: ["github-action-major-tag"],
+    github_action_unit: "intentional-docs",
+    github_action_from_release: false,
+    github_action_smoke_inputs: [],
+  });
+  const { action, download } = readWorkflow(rendered, "smoke").jobs;
+  const target = "github-action-major-tag";
+  const result = step(
+    download.steps.find(({ id }) => id === "select").run,
+    rendered.target,
+    {
+      STEP: `smoked:${target}`,
+      TARGETS: JSON.stringify([target]),
+      VERSIONS: '{"intentional-docs":"1.2.3"}',
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.outputs, {
+    target,
+    version: "1.2.3",
+    files: "[]",
+    archives: "false",
+  });
+  assert.equal(action.steps.at(-1).uses, "./");
+  assert.equal(action.steps.at(-1).with, undefined);
+  assert.equal(action.steps.length, 4);
+  for (const entry of download.steps.slice(-2)) {
+    assert.equal(
+      entry.if,
+      "steps.verify.outputs.answer == 'run' && (steps.select.outputs.archives == 'true' || steps.select.outputs.files != '[]')",
+    );
+  }
 });
 
 test("npm publishes the staged Windows prerelease with a local tag and native config paths", () => {
@@ -312,7 +439,8 @@ test("file selection uses the target unit's version and requires the named step"
   const script = jobs.download.steps.find(({ id }) => id === "select").run;
   const env = {
     VERSIONS: '{"intentional":"1.2.3","intentional-docs":"12.0.0"}',
-    TARGETS: '["github-release","crates-io","npm","homebrew"]',
+    TARGETS:
+      '["github-release","crates-io","npm","homebrew","github-action-major-tag"]',
   };
   const expected = [
     ["github-release", [], true],
@@ -323,6 +451,7 @@ test("file selection uses the target unit's version and requires the named step"
     ],
     ["npm", ["wyrd-company-intentional-1.2.3.tgz"], true],
     ["homebrew", ["intentional.rb"], true],
+    ["github-action-major-tag", [], true],
   ];
   for (const [target, files, archives] of expected) {
     const run = step(script, rendered.target, {

@@ -52,6 +52,12 @@ const intentionalPlan = {
         path: "Formula/intentional.rb",
       },
     },
+    "github-action-major-tag": {
+      kind: "github-action-major-tag",
+      release_unit: "intentional",
+      follows: ["github-release"],
+      consumer_path: {},
+    },
   },
   environments: [],
   gates: [
@@ -66,7 +72,9 @@ const intentionalPlan = {
     "smoked:crates-io": "smoke.yml",
     "smoked:npm": "smoke.yml",
     "smoked:homebrew": "smoke.yml",
+    "smoked:github-action-major-tag": "smoke.yml",
     "published:github-release": "publish-github-release.yml",
+    "published:github-action-major-tag": "publish-github-action-major-tag.yml",
     "published:crates-io": "publish-crates-io.yml",
     "published:npm": "publish-npm.yml",
     "published:homebrew": "publish-homebrew.yml",
@@ -76,9 +84,11 @@ const intentionalPlan = {
 
 // What the template writes for Intentional's answers.
 const intentionalFiles = [
+  ".github/actions/intentional-release/branch-refs.sh",
   ".github/actions/intentional-release/cut/action.yml",
   ".github/actions/intentional-release/cut/cut.sh",
   ".github/actions/intentional-release/cut/hooks.sh",
+  ".github/actions/intentional-release/cut/release-contents.sh",
   ".github/actions/intentional-release/describe/action.yml",
   ".github/actions/intentional-release/describe/describe.sh",
   ".github/actions/intentional-release/download/smoke-crates.sh",
@@ -86,6 +96,8 @@ const intentionalFiles = [
   ".github/actions/intentional-release/download/smoke-npm.sh",
   ".github/actions/intentional-release/install/action.yml",
   ".github/actions/intentional-release/publish/download.sh",
+  ".github/actions/intentional-release/publish/older-anchors.mjs",
+  ".github/actions/intentional-release/release-targets.jq",
   ".github/actions/intentional-release/report/action.yml",
   ".github/actions/intentional-release/report/index.mjs",
   ".github/actions/intentional-release/service.mjs",
@@ -97,6 +109,7 @@ const intentionalFiles = [
   ".github/workflows/abandon.yml",
   ".github/workflows/announce.yml",
   ".github/workflows/publish-crates-io.yml",
+  ".github/workflows/publish-github-action-major-tag.yml",
   ".github/workflows/publish-github-release.yml",
   ".github/workflows/publish-homebrew.yml",
   ".github/workflows/publish-npm.yml",
@@ -109,7 +122,9 @@ const intentionalSetup = [
   "- Install the Intentional GitHub App on this repository. Installing it registers the repository with Intentional Release.",
   "- Add the action ./.github/actions/build-release, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. release.yml runs it for each of x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-pc-windows-msvc.",
   "- Add the action ./.github/actions/smoke-release, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.",
+  "- Have ./.github/actions/smoke-release add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.",
   "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, it writes to output a formula for version that installs the GitHub Release files in files-directory from release's GitHub Release.",
+  "- Reserve intentional-release/ for the release chain. Its branches include intentional-release/next, intentional-release/candidate and the branches under intentional-release/anchor/. Let GitHub Actions create, force-push and delete branches matching intentional-release/**/* in your branch protection rules and rulesets. You can delete the candidate marker once no release pull request is open and the latest release on the default branch is tagged. You can delete an anchor once its release has ended and no major-tag publish run for it is queued or in progress in GitHub.",
   "- On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: intentional-core, intentional-cli.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: @wyrd-company/intentional.",
   "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. When it is unset, the installer uses its normal download path.",
@@ -192,6 +207,7 @@ describe("release chain template", () => {
       crates_io_unit,
       npm_unit,
       homebrew_unit,
+      github_action_unit,
       ...answers
     } = intentionalAnswers;
     const run = applied(withModel(answers, model));
@@ -212,6 +228,7 @@ describe("release chain template", () => {
           crates_io_unit: null,
           npm_unit: null,
           homebrew_unit: null,
+          github_action_unit: null,
         },
         model,
       ),
@@ -248,6 +265,7 @@ describe("release chain template", () => {
       "ci_workflow",
       "crates_io_packages",
       "crates_io_unit",
+      "github_action_unit",
       "github_release_builds",
       "github_release_recipe",
       "github_release_smoke_recipe",
@@ -303,7 +321,13 @@ describe("release chain template", () => {
   });
 
   test("renders a valid plan for every set of the offered targets", () => {
-    const offered = ["github-release", "crates-io", "npm", "homebrew"];
+    const offered = [
+      "github-release",
+      "crates-io",
+      "npm",
+      "homebrew",
+      "github-action-major-tag",
+    ];
     const answers = {
       github_release_builds: ["linux ubuntu-latest"],
       crates_io_packages: ["example"],
@@ -357,6 +381,57 @@ describe("release chain template", () => {
     });
   });
 
+  test("an Action that installs release files requires a GitHub Release from its own unit", () => {
+    for (const [overrides, message] of [
+      [
+        { targets: ["github-action-major-tag"] },
+        /Select the github-release target/,
+      ],
+      [
+        { github_action_unit: "intentional-docs" },
+        /The Action's unit intentional-docs and the GitHub Release's unit intentional must be the same/,
+      ],
+      [
+        {
+          targets: ["github-release", "github-action-major-tag"],
+          github_release_builds: ["mac-arm macos-15"],
+        },
+        /Configure a Linux smoke runner/,
+      ],
+      [
+        { github_action_smoke_inputs: ["command=check", "COMMAND=plan"] },
+        /A smoke test input is named more than once/,
+      ],
+    ]) {
+      const run = render(withModel({ ...intentionalAnswers, ...overrides }));
+      assert.equal(run.result.kind, "stop");
+      assert.match(
+        [...(run.result.messages ?? []), run.result.label].join("\n"),
+        message,
+      );
+      assert.deepEqual(filesIn(run.target), []);
+    }
+  });
+
+  test("refuses Action smoke input values that cannot be rendered as YAML strings", () => {
+    for (const codePoint of [
+      0x00, 0x1f, 0x7f, 0x85, 0x86, 0x9f, 0x2028, 0x2029, 0xfffe, 0xffff,
+    ]) {
+      const run = render(
+        withModel({
+          ...intentionalAnswers,
+          github_action_smoke_inputs: [
+            `command=a${String.fromCodePoint(codePoint)}b`,
+          ],
+        }),
+      );
+      const label = `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
+      assert.equal(run.exit, 4, label);
+      assert.ok(run.result.errors.github_action_smoke_inputs, label);
+      assert.deepEqual(filesIn(run.target), [], label);
+    }
+  });
+
   test("the release pull request route adds its setup", () => {
     const route = applied(
       withModel({ ...intentionalAnswers, requires_pull_requests: true }),
@@ -372,11 +447,13 @@ describe("release chain template", () => {
       "- In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.";
     const stricterItem =
       "- In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.";
-    const [app, build, smoke, formula, ...credentials] = intentionalSetup;
+    const [app, build, smoke, action, formula, ...credentials] =
+      intentionalSetup;
     assert.deepEqual(setupList(route.result), [
       app,
       build,
       smoke,
+      action,
       formula,
       actionsItem,
       ...credentials,
@@ -385,6 +462,7 @@ describe("release chain template", () => {
       app,
       build,
       smoke,
+      action,
       formula,
       actionsItem,
       stricterItem,

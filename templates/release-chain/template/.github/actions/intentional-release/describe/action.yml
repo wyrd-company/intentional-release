@@ -6,6 +6,9 @@ inputs:
     description: The release's version tag.
     required: true
 outputs:
+  commit:
+    description: The commit the release's version tag names.
+    value: ${{ steps.describe.outputs.commit }}
   units:
     description: The release units the release carries, as JSON, in the order of their ids.
     value: ${{ steps.describe.outputs.units }}
