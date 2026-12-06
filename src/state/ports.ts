@@ -1,7 +1,5 @@
-// The ports the release saga uses in the Worker. The release index records
-// each release's check run, which the webhook Worker reads to find the
-// release a pressed button belongs to. GitHub (task 10) and the rest of
-// the release index (task 9) are not built yet.
+// The ports the release saga uses in the Worker. The release index is the
+// repository's own Durable Object. GitHub (task 10) is not built yet.
 
 import { createGitHubApp, type GitHubAppEnv } from "../github/app.ts";
 import type { GitHub, ReleaseIndex, SagaPorts } from "../saga/ports.ts";
@@ -33,26 +31,26 @@ const pendingGitHub: GitHub = {
 };
 
 /**
- * The release index of the release's repository, one Durable Object per
- * repository named by its numeric ID, which the release id begins with.
- * It records the release's current check run. Until task 9 builds the rest,
- * it learns nothing else and keeps `release-order` waiting, so nothing
- * reaches production or a registry.
+ * The release index of the release's repository: one Durable Object per
+ * repository, named by its numeric ID, which the release id begins with.
  */
 export const releaseIndexOf = (
   namespace: SagaEnv["RELEASE_INDEX"],
-): ReleaseIndex => ({
-  async releaseChanged() {},
-  async recordReleaseCheck(releaseId, checkRunId) {
-    const repositoryId = releaseId.slice(0, releaseId.indexOf("/"));
-    await namespace
-      .getByName(repositoryId)
-      .recordReleaseCheck(releaseId, checkRunId);
-  },
-  async releaseOrder() {
-    return { state: "waiting" };
-  },
-});
+): ReleaseIndex => {
+  const indexOf = (releaseId: string) =>
+    namespace.getByName(releaseId.slice(0, releaseId.indexOf("/")));
+  return {
+    async releaseChanged(summary) {
+      await indexOf(summary.releaseId).releaseChanged(summary);
+    },
+    async recordReleaseCheck(releaseId, checkRunId) {
+      await indexOf(releaseId).recordReleaseCheck(releaseId, checkRunId);
+    },
+    async releaseOrder(releaseId) {
+      return indexOf(releaseId).releaseOrder(releaseId);
+    },
+  };
+};
 
 export const sagaPorts = (env: SagaEnv): SagaPorts => {
   const app = createGitHubApp(env);
