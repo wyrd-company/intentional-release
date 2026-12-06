@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { createTestHarness } from "wrangler";
 import { World } from "./support/saga-world.ts";
@@ -18,9 +18,16 @@ const serving = { state: "serving" };
 const digest = (text, algorithm = "sha256", encoding = "hex") =>
   createHash(algorithm).update(text).digest(encoding);
 
+const tokenUrl = `${api}/app/installations/51/access_tokens`;
 const repoMetadata = {
+  [tokenUrl]: { json: { token: "fixture-installation-token" } },
   [`${api}/repositories/${repositoryId}`]: {
-    json: { id: repositoryId, full_name: repository },
+    json: {
+      id: repositoryId,
+      full_name: repository,
+      owner: { id: 77 },
+      default_branch: "main",
+    },
   },
 };
 const target = (kind, consumer_path, files = []) => ({
@@ -33,12 +40,17 @@ const target = (kind, consumer_path, files = []) => ({
   built: { commit },
 });
 
+const { privateKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
 const server = createTestHarness({
   workers: [
     {
       config: {
         name: "publish-target-probe",
         main: "tests/fixtures/publish-target-worker.mjs",
+        vars: { GITHUB_APP_ID: "1234", GITHUB_APP_PRIVATE_KEY: privateKey },
         compatibility_date: "2026-11-29",
       },
     },
@@ -73,8 +85,44 @@ describe("GitHub Release", () => {
       [lookup]: { json },
     });
 
-  test("serves when the tagged public release holds the staged asset", async () => {
-    assert.deepEqual((await run(release)).result, serving);
+  test("serves when the scoped installation token reads the tagged release and staged asset", async () => {
+    const { result, calls } = await run(release);
+    assert.deepEqual(result, serving);
+    assert.deepEqual(calls, [
+      {
+        url: tokenUrl,
+        redirect: "manual",
+        authorization: "app",
+        timed: true,
+        body: {
+          repository_ids: [repositoryId],
+          permissions: { metadata: "read" },
+        },
+      },
+      {
+        url: `${api}/repositories/${repositoryId}`,
+        redirect: "manual",
+        authorization: "installation",
+        timed: true,
+      },
+      {
+        url: lookup,
+        redirect: "manual",
+        authorization: "installation",
+        timed: true,
+      },
+    ]);
+  });
+
+  test("shows GitHub's HTTP status while a release lookup waits", async () => {
+    const { result } = await probe(target("github-release", {}, [file]), {
+      ...repoMetadata,
+      [lookup]: { status: 403 },
+    });
+    assert.deepEqual(result, {
+      state: "not-serving",
+      detail: "GitHub Release returned HTTP 403",
+    });
   });
 
   test("waits for the draft to go public and every staged asset to appear", async () => {
@@ -306,7 +354,7 @@ describe("GitHub Action's floating tag", () => {
   test("peels nested annotated tags to the built commit", async () => {
     const first = "a".repeat(40);
     const second = "b".repeat(40);
-    const { result } = await run(
+    const { result, calls } = await run(
       { type: "tag", sha: first },
       {
         [`${annotation}/${first}`]: {
@@ -318,6 +366,31 @@ describe("GitHub Action's floating tag", () => {
       },
     );
     assert.deepEqual(result, serving);
+    assert.deepEqual(
+      calls
+        .slice(1)
+        .map(({ url, authorization, timed }) => [url, authorization, timed]),
+      [
+        [`${api}/repositories/${repositoryId}`, "installation", true],
+        [lookup, "installation", true],
+        [`${annotation}/${first}`, "installation", true],
+        [`${annotation}/${second}`, "installation", true],
+      ],
+    );
+  });
+
+  test("shows GitHub's HTTP status while a floating tag lookup waits", async () => {
+    const { result } = await probe(
+      target("github-action-major-tag", { tag: floating }),
+      {
+        ...repoMetadata,
+        [lookup]: { status: 429 },
+      },
+    );
+    assert.deepEqual(result, {
+      state: "not-serving",
+      detail: "GitHub floating tag returned HTTP 429",
+    });
   });
 
   test("waits while the floating tag points to another commit", async () => {

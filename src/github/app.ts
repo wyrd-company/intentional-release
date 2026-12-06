@@ -85,6 +85,16 @@ interface RepositoryMetadata {
   defaultBranch: string;
 }
 
+/** Reads the publish targets in one repository through its scoped App token. */
+export interface GitHubPublishRepository {
+  readRelease(tag: string): Promise<Response>;
+  readTagRef(tag: string): Promise<Response>;
+  readAnnotatedTag(sha: string): Promise<Response>;
+}
+
+const repositoryPath = (name: string) =>
+  `/repos/${name.split("/").map(encodeURIComponent).join("/")}`;
+
 export function createGitHubApp(
   env: GitHubAppEnv,
   request: typeof fetch = fetch,
@@ -92,10 +102,11 @@ export function createGitHubApp(
   async function call(
     path: string,
     token: string,
-    body?: object,
+    { body, signal }: { body?: object; signal?: AbortSignal } = {},
   ): Promise<Response> {
     return request(`${githubApi}${path}`, {
       method: body ? "POST" : "GET",
+      signal,
       redirect: "manual",
       headers: {
         accept: "application/vnd.github+json",
@@ -110,14 +121,18 @@ export function createGitHubApp(
 
   async function getInstallationToken(
     registration: Registration,
+    signal?: AbortSignal,
   ): Promise<string> {
     const jwt = await signAppJwt(env);
     const response = await call(
       `/app/installations/${registration.installationId}/access_tokens`,
       jwt,
       {
-        repository_ids: [registration.repositoryId],
-        permissions: { metadata: "read" },
+        body: {
+          repository_ids: [registration.repositoryId],
+          permissions: { metadata: "read" },
+        },
+        signal,
       },
     );
     if (!response.ok)
@@ -133,10 +148,12 @@ export function createGitHubApp(
   async function getRepositoryMetadata(
     registration: Registration,
     token: string,
+    signal?: AbortSignal,
   ): Promise<RepositoryMetadata | undefined> {
     const response = await call(
       `/repositories/${registration.repositoryId}`,
       token,
+      { signal },
     );
     if (!response.ok)
       throw new DependencyFailure(
@@ -177,6 +194,34 @@ export function createGitHubApp(
         await getInstallationToken(registration),
       );
     },
+    async getPublishRepository(
+      registration: Registration,
+      signal: AbortSignal,
+    ): Promise<GitHubPublishRepository | undefined> {
+      const token = await getInstallationToken(registration, signal);
+      const repository = await getRepositoryMetadata(
+        registration,
+        token,
+        signal,
+      );
+      if (!repository) return;
+
+      const repo = repositoryPath(repository.fullName);
+      return {
+        readRelease: (tag) =>
+          call(`${repo}/releases/tags/${encodeURIComponent(tag)}`, token, {
+            signal,
+          }),
+        readTagRef: (tag) =>
+          call(`${repo}/git/ref/tags/${encodeURIComponent(tag)}`, token, {
+            signal,
+          }),
+        readAnnotatedTag: (sha) =>
+          call(`${repo}/git/tags/${encodeURIComponent(sha)}`, token, {
+            signal,
+          }),
+      };
+    },
     async hasWriteAccess(
       registration: Registration,
       sender: { login: string; id: number },
@@ -185,12 +230,9 @@ export function createGitHubApp(
       const repository = await getRepositoryMetadata(registration, token);
       if (!repository) return false;
 
-      const name = repository.fullName
-        .split("/")
-        .map(encodeURIComponent)
-        .join("/");
+      const repo = repositoryPath(repository.fullName);
       const response = await call(
-        `/repos/${name}/collaborators/${encodeURIComponent(sender.login)}/permission`,
+        `${repo}/collaborators/${encodeURIComponent(sender.login)}/permission`,
         token,
       );
       if (response.status === 404) return false;

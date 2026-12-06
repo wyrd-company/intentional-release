@@ -1,7 +1,11 @@
+import type { GitHubPublishRepository } from "../github/app.ts";
 import type { PublishCheck, PublishTargets } from "../saga/ports.ts";
 
 type CheckRequest = Parameters<PublishTargets["check"]>[0];
-type GitHubReader = (endpoint: string) => Promise<Response>;
+type ReadGitHub = (
+  repositoryId: number,
+  signal: AbortSignal,
+) => Promise<GitHubPublishRepository | undefined>;
 
 const serving: PublishCheck = { state: "serving" };
 const waiting: PublishCheck = { state: "not-serving" };
@@ -67,13 +71,11 @@ const hex = (bytes: Uint8Array) =>
 
 async function checkGitHubRelease(
   request: CheckRequest,
-  github: GitHubReader,
-  repo: string,
+  github: GitHubPublishRepository,
 ): Promise<PublishCheck> {
-  const response = await github(
-    `${repo}/releases/tags/${encodeURIComponent(request.unit.tag)}`,
-  );
-  if (!response.ok) return waiting;
+  const response = await github.readRelease(request.unit.tag);
+  if (!response.ok)
+    return notServing(`GitHub Release returned HTTP ${response.status}`);
   const release = await response.json<{
     tag_name?: string;
     draft?: boolean;
@@ -106,14 +108,14 @@ interface GitObject {
 
 async function checkActionTag(
   request: CheckRequest,
-  github: GitHubReader,
-  repo: string,
+  github: GitHubPublishRepository,
 ): Promise<PublishCheck> {
   const { tag } = request.plan.consumer_path;
   const { commit } = request.built;
   if (typeof tag !== "string" || typeof commit !== "string") return waiting;
-  const ref = await github(`${repo}/git/ref/tags/${encodeURIComponent(tag)}`);
-  if (!ref.ok) return waiting;
+  const ref = await github.readTagRef(tag);
+  if (!ref.ok)
+    return notServing(`GitHub floating tag returned HTTP ${ref.status}`);
   const found = await ref.json<{ ref?: string; object?: GitObject }>();
   if (found.ref !== `refs/tags/${tag}`) return waiting;
   let { object } = found;
@@ -123,24 +125,14 @@ async function checkActionTag(
     // be an annotated tag.
     if (seen.has(object.sha)) return waiting;
     seen.add(object.sha);
-    const annotation = await github(`${repo}/git/tags/${object.sha}`);
-    if (!annotation.ok) return waiting;
+    const annotation = await github.readAnnotatedTag(object.sha);
+    if (!annotation.ok)
+      return notServing(
+        `GitHub annotated tag returned HTTP ${annotation.status}`,
+      );
     ({ object } = await annotation.json<{ object?: GitObject }>());
   }
   return object?.type === "commit" && object.sha === commit ? serving : waiting;
-}
-
-function fetchGitHub(
-  request: typeof fetch,
-  endpoint: string,
-): Promise<Response> {
-  return request(`https://api.github.com${endpoint}`, {
-    headers: {
-      accept: "application/vnd.github+json",
-      "user-agent": userAgent,
-      "x-github-api-version": "2022-11-28",
-    },
-  });
 }
 
 async function checkHomebrew(
@@ -298,28 +290,21 @@ async function checkNpm(
 async function checkTarget(
   target: CheckRequest,
   request: typeof fetch,
+  readGitHub: ReadGitHub,
+  signal: AbortSignal,
 ): Promise<PublishCheck> {
-  const github: GitHubReader = (endpoint) => fetchGitHub(request, endpoint);
   const { kind, consumer_path: consumer } = target.plan;
   switch (kind) {
     case "github-release":
     case "github-action-major-tag": {
-      // Resolve the public repository's current name by its stable ID.
-      const response = await github(`/repositories/${target.repositoryId}`);
-      if (!response.ok) return waiting;
-      const repository = await response.json<{
-        id?: number;
-        full_name?: string;
-      }>();
-      if (
-        repository.id !== target.repositoryId ||
-        typeof repository.full_name !== "string"
-      )
-        return waiting;
-      const repo = `/repos/${path(repository.full_name)}`;
+      const github = await readGitHub(target.repositoryId, signal);
+      if (!github)
+        return notServing(
+          "No matching GitHub App registration for the release repository",
+        );
       return kind === "github-release"
-        ? checkGitHubRelease(target, github, repo)
-        : checkActionTag(target, github, repo);
+        ? checkGitHubRelease(target, github)
+        : checkActionTag(target, github);
     }
     case "homebrew":
       return checkHomebrew(target, request);
@@ -360,14 +345,18 @@ async function checkTarget(
 }
 
 export function createPublishTargets(
+  readGitHub: ReadGitHub,
   request: typeof fetch = fetch,
 ): PublishTargets {
   return {
     async check(target) {
       const signal = AbortSignal.timeout(CHECK_TIMEOUT_MS);
       try {
-        return await checkTarget(target, (url, init) =>
-          request(url, { ...init, signal }),
+        return await checkTarget(
+          target,
+          (url, init) => request(url, { ...init, signal }),
+          readGitHub,
+          signal,
         );
       } catch (error) {
         return notServing(

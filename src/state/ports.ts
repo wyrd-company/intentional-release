@@ -3,12 +3,15 @@
 // release a pressed button belongs to. GitHub (task 10) and the rest of
 // the release index (task 9) are not built yet.
 
+import { createGitHubApp, type GitHubAppEnv } from "../github/app.ts";
 import type { GitHub, ReleaseIndex, SagaPorts } from "../saga/ports.ts";
 import { createPublishTargets } from "./publish-targets.ts";
 import type { ReleaseIndex as ReleaseIndexObject } from "./release-index.ts";
+import type { RepositoryRegistrations } from "./repository-registrations.ts";
 
-export interface SagaEnv {
+export interface SagaEnv extends GitHubAppEnv {
   RELEASE_INDEX: DurableObjectNamespace<ReleaseIndexObject>;
+  REPOSITORY_REGISTRATIONS: DurableObjectNamespace<RepositoryRegistrations>;
 }
 
 const notYet = "the service cannot call GitHub yet";
@@ -51,9 +54,18 @@ export const releaseIndexOf = (
   },
 });
 
-export const sagaPorts = (env: SagaEnv): SagaPorts => ({
-  github: pendingGitHub,
-  publishTargets: createPublishTargets(),
-  releaseIndex: releaseIndexOf(env.RELEASE_INDEX),
-  now: () => new Date(),
-});
+export const sagaPorts = (env: SagaEnv): SagaPorts => {
+  const app = createGitHubApp(env);
+  return {
+    github: pendingGitHub,
+    publishTargets: createPublishTargets(async (repositoryId, signal) => {
+      const registration =
+        await env.REPOSITORY_REGISTRATIONS.getByName("github").getRegistration(
+          repositoryId,
+        );
+      if (registration) return app.getPublishRepository(registration, signal);
+    }),
+    releaseIndex: releaseIndexOf(env.RELEASE_INDEX),
+    now: () => new Date(),
+  };
+};
