@@ -49,17 +49,22 @@ jobs:
         if: steps.verify.outputs.answer == 'run'
         env:{% raw %}
           GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
           COMMIT: ${{ steps.describe.outputs.commit }}
           UNITS: ${{ steps.describe.outputs.units }}{% endraw %}
         run: |
+          # shellcheck source=/dev/null
+          source .github/actions/intentional-release/branch-refs.sh
+          plan=.github/intentional/plan.json
           refs="$(jq -L .github/actions/intentional-release -er --argjson units "$UNITS" '
             include "release-targets";
             release_targets($units)["github-action-major-tag"] as $target
             | if $target == null then error("this release has no Action major tag")
-              else [$target.consumer_path.tag, ($units[] | select(.id == $target.release_unit) | .tag)] | @tsv
+              else ($units[] | select(.id == $target.release_unit)) as $unit
+                | [$target.consumer_path.tag, $unit.tag, $unit.id, $unit.version] | @tsv
               end
-          ' .github/intentional/plan.json)"
-          IFS=$'\t' read -r major_tag unit_tag <<<"$refs"
+          ' "$plan")"
+          IFS=$'\t' read -r major_tag unit_tag action_unit version <<<"$refs"
           if [[ "$(git rev-parse --verify "refs/tags/$unit_tag^{commit}")" != "$COMMIT" ]]; then
             echo "::error::Action unit tag $unit_tag does not point to the release commit $COMMIT."
             exit 1
@@ -76,27 +81,42 @@ jobs:
           }
 
           ref="refs/tags/$major_tag"
+          anchor_prefix="$(anchor_branch_prefix)"
+          own_anchor="$anchor_prefix$RELEASE"
           existing="$(git_remote ls-remote origin "$ref" "$ref^{}")"
           current="$(awk -v ref="$ref" '$2 == ref { print $1 }' <<<"$existing")"
           peeled="$(awk -v ref="$ref^{}" '$2 == ref { print $1 }' <<<"$existing")"
           if [[ "${peeled:-$current}" == "$COMMIT" ]]; then
             echo "The Action major tag $major_tag already points to $COMMIT."
-            exit 0
-          fi
-          options=()
-          if [[ -n "$current" ]]; then
-            options+=(--force-with-lease="$ref:$current")
-          fi
-          if output="$(git_remote push "${options[@]}" origin "$COMMIT:$ref" 2>&1)"; then
-            printf '%s\n' "$output" >&2
           else
-            printf '%s\n' "$output" >&2
-            if [[ "$output" == *"refusing to allow a GitHub App to create or update workflow"* ]]; then
-              echo "::error::GitHub refused to push $major_tag because the release commit's workflow files differ from every branch tip and GITHUB_TOKEN cannot carry the workflows permission."
-            else
-              echo "::error::Could not push the Action major tag $major_tag. See the Git error above."
+            options=()
+            if [[ -n "$current" ]]; then
+              options+=(--force-with-lease="$ref:$current")
             fi
-            exit 1
+            if output="$(git_remote push "${options[@]}" origin "$COMMIT:$ref" 2>&1)"; then
+              printf '%s\n' "$output" >&2
+            else
+              printf '%s\n' "$output" >&2
+              if workflow_permission_refused "$output"; then
+                anchor_at="$(remote_oid git_remote "$own_anchor")" || anchor_at=unknown
+                release_notice error "GitHub refused to push $major_tag to release commit $COMMIT because its workflow files differ from every branch tip and GITHUB_TOKEN cannot carry the workflows permission. ${own_anchor#refs/heads/} is ${anchor_at:-missing}. Point that branch at the release's version tag $RELEASE, or move $major_tag to $COMMIT by hand, then press Retry."
+              else
+                release_notice error "Could not push the Action major tag $major_tag. See the Git error above."
+              fi
+              exit 1
+            fi
+          fi
+          if uses_workflow_token "$plan"; then
+            if anchors="$(git_remote ls-remote origin "$anchor_prefix*")" &&
+              obsolete="$(node .github/actions/intentional-release/publish/older-anchors.mjs "$action_unit" "$version" "$anchor_prefix" "$own_anchor" <<<"$anchors")"; then
+              while IFS=$'\t' read -r sha branch; do
+                if [[ -n "$branch" ]]; then
+                  delete_release_branch git_remote "$branch" "$sha" "The next successful major-tag publish can retry the deletion."
+                fi
+              done <<<"$obsolete"
+            else
+              release_notice warning "Could not read the anchor branches. The next successful major-tag publish can retry the cleanup."
+            fi
           fi
 
   report:

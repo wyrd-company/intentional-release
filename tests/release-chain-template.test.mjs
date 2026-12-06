@@ -84,9 +84,11 @@ const intentionalPlan = {
 
 // What the template writes for Intentional's answers.
 const intentionalFiles = [
+  ".github/actions/intentional-release/branch-refs.sh",
   ".github/actions/intentional-release/cut/action.yml",
   ".github/actions/intentional-release/cut/cut.sh",
   ".github/actions/intentional-release/cut/hooks.sh",
+  ".github/actions/intentional-release/cut/release-contents.sh",
   ".github/actions/intentional-release/describe/action.yml",
   ".github/actions/intentional-release/describe/describe.sh",
   ".github/actions/intentional-release/download/smoke-crates.sh",
@@ -94,6 +96,7 @@ const intentionalFiles = [
   ".github/actions/intentional-release/download/smoke-npm.sh",
   ".github/actions/intentional-release/install/action.yml",
   ".github/actions/intentional-release/publish/download.sh",
+  ".github/actions/intentional-release/publish/older-anchors.mjs",
   ".github/actions/intentional-release/release-targets.jq",
   ".github/actions/intentional-release/report/action.yml",
   ".github/actions/intentional-release/report/index.mjs",
@@ -121,6 +124,7 @@ const intentionalSetup = [
   "- Add the action ./.github/actions/smoke-release, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.",
   "- Have ./.github/actions/smoke-release add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.",
   "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, it writes to output a formula for version that installs the GitHub Release files in files-directory from release's GitHub Release.",
+  "- Reserve intentional-release/ for the release chain. Its branches include intentional-release/next, intentional-release/candidate and the branches under intentional-release/anchor/. Let GitHub Actions create, force-push and delete branches matching intentional-release/**/* in your branch protection rules and rulesets. You can delete the candidate marker once no release pull request is open and the latest release on the default branch is tagged. You can delete an anchor once its release has ended and no major-tag publish run for it is queued or in progress in GitHub.",
   "- On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: intentional-core, intentional-cli.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: @wyrd-company/intentional.",
   "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. When it is unset, the installer uses its normal download path.",

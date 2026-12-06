@@ -28,11 +28,16 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+source "$here/../branch-refs.sh"
 
 route="${1:?route is required: direct or pull-request}"
 default_branch="${2:?the default branch is required}"
 work="${3:?a work directory is required}"
 release_branch="intentional-release/next"
+release_ref="refs/heads/$release_branch"
+candidate_ref="$(candidate_branch_ref)"
+anchor_prefix="$(anchor_branch_prefix)"
 plan_data=".github/intentional/plan.json"
 model=".intentional/release-model.json"
 
@@ -104,9 +109,10 @@ release_plan() {
 # writes the step outputs that report it. The plan data comes from that
 # commit too, as release.yml reads it at the tag.
 tag_and_push() {
-  local plan="$1" directory="$2"
-  shift 2
-  local units release_plan_json event_body release tags=()
+  local plan="$1" directory="$2" phase="$3"
+  shift 3
+  local units release_plan_json event_body release tagged anchor found
+  local tags=() push_options=(--atomic) push_refs=("$@")
   # Everything the report needs is worked out before anything is pushed.
   units="$(units_of "$plan")"
   release="$(jq --raw-output '.[0].tag' <<<"$units")"
@@ -116,10 +122,52 @@ tag_and_push() {
   while IFS= read -r tag; do
     tags+=("refs/tags/$tag")
   done < <(jq --raw-output '.tags[].name' "$plan")
-  git push --atomic origin "$@" "${tags[@]}"
+  tagged="$(git -C "$directory" rev-parse HEAD)"
+  anchor=""
+  if uses_workflow_token "$directory/$plan_data" &&
+    jq -e 'any(.targets[]; .kind == "github-action-major-tag")' <<<"$release_plan_json" >/dev/null; then
+    anchor="$anchor_prefix$release"
+    found="$(remote_oid git "$anchor")"
+    if [[ -z "$found" ]]; then
+      push_options+=(--force-with-lease="$anchor:")
+      push_refs+=("$tagged:$anchor")
+    elif [[ "$found" != "$tagged" ]]; then
+      release_notice error "Branch ${anchor#refs/heads/} already points to $found. The intentional-release/ prefix is reserved for the release chain."
+      return 1
+    fi
+  fi
+  push_cut "$phase" "$tagged" "${anchor#refs/heads/}" "${push_options[@]}" origin "${push_refs[@]}" "${tags[@]}"
+  if [[ "$phase" == landed ]] && [[ "$route" == pull-request ]]; then
+    delete_release_branch git "$candidate_ref" "$marker_was" \
+      "A person can delete it once no release pull request is open and the latest release on the default branch is tagged."
+  fi
   output release "$release"
   output units "$units"
   output event-body "$event_body"
+}
+
+push_cut() {
+  local phase="$1" commit="$2" branches="$3" result changed
+  shift 3
+  if result="$(git push "$@" 2>&1)"; then
+    printf '%s\n' "$result"
+    return 0
+  fi
+  printf '%s\n' "$result" >&2
+  if workflow_permission_refused "$result"; then
+    if [[ "$phase" == landed ]]; then
+      release_notice error "Could not tag landed commit $commit because no branch tip has its .github/workflows/ files. ${candidate_ref#refs/heads/} was ${marker_was:-missing}. Land an intent, let version.yml rebuild $release_branch, then merge the rebuilt pull request. Or point ${candidate_ref#refs/heads/} at $commit and re-run version.yml for CI on the current default-branch tip."
+    elif changed="$(git diff --name-only "$commit^1" "$commit" -- .github/workflows/)"; then
+      if [[ -n "$changed" ]]; then
+        release_notice error "The after-apply command (${AFTER_APPLY:-none}) changed these workflow files: $changed. The version commit must keep the default branch's workflow files. Fix the command or what it writes on the default branch. The next cut applies the pending intents again."
+      elif [[ "$phase" == candidate ]]; then
+        release_notice error "The default branch's .github/workflows/ files changed during the cut. The run for the newer commit rebuilds $release_branch and moves ${candidate_ref#refs/heads/}."
+      fi
+    fi
+  elif [[ -n "$branches" ]]; then
+    branch_push_refusal "$result" "$branches"
+  fi
+  return 1
 }
 
 summary() {
@@ -159,8 +207,12 @@ fi
 # intentional-release/next as this cut found it. The cut updates it only if no one else
 # has since.
 release_branch_was=""
+marker_was=""
 if [[ "$route" == pull-request ]]; then
-  release_branch_was="$(git ls-remote origin "refs/heads/$release_branch" | cut -f1)"
+  release_branch_was="$(remote_oid git "$release_ref")"
+  if uses_workflow_token "$plan_data"; then
+    marker_was="$(remote_oid git "$candidate_ref")"
+  fi
 fi
 
 pending="$(intentional status --json | jq '.intents | length')"
@@ -181,7 +233,7 @@ if ((pending > 0)); then
       # The release hooks of the version commit are checked before it lands.
       bash "$here/hooks.sh" . direct
       # The version commit and its tags land together, or not at all.
-      tag_and_push "$work/intentional-plan.json" . "HEAD:refs/heads/$default_branch"
+      tag_and_push "$work/intentional-plan.json" . direct "HEAD:refs/heads/$default_branch"
       echo "Released: $subject"
       ;;
     pull-request)
@@ -217,7 +269,7 @@ if ((pending > 0)); then
         echo "$default_branch has moved on from $(git rev-parse 'HEAD^1') to $(git rev-parse FETCH_HEAD); the run for its newer commit cuts instead."
         exit 0
       fi
-      release_branch_is="$(git ls-remote origin "refs/heads/$release_branch" | cut -f1)"
+      release_branch_is="$(remote_oid git "$release_ref")"
       if [[ "$release_branch_is" != "$release_branch_was" ]]; then
         echo "$release_branch changed while this cut ran, from ${release_branch_was:-nothing} to ${release_branch_is:-nothing}. The next cut rebuilds it." >&2
         exit 1
@@ -228,10 +280,20 @@ if ((pending > 0)); then
         [[ "$(git rev-parse "$release_branch_was^{tree}")" == "$(git rev-parse 'HEAD^{tree}')" ]] &&
         [[ "$(git rev-parse "$release_branch_was^1")" == "$(git rev-parse 'HEAD^1')" ]]; then
         echo "$release_branch already holds this release."
+        if uses_workflow_token "$plan_data" && [[ "$marker_was" != "$release_branch_was" ]]; then
+          push_cut candidate "$release_branch_was" "${candidate_ref#refs/heads/}" \
+            --force-with-lease="$candidate_ref:$marker_was" origin "$release_branch_was:$candidate_ref"
+        fi
       else
-        # The lease refuses the push if intentional-release/next changed since the cut
-        # found it.
-        git push --force-with-lease="refs/heads/$release_branch:$release_branch_was" origin "HEAD:refs/heads/$release_branch"
+        options=(--atomic --force-with-lease="$release_ref:$release_branch_was")
+        refs=("HEAD:$release_ref")
+        branches="$release_branch"
+        if uses_workflow_token "$plan_data"; then
+          options+=(--force-with-lease="$candidate_ref:$marker_was")
+          refs+=("HEAD:$candidate_ref")
+          branches+=" and ${candidate_ref#refs/heads/}"
+        fi
+        push_cut candidate "$(git rev-parse HEAD)" "$branches" "${options[@]}" origin "${refs[@]}"
         echo "Pushed $release_branch: $subject"
       fi
       output pull-request true
@@ -278,5 +340,5 @@ if ! bash "$here/hooks.sh" "$work/landed" landed; then
   git worktree remove --force "$work/landed"
   exit 1
 fi
-tag_and_push "$work/intentional-plan.json" "$work/landed"
+tag_and_push "$work/intentional-plan.json" "$work/landed" landed
 git worktree remove --force "$work/landed"
