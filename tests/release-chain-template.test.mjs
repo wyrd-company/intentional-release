@@ -538,6 +538,8 @@ describe("release hooks in the interview", () => {
       "docs publish-docs.yml intentional-docs follows=",
       "docs publish-docs.yml intentional-docs permissions=contents:admin",
       "docs publish-docs.yml intentional-docs permissions=root:write",
+      "docs publish-docs.yml intentional-docs permissions=id-token:read",
+      "docs publish-docs.yml intentional-docs permissions=models:write",
       "docs publish-docs.yml intentional-docs permissions=contents:read follows=github-release",
     ]) {
       const run = render(withModel({ ...intentionalAnswers, hooks: [line] }));
@@ -573,6 +575,25 @@ describe("release hooks in the interview", () => {
         ["docs run-other.yml intentional-docs"],
         /a workflow the template writes/,
       ],
+      [
+        [
+          "docs publish-docs.yml intentional-docs follows=github-release,github-release",
+        ],
+        /names a publish target in follows= more than once/,
+      ],
+      [
+        [
+          "docs publish-docs.yml intentional-docs",
+          "page publish-docs.yml intentional follows=npm,github-release,npm",
+        ],
+        /names a publish target in follows= more than once/,
+      ],
+      [
+        [
+          "docs publish-docs.yml intentional-docs permissions=contents:read,contents:write",
+        ],
+        /names a permission scope in permissions= more than once/,
+      ],
     ];
     for (const [hooks, label] of stops) {
       const run = render(withModel({ ...intentionalAnswers, hooks }));
@@ -580,5 +601,24 @@ describe("release hooks in the interview", () => {
       assert.match(JSON.stringify(run.result), label, JSON.stringify(hooks));
       assert.deepEqual(filesIn(run.target), [], JSON.stringify(hooks));
     }
+  });
+
+  test("write only plans the schema takes, for hooks with several targets and every token scope", () => {
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        hooks: [
+          "docs publish-docs.yml intentional-docs follows=github-release,npm,homebrew permissions=contents:read,id-token:write,models:read,artifact-metadata:write",
+          "page publish-docs.yml intentional follows=crates-io,github-release",
+        ],
+      }),
+    );
+    const plan = run.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+    assert.deepEqual(plan.hooks.docs.follows, [
+      "github-release",
+      "npm",
+      "homebrew",
+    ]);
   });
 });

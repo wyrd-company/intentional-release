@@ -847,6 +847,20 @@ describe("a release hook's workflow", () => {
     assert.doesNotMatch(header, /runs the hook's workflow again/);
   });
 
+  test("grants every GitHub token scope the interview takes, and passes actionlint", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: [
+        "docs publish-docs.yml intentional-docs permissions=actions:read,artifact-metadata:write,attestations:write,checks:write,contents:read,deployments:write,discussions:read,id-token:write,issues:none,models:read,packages:read,pages:write,pull-requests:read,repository-projects:none,security-events:read,statuses:write",
+      ],
+    });
+    assert.equal(
+      Object.keys(jobsOf(rendered, "run-docs.yml").hook.permissions).length,
+      16,
+    );
+    actionlint(rendered.target);
+  });
+
   test("reports StepSucceeded for a successful hook and StepFailed with any other result", () => {
     const rendered = renderIntentional({
       ...intentionalAnswers,

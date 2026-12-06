@@ -318,12 +318,12 @@ interview:
     type: text
     prompt: Name a workflow of this repository's own to run in each release as a release hook (empty to finish)
     description: >-
-      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes below the Proven level. Name it here, and Intentional Release runs it as a step of each release instead, at the version tag of its release unit, once publishing may start. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, contents:read when you name none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read. The setup list then says what to change in each workflow.
+      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes below the Proven level. Name it here, and Intentional Release runs it as a step of each release instead, at the version tag of its release unit, once publishing may start. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, each scope once, contents:read when you name none. id-token takes write or none, and models read or none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read. The setup list then says what to change in each workflow.
     loop:
       min: 0
     default: []
     validate:
-      regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: permissions=(?:actions|attestations|checks|contents|deployments|discussions|id-token|issues|models|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)(?:,(?:actions|attestations|checks|contents|deployments|discussions|id-token|issues|models|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none))*)?$'
+      regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?$'
       max: 512
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
@@ -334,6 +334,15 @@ interview:
   - id: hook_follows
     computed: >-
       hooks | join(' ') | split(' ') | select('startingwith', 'follows=') | map('replace', 'follows=', '') | join(',') | split(',') | reject('eq', '') | list
+  # The targets each hook follows, and the permission scopes it names, one
+  # list for each hook. A line with no follows= or permissions= gives a list
+  # of its name alone.
+  - id: hook_follows_lists
+    computed: >-
+      hooks | map('split', 'follows=') | map('last') | map('split', ' ') | map('first') | map('split', ',') | map('list') | list
+  - id: hook_scope_lists
+    computed: >-
+      hooks | map('split', 'permissions=') | map('last') | map('split', ' ') | map('first') | map('replace', ':read', '') | map('replace', ':write', '') | map('replace', ':none', '') | map('split', ',') | map('list') | list
   - flow: stop
     label: A release hook is named more than once. Start the interview again and name each hook once.
     when: hook_names | unique | list | length != hook_names | length
@@ -343,6 +352,12 @@ interview:
   - flow: stop
     label: A release hook follows a publish target this repository does not release to. Start the interview again, and name only the targets you chose.
     when: hook_follows | reject('in', targets) | list | length > 0
+  - flow: stop
+    label: A release hook names a publish target in follows= more than once. Start the interview again and name each target once.
+    when: (hook_follows_lists | map('length') | list) != (hook_follows_lists | map('unique') | map('list') | map('length') | list)
+  - flow: stop
+    label: A release hook names a permission scope in permissions= more than once. Start the interview again and give each scope one level.
+    when: (hook_scope_lists | map('length') | list) != (hook_scope_lists | map('unique') | map('list') | map('length') | list)
   - flow: stop
     label: A release hook names a workflow the template writes, or one named run-*.yml like the workflows it writes for hooks. Start the interview again and name the repository's own workflow.
     when: hook_workflows | select('in', chain_workflows) | list | length > 0 or hook_workflows | select('startingwith', 'run-') | list | length > 0
