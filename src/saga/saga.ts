@@ -290,6 +290,18 @@ export class Saga {
     return { answer: "run" };
   }
 
+  /**
+   * The workflow file the saga runs the step with, from the release's plan:
+   * what dispatch verification holds an asking run's workflow to. Undefined
+   * before the release starts, and for a step the release does not have.
+   */
+  async workflow(step: string): Promise<string | undefined> {
+    const state = await this.#store.load();
+    return state && Object.hasOwn(state.steps, step)
+      ? state.steps[step].workflow
+      : undefined;
+  }
+
   /** The release's status, from the saga's storage. */
   async status(): Promise<ReleaseStatus | undefined> {
     const state = await this.#store.load();

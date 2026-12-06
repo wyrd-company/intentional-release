@@ -82,11 +82,35 @@ test("the consumer delivers each release message to the release's saga once", {
     assert.deepEqual(
       plain(
         await ask((saga) =>
-          saga.verify({ step: "smoked:npm", runId: 7001, attempt: 1 }),
+          saga.verify({
+            step: "smoked:npm",
+            runId: 7001,
+            attempt: 1,
+            workflow: "smoke.yml",
+          }),
         ),
       ),
       { answer: "stop", reason: "smoked:npm has not been dispatched" },
     );
+
+    // Dispatch verification holds a run to the workflow the plan gives its
+    // step: a run of another workflow is refused and claims nothing, even
+    // for the failed build, which the first run of release.yml to ask claims.
+    const claimOf = async () => {
+      const [row] = await storage.exec("SELECT state FROM saga");
+      return JSON.parse(row.state).steps.built.claim;
+    };
+    const build = (workflow) =>
+      ask((saga) =>
+        saga.verify({ step: "built", runId: 7002, attempt: 1, workflow }),
+      );
+    assert.deepEqual(plain(await build("publish.yml")), {
+      refused: "workflow-not-allowed",
+      detail: "built runs only from .github/workflows/release.yml",
+    });
+    assert.equal(await claimOf(), undefined);
+    assert.deepEqual(plain(await build("release.yml")), { answer: "run" });
+    assert.equal(await claimOf(), 7002);
   } catch (error) {
     server.debug();
     throw error;

@@ -20,6 +20,14 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
+/**
+ * Dispatch verification's answer to a run, or its refusal of a run whose
+ * workflow may not do the step.
+ */
+export type Verification =
+  | VerificationAnswer
+  | { refused: "workflow-not-allowed"; detail: string };
+
 /** How long to wait before sending again what could not be sent. */
 const SETTLE_RETRY_MS = 5 * 60 * 1000;
 /** The most messages the queue takes in one batch. */
@@ -149,15 +157,27 @@ export class ReleaseSaga extends DurableObject<Env> {
 
   /**
    * Answers dispatch verification for a run's attempt (the OIDC token's
-   * `run_id` and `run_attempt`), recording its claim.
+   * `run_id` and `run_attempt`), recording its claim. A run of a workflow
+   * file other than the one the plan gives the step is refused before the
+   * saga is asked, as `dispatch-verification` in repository-trust.yml
+   * describes; the check and the saga's answer share one turn.
    */
   verify(request: {
     step: string;
     runId: number;
     attempt: number;
-  }): Promise<VerificationAnswer> {
-    return this.#serially(async () => {
-      const answer = await this.#saga.verify(request);
+    /** The asking run's workflow file, from its token's `workflow_ref`. */
+    workflow: string;
+  }): Promise<Verification> {
+    return this.#serially(async (): Promise<Verification> => {
+      const { step, runId, attempt, workflow } = request;
+      const planned = await this.#saga.workflow(step);
+      if (planned !== undefined && planned !== workflow)
+        return {
+          refused: "workflow-not-allowed",
+          detail: `${step} runs only from .github/workflows/${planned}`,
+        };
+      const answer = await this.#saga.verify({ step, runId, attempt });
       await this.#settle();
       return answer;
     });
