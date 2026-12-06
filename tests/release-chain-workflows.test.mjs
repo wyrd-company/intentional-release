@@ -1146,7 +1146,7 @@ const releaseStarted = (outputs) => {
 
 const actionTarget = "github-action-major-tag";
 
-test("publishes the Action unit's floating tag at the release commit and refuses a different unit commit", () => {
+test("publishes the Action unit's floating tag at the release commit and refuses a different unit commit", async (t) => {
   const repo = repository({
     githubActionUnit: "app-docs",
     targets: [actionTarget],
@@ -1177,14 +1177,21 @@ test("publishes the Action unit's floating tag at the release commit and refuses
   });
   const later = repo.at("main");
   assert.notEqual(later, commit);
+  const workflowFile = join(directory, ".github/workflows", publishWorkflow);
   const script = stepScript(
-    readFileSync(join(directory, ".github/workflows", publishWorkflow), "utf8"),
+    readFileSync(workflowFile, "utf8"),
     "Point the major tag at the release commit",
   );
-  const publish = () =>
+  const publish = (env = {}) =>
     run("bash", ["-e", "-c", script], {
       cwd: directory,
-      env: { UNITS: description.outputs.units, COMMIT: commit },
+      env: {
+        UNITS: description.outputs.units,
+        COMMIT: commit,
+        GH_TOKEN: "test-token",
+        GITHUB_SERVER_URL: "https://github.example",
+        ...env,
+      },
     });
   const ref = "refs/tags/app-docs@0";
   const create = publish();
@@ -1231,6 +1238,70 @@ test("publishes the Action unit's floating tag at the release commit and refuses
   assert.equal(move.status, 0, move.stderr);
   assert.match(move.stderr, /\(forced update\)/);
   assert.equal(repo.at(ref), commit);
+
+  const git = ok("bash", ["-c", "command -v git"]);
+  const bin = mkdtempSync(join(scratch, "tag-publisher-"));
+  writeFileSync(
+    join(bin, "git"),
+    `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  ls-remote|push)
+    test "$GIT_CONFIG_COUNT" = 1
+    test "$GIT_CONFIG_KEY_0" = "http.https://github.example/.extraheader"
+    test "$GIT_CONFIG_VALUE_0" = "AUTHORIZATION: basic $(printf x-access-token:test-token | base64 -w0)"
+    ;;
+esac
+if [[ "$1" == ls-remote && -n "\${RACED_COMMIT:-}" ]]; then
+  "$REAL_GIT" "$@"
+  "$REAL_GIT" -C "$ORIGIN" update-ref "$REF" "$RACED_COMMIT"
+elif [[ "$1" == push && "\${REFUSE_WORKFLOWS:-}" == true ]]; then
+  echo 'refusing to allow a GitHub App to create or update workflow .github/workflows/version.yml without workflows permission' >&2
+  exit 1
+else
+  exec "$REAL_GIT" "$@"
+fi
+`,
+    { mode: 0o755 },
+  );
+  const useWrapper = {
+    PATH: `${bin}:${process.env.PATH}`,
+    REAL_GIT: git,
+    ORIGIN: repo.origin,
+    REF: ref,
+  };
+
+  await t.test("the push lease preserves a concurrent tag move", () => {
+    const raced = repo.at("1.0.1^");
+    ok("git", ["update-ref", ref, later], { cwd: repo.origin });
+    const rejected = publish({ ...useWrapper, RACED_COMMIT: raced });
+    assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+    assert.match(rejected.stderr, /stale info/);
+    assert.equal(repo.at(ref), raced);
+  });
+
+  await t.test(
+    "only the tag step receives the credential and workflow permission refusals explain how to investigate",
+    () => {
+      const job = JSON.parse(
+        ok("yq", ["-o=json", ".jobs.publish", workflowFile]),
+      );
+      assert.equal(job.steps[0].with["persist-credentials"], false);
+      assert.deepEqual(
+        job.steps.flatMap((step) => step.env?.GH_TOKEN ?? []),
+        [`\${{ github.token }}`],
+      );
+      ok("git", ["update-ref", ref, later], { cwd: repo.origin });
+      const rejected = publish({ ...useWrapper, REFUSE_WORKFLOWS: "true" });
+      assert.equal(rejected.status, 1);
+      assert.match(rejected.stderr, /refusing to allow a GitHub App/);
+      assert.match(
+        rejected.stdout,
+        /workflow files differ from every branch tip and GITHUB_TOKEN cannot carry the workflows permission/,
+      );
+      assert.equal(repo.at(ref), later);
+    },
+  );
 });
 
 test("omits the floating tag, its steps, and the unused publish gate from a prerelease", () => {
