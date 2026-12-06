@@ -1241,3 +1241,117 @@ test("dispatch verification claims a step for one run through the ingress and th
     await server.close();
   }
 });
+
+// Release hooks: a plan names each with its `ran:<hook>` workflow, and a
+// hook's run asks for dispatch verification at its release unit's tag, as
+// `release-hooks` in docs/technical-designs/release-workflow-templates.yml
+// and `dispatch-verification` in repository-trust.yml describe.
+
+/** `started` with Intentional's two docs hooks and its docs release unit. */
+const withHooks = () => {
+  const event = structuredClone(started);
+  const { plan } = event.body;
+  plan.units.push({
+    id: "intentional-docs",
+    version: "0.1.6",
+    tag: "intentional-docs@0.1.6",
+  });
+  plan.hooks = {
+    docs: { release_unit: "intentional-docs", follows: ["github-release"] },
+    "product-page": { release_unit: "intentional", follows: [] },
+  };
+  plan.workflows["ran:docs"] = "run-docs.yml";
+  plan.workflows["ran:product-page"] = "run-product-page.yml";
+  return event;
+};
+
+const readStarted = (event) =>
+  readEvent(new Request(`${origin}/v1/events`, post(undefined, event)));
+
+test("a plan's release hooks are accepted, each with its ran:<hook> workflow", async () => {
+  assert.ok(await readStarted(withHooks()));
+});
+
+test("a plan whose release hooks break the plan's rules is refused", async (t) => {
+  const cases = {
+    "a hook of a release unit the plan does not have": (plan) => {
+      plan.hooks.docs.release_unit = "missing";
+    },
+    "a hook that follows no target of the plan": (plan) => {
+      plan.hooks.docs.follows = ["github-release", "missing"];
+    },
+    "a hook without its workflow": (plan) => {
+      delete plan.workflows["ran:docs"];
+    },
+    "a ran: workflow without its hook": (plan) => {
+      delete plan.hooks.docs;
+    },
+  };
+  for (const [name, update] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const event = withHooks();
+      update(event.body.plan);
+      assert.equal(await readStarted(event), undefined);
+      const worker = capture();
+      await assertRefused(
+        await worker.send(await sign(), event),
+        400,
+        "invalid-message",
+        worker.messages,
+      );
+    });
+  }
+});
+
+test("dispatch verification asks the saga for a hook's run at its release unit's tag, naming that tag", async () => {
+  const worker = capture();
+  const token = await atTag("run-docs.yml", "intentional-docs@0.1.6", {
+    run_id: "734561296",
+    run_attempt: "2",
+  });
+  await assertAnswer(
+    await worker.ask(token, { release: "0.6.0", step: "ran:docs" }),
+    { answer: "run" },
+  );
+  assert.deepEqual(worker.verifications, [
+    {
+      saga: `${registration.repositoryId}/0.6.0`,
+      step: "ran:docs",
+      runId: 734561296,
+      attempt: 2,
+      workflow: "run-docs.yml",
+      tag: "intentional-docs@0.1.6",
+    },
+  ]);
+});
+
+test("dispatch verification refuses a hook's run that is not at a tag, before asking the saga", async (t) => {
+  for (const ref of ["refs/heads/0.6.0", "refs/pull/7/merge"]) {
+    await t.test(ref, async () => {
+      const worker = capture();
+      const token = await sign({
+        workflow_ref: `example/release/.github/workflows/run-docs.yml@${ref}`,
+        ref,
+      });
+      await assertRefused(
+        await worker.ask(token, { release: "0.6.0", step: "ran:docs" }),
+        403,
+        "workflow-not-allowed",
+        [],
+      );
+      assert.deepEqual(worker.verifications, []);
+    });
+  }
+});
+
+test("dispatch verification still refuses any other step's run at a hook unit's tag", async () => {
+  const worker = capture();
+  const token = await atTag("publish.yml", "intentional-docs@0.1.6");
+  await assertRefused(
+    await worker.ask(token, asking),
+    403,
+    "workflow-not-allowed",
+    [],
+  );
+  assert.deepEqual(worker.verifications, []);
+});

@@ -582,3 +582,57 @@ describe("release-end: a hook's run holds release order until it settles", () =>
     assert.deepEqual(w.reminders(), []);
   });
 });
+
+describe("dispatch-verification: a hook's run is held to its release unit's tag", () => {
+  test("a hook's run is refused unless it runs the hook's workflow at its unit's tag; any other step's at the release's tag", async () => {
+    const w = await start(world(intentional));
+    const refusal = (step, workflow, tag) =>
+      w.saga.refusal({ step, workflow, ...(tag ? { tag } : {}) });
+    assert.equal(
+      await refusal("ran:docs", "run-docs.yml", "intentional-docs@0.1.6"),
+      undefined,
+    );
+    assert.equal(
+      await refusal("ran:product-page", "run-product-page.yml", "0.5.2"),
+      undefined,
+    );
+    assert.equal(
+      await refusal("ran:docs", "run-docs.yml", "0.5.2"),
+      "ran:docs runs only at refs/tags/intentional-docs@0.1.6",
+    );
+    assert.equal(
+      await refusal("ran:docs", "run-docs.yml"),
+      "ran:docs runs only at refs/tags/intentional-docs@0.1.6",
+      "a run whose tag is not named is at the release's tag",
+    );
+    assert.equal(
+      await refusal(
+        "ran:docs",
+        "run-product-page.yml",
+        "intentional-docs@0.1.6",
+      ),
+      "ran:docs runs only from .github/workflows/run-docs.yml",
+    );
+    assert.equal(
+      await refusal("published:npm", "publish.yml", "intentional-docs@0.1.6"),
+      "published:npm runs only at refs/tags/0.5.2",
+    );
+    assert.equal(await refusal("published:npm", "publish.yml"), undefined);
+  });
+
+  test("before the release starts no hook's run is refused: the saga tells it to stop", async () => {
+    const w = world(intentional);
+    assert.equal(
+      await w.saga.refusal({
+        step: "ran:docs",
+        workflow: "run-docs.yml",
+        tag: "0.5.2",
+      }),
+      undefined,
+    );
+    assert.deepEqual(
+      await w.saga.verify({ step: "ran:docs", runId: 7001, attempt: 1 }),
+      { answer: "stop", reason: "the release has not started" },
+    );
+  });
+});

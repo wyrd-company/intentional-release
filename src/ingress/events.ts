@@ -13,6 +13,7 @@ interface ReleasePlan {
     }
   >;
   environments: { name: string; kind: "staging" | "production" }[];
+  hooks?: Record<string, { release_unit: string; follows: string[] }>;
   gates: string[];
   approval?: "release-check" | "environment-reviewers";
   workflows: Record<string, string>;
@@ -38,7 +39,7 @@ type WorkflowEvent =
     };
 
 function validPlan(event: ReleaseStarted): boolean {
-  const { units, targets, environments, gates, approval, workflows } =
+  const { units, targets, environments, hooks, gates, approval, workflows } =
     event.body.plan;
   const unitIds = new Set(units.map(({ id }) => id));
   if (unitIds.size !== units.length || units[0].tag !== event.release) {
@@ -109,6 +110,18 @@ function validPlan(event: ReleaseStarted): boolean {
   }
   if (ready.length !== targetNames.length) {
     return false;
+  }
+
+  // Each release hook runs as `ran:<hook>` in a release of its release unit,
+  // behind publish targets of the plan.
+  for (const [name, hook] of Object.entries(hooks ?? {})) {
+    if (
+      !unitIds.has(hook.release_unit) ||
+      !hook.follows.every((followed) => dependants.has(followed))
+    ) {
+      return false;
+    }
+    steps.add(`ran:${name}`);
   }
 
   if (approval === "environment-reviewers") {

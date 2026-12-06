@@ -127,9 +127,10 @@ export class ReleaseSaga extends DurableObject<Env> {
   /**
    * Answers dispatch verification for a run's attempt (the OIDC token's
    * `run_id` and `run_attempt`), recording its claim. A run of a workflow
-   * file other than the one the plan gives the step is refused before the
-   * saga is asked, as `dispatch-verification` in repository-trust.yml
-   * describes; the check and the saga's answer share one turn.
+   * file other than the one the plan gives the step, or at a tag other than
+   * the one the saga dispatches the step at, is refused before the saga is
+   * asked, as `dispatch-verification` in repository-trust.yml describes; the
+   * check and the saga's answer share one turn.
    */
   verify(request: {
     step: string;
@@ -137,15 +138,23 @@ export class ReleaseSaga extends DurableObject<Env> {
     attempt: number;
     /** The asking run's workflow file, from its token's `workflow_ref`. */
     workflow: string;
+    /**
+     * The tag the asking run is at, from its token's `workflow_ref`. The
+     * ingress names it for a release hook's step, which runs at its release
+     * unit's tag; for any other step it has held the run to the release's
+     * tag, and omits it.
+     */
+    tag?: string;
   }): Promise<Verification> {
     return this.#serially(async (): Promise<Verification> => {
-      const { step, runId, attempt, workflow } = request;
-      const planned = await this.#saga.workflow(step);
-      if (planned !== undefined && planned !== workflow)
-        return {
-          refused: "workflow-not-allowed",
-          detail: `${step} runs only from .github/workflows/${planned}`,
-        };
+      const { step, runId, attempt, workflow, tag } = request;
+      const detail = await this.#saga.refusal({
+        step,
+        workflow,
+        ...(tag === undefined ? {} : { tag }),
+      });
+      if (detail !== undefined)
+        return { refused: "workflow-not-allowed", detail };
       const answer = await this.#saga.verify({ step, runId, attempt });
       await this.#settle();
       return answer;

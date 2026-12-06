@@ -403,3 +403,62 @@ test("the state Worker follows a dispatched run, retries its lost report and rec
     await server.close();
   }
 });
+
+test("the saga's Durable Object holds a release hook's run to its release unit's tag", {
+  timeout: 90_000,
+}, async () => {
+  const server = createTestHarness({
+    workers: ["consumer", "state"].map((role) => ({
+      configPath: `src/${role}/wrangler.json`,
+    })),
+  });
+  try {
+    await server.listen();
+    const state = server.getWorker("intentional-release-state");
+    const consumer = server.getWorker("intentional-release-consumer");
+    const { RELEASE_MESSAGES } = await state.getEnv();
+    const { RELEASE_SAGAS } = await consumer.getEnv();
+
+    const release = new World({
+      tag: "0.5.2",
+      units: [
+        {
+          id: "intentional-docs",
+          version: "0.1.6",
+          tag: "intentional-docs@0.1.6",
+        },
+      ],
+      targets: { npm: { kind: "npm" } },
+      hooks: { docs: { release_unit: "intentional-docs" } },
+    });
+    await RELEASE_MESSAGES.send(release.releaseStarted());
+    const saga = RELEASE_SAGAS.get(RELEASE_SAGAS.idFromName(release.releaseId));
+    await until(
+      async () => (await saga.status())?.steps[0].state === "failed",
+      "the release to start",
+    );
+    const verify = async (tag) =>
+      plain(
+        await saga.verify({
+          step: "ran:docs",
+          runId: 7001,
+          attempt: 1,
+          workflow: "run-docs.yml",
+          ...(tag ? { tag } : {}),
+        }),
+      );
+    // At its unit's tag the run is not refused: the saga answers it, here
+    // with `stop`, because the hook waits behind its gates.
+    assert.deepEqual(await verify("intentional-docs@0.1.6"), {
+      answer: "stop",
+      reason: "ran:docs waits at the gate all-smoked",
+    });
+    for (const tag of ["0.5.2", undefined])
+      assert.deepEqual(await verify(tag), {
+        refused: "workflow-not-allowed",
+        detail: "ran:docs runs only at refs/tags/intentional-docs@0.1.6",
+      });
+  } finally {
+    await server.close();
+  }
+});

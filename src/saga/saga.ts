@@ -361,15 +361,29 @@ export class Saga {
   }
 
   /**
-   * The workflow file the saga runs the step with, from the release's plan:
-   * what dispatch verification holds an asking run's workflow to. Undefined
-   * before the release starts, and for a step the release does not have.
+   * Why dispatch verification refuses a run of the step, if it does, from
+   * the release's plan: a run of a workflow file other than the one the plan
+   * gives the step, or at a tag other than the one the saga dispatches the
+   * step at, which is the release's version tag, or for `ran:<hook>` its
+   * release unit's (`dispatch-verification` in repository-trust.yml). `tag`
+   * is the tag the run is at, the release's when omitted. Nothing is refused
+   * before the release starts, or for a step the release does not have: the
+   * saga's answer to those is `stop`.
    */
-  async workflow(step: string): Promise<string | undefined> {
+  async refusal(request: {
+    step: string;
+    workflow: string;
+    tag?: string;
+  }): Promise<string | undefined> {
     const state = await this.#store.load();
-    return state && Object.hasOwn(state.steps, step)
-      ? state.steps[step].workflow
-      : undefined;
+    if (!state || !Object.hasOwn(state.steps, request.step)) return undefined;
+    const { name, workflow } = state.steps[request.step];
+    if (request.workflow !== workflow)
+      return `${name} runs only from .github/workflows/${workflow}`;
+    const tag = dispatchTag(state.plan, name);
+    if ((request.tag ?? state.tag) !== tag)
+      return `${name} runs only at refs/tags/${tag}`;
+    return undefined;
   }
 
   /** The release's status, from the saga's storage. */

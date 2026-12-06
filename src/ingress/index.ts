@@ -12,7 +12,7 @@ import {
   numericId,
   type WorkflowIdentity,
 } from "./oidc.ts";
-import { readVerificationRequest, workflowAtTag } from "./verification.ts";
+import { readVerificationRequest, workflowAt } from "./verification.ts";
 
 interface Env extends GitHubAppEnv {
   RELEASE_EVENTS: EventQueue;
@@ -132,16 +132,22 @@ export function createIngress(
         "The token's run_id and run_attempt must be numeric IDs",
       );
     }
-    // The release's tag is checked here, where no plan is needed, so the
-    // refusal holds whether or not the release has started. The saga's
-    // Durable Object checks the workflow file against the plan.
-    const workflow = workflowAtTag(provenance.workflow_ref, asked.release);
-    if (workflow === undefined) {
+    // A step runs at the release's tag, checked here, where no plan is
+    // needed, so the refusal holds whether or not the release has started.
+    // A release hook runs at its release unit's tag, which only the plan
+    // names: the saga's Durable Object checks that tag, as it checks the
+    // workflow file of every step against the plan.
+    const at = workflowAt(provenance.workflow_ref);
+    const hook = asked.step.startsWith("ran:");
+    if (at === undefined || (!hook && at.tag !== asked.release)) {
       return refuse(
         "workflow-not-allowed",
-        `Dispatch verification for ${asked.release} requires a workflow at refs/tags/${asked.release}`,
+        hook
+          ? `Dispatch verification for ${asked.step} requires a workflow at a tag`
+          : `Dispatch verification for ${asked.release} requires a workflow at refs/tags/${asked.release}`,
       );
     }
+    const { workflow, tag } = at;
 
     waitingOn("release saga");
     if (!env.RELEASE_SAGAS) {
@@ -149,7 +155,13 @@ export function createIngress(
     }
     const verification = await env.RELEASE_SAGAS.getByName(
       `${repositoryId}/${asked.release}`,
-    ).verify({ step: asked.step, runId, attempt, workflow });
+    ).verify({
+      step: asked.step,
+      runId,
+      attempt,
+      workflow,
+      ...(hook ? { tag } : {}),
+    });
     if ("refused" in verification) {
       return refuse(verification.refused, verification.detail);
     }
