@@ -8,6 +8,7 @@ import {
 } from "../saga/saga.ts";
 import type { SagaState } from "../saga/state.ts";
 import type { ReleaseStatus } from "../saga/status.ts";
+import { Outbox, RESEND_AFTER_MS } from "./outbox.ts";
 import { type SagaEnv, sagaPorts } from "./ports.ts";
 
 interface Env extends SagaEnv {
@@ -28,11 +29,6 @@ export type Verification =
   | VerificationAnswer
   | { refused: "workflow-not-allowed"; detail: string };
 
-/** How long to wait before sending again what could not be sent. */
-const SETTLE_RETRY_MS = 5 * 60 * 1000;
-/** The most messages the queue takes in one batch. */
-const SEND_BATCH = 100;
-
 /**
  * Keeps a saga's state, the keys of the messages it applied and the messages
  * it has still to send in the Durable Object's SQLite storage. A save writes
@@ -41,16 +37,15 @@ const SEND_BATCH = 100;
  */
 class DurableSagaStore implements SagaStore {
   #storage: DurableObjectStorage;
-  #queue: Queue<unknown>;
+  #outbox: Outbox;
 
   constructor(storage: DurableObjectStorage, queue: Queue<unknown>) {
     this.#storage = storage;
-    this.#queue = queue;
     storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS saga (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS applied (id TEXT PRIMARY KEY, at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL);
     `);
+    this.#outbox = new Outbox(storage, queue);
   }
 
   async load(): Promise<SagaState | undefined> {
@@ -84,41 +79,14 @@ class DurableSagaStore implements SagaStore {
           effects.applied,
           new Date().toISOString(),
         );
-      for (const message of outbox)
-        sql.exec(
-          "INSERT INTO outbox (message) VALUES (?)",
-          JSON.stringify(message),
-        );
+      this.#outbox.add(outbox);
     });
     if (outbox.length > 0) await this.flush();
   }
 
   /** Sends what the outbox holds; returns false if some could not be sent. */
-  async flush(): Promise<boolean> {
-    const pending = this.#storage.sql
-      .exec<{ seq: number; message: string }>(
-        "SELECT seq, message FROM outbox ORDER BY seq",
-      )
-      .toArray();
-    for (let start = 0; start < pending.length; start += SEND_BATCH) {
-      const batch = pending.slice(start, start + SEND_BATCH);
-      try {
-        await this.#queue.sendBatch(
-          batch.map(({ message }) => {
-            const { body, delaySeconds } = JSON.parse(message) as Outbound;
-            return delaySeconds ? { body, delaySeconds } : { body };
-          }),
-        );
-      } catch (error) {
-        console.error(`release-messages: could not send: ${error}`);
-        return false;
-      }
-      this.#storage.sql.exec(
-        "DELETE FROM outbox WHERE seq <= ?",
-        batch[batch.length - 1].seq,
-      );
-    }
-    return true;
+  flush(): Promise<boolean> {
+    return this.#outbox.flush();
   }
 }
 
@@ -143,7 +111,7 @@ export class ReleaseSaga extends DurableObject<Env> {
     const sent = await this.#store.flush();
     const shown = await this.#saga.project();
     if (!sent || !shown)
-      await this.ctx.storage.setAlarm(Date.now() + SETTLE_RETRY_MS);
+      await this.ctx.storage.setAlarm(Date.now() + RESEND_AFTER_MS);
   }
 
   /** Applies a message from the `release-messages` queue. */
