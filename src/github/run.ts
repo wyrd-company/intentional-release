@@ -1,0 +1,148 @@
+import { DependencyFailure } from "../failures.ts";
+import type { JobState, RunReport } from "../saga/ports.ts";
+import type { GitHubSagaRepository } from "./app.ts";
+import { hasNextPage, positiveInteger, requireOk } from "./responses.ts";
+
+interface Job {
+  name: string;
+  attempt: number;
+  state: JobState;
+}
+
+const pendingStates = new Set([
+  "queued",
+  "in_progress",
+  "waiting",
+  "requested",
+  "pending",
+]);
+
+function jobState(status: string, conclusion: string | null): JobState {
+  if (pendingStates.has(status)) return "pending";
+  if (status === "completed") {
+    switch (conclusion) {
+      case "success":
+      case "cancelled":
+      case "skipped":
+        return conclusion;
+      case "neutral":
+        return "skipped";
+      case "failure":
+      case "action_required":
+      case "timed_out":
+        return "failure";
+    }
+  }
+  throw new DependencyFailure("GitHub returned an unknown job state");
+}
+
+async function readJobs(
+  repository: GitHubSagaRepository,
+  path: string,
+  attempt: number,
+): Promise<Map<string, Job>> {
+  const jobs = new Map<string, Job>();
+  // Re-running failed jobs can leave a successful working job in an older
+  // attempt. For each job, keep the latest result visible to this attempt.
+  for (let page = 1; ; page++) {
+    const response = await repository.request(
+      `${path}/jobs?filter=all&per_page=100&page=${page}`,
+    );
+    requireOk(response, "workflow jobs");
+    const body = await response.json<{
+      jobs: {
+        name: string;
+        run_attempt?: number;
+        status: string;
+        conclusion: string | null;
+      }[];
+    }>();
+    for (const job of body.jobs) {
+      const jobAttempt = job.run_attempt ?? (attempt === 1 ? 1 : undefined);
+      if (!positiveInteger(jobAttempt) || typeof job.name !== "string")
+        throw new DependencyFailure("GitHub returned incomplete job data");
+      if (
+        jobAttempt > attempt ||
+        jobAttempt <= (jobs.get(job.name)?.attempt ?? 0)
+      )
+        continue;
+      jobs.set(job.name, {
+        name: job.name,
+        attempt: jobAttempt,
+        state: jobState(job.status, job.conclusion),
+      });
+    }
+    if (!hasNextPage(response)) return jobs;
+  }
+}
+
+function workingState(jobs: Map<string, Job>, step: string): JobState {
+  const work = [...jobs.values()].filter((job) => job.name !== "Report");
+  if (work.some(({ state }) => state === "pending")) return "pending";
+  if (work.some(({ state }) => state === "failure")) return "failure";
+  if (work.some(({ state }) => state === "cancelled")) return "cancelled";
+
+  // The build's Stage job completes the work. Its optional build matrix
+  // can be skipped when there are no GitHub Release binaries to stage.
+  if (step === "built") return jobs.get("Stage")?.state ?? "missing";
+
+  if (work.length === 0) return "missing";
+  if (work.some(({ state }) => state === "skipped")) return "skipped";
+  return "success";
+}
+
+export async function readWorkflowRun(
+  repository: GitHubSagaRepository,
+  runId: number,
+  step: string,
+): Promise<RunReport> {
+  const path = `/actions/runs/${runId}`;
+  const response = await repository.request(path);
+  requireOk(response, "workflow run");
+  const run = await response.json<{
+    id?: number;
+    run_attempt?: number;
+    status: string;
+    conclusion?: string;
+    created_at: string;
+  }>();
+  const attempt = run?.run_attempt;
+  if (
+    run?.id !== runId ||
+    !positiveInteger(attempt) ||
+    !Number.isFinite(Date.parse(run.created_at)) ||
+    !(run.status === "completed" || pendingStates.has(run.status))
+  )
+    throw new DependencyFailure("GitHub returned incomplete run data");
+
+  const jobs = await readJobs(repository, path, attempt);
+  const facts = { attempt, createdAt: run.created_at };
+  if (
+    run.status === "completed" &&
+    (run.conclusion === "startup_failure" || jobs.size === 0)
+  )
+    return {
+      ...facts,
+      status: "never-started",
+      working: "missing",
+      report: "missing",
+    };
+  // A job from an older attempt is evidence of carried work only once the
+  // current attempt has ended. It may still be queued to run again.
+  if (run.status !== "completed") {
+    for (const job of jobs.values()) {
+      if (job.attempt < attempt) job.state = "pending";
+    }
+  } else if ([...jobs.values()].some(({ state }) => state === "pending")) {
+    throw new DependencyFailure(
+      "GitHub still reports jobs pending for the completed run",
+    );
+  }
+
+  return {
+    ...facts,
+    status: run.status === "completed" ? "completed" : "pending",
+    working: workingState(jobs, step),
+    report: jobs.get("Report")?.state ?? "missing",
+  };
+}

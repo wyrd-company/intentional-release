@@ -66,10 +66,14 @@ export interface RepositoryRef {
   repositoryId: number;
 }
 
+interface GitHubRepositoryRef extends RepositoryRef {
+  repositoryOwnerId: number;
+}
+
 export interface GitHub {
   /** Dispatches the workflow at the release's tag with the step's inputs. */
   dispatchWorkflow(
-    request: RepositoryRef & {
+    request: GitHubRepositoryRef & {
       workflow: string;
       ref: string;
       inputs: DispatchInputs;
@@ -77,17 +81,19 @@ export interface GitHub {
   ): Promise<DispatchOutcome>;
   /** Re-runs the failed jobs of a run, which re-runs cancelled jobs too. */
   rerunFailedJobs(
-    request: RepositoryRef & { runId: number },
+    request: GitHubRepositoryRef & { runId: number },
   ): Promise<RerunOutcome>;
   /** Reads a run's state, job by job. */
-  readRun(request: RepositoryRef & { runId: number }): Promise<RunReport>;
+  readRun(
+    request: GitHubRepositoryRef & { runId: number; step: string },
+  ): Promise<RunReport>;
   /**
    * Creates the release check on the tagged commit when `checkRunId` is not
    * given, or updates that check run, to show the status. Returns the check
    * run's id.
    */
   publishReleaseCheck(
-    request: RepositoryRef & {
+    request: GitHubRepositoryRef & {
       checkRunId?: number;
       status: ReleaseStatus;
     },

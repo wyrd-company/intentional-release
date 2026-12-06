@@ -1045,6 +1045,10 @@ test("dispatch verification claims a step for one run through the ingress and th
   const production = JSON.parse(
     readFileSync(new URL("../src/ingress/wrangler.json", import.meta.url)),
   );
+  const stateConfig = JSON.parse(
+    readFileSync(new URL("../src/state/wrangler.json", import.meta.url)),
+  );
+  delete stateConfig.secrets_store_secrets;
   const server = createTestHarness({
     workers: [
       {
@@ -1059,7 +1063,13 @@ test("dispatch verification claims a step for one run through the ingress and th
         },
       },
       { configPath: "src/consumer/wrangler.json" },
-      { configPath: "src/state/wrangler.json" },
+      {
+        config: {
+          ...stateConfig,
+          main: "tests/fixtures/saga-github-worker.mjs",
+        },
+        secrets: { GITHUB_APP_PRIVATE_KEY: appKey },
+      },
     ],
   });
   const until = async (check, what) => {
@@ -1085,10 +1095,8 @@ test("dispatch verification claims a step for one run through the ingress and th
       repositoryIds: [registration.repositoryId],
     });
 
-    // A Tracked release with staging and production. The Workers cannot
-    // call GitHub yet (task 10), so the saga's dispatch of the build is
-    // refused and the build fails: a person's run by hand takes it from
-    // there.
+    // GitHub's faked 404 leaves the build failed. A person's run by hand
+    // takes it from there at the release tag.
     const release = new World(
       {
         environments: [

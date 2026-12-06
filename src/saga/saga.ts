@@ -708,12 +708,13 @@ export class Saga {
     dispatch.calledAt = turn.now.toISOString();
     await this.#store.save(state, { applied: command.id });
 
-    const repositoryId = state.repositoryId;
+    const { repositoryId, repositoryOwnerId } = state;
     if (command.type === "DispatchStep") {
       let outcome: DispatchOutcome;
       try {
         outcome = await this.#ports.github.dispatchWorkflow({
           repositoryId,
+          repositoryOwnerId,
           ...command.body,
         });
       } catch (error) {
@@ -725,6 +726,7 @@ export class Saga {
       try {
         outcome = await this.#ports.github.rerunFailedJobs({
           repositoryId,
+          repositoryOwnerId,
           runId: command.body.run_id,
         });
       } catch (error) {
@@ -805,7 +807,9 @@ export class Saga {
         try {
           const report = await this.#ports.github.readRun({
             repositoryId: turn.state.repositoryId,
+            repositoryOwnerId: turn.state.repositoryOwnerId,
             runId,
+            step: step.name,
           });
           this.#evidence(
             turn,
@@ -970,7 +974,9 @@ export class Saga {
     try {
       report = await this.#ports.github.readRun({
         repositoryId: state.repositoryId,
+        repositoryOwnerId: state.repositoryOwnerId,
         runId,
+        step: step.name,
       });
     } catch {
       this.#followUp(turn, step, previous);
@@ -1317,6 +1323,7 @@ export class Saga {
       try {
         const { checkRunId } = await github.publishReleaseCheck({
           repositoryId: state.repositoryId,
+          repositoryOwnerId: state.repositoryOwnerId,
           ...(fresh ? {} : { checkRunId: state.check.id }),
           status,
         });

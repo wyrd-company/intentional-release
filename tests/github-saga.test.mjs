@@ -1,0 +1,399 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { test } from "node:test";
+import { createGitHubApp } from "../src/github/app.ts";
+import { createSagaGitHub } from "../src/github/saga.ts";
+
+const identity = { repositoryId: 74, repositoryOwnerId: 77 };
+const registration = { ...identity, installationId: 51 };
+const tokenPath = "/app/installations/51/access_tokens";
+const repositoryPath = "/repositories/74";
+const repo = "/repos/example/renamed";
+const dispatchPath = `${repo}/actions/workflows/release.yml/dispatches`;
+const runPath = `${repo}/actions/runs/6001`;
+const jobsPath = `${runPath}/jobs?filter=all&per_page=100&page=`;
+const dispatchInput = {
+  ...identity,
+  workflow: "release.yml",
+  ref: "v0.7.0",
+  inputs: { release: "v0.7.0", step: "built" },
+};
+const createdAt = "2026-12-05T12:30:00Z";
+const commit = "a".repeat(40);
+const privateKey = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+}).privateKey.export({ format: "pem", type: "pkcs1" });
+
+const json = (body, options) => Response.json(body, options);
+const empty = (status, headers) => new Response(null, { status, headers });
+const next = { link: '<https://api.github.com/next>; rel="next"' };
+
+function fixture(replies = {}, options = {}) {
+  const calls = [];
+  const app = createGitHubApp(
+    {
+      GITHUB_APP_ID: "12345",
+      GITHUB_APP_PRIVATE_KEY: { get: async () => privateKey },
+    },
+    async (url, init) => {
+      const { pathname, search, origin } = new URL(url);
+      const path = pathname + search;
+      calls.push({
+        path,
+        method: init.method,
+        body: init.body && JSON.parse(init.body),
+      });
+      assert.equal(origin, "https://api.github.com");
+      assert.equal(init.redirect, "manual");
+      assert.ok(init.signal instanceof AbortSignal);
+      assert.equal(init.headers["x-github-api-version"], "2026-03-10");
+      if (path === tokenPath) {
+        assert.match(
+          init.headers.authorization,
+          /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/,
+        );
+        return replies[path] ?? json({ token: "fixture" }, { status: 201 });
+      }
+      assert.equal(init.headers.authorization, "Bearer fixture");
+      if (path === repositoryPath)
+        return json({
+          id: identity.repositoryId,
+          owner: { id: options.actualOwnerId ?? identity.repositoryOwnerId },
+          full_name: "example/renamed",
+          default_branch: "main",
+        });
+      const reply = replies[path];
+      assert.ok(reply, `No recorded response for ${path}`);
+      if (reply instanceof Error) throw reply;
+      return reply;
+    },
+  );
+  return {
+    calls,
+    github: createSagaGitHub(app, async (id) => {
+      assert.equal(id, identity.repositoryId);
+      return options.unregistered ? undefined : registration;
+    }),
+  };
+}
+
+test("dispatch records the returned run ID and sends the full tag ref through a scoped token", async () => {
+  const { github, calls } = fixture({
+    [dispatchPath]: json({ workflow_run_id: 6001 }),
+  });
+  assert.deepEqual(await github.dispatchWorkflow(dispatchInput), {
+    outcome: "started",
+    runId: 6001,
+  });
+  assert.deepEqual(calls, [
+    {
+      path: tokenPath,
+      method: "POST",
+      body: {
+        repository_ids: [74],
+        permissions: { metadata: "read", actions: "write" },
+      },
+    },
+    { path: repositoryPath, method: "GET", body: undefined },
+    {
+      path: dispatchPath,
+      method: "POST",
+      body: { ref: "refs/tags/v0.7.0", inputs: dispatchInput.inputs },
+    },
+  ]);
+});
+
+test("a missing registration or changed owner cannot dispatch a run", async () => {
+  for (const [options, input, count] of [
+    [{ unregistered: true }, dispatchInput, 0],
+    [{}, { ...dispatchInput, repositoryOwnerId: 78 }, 0],
+    [{ actualOwnerId: 78 }, dispatchInput, 2],
+  ]) {
+    const { github, calls } = fixture({}, options);
+    assert.equal((await github.dispatchWorkflow(input)).outcome, "refused");
+    assert.equal(calls.length, count);
+  }
+});
+
+test("dispatch distinguishes an absent workflow, rate limit, refusal and unconfirmed run", async () => {
+  for (const [reply, outcome, retryAfterSeconds] of [
+    [empty(404), "workflow-not-found"],
+    [empty(422), "refused"],
+    [
+      json(
+        { message: "Resource not accessible by integration" },
+        { status: 403 },
+      ),
+      "refused",
+    ],
+    [empty(429, { "retry-after": "33" }), "rate-limited", 33],
+    [
+      empty(403, {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 75),
+      }),
+      "rate-limited",
+      75,
+    ],
+    [
+      json(
+        { message: "You have exceeded a secondary rate limit." },
+        { status: 403 },
+      ),
+      "rate-limited",
+      60,
+    ],
+    [empty(408), "unknown"],
+    [empty(503), "unknown"],
+    [empty(204), "unknown"],
+    [json({ workflow_run_id: "6001" }), "unknown"],
+    [new Response("broken json"), "unknown"],
+    [new TypeError("connection lost"), "unknown"],
+  ]) {
+    const { github } = fixture({ [dispatchPath]: reply });
+    const answer = await github.dispatchWorkflow(dispatchInput);
+    assert.equal(answer.outcome, outcome);
+    if (retryAfterSeconds !== undefined) {
+      assert.ok(
+        answer.retryAfterSeconds <= retryAfterSeconds &&
+          answer.retryAfterSeconds > retryAfterSeconds - 5,
+        JSON.stringify(answer),
+      );
+    }
+  }
+  const { github, calls } = fixture({
+    [tokenPath]: empty(429, { "retry-after": "17" }),
+  });
+  assert.deepEqual(await github.dispatchWorkflow(dispatchInput), {
+    outcome: "rate-limited",
+    retryAfterSeconds: 17,
+  });
+  assert.equal(calls.length, 1);
+});
+
+test("retry sends only the failed-jobs endpoint for the same run", async () => {
+  const path = `${runPath}/rerun-failed-jobs`;
+  for (const [reply, expected] of [
+    [empty(201), { outcome: "started" }],
+    [empty(403), { outcome: "refused", message: "HTTP 403" }],
+    [
+      empty(429, { "retry-after": "41" }),
+      { outcome: "rate-limited", retryAfterSeconds: 41 },
+    ],
+    [empty(502), { outcome: "unknown", message: "HTTP 502" }],
+  ]) {
+    const { github, calls } = fixture({ [path]: reply });
+    assert.deepEqual(
+      await github.rerunFailedJobs({ ...identity, runId: 6001 }),
+      expected,
+    );
+    assert.deepEqual(calls.at(-1), { path, method: "POST", body: undefined });
+  }
+});
+
+const job = (name, conclusion, run_attempt = 1) => ({
+  name,
+  status: conclusion === null ? "in_progress" : "completed",
+  conclusion,
+  run_attempt,
+});
+
+test("follow-up uses the latest attempt and carries a working job that succeeded before a report-only rerun", async () => {
+  const { github } = fixture({
+    [runPath]: json({
+      id: 6001,
+      run_attempt: 2,
+      status: "completed",
+      conclusion: "failure",
+      created_at: createdAt,
+    }),
+    [`${jobsPath}1`]: json(
+      {
+        jobs: [
+          job("Verify the release", "success"),
+          job("Stage", "success"),
+          job("Build Linux", "skipped"),
+          job("Report", "cancelled"),
+        ],
+      },
+      { headers: next },
+    ),
+    [`${jobsPath}2`]: json({
+      jobs: [job("Report", "failure", 2), job("Report", null, 3)],
+    }),
+  });
+  assert.deepEqual(
+    await github.readRun({ ...identity, runId: 6001, step: "built" }),
+    {
+      status: "completed",
+      attempt: 2,
+      createdAt,
+      working: "success",
+      report: "failure",
+    },
+  );
+});
+
+test("follow-up distinguishes waiting, failed work, cancelled work and a run that never started", async () => {
+  for (const [step, status, jobs, expected] of [
+    [
+      "published:npm",
+      "waiting",
+      [],
+      { status: "pending", working: "missing", report: "missing" },
+    ],
+    [
+      "built",
+      "in_progress",
+      [job("Stage", null, 2), job("Report", "failure")],
+      { status: "pending", working: "pending", report: "pending" },
+    ],
+    [
+      "built",
+      "completed",
+      [
+        job("Build Linux", "failure"),
+        job("Stage", "skipped"),
+        job("Report", "success", 2),
+      ],
+      { status: "completed", working: "failure", report: "success" },
+    ],
+    [
+      "published:npm",
+      "completed",
+      [job("Publish", "cancelled", 2)],
+      { status: "completed", working: "cancelled", report: "missing" },
+    ],
+    [
+      "built",
+      "completed",
+      [],
+      { status: "never-started", working: "missing", report: "missing" },
+    ],
+  ]) {
+    const { github } = fixture({
+      [runPath]: json({
+        id: 6001,
+        run_attempt: 2,
+        status,
+        created_at: createdAt,
+      }),
+      [`${jobsPath}1`]: json({ jobs }),
+    });
+    assert.deepEqual(await github.readRun({ ...identity, runId: 6001, step }), {
+      ...expected,
+      attempt: 2,
+      createdAt,
+    });
+  }
+});
+
+const releaseStatus = {
+  releaseId: "74/v0.7.0",
+  repositoryId: 74,
+  tag: "v0.7.0",
+  level: "tracked",
+  state: "open",
+  conclusion: "in_progress",
+  actions: [],
+  steps: [
+    {
+      step: "built",
+      state: "dispatched",
+      attempts: 1,
+      runId: 6001,
+      changedAt: createdAt,
+    },
+  ],
+  gates: [{ gate: "release-order", state: "waiting", waitsFor: "74/v0.6.0" }],
+};
+
+test("the check is created in progress on the exact tag's commit, including tags beyond the first page", async () => {
+  const { github, calls } = fixture({
+    [`${repo}/tags?per_page=100&page=1`]: json(
+      [{ name: "v0.7.01", commit: { sha: "b".repeat(40) } }],
+      { headers: next },
+    ),
+    [`${repo}/tags?per_page=100&page=2`]: json([
+      { name: "v0.7.0", commit: { sha: commit } },
+    ]),
+    [`${repo}/check-runs`]: json({ id: 7001 }, { status: 201 }),
+  });
+  assert.deepEqual(
+    await github.publishReleaseCheck({ ...identity, status: releaseStatus }),
+    { checkRunId: 7001 },
+  );
+  assert.deepEqual(calls[0].body, {
+    repository_ids: [74],
+    permissions: { metadata: "read", checks: "write" },
+  });
+  const { path, method, body } = calls.at(-1);
+  assert.equal(path, `${repo}/check-runs`);
+  assert.equal(method, "POST");
+  assert.equal(body.name, "Intentional Release");
+  assert.equal(body.head_sha, commit);
+  assert.equal(body.status, "in_progress");
+  assert.equal(body.conclusion, undefined);
+  assert.deepEqual(body.actions, []);
+  assert.match(body.output.text, /built · dispatched/);
+  assert.match(
+    body.output.text,
+    /https:\/\/github\.com\/example\/renamed\/actions\/runs\/6001/,
+  );
+  assert.match(body.output.text, /waiting · Waiting for 74/);
+});
+
+test("the check projects a failure, Retry and Abandon, and clears actions for terminal releases", async () => {
+  const path = `${repo}/check-runs/7001`;
+  for (const [state, conclusion, actions] of [
+    ["open", "failure", ["retry", "abandon"]],
+    ["open", "failure", ["abandon"]],
+    ["completed", "success", []],
+    ["abandoned", "neutral", []],
+    ["superseded", "neutral", []],
+  ]) {
+    const { github, calls } = fixture({ [path]: json({ id: 7001 }) });
+    const status = {
+      ...releaseStatus,
+      state,
+      conclusion,
+      actions,
+      steps: [
+        {
+          ...releaseStatus.steps[0],
+          state: "failed",
+          cause: "the report did not arrive",
+        },
+      ],
+      gates: [
+        ...releaseStatus.gates,
+        {
+          gate: "publish-verification",
+          target: "npm",
+          state: "refused",
+          cause: "checksum mismatch",
+        },
+      ],
+    };
+    assert.deepEqual(
+      await github.publishReleaseCheck({
+        ...identity,
+        status,
+        checkRunId: 7001,
+      }),
+      { checkRunId: 7001 },
+    );
+    assert.equal(calls.length, 3);
+    assert.equal(calls.at(-1).method, "PATCH");
+    const { body } = calls.at(-1);
+    assert.equal(body.status, "completed");
+    assert.equal(body.conclusion, conclusion);
+    assert.equal(body.head_sha, undefined);
+    assert.deepEqual(
+      body.actions.map(({ identifier }) => identifier),
+      actions,
+    );
+    assert.match(body.output.text, /failed · the report did not arrive/);
+    assert.match(body.output.text, /npm.*refused · checksum mismatch/);
+  }
+});

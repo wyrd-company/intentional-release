@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { createTestHarness } from "wrangler";
@@ -47,10 +48,9 @@ test("the consumer delivers each release message to the release's saga once", {
 
     const saga = RELEASE_SAGAS.get(RELEASE_SAGAS.idFromName(release.releaseId));
     const ask = (call) => call(saga);
-    // The saga dispatches `built` through its command on the queue; GitHub is
-    // not wired yet (task 10), so the dispatch is refused and the release
-    // holds at `built` with that cause. The second ReleaseStarted, a
-    // duplicate, dispatches nothing more.
+    // The saga dispatches `built` through its command on the queue. This
+    // repository has no App registration, so the dispatch is refused. The
+    // second ReleaseStarted, a duplicate, dispatches nothing more.
     const status = await until(async () => {
       const current = await ask((saga) => saga.status());
       return current?.steps[0].state === "failed" ? current : undefined;
@@ -60,7 +60,8 @@ test("the consumer delivers each release message to the release's saga once", {
       step: "built",
       state: "failed",
       attempts: 1,
-      cause: "GitHub refused the dispatch: the service cannot call GitHub yet",
+      cause:
+        "GitHub refused the dispatch: No matching GitHub App registration for the release repository",
       changedAt: status.steps[0].changedAt,
     });
     assert.equal(status.conclusion, "failure");
@@ -264,6 +265,137 @@ test("a press on a release check the saga created reaches the saga through the w
     const current = (await wired.state()).check.id;
     assert.notEqual(current, checkRunId);
     assert.equal(await index.findReleaseForCheckRun(current), wired.releaseId);
+  } catch (error) {
+    server.debug();
+    throw error;
+  } finally {
+    await server.close();
+  }
+});
+
+test("the state Worker follows a dispatched run, retries its lost report and records the current GitHub check", {
+  timeout: 90_000,
+}, async () => {
+  const stateConfig = JSON.parse(
+    await readFile("src/state/wrangler.json", "utf8"),
+  );
+  delete stateConfig.secrets_store_secrets;
+  const appKey = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  }).privateKey.export({ format: "pem", type: "pkcs1" });
+  const server = createTestHarness({
+    workers: [
+      {
+        config: {
+          ...stateConfig,
+          main: "tests/fixtures/saga-github-worker.mjs",
+        },
+        secrets: { GITHUB_APP_PRIVATE_KEY: appKey },
+      },
+      { configPath: "src/consumer/wrangler.json" },
+    ],
+  });
+  try {
+    await server.listen();
+    const state = server.getWorker(stateConfig.name);
+    const consumer = server.getWorker("intentional-release-consumer");
+    const { RELEASE_INDEX, RELEASE_MESSAGES, REPOSITORY_REGISTRATIONS } =
+      await state.getEnv();
+    const { RELEASE_SAGAS } = await consumer.getEnv();
+    const release = new World({ tag: "v0.7.0" });
+    await REPOSITORY_REGISTRATIONS.getByName("github").apply(
+      "test-registration",
+      {
+        action: "register",
+        installationId: 51,
+        repositoryOwnerId: release.repositoryOwnerId,
+        repositoryIds: [release.repositoryId],
+      },
+    );
+
+    const saga = RELEASE_SAGAS.getByName(release.releaseId);
+    const index = RELEASE_INDEX.getByName(String(release.repositoryId));
+    const status = () => saga.status();
+    const currentCheck = async () =>
+      (await index.releases()).find(
+        ({ releaseId }) => releaseId === release.releaseId,
+      )?.checkRunId;
+    await RELEASE_MESSAGES.send(release.releaseStarted());
+    await until(
+      async () => (await status())?.steps[0].runId === 6001,
+      "GitHub's run ID",
+    );
+    assert.equal(await currentCheck(), 8001);
+    assert.deepEqual(
+      plain(
+        await saga.verify({
+          step: "built",
+          runId: 6001,
+          attempt: 1,
+          workflow: "release.yml",
+        }),
+      ),
+      { answer: "run" },
+    );
+
+    const storage = await consumer.getDurableObjectStorage("RELEASE_SAGAS", {
+      name: release.releaseId,
+    });
+    const saved = async () =>
+      JSON.parse((await storage.exec("SELECT state FROM saga"))[0].state);
+    const reminder = (await saved()).steps.built.reminder;
+    await RELEASE_MESSAGES.send(
+      release.envelope({
+        id: reminder.id,
+        type: "Reminder",
+        kind: "event",
+        step: "built",
+        body: {},
+      }),
+    );
+    await until(
+      async () => (await status()).conclusion === "failure",
+      "the cancelled report to hold the release",
+    );
+    assert.equal(
+      (await status()).steps[0].cause,
+      "the build's report did not arrive",
+    );
+    assert.deepEqual((await status()).actions, ["retry", "abandon"]);
+    assert.equal((await saved()).check.completed, true);
+
+    await RELEASE_MESSAGES.send(release.press("RetryRequested", "test-retry"));
+    await until(async () => {
+      const build = (await saved()).steps.built;
+      return (
+        build.dispatch?.type === "RerunStep" &&
+        build.dispatch.outcome === "started" &&
+        (await currentCheck()) === 8002
+      );
+    }, "the failed-jobs rerun and a fresh check");
+    assert.equal(await index.findReleaseForCheckRun(8001), undefined);
+    assert.equal(await index.findReleaseForCheckRun(8002), release.releaseId);
+    assert.deepEqual(
+      plain(
+        await saga.verify({
+          step: "built",
+          runId: 6001,
+          attempt: 2,
+          workflow: "release.yml",
+        }),
+      ),
+      {
+        answer: "stop",
+        reason: "built has staged its files; only its report can be sent again",
+      },
+    );
+    await RELEASE_MESSAGES.send(release.succeeded("built", 6001, 2));
+    await until(async () => {
+      const current = await saved();
+      return current.state === "completed" && current.check.completed;
+    }, "the check to conclude successfully");
+    assert.equal((await status()).conclusion, "success");
+    assert.equal(await currentCheck(), 8002);
   } catch (error) {
     server.debug();
     throw error;
