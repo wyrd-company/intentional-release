@@ -1766,15 +1766,17 @@ test("Release contents compares workflow trees and chooses recovery from the def
   const prepared = repo.cut("pull-request");
   assert.equal(prepared.status, 0, prepared.stderr);
   const next = repo.at("refs/heads/intentional-release/next");
-  const check = (checkout = "origin/intentional-release/next") =>
+  const checkDirectory = (cwd) =>
     run(
       "bash",
       [".github/actions/intentional-release/cut/release-contents.sh", "main"],
       {
-        cwd: repo.checkout(checkout),
+        cwd,
         env: { RUNNER_TEMP: repo.root },
       },
     );
+  const check = (checkout = "origin/intentional-release/next") =>
+    checkDirectory(repo.checkout(checkout));
   assert.equal(check().status, 0);
   ok("git", ["update-ref", "-d", markerRef], { cwd: repo.origin });
   const missing = check();
@@ -1791,6 +1793,16 @@ test("Release contents compares workflow trees and chooses recovery from the def
   // Model an Update branch preview carrying a workflow change.
   ok("git", ["update-ref", "refs/heads/main", next], { cwd: repo.origin });
   ok("git", ["update-ref", markerRef, next], { cwd: repo.origin });
+  repo.change(null, null, "Change a file outside workflows.", {
+    "README.md": "A different readme.\n",
+  });
+  assert.notEqual(repo.at("main^{tree}"), repo.at(`${markerRef}^{tree}`));
+  const sameWorkflows = check("main");
+  assert.equal(
+    sameWorkflows.status,
+    0,
+    sameWorkflows.stdout + sameWorkflows.stderr,
+  );
   repo.change(null, null, "Change a workflow after the cut.", {
     ".github/workflows/probe.yml": "name: Changed workflow\n",
   });
@@ -1810,6 +1822,28 @@ test("Release contents compares workflow trees and chooses recovery from the def
   );
   ok("git", ["update-ref", markerRef, repo.at("main")], { cwd: repo.origin });
   assert.equal(check("main").status, 0);
+  const preview = repo.checkout("main");
+  ok(
+    "intentional",
+    [
+      "add",
+      "--release-unit",
+      "app:patch",
+      "--message",
+      "An intent in the preview only.",
+    ],
+    { cwd: preview },
+  );
+  const pendingInPreview = checkDirectory(preview);
+  assert.equal(pendingInPreview.status, 1, pendingInPreview.stderr);
+  assert.match(
+    pendingInPreview.stdout,
+    /Pending intents in the merge preview: .+\. Pending intents on main: none/,
+  );
+  assert.match(
+    pendingInPreview.stdout,
+    /Update the release pull request to include the pending intents listed for the merge preview/,
+  );
 });
 
 describe("the cut on the default branch route", () => {
