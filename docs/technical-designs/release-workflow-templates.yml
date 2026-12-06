@@ -163,7 +163,7 @@ proposed-design:
     registry under a candidate tag. Registry provenance for each artifact
     names the tagged commit.
 
-    The repository supplies its own archive build and Homebrew formula actions. It names each as a local `./` path or as `owner/repository[/path]@ref` with any valid Git tag, branch or commit ref that the quoted workflow YAML can carry. The template pins its own external actions to full commit SHAs. The archive build and formula jobs run the repository's recipes with `contents: read` and hand off the prepared files as artifacts for the template's `Stage` job with `contents: write`.
+    The repository supplies its own archive build and Homebrew formula actions. It names each as a local `./` path or as `owner/repository[/path]@ref` with any valid Git tag, branch or commit ref that the quoted workflow YAML can carry. The template pins its own external actions to full commit SHAs. The archive build job runs the repository's build recipe and uploads its files as an artifact for the `Prepare the staged files` job. Prepare collects the archives, writes `SHA256SUMS`, packages crates and npm tarballs, runs the repository's formula recipe, and uploads the prepared files as an artifact for `Stage`. Both the archive build and Prepare jobs have `contents: read` and `id-token: write` for dispatch verification. The `Stage` job uses `contents: write` to attach the files to the draft.
   package-staging: >-
     The shared describe action exposes `staging-tag` for the draft GitHub Release. It uses the version tag of the GitHub Release target's unit when the release carries that target, and the dispatch tag otherwise. Both the draft and the announcement use that staging unit's changelog entry.
 
