@@ -53,9 +53,13 @@ Once it has written the files, the template lists the setup your answers call fo
 
 At the Tracked level, each job that does a step's work first asks Intentional Release whether this run may do it. A run that Intentional Release tells to stop does nothing and reports nothing. So when you run a step by hand, the same gates hold it as hold a dispatched step.
 
-A release names only the publish targets whose release unit it carries. A release that carries only a unit no target publishes, such as a documentation unit, has no publish target.
+A release names only the publish targets and release hooks for the units it carries. For example, an Intentional release carrying only `intentional-docs` records the tagged commit and an empty set of staged files, then runs any hook and announcement configured for that release.
 
 The build action is a composite action that release.yml runs in a checkout of the tagged commit. Name it as `./` or `./` and a folder of this repository, or as `owner/repository@ref` or `owner/repository/folder@ref` for one in another repository, where `ref` is any tag, branch or commit Git accepts as a ref name. Every character must also be one YAML carries as it is in a quoted value: no control characters, U+FFFE, U+FFFF, U+0085, U+2028 or U+2029. The formula action is named the same way. [`scripts/action-reference-pattern.mjs`](scripts/action-reference-pattern.mjs) builds the pattern the template checks these names with. It takes the inputs `target`, the build's name, and `output-directory`, the folder to write that build's files to. The formula action takes the inputs `release`, `version`, `files-directory`, the folder that holds the GitHub Release's files, and `output`, the file to write the formula to. [`tests/fixtures/release-chain/intentional-actions`](tests/fixtures/release-chain/intentional-actions) holds Intentional's own build and formula actions.
+
+When a Homebrew formula downloads files from the GitHub Release, the interview looks for at least one macOS or x86-64 Linux smoke runner among the archive builds. The Linux labels it accepts are `ubuntu-latest`, `ubuntu-22.04`, `ubuntu-24.04`, `ubuntu-26.04`, `ubuntu-slim`, `linux-x64` and `linux-x86_64`, regardless of case. The Homebrew Linux test runs on `ubuntu-latest`. If your x86-64 build uses a custom label, keep its build runner and set its separate smoke runner to `ubuntu-latest`.
+
+If an npm installer normally downloads files from a GitHub Release, have it read them from the directory in `INTENTIONAL_RELEASE_FILES` when the smoke workflow sets that variable. Use the normal download path when it is unset.
 
 ### Release hooks
 
