@@ -36,6 +36,8 @@ import type { SagaState, StepRecord } from "../../src/saga/state.ts";
 import type { ReleaseStatus } from "../../src/saga/status.ts";
 
 export const REPOSITORY_ID = 812345678;
+/** The most messages one `deliver` call brings to the saga. */
+const MAX_DELIVERIES = 1000;
 export const OWNER_ID = 190123456;
 
 interface Queued {
@@ -350,6 +352,12 @@ export class World {
         .sort((a, b) => a.dueAt - b.dueAt);
       const next = due[0];
       if (!next) return receipts;
+      // A saga that keeps sending messages due at once never settles: fail
+      // instead of delivering them for ever.
+      if (receipts.length >= MAX_DELIVERIES)
+        throw new Error(
+          `more than ${MAX_DELIVERIES} messages came due at once; the last was ${next.body.id}`,
+        );
       this.queue.splice(this.queue.indexOf(next), 1);
       receipts.push(await this.send(next.body));
     }

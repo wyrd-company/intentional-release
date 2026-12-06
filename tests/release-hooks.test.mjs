@@ -316,7 +316,11 @@ describe("hook-settlement", () => {
       const prompted = await w.step("ran:docs");
       assert.equal(prompted.state, "dispatched");
       assert.equal(prompted.reminder.delaySeconds, 0, "a follow-up at once");
-      await w.deliver();
+      // Delivers what is due now, and not what that sends, so a follow-up
+      // that kept coming at once fails here instead of never ending.
+      const due = w.queue.filter(({ dueAt }) => dueAt <= w.clock);
+      w.queue = w.queue.filter((message) => !due.includes(message));
+      for (const { body } of due) await w.send(body);
       assert.equal(w.github.hookReads.length, reads + 1);
       const followed = await w.step("ran:docs");
       assert.equal(followed.state, "dispatched");
