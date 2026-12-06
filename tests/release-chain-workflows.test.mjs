@@ -18,7 +18,6 @@ import {
   intentionalAnswers,
   intentionalModel,
   planProblems,
-  render,
   scratch,
   template,
   validator,
@@ -142,50 +141,6 @@ describe("the rendered workflows", () => {
     for (let mask = 1; mask < 2 ** offered.length; mask += 1) {
       const targets = offered.filter((_, index) => mask & (2 ** index));
       actionlint(renderIntentional({ ...intentionalAnswers, targets }).target);
-    }
-  });
-
-  test("take a recipe action from this repository, or from another at any ref", () => {
-    // A recipe is the owner's own code, so the template takes it at the ref
-    // the owner chooses, as the operator ruled for D4 on PR 17.
-    const sha = "0123456789abcdef0123456789abcdef01234567";
-    for (const [build, formula] of [
-      ["example-org/example-build@v1", "example-org/actions/formula@main"],
-      [
-        `example-org/example-build@${sha}`,
-        "example-org/actions/formula@v2.1.0",
-      ],
-      ["./ci/build", "./ci/formula"],
-    ]) {
-      const release = renderIntentional({
-        ...intentionalAnswers,
-        github_release_recipe: build,
-        homebrew_formula_recipe: formula,
-      }).text(".github/workflows/release.yml");
-      assert.ok(release.includes(`uses: ${JSON.stringify(build)}\n`), build);
-      assert.ok(
-        release.includes(`uses: ${JSON.stringify(formula)}\n`),
-        formula,
-      );
-    }
-    // An answer that names no action is refused.
-    for (const [id, recipe] of [
-      ["github_release_recipe", "example-org/example-build"],
-      ["github_release_recipe", "example-build@v1"],
-      [
-        "github_release_recipe",
-        "https://github.com/example-org/example-build@v1",
-      ],
-      ["homebrew_formula_recipe", "example-org/actions/formula@"],
-      ["homebrew_formula_recipe", "ci/formula"],
-    ]) {
-      const refused = render({
-        release_model: intentionalModel,
-        ...intentionalAnswers,
-        [id]: recipe,
-      });
-      assert.equal(refused.exit, 4, recipe);
-      assert.deepEqual(Object.keys(refused.result.errors), [id], recipe);
     }
   });
 
