@@ -102,11 +102,11 @@ interview:
         type: text
         prompt: Which action builds the GitHub Release's files for one build?
         description: >-
-          A composite action in this repository, as ./ and its folder, or one in another repository pinned to a full commit SHA, as owner/repository@ and the 40 hexadecimal digits. release.yml runs it in a checkout of the tagged commit with the inputs target, the build's name, and output-directory, the folder to write the build's files to.
+          A composite action in this repository, as ./ and its folder, or one in another repository, as owner/repository@ and the ref to use, such as a tag or a commit SHA. It is your code, used at the ref you choose. release.yml runs it in a checkout of the tagged commit with the inputs target, the build's name, and output-directory, the folder to write the build's files to.
         default: ./.github/actions/build-release
         required: true
         validate:
-          regex: '^(\./[A-Za-z0-9._/-]+|[A-Za-z0-9-]+/[A-Za-z0-9._-]+(/[A-Za-z0-9._/-]+)?@[0-9a-f]{40})$'
+          regex: '^(\./[A-Za-z0-9._/-]+|[A-Za-z0-9-]+/[A-Za-z0-9._-]+(/[A-Za-z0-9._/-]+)?@[A-Za-z0-9._/-]+)$'
       - id: github_release_target
         computed: >-
           {"name": "github-release", "kind": "github-release", "release_unit": github_release_unit, "follows": [], "consumer_path": {}}
@@ -220,11 +220,11 @@ interview:
         type: text
         prompt: Which action writes the Homebrew formula?
         description: >-
-          A composite action in this repository, as ./ and its folder, or one in another repository pinned to a full commit SHA, as owner/repository@ and the 40 hexadecimal digits. release.yml runs it in a checkout of the tagged commit, after the builds, with the inputs release, version, files-directory, the folder that holds the GitHub Release's files, and output, the file to write the formula to. The formula is staged on the draft GitHub Release, smoke tested and pushed to the tap as it is.
+          A composite action in this repository, as ./ and its folder, or one in another repository, as owner/repository@ and the ref to use, such as a tag or a commit SHA. It is your code, used at the ref you choose. release.yml runs it in a checkout of the tagged commit, after the builds, with the inputs release, version, files-directory, the folder that holds the GitHub Release's files, and output, the file to write the formula to. The formula is staged on the draft GitHub Release, smoke tested and pushed to the tap as it is.
         default: ./.github/actions/homebrew-formula
         required: true
         validate:
-          regex: '^(\./[A-Za-z0-9._/-]+|[A-Za-z0-9-]+/[A-Za-z0-9._-]+(/[A-Za-z0-9._/-]+)?@[0-9a-f]{40})$'
+          regex: '^(\./[A-Za-z0-9._/-]+|[A-Za-z0-9-]+/[A-Za-z0-9._-]+(/[A-Za-z0-9._/-]+)?@[A-Za-z0-9._/-]+)$'
       - id: homebrew_from_release
         type: confirm
         prompt: Does the formula download its files from the GitHub Release?

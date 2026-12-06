@@ -145,17 +145,36 @@ describe("the rendered workflows", () => {
     }
   });
 
-  test("take a recipe action from this repository or pinned to a full commit", () => {
+  test("take a recipe action from this repository, or from another at any ref", () => {
+    // A recipe is the owner's own code, so the template takes it at the ref
+    // the owner chooses, as the operator ruled for D4 on PR 17.
     const sha = "0123456789abcdef0123456789abcdef01234567";
-    for (const [id, recipe] of [
-      ["github_release_recipe", "example-org/example-build@v1"],
-      ["github_release_recipe", "example-org/example-build@main"],
-      ["github_release_recipe", `example-org/example-build@${sha.slice(0, 7)}`],
-      ["homebrew_formula_recipe", "example-org/actions/formula@v2.1.0"],
+    for (const [build, formula] of [
+      ["example-org/example-build@v1", "example-org/actions/formula@main"],
       [
-        "homebrew_formula_recipe",
-        `example-org/actions/formula@${sha.toUpperCase()}`,
+        `example-org/example-build@${sha}`,
+        "example-org/actions/formula@v2.1.0",
       ],
+      ["./ci/build", "./ci/formula"],
+    ]) {
+      const release = renderIntentional({
+        ...intentionalAnswers,
+        github_release_recipe: build,
+        homebrew_formula_recipe: formula,
+      }).text(".github/workflows/release.yml");
+      assert.ok(release.includes(`uses: ${build}\n`), build);
+      assert.ok(release.includes(`uses: ${formula}\n`), formula);
+    }
+    // An answer that names no action is refused.
+    for (const [id, recipe] of [
+      ["github_release_recipe", "example-org/example-build"],
+      ["github_release_recipe", "example-build@v1"],
+      [
+        "github_release_recipe",
+        "https://github.com/example-org/example-build@v1",
+      ],
+      ["homebrew_formula_recipe", "example-org/actions/formula@"],
+      ["homebrew_formula_recipe", "ci/formula"],
     ]) {
       const refused = render({
         release_model: intentionalModel,
@@ -165,19 +184,6 @@ describe("the rendered workflows", () => {
       assert.equal(refused.exit, 4, recipe);
       assert.deepEqual(Object.keys(refused.result.errors), [id], recipe);
     }
-    const pinned = renderIntentional({
-      ...intentionalAnswers,
-      github_release_recipe: `example-org/example-build@${sha}`,
-      homebrew_formula_recipe: `example-org/actions/formula@${sha}`,
-    }).text(".github/workflows/release.yml");
-    assert.match(
-      pinned,
-      new RegExp(`uses: example-org/example-build@${sha}\n`),
-    );
-    assert.match(
-      pinned,
-      new RegExp(`uses: example-org/actions/formula@${sha}\n`),
-    );
   });
 
   test("pin every action they and Intentional's own actions use to a full commit", () => {
