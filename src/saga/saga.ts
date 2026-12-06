@@ -1294,6 +1294,7 @@ const isReleaseRun = (step: StepRecord): boolean =>
 export const releaseSummary = (state: SagaState): ReleaseSummary => ({
   releaseId: state.releaseId,
   repositoryId: state.repositoryId,
+  repositoryOwnerId: state.repositoryOwnerId,
   state: state.state,
   units: state.plan.units,
   startedAt: state.startedAt,

@@ -127,6 +127,8 @@ export type ReleaseOrder =
 export interface ReleaseSummary {
   releaseId: string;
   repositoryId: number;
+  /** The repository owner's numeric ID, which every message carries. */
+  repositoryOwnerId: number;
   state: ReleaseStatus["state"];
   units: ReleaseUnit[];
   startedAt: string;
