@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { RELEASE_JOB_NAMES } from "../src/github/run.ts";
 import {
   applied,
   filesIn,
@@ -119,6 +120,40 @@ const actionlint = (directory) => {
   );
 };
 
+const assertSagaJobNames = (rendered) => {
+  const plan = rendered.read(".github/intentional/plan.json");
+  const required = new Set([
+    "version.yml",
+    "abandon.yml",
+    plan.workflows.built,
+  ]);
+  const workflows = new Set([...required, ...Object.values(plan.workflows)]);
+  for (const workflow of workflows) {
+    const file = join(rendered.target, ".github/workflows", workflow);
+    // The plan already names steps whose workflows are still being added.
+    if (!required.has(workflow) && !existsSync(file)) continue;
+    const jobs = Object.values(
+      JSON.parse(ok("yq", ["-o=json", ".jobs", file])),
+    );
+    const namedJobUsing = (action, expected) => {
+      const matching = jobs.filter((job) =>
+        job.steps?.some(
+          (step) =>
+            step.uses === `./.github/actions/intentional-release/${action}`,
+        ),
+      );
+      assert.deepEqual(
+        matching.map((job) => job.name),
+        [expected],
+        `${workflow}: the job that runs ${action} has the name the saga reads`,
+      );
+    };
+    namedJobUsing("report", RELEASE_JOB_NAMES.report);
+    if (workflow === plan.workflows.built)
+      namedJobUsing("stage", RELEASE_JOB_NAMES.stage);
+  }
+};
+
 describe("the rendered workflows", () => {
   test("pass actionlint for Intentional's answers", () => {
     actionlint(renderIntentional().target);
@@ -138,11 +173,23 @@ describe("the rendered workflows", () => {
     actionlint(rendered.target);
   });
 
-  test("pass actionlint for every set of the offered targets", () => {
+  test("use the saga's job names for the release pull request route", () => {
+    assertSagaJobNames(
+      renderIntentional({
+        ...intentionalAnswers,
+        requires_pull_requests: true,
+        release_contents_check: true,
+      }),
+    );
+  });
+
+  test("pass actionlint and use the saga's job names for every set of the offered targets", () => {
     const offered = ["github-release", "crates-io", "npm", "homebrew"];
     for (let mask = 1; mask < 2 ** offered.length; mask += 1) {
       const targets = offered.filter((_, index) => mask & (2 ** index));
-      actionlint(renderIntentional({ ...intentionalAnswers, targets }).target);
+      const rendered = renderIntentional({ ...intentionalAnswers, targets });
+      actionlint(rendered.target);
+      assertSagaJobNames(rendered);
     }
   });
 

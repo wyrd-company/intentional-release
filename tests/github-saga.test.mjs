@@ -312,6 +312,34 @@ test("follow-up uses the latest attempt and carries a working job that succeeded
   );
 });
 
+test("a same-named failure or cancellation wins over success across job pages", async () => {
+  for (const conclusion of ["failure", "cancelled"]) {
+    const { github } = fixture({
+      [runPath]: json({
+        id: 6001,
+        run_attempt: 1,
+        status: "completed",
+        conclusion,
+        created_at: createdAt,
+      }),
+      [`${jobsPath}1`]: json(
+        { jobs: [job("Smoke", "success"), job("Report", conclusion)] },
+        { headers: next },
+      ),
+      [`${jobsPath}2`]: json({
+        jobs: [job("Smoke", conclusion), job("Report", "success")],
+      }),
+    });
+    const report = await github.readRun({
+      ...identity,
+      runId: 6001,
+      step: "smoked:staging",
+    });
+    assert.equal(report.working, conclusion);
+    assert.equal(report.report, conclusion);
+  }
+});
+
 test("follow-up distinguishes waiting, failed work, cancelled work and a run that never started", async () => {
   for (const [step, status, jobs, expected] of [
     [

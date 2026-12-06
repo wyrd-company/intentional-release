@@ -3,11 +3,24 @@ import type { JobState, RunReport } from "../saga/ports.ts";
 import type { GitHubSagaRepository } from "./app.ts";
 import { hasNextPage, positiveInteger, requireOk } from "./responses.ts";
 
+// The release-chain workflows expose these names to the saga's run follow-up.
+// See the report job and builds in docs/technical-designs/release-workflow-templates.yml.
+export const RELEASE_JOB_NAMES = { report: "Report", stage: "Stage" } as const;
+
 interface Job {
   name: string;
   attempt: number;
   state: JobState;
 }
+
+const statePriority: Record<JobState, number> = {
+  missing: 0,
+  success: 1,
+  skipped: 2,
+  cancelled: 3,
+  failure: 4,
+  pending: 5,
+};
 
 const pendingStates = new Set([
   "queued",
@@ -61,15 +74,20 @@ async function readJobs(
       const jobAttempt = job.run_attempt ?? (attempt === 1 ? 1 : undefined);
       if (!positiveInteger(jobAttempt) || typeof job.name !== "string")
         throw new DependencyFailure("GitHub returned incomplete job data");
+      const previous = jobs.get(job.name);
+      if (jobAttempt > attempt || (previous && jobAttempt < previous.attempt))
+        continue;
+      const state = jobState(job.status, job.conclusion);
+      // Display names can collide in one attempt, including across pages.
       if (
-        jobAttempt > attempt ||
-        jobAttempt <= (jobs.get(job.name)?.attempt ?? 0)
+        previous?.attempt === jobAttempt &&
+        statePriority[previous.state] >= statePriority[state]
       )
         continue;
       jobs.set(job.name, {
         name: job.name,
         attempt: jobAttempt,
-        state: jobState(job.status, job.conclusion),
+        state,
       });
     }
     if (!hasNextPage(response)) return jobs;
@@ -77,14 +95,17 @@ async function readJobs(
 }
 
 function workingState(jobs: Map<string, Job>, step: string): JobState {
-  const work = [...jobs.values()].filter((job) => job.name !== "Report");
+  const work = [...jobs.values()].filter(
+    (job) => job.name !== RELEASE_JOB_NAMES.report,
+  );
   if (work.some(({ state }) => state === "pending")) return "pending";
   if (work.some(({ state }) => state === "failure")) return "failure";
   if (work.some(({ state }) => state === "cancelled")) return "cancelled";
 
   // The build's Stage job completes the work. Its optional build matrix
   // can be skipped when there are no GitHub Release binaries to stage.
-  if (step === "built") return jobs.get("Stage")?.state ?? "missing";
+  if (step === "built")
+    return jobs.get(RELEASE_JOB_NAMES.stage)?.state ?? "missing";
 
   if (work.length === 0) return "missing";
   if (work.some(({ state }) => state === "skipped")) return "skipped";
@@ -143,6 +164,6 @@ export async function readWorkflowRun(
     ...facts,
     status: run.status === "completed" ? "completed" : "pending",
     working: workingState(jobs, step),
-    report: jobs.get("Report")?.state ?? "missing",
+    report: jobs.get(RELEASE_JOB_NAMES.report)?.state ?? "missing",
   };
 }
