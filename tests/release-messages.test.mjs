@@ -129,6 +129,50 @@ describe("release messages schema", () => {
     }
   });
 
+  test("a release hook's step travels in events, commands and verification requests, at its unit's tag", () => {
+    const hookStep = ({ step }) => step?.startsWith("ran:");
+    assert.deepEqual(
+      examples("event")
+        .filter(hookStep)
+        .map(({ type }) => type)
+        .sort(),
+      ["StepFailed", "StepSucceeded"],
+    );
+    assert.ok(examples("verification-request").some(hookStep));
+
+    const envelopes = examples("envelope").filter(hookStep);
+    assert.deepEqual(envelopes.map(({ type }) => type).sort(), [
+      "DispatchStep",
+      "RerunStep",
+      "StepSucceeded",
+    ]);
+    // A hook is dispatched at its release unit's tag, which is not the
+    // release's: its inputs still name the release by its own tag.
+    const dispatch = envelopes.find(({ type }) => type === "DispatchStep");
+    const release = dispatch.release_id.slice(
+      dispatch.release_id.indexOf("/") + 1,
+    );
+    assert.notEqual(dispatch.body.ref, release);
+    assert.deepEqual(dispatch.body.inputs, {
+      release,
+      step: dispatch.step,
+    });
+    // Its report names the run and attempt the saga adopts at the
+    // Versioned level, from the run's token, at the unit's tag.
+    const report = envelopes.find(({ type }) => type === "StepSucceeded");
+    assert.equal(report.provenance.ref, `refs/tags/${dispatch.body.ref}`);
+    assert.equal(report.id, `${report.provenance.run_id}:1:StepSucceeded`);
+
+    // A release that does not carry a hook's unit has no step for it, and a
+    // hook whose followed target the release leaves out follows no target.
+    const docsOnly = examples("plan").find(
+      ({ units }) => units.length === 1 && units[0].id === "intentional-docs",
+    );
+    assert.deepEqual(Object.keys(docsOnly.hooks), ["docs"]);
+    assert.deepEqual(docsOnly.hooks.docs.follows, []);
+    assert.equal(docsOnly.workflows["ran:product-page"], undefined);
+  });
+
   test("Action major-tag plans and build results carry their new fields", () => {
     const plan = clone(
       examples("event").find((event) => event.type === "ReleaseStarted").body

@@ -1355,3 +1355,12 @@ test("dispatch verification still refuses any other step's run at a hook unit's 
   );
   assert.deepEqual(worker.verifications, []);
 });
+
+test("the ingress accepts every plan the message specification shows", async () => {
+  for (const plan of schema.$defs.plan.examples) {
+    const event = structuredClone(started);
+    event.release = plan.units[0].tag;
+    event.body.plan = structuredClone(plan);
+    assert.ok(await readStarted(event), JSON.stringify(plan.units));
+  }
+});

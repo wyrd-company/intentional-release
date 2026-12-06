@@ -185,6 +185,18 @@
           "body": { "result": { "job_result": "failure" } }
         },
         {
+          "type": "StepSucceeded",
+          "release": "0.5.2",
+          "step": "ran:docs",
+          "body": { "result": {} }
+        },
+        {
+          "type": "StepFailed",
+          "release": "0.5.2",
+          "step": "ran:product-page",
+          "body": { "result": { "job_result": "failure" } }
+        },
+        {
           "type": "ReleaseApproved",
           "release": "v4.2.0",
           "step": "approved",
@@ -412,7 +424,7 @@
       }
     },
     "dispatch-step": {
-      "description": "DispatchStep: the saga asks for a workflow_dispatch of the step's workflow file at the release's version tag.",
+      "description": "DispatchStep: the saga asks for a workflow_dispatch of the step's workflow file at the release's version tag, or for ran:<hook> at the version tag of the hook's release unit. Its inputs name the release by its version tag either way.",
       "type": "object",
       "required": ["step"],
       "properties": {
@@ -428,7 +440,7 @@
       }
     },
     "rerun-step": {
-      "description": "RerunStep: the saga asks GitHub to re-run the failed jobs of the step's run.",
+      "description": "RerunStep: the saga asks GitHub to re-run the failed jobs of the step's run, or for ran:<hook> every job of its run.",
       "type": "object",
       "required": ["step"],
       "properties": {
@@ -649,6 +661,66 @@
             "smoked:production": "smoke.yml",
             "published:ghcr": "publish-ghcr.yml"
           }
+        },
+        {
+          "level": "tracked",
+          "units": [
+            { "id": "intentional", "version": "0.5.2", "tag": "0.5.2" },
+            {
+              "id": "intentional-docs",
+              "version": "0.1.6",
+              "tag": "intentional-docs@0.1.6"
+            }
+          ],
+          "targets": {
+            "github-release": {
+              "kind": "github-release",
+              "release_unit": "intentional",
+              "follows": [],
+              "consumer_path": {}
+            }
+          },
+          "environments": [],
+          "hooks": {
+            "docs": {
+              "release_unit": "intentional-docs",
+              "follows": ["github-release"]
+            },
+            "product-page": {
+              "release_unit": "intentional",
+              "follows": ["github-release"]
+            }
+          },
+          "gates": [
+            "all-smoked",
+            "release-order",
+            "publish-verification",
+            "release-complete"
+          ],
+          "workflows": {
+            "built": "release.yml",
+            "smoked:github-release": "smoke.yml",
+            "published:github-release": "publish-github-release.yml",
+            "ran:docs": "run-docs.yml",
+            "ran:product-page": "run-product-page.yml"
+          }
+        },
+        {
+          "level": "tracked",
+          "units": [
+            {
+              "id": "intentional-docs",
+              "version": "0.1.7",
+              "tag": "intentional-docs@0.1.7"
+            }
+          ],
+          "targets": {},
+          "environments": [],
+          "hooks": {
+            "docs": { "release_unit": "intentional-docs", "follows": [] }
+          },
+          "gates": ["all-smoked", "release-order", "release-complete"],
+          "workflows": { "built": "release.yml", "ran:docs": "run-docs.yml" }
         }
       ]
     },
@@ -889,7 +961,10 @@
         "release": { "$ref": "#/$defs/tag" },
         "step": { "$ref": "#/$defs/step" }
       },
-      "examples": [{ "release": "0.6.0", "step": "built" }]
+      "examples": [
+        { "release": "0.6.0", "step": "built" },
+        { "release": "0.5.2", "step": "ran:docs" }
+      ]
     },
     "verification-answer": {
       "title": "Dispatch verification answer",
@@ -1264,6 +1339,51 @@
           "step": "smoked:github-release",
           "occurred_at": "2026-12-05T12:31:56Z",
           "body": { "run_id": 19876551234 }
+        },
+        {
+          "id": "812345678/0.5.2:ran:docs:DispatchStep:1",
+          "kind": "command",
+          "type": "DispatchStep",
+          "repository_id": 812345678,
+          "repository_owner_id": 190123456,
+          "release_id": "812345678/0.5.2",
+          "step": "ran:docs",
+          "occurred_at": "2026-12-06T09:20:11Z",
+          "body": {
+            "workflow": "run-docs.yml",
+            "ref": "intentional-docs@0.1.6",
+            "inputs": { "release": "0.5.2", "step": "ran:docs" }
+          }
+        },
+        {
+          "id": "19876570001:1:StepSucceeded",
+          "kind": "event",
+          "type": "StepSucceeded",
+          "repository_id": 812345678,
+          "repository_owner_id": 190123456,
+          "release_id": "812345678/0.5.2",
+          "step": "ran:docs",
+          "occurred_at": "2026-12-06T09:23:40Z",
+          "provenance": {
+            "workflow_ref": "wyrd-company/intentional/.github/workflows/run-docs.yml@refs/tags/intentional-docs@0.1.6",
+            "ref": "refs/tags/intentional-docs@0.1.6",
+            "sha": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            "run_id": "19876570001",
+            "run_attempt": "1",
+            "actor": "intentional-github-app[bot]"
+          },
+          "body": { "result": {} }
+        },
+        {
+          "id": "812345678/0.5.2:ran:docs:RerunStep:2",
+          "kind": "command",
+          "type": "RerunStep",
+          "repository_id": 812345678,
+          "repository_owner_id": 190123456,
+          "release_id": "812345678/0.5.2",
+          "step": "ran:docs",
+          "occurred_at": "2026-12-06T09:41:02Z",
+          "body": { "run_id": 19876570001 }
         }
       ]
     },
