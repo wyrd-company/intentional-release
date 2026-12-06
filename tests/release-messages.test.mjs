@@ -99,6 +99,36 @@ describe("release messages schema", () => {
     assert.ok(count > 0, "the schema carries examples");
   });
 
+  test("plan data names release hooks, and each runs as a ran:<hook> step", () => {
+    const planData = validator("plan-data");
+    const data = clone(
+      examples("plan-data").find((example) => example.hooks !== undefined),
+    );
+    assert.ok(data, "a plan-data example names release hooks");
+    assert.ok(planData(data), ajv.errorsText(planData.errors));
+    assert.equal(data.workflows["ran:docs"], "run-docs.yml");
+
+    const step = validator("step");
+    assert.ok(step("ran:docs"));
+    assert.ok(step("ran:product-page"));
+    for (const refused of ["ran:", "ran:Docs", "run:docs", "ran:-docs"]) {
+      assert.equal(step(refused), false, refused);
+    }
+
+    const broken = [
+      (hooks) => delete hooks.docs.release_unit,
+      (hooks) => delete hooks.docs.follows,
+      (hooks) => (hooks.docs.release_unit = "Intentional Docs"),
+      (hooks) => (hooks.docs.follows = ["github-release", "github-release"]),
+      (hooks) => (hooks["Product Page"] = hooks["product-page"]),
+    ];
+    for (const breakIt of broken) {
+      const changed = clone(data);
+      breakIt(changed.hooks);
+      assert.equal(planData(changed), false, breakIt.toString());
+    }
+  });
+
   test("Action major-tag plans and build results carry their new fields", () => {
     const plan = clone(
       examples("event").find((event) => event.type === "ReleaseStarted").body

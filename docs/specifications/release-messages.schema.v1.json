@@ -451,6 +451,11 @@
           "propertyNames": { "$ref": "#/$defs/name" },
           "additionalProperties": { "$ref": "#/$defs/target" }
         },
+        "hooks": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": { "$ref": "#/$defs/hook" }
+        },
         "environments": {
           "type": "array",
           "items": { "$ref": "#/$defs/environment" }
@@ -490,6 +495,42 @@
         }
       },
       "examples": [
+        {
+          "level": "tracked",
+          "targets": {
+            "github-release": {
+              "kind": "github-release",
+              "release_unit": "intentional",
+              "follows": [],
+              "consumer_path": {}
+            }
+          },
+          "hooks": {
+            "docs": {
+              "release_unit": "intentional-docs",
+              "follows": ["github-release"]
+            },
+            "product-page": {
+              "release_unit": "intentional",
+              "follows": ["github-release"]
+            }
+          },
+          "environments": [],
+          "gates": [
+            "all-smoked",
+            "release-order",
+            "publish-verification",
+            "release-complete"
+          ],
+          "workflows": {
+            "built": "release.yml",
+            "smoked:github-release": "smoke.yml",
+            "published:github-release": "publish-github-release.yml",
+            "ran:docs": "run-docs.yml",
+            "ran:product-page": "run-product-page.yml",
+            "announced": "announce.yml"
+          }
+        },
         {
           "level": "tracked",
           "targets": {
@@ -705,6 +746,19 @@
           }
         }
       ]
+    },
+    "hook": {
+      "description": "A release hook, keyed by its name in the plan: a workflow of the repository's own that runs as the step ran:<hook> in each release that carries its release unit, at that unit's version tag, behind the publish targets it follows.",
+      "type": "object",
+      "required": ["release_unit", "follows"],
+      "properties": {
+        "release_unit": { "$ref": "#/$defs/name" },
+        "follows": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/name" },
+          "uniqueItems": true
+        }
+      }
     },
     "registry-path": {
       "description": "A registry's base URL as a consumer's client is configured with it, and the names the client asks it for: packages, crates, projects, or image repositories.",
@@ -1252,14 +1306,14 @@
       }
     },
     "name": {
-      "description": "The name of a release unit, a publish target or a deployment environment.",
+      "description": "The name of a release unit, a publish target, a deployment environment or a release hook.",
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9._-]*$"
     },
     "step": {
-      "description": "A step: built, staged:<environment>, smoked:<environment>, smoked:<target>, approved, deployed:<environment>, published:<target> or announced.",
+      "description": "A step: built, staged:<environment>, smoked:<environment>, smoked:<target>, approved, deployed:<environment>, published:<target>, ran:<hook> or announced.",
       "type": "string",
-      "pattern": "^(?:built|approved|announced|(?:staged|smoked|deployed|published):[a-z0-9][a-z0-9._-]*)$"
+      "pattern": "^(?:built|approved|announced|(?:staged|smoked|deployed|published|ran):[a-z0-9][a-z0-9._-]*)$"
     },
     "tag": {
       "description": "A Git tag name, such as a release unit's version tag.",
