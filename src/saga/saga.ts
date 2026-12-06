@@ -765,6 +765,9 @@ export class Saga {
       case "rate-limited":
         this.#defer(turn, step, outcome.retryAfterSeconds);
         return;
+      case "not-sent":
+        this.#defer(turn, step, FIRST_REMINDER_SECONDS);
+        return;
       case "unknown":
         dispatch.outcome = "unknown";
         // At the Versioned level a run does its work without asking, so the
@@ -826,6 +829,9 @@ export class Saga {
       case "rate-limited":
         this.#defer(turn, step, outcome.retryAfterSeconds);
         return;
+      case "not-sent":
+        this.#defer(turn, step, FIRST_REMINDER_SECONDS);
+        return;
       case "unknown":
         // The step's follow-up asks GitHub for the run's state.
         dispatch.outcome = "unknown";
@@ -843,7 +849,7 @@ export class Saga {
     step.dispatch.runId = step.claim;
   }
 
-  /** Delays a rate-limited dispatch with a reminder. */
+  /** Delays a command that can safely be sent after a reminder. */
   #defer(turn: Turn, step: StepRecord, retryAfterSeconds: number) {
     if (step.dispatch) step.dispatch.outcome = "deferred";
     const delay = Math.min(

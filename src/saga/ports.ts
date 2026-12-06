@@ -20,6 +20,8 @@ export type DispatchOutcome =
   | { outcome: "workflow-not-found"; message: string }
   /** GitHub answered with a rate limit; nothing was dispatched. */
   | { outcome: "rate-limited"; retryAfterSeconds: number }
+  /** Repository access failed before the dispatch could be sent. */
+  | { outcome: "not-sent" }
   /** GitHub refused the dispatch; no run started. */
   | { outcome: "refused"; message: string }
   /** No response, or one that does not say whether a run started. */
@@ -31,6 +33,7 @@ export type RerunOutcome =
   /** GitHub will not re-run this run, such as one older than 30 days. */
   | { outcome: "refused"; message: string }
   | { outcome: "rate-limited"; retryAfterSeconds: number }
+  | { outcome: "not-sent" }
   | { outcome: "unknown"; message: string };
 
 /**

@@ -3,6 +3,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import { createGitHubApp } from "../src/github/app.ts";
 import { createSagaGitHub } from "../src/github/saga.ts";
+import { FIRST_REMINDER_SECONDS } from "../src/saga/saga.ts";
+import { World } from "./support/saga-world.ts";
 
 const identity = { repositoryId: 74, repositoryOwnerId: 77 };
 const registration = { ...identity, installationId: 51 };
@@ -56,12 +58,15 @@ function fixture(replies = {}, options = {}) {
       }
       assert.equal(init.headers.authorization, "Bearer fixture");
       if (path === repositoryPath)
-        return json({
-          id: identity.repositoryId,
-          owner: { id: options.actualOwnerId ?? identity.repositoryOwnerId },
-          full_name: "example/renamed",
-          default_branch: "main",
-        });
+        return (
+          replies[path] ??
+          json({
+            id: identity.repositoryId,
+            owner: { id: options.actualOwnerId ?? identity.repositoryOwnerId },
+            full_name: "example/renamed",
+            default_branch: "main",
+          })
+        );
       const reply = replies[path];
       assert.ok(reply, `No recorded response for ${path}`);
       if (reply instanceof Error) throw reply;
@@ -112,8 +117,57 @@ test("a missing registration or changed owner cannot dispatch a run", async () =
     const { github, calls } = fixture({}, options);
     assert.equal((await github.dispatchWorkflow(input)).outcome, "refused");
     assert.equal(calls.length, count);
+    calls.length = 0;
+    assert.deepEqual(await github.rerunFailedJobs({ ...input, runId: 6001 }), {
+      outcome: "refused",
+      message: "No matching GitHub App registration for the release repository",
+    });
+    assert.equal(calls.length, count);
   }
 });
+
+for (const level of ["tracked", "versioned"]) {
+  test(`${level} retries an unsent dispatch after repository access recovers`, async () => {
+    for (const [path, status, firstCalls] of [
+      [tokenPath, 502, [tokenPath]],
+      [repositoryPath, 503, [tokenPath, repositoryPath]],
+    ]) {
+      const replies = {
+        [path]: empty(status),
+        [dispatchPath]: json({ workflow_run_id: 6001 }),
+      };
+      const { github, calls } = fixture(replies);
+      const world = new World({ level, tag: dispatchInput.ref }, identity);
+      world.github.dispatchWorkflow = github.dispatchWorkflow;
+      await world.send(world.releaseStarted());
+      await world.deliver();
+
+      assert.deepEqual(
+        calls.map(({ path }) => path),
+        firstCalls,
+      );
+      const build = await world.step("built");
+      assert.equal(build.dispatch.outcome, "deferred");
+      assert.equal(build.dispatch.runId, undefined);
+      assert.equal(build.run, undefined);
+      assert.equal(build.claim, undefined);
+      assert.deepEqual(build.runs, []);
+      assert.equal((await world.status()).conclusion, "in_progress");
+      assert.equal(build.reminder.delaySeconds, FIRST_REMINDER_SECONDS);
+      assert.ok(world.queue.some(({ body }) => body.id === build.reminder.id));
+
+      delete replies[path];
+      await world.wait(FIRST_REMINDER_SECONDS - 1);
+      assert.equal(calls.length, firstCalls.length);
+      await world.wait(1);
+      assert.deepEqual(
+        calls.slice(firstCalls.length).map(({ path }) => path),
+        [tokenPath, repositoryPath, dispatchPath],
+      );
+      assert.equal((await world.step("built")).dispatch.runId, 6001);
+    }
+  });
+}
 
 test("dispatch distinguishes an absent workflow, rate limit, refusal and unconfirmed run", async () => {
   for (const [reply, outcome, retryAfterSeconds] of [
@@ -171,6 +225,21 @@ test("dispatch distinguishes an absent workflow, rate limit, refusal and unconfi
   assert.equal(calls.length, 1);
 });
 
+test("a refusal includes GitHub's reason when its response supplies one", async () => {
+  for (const [status, message] of [
+    [403, "Resource not accessible by integration"],
+    [422, "Workflow does not have 'workflow_dispatch' trigger"],
+  ]) {
+    const { github } = fixture({
+      [dispatchPath]: json({ message }, { status }),
+    });
+    assert.deepEqual(await github.dispatchWorkflow(dispatchInput), {
+      outcome: "refused",
+      message: `HTTP ${status}: ${message}`,
+    });
+  }
+});
+
 test("retry sends only the failed-jobs endpoint for the same run", async () => {
   const path = `${runPath}/rerun-failed-jobs`;
   for (const [reply, expected] of [
@@ -189,6 +258,15 @@ test("retry sends only the failed-jobs endpoint for the same run", async () => {
     );
     assert.deepEqual(calls.at(-1), { path, method: "POST", body: undefined });
   }
+
+  const { github, calls } = fixture({ [repositoryPath]: empty(503) });
+  assert.deepEqual(await github.rerunFailedJobs({ ...identity, runId: 6001 }), {
+    outcome: "not-sent",
+  });
+  assert.deepEqual(
+    calls.map(({ path }) => path),
+    [tokenPath, repositoryPath],
+  );
 });
 
 const job = (name, conclusion, run_attempt = 1) => ({

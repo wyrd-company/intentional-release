@@ -115,7 +115,10 @@ async function checkRateLimit(response: Response): Promise<void> {
   const exhausted = response.headers.get("x-ratelimit-remaining") === "0";
   if (response.status === 403 && retryAfter === null && !exhausted) {
     // Secondary limits can use 403 without either rate-limit header.
-    const body = await response.json<{ message?: unknown }>().catch(() => null);
+    const body = await response
+      .clone()
+      .json<{ message?: unknown }>()
+      .catch(() => null);
     if (typeof body?.message !== "string" || !/rate limit/i.test(body.message))
       return;
   }
@@ -257,6 +260,7 @@ export function createGitHubApp(
         options,
       );
       if (!repository) return;
+      signal.throwIfAborted();
       const repo = repositoryPath(repository.fullName);
       return {
         fullName: repository.fullName,
