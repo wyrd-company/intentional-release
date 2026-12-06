@@ -2,7 +2,7 @@ $schema: https://refinery.systems/ontology/term
 relationships:
   references:
     - repository-trust
-title: Intentional GitHub App
+title: Intentional Release GitHub App
 description: >-
   The GitHub App that connects a repository to Intentional Release, through
   which the service starts the repository's release workflows and shows each

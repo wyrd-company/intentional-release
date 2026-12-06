@@ -2,7 +2,7 @@ $schema: https://refinery.systems/ontology/term
 relationships:
   references:
     - repository-trust
-title: Intentional Release App
+title: Intentional Release Authority
 description: >-
   The release authority that Intentional Release provides, for an owner who
   does not bring their own App.

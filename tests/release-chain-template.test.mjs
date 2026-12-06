@@ -106,7 +106,7 @@ const intentionalFiles = [
 ];
 
 const intentionalSetup = [
-  "- Install the Intentional GitHub App on this repository. Installing it registers the repository with Intentional Release.",
+  "- Install the Intentional Release GitHub App on this repository. Installing it registers the repository with Intentional Release.",
   "- Add the action ./.github/actions/build-release, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. release.yml runs it for each of x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-pc-windows-msvc.",
   "- Add the action ./.github/actions/smoke-release, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.",
   "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, it writes to output a formula for version that installs the GitHub Release files in files-directory from release's GitHub Release.",

@@ -37,7 +37,7 @@ The interview asks:
 
 This version of the template offers the Tracked level only, and asks for no deployment environments. Toha records your answers in `.toha.json`.
 
-Once it has written the files, the template lists the setup your answers call for. Commit what it wrote and `.toha.json`, then do the setup once: install the Intentional GitHub App on the repository, which registers it with Intentional Release, add the build and formula actions your answers name, add the trusted publisher or credential each publish target needs, and, on the release pull request route, change the repository settings that route needs.
+Once it has written the files, the template lists the setup your answers call for. Commit what it wrote and `.toha.json`, then do the setup once: install the Intentional Release GitHub App on the repository, which registers it with Intentional Release, add the build and formula actions your answers name, add the trusted publisher or credential each publish target needs, and, on the release pull request route, change the repository settings that route needs.
 
 ### What the template writes
 
