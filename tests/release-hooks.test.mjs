@@ -719,4 +719,55 @@ describe("review round 1: what a Versioned hook's report may adopt", () => {
       assert.equal((await w.step("ran:docs")).run, 7202, name);
     }
   });
+
+  for (const held of ["queued", "rate-limited"]) {
+    test(`a run adopted while the hook's dispatch is ${held} keeps the dispatch from starting a second run`, async () => {
+      const w = world({ ...lone, level: "versioned" });
+      await start(w);
+      await w.complete("built");
+      // published:npm starts; the hook's dispatch is rate-limited, or is
+      // still on the queue when the hook's report arrives.
+      w.github.dispatchAnswers.push(
+        { outcome: "started", runId: 6101 },
+        { outcome: "rate-limited", retryAfterSeconds: 600 },
+      );
+      const smoke = await w.dispatchedRun("smoked:npm");
+      w.github.runs.set(smoke, {
+        status: "completed",
+        attempt: 1,
+        working: "success",
+        report: "success",
+      });
+      await w.send(w.succeeded("smoked:npm", smoke));
+      let command;
+      if (held === "queued") {
+        command = w.queue.find(
+          (m) => m.body.type === "DispatchStep" && m.body.step === "ran:docs",
+        );
+        w.queue.splice(w.queue.indexOf(command), 1);
+      }
+      await w.deliver();
+      const calls = () =>
+        w.github.dispatches.filter(({ step }) => step === "ran:docs").length;
+      const before = calls();
+      assert.equal(before, held === "queued" ? 0 : 1);
+
+      // A person starts the hook by hand; its report names its run.
+      report(w, 7301, "pending");
+      await w.send(hookEvent(w, "StepSucceeded", "ran:docs", 7301));
+      if (command) await w.send(command.body);
+      await w.wait(600);
+      await w.wait(1200);
+      assert.equal(calls(), before, "no second run of the hook");
+      assert.equal(commands(w, "DispatchStep", "ran:docs").length, 1);
+      const step = await w.step("ran:docs");
+      assert.equal(step.run, 7301);
+      assert.equal(step.state, "dispatched");
+
+      report(w, 7301, "success");
+      await w.wait(3600);
+      assert.equal((await w.step("ran:docs")).state, "succeeded");
+      assert.equal(calls(), before);
+    });
+  }
 });

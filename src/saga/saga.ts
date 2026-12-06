@@ -519,8 +519,17 @@ export class Saga {
         (step.run === undefined || step.state === "failed")
       ) {
         if (!hook) step.run = run.runId;
-        else if (this.#adopts(state, step, envelope, run.runId))
+        else if (this.#adopts(state, step, envelope, run.runId)) {
           step.run = run.runId;
+          // A run does its work without asking at this level, so a dispatch
+          // still to reach GitHub would start a second one (`dispatching`).
+          const dispatch = step.dispatch;
+          if (
+            dispatch?.type === "DispatchStep" &&
+            (dispatch.outcome === "queued" || dispatch.outcome === "deferred")
+          )
+            this.#supersede(step, run.runId);
+        }
       }
     }
 
@@ -957,12 +966,13 @@ export class Saga {
 
   /**
    * A fresh dispatch is no longer needed: a run claimed the step while it
-   * waited, and the step follows that run.
+   * waited, or at the Versioned level a release hook's report named it, and
+   * the step follows that run.
    */
-  #supersede(step: StepRecord) {
+  #supersede(step: StepRecord, runId = step.claim) {
     if (!step.dispatch) return;
     step.dispatch.outcome = "started";
-    step.dispatch.runId = step.claim;
+    step.dispatch.runId = runId;
   }
 
   /** Delays a command after a rate limit or a failure before sending. */
