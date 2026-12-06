@@ -310,6 +310,31 @@ describe("dispatching: a hook runs at its release unit's tag", () => {
 });
 
 describe("hook-settlement", () => {
+  test("the announcement dispatches at once when a follow-up finds the docs hook finished", async () => {
+    const w = await toProduction(
+      world({ hooks: { docs: {} }, announced: true }),
+    );
+    const runId = await w.dispatchedRun("ran:docs");
+    await claim(w, "ran:docs", runId);
+    await w.send(hookEvent(w, "StepSucceeded", "ran:docs", runId));
+    // The report's immediate follow-up still sees the hook run in progress.
+    await w.deliver();
+    assert.equal((await w.step("announced")).state, "expected");
+
+    report(w, runId, "success");
+    await w.wait(FIRST_REMINDER_SECONDS - 1);
+    assert.equal((await w.step("announced")).state, "expected");
+    await w.wait(1);
+
+    const announcement = await w.step("announced");
+    assert.equal(announcement.dispatch.outcome, "started");
+    assert.equal(
+      announcement.dispatch.calledAt,
+      new Date(w.clock).toISOString(),
+    );
+    assert.equal(announcement.reminder.delaySeconds, FIRST_REMINDER_SECONDS);
+  });
+
   test("the hook's report settles nothing: it is recorded, and GitHub is read at once", async () => {
     const w = await toProduction(world(lone));
     const runId = await w.dispatchedRun("ran:docs");

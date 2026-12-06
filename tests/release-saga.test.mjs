@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import Ajv2020 from "ajv/dist/2020.js";
+import { FIRST_REMINDER_SECONDS } from "../src/saga/saga.ts";
 import { World } from "./support/saga-world.ts";
 
 // Drives the release saga with messages, a fake GitHub, fake publish targets,
@@ -192,6 +193,40 @@ describe("next-step-rule", () => {
     assert.equal((await w.step("deployed:us")).state, "expected");
     await w.complete("smoked:eu");
     assert.equal((await w.step("deployed:us")).state, "dispatched");
+  });
+
+  test("two smoke steps that become ready together both have undelayed commands", async () => {
+    const w = await start(
+      world({
+        targets: {
+          "github-release": { kind: "github-release" },
+          npm: { kind: "npm" },
+        },
+      }),
+    );
+    const runId = await w.dispatchedRun("built");
+    assert.deepEqual(
+      await w.saga.verify({ step: "built", runId, attempt: 1 }),
+      {
+        answer: "run",
+      },
+    );
+    await w.send(w.succeeded("built", runId));
+
+    const timing = (type) =>
+      w.queue
+        .filter(
+          ({ body }) => body.type === type && body.step?.startsWith("smoked:"),
+        )
+        .map(({ body, dueAt }) => [body.step, (dueAt - w.clock) / 1000]);
+    assert.deepEqual(timing("DispatchStep"), [
+      ["smoked:github-release", 0],
+      ["smoked:npm", 0],
+    ]);
+    assert.deepEqual(timing("Reminder"), [
+      ["smoked:github-release", FIRST_REMINDER_SECONDS],
+      ["smoked:npm", FIRST_REMINDER_SECONDS],
+    ]);
   });
 
   test("a target that follows another is dispatched once the one it follows is verified", async () => {
