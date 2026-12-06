@@ -1,0 +1,327 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  applied,
+  intentionalAnswers,
+  intentionalModel,
+  scratch,
+} from "./fixtures/release-chain/render.mjs";
+
+const rendered = applied({
+  release_model: intentionalModel,
+  ...intentionalAnswers,
+});
+
+const run = (command, args, { cwd = rendered.target, env } = {}) => {
+  const result = spawnSync(command, args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+  assert.ifError(result.error);
+  return result;
+};
+
+const passed = (result) => {
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return result.stdout;
+};
+
+const workflow = (name) =>
+  JSON.parse(
+    passed(run("yq", ["-o=json", ".", `.github/workflows/${name}.yml`])),
+  );
+
+const script = (workflowName, job, name) => {
+  const step = workflow(workflowName).jobs[job].steps.find(
+    (item) => item.name === name,
+  );
+  assert.ok(step?.run, name);
+  return step.run;
+};
+
+const bash = (source, options) =>
+  run("bash", ["-euo", "pipefail", "-c", source], options);
+const temp = (label) => mkdtempSync(join(scratch, `${label}-`));
+const releaseTag = "app@1.2.3-beta.1";
+const sourceRepo = "example/project";
+
+test("publishes the existing GitHub Release draft and skips a public one", () => {
+  const work = temp("github");
+  const log = join(work, "edits");
+  const publish = script(
+    "publish-github-release",
+    "publish",
+    "Publish the staged draft",
+  );
+  const mock = [
+    "gh() {",
+    '  if [[ $2 == view ]]; then printf \'%s\\n\' "$DRAFT"; else printf \'%s\\n\' "$@" >>"$LOG"; fi',
+    "}",
+  ].join("\n");
+  const env = {
+    GITHUB_REPOSITORY: sourceRepo,
+    TAG: releaseTag,
+    VERSIONS: '{"intentional":"1.2.3-beta.1"}',
+    LOG: log,
+  };
+
+  passed(bash(`${mock}\n${publish}`, { env: { ...env, DRAFT: "true" } }));
+  assert.deepEqual(readFileSync(log, "utf8").trimEnd().split("\n"), [
+    "release",
+    "edit",
+    "--repo",
+    sourceRepo,
+    "--verify-tag",
+    "--draft=false",
+    "--prerelease=true",
+    "--",
+    releaseTag,
+  ]);
+  passed(bash(`${mock}\n${publish}`, { env: { ...env, DRAFT: "false" } }));
+  assert.equal(readFileSync(log, "utf8").split("edit").length, 2);
+});
+
+test("passes Cargo the pinned toolchain and dependencies first, and skips an already published dependency", () => {
+  const work = temp("cargo");
+  const log = join(work, "uploads");
+  const publish = script(
+    "publish-crates-io",
+    "publish",
+    "Publish crates in dependency order",
+  );
+  const mock = [
+    "cargo() {",
+    '  if [[ $2 == metadata ]]; then printf \'%s\' "$WORKSPACE"; else printf \'%s\\n\' "$*" >>"$LOG"; fi',
+    "}",
+    "curl() {",
+    "  local output=",
+    "  while [[ $1 != --output ]]; do shift; done",
+    "  output=$2",
+    "  if [[ $5 == https://index.crates.io/in/te/intentional-core && $PUBLISHED == yes ]]; then",
+    '    printf \'%s\\n\' \'{"name":"intentional-core","vers":"1.2.3","cksum":"different","yanked":false}\' >"$output"',
+    "    printf 200",
+    "  else printf 404; fi",
+    "}",
+  ].join("\n");
+  const env = {
+    CARGO_VERSION: "1.90.0",
+    VERSIONS: '{"intentional":"1.2.3"}',
+    WORKSPACE: JSON.stringify({
+      packages: ["intentional-core", "intentional-cli"].map((name) => ({
+        name,
+        version: "1.2.3",
+      })),
+    }),
+    LOG: log,
+  };
+  const command =
+    "+1.90.0 publish --registry crates-io --locked --no-verify --package ";
+  passed(bash(`${mock}\n${publish}`, { env: { ...env, PUBLISHED: "no" } }));
+  assert.equal(
+    readFileSync(log, "utf8"),
+    `${command}intentional-core\n${command}intentional-cli\n`,
+  );
+  writeFileSync(log, "");
+  const retried = passed(
+    bash(`${mock}\n${publish}`, { env: { ...env, PUBLISHED: "yes" } }),
+  );
+  assert.equal(readFileSync(log, "utf8"), `${command}intentional-cli\n`);
+  assert.match(retried, /Intentional Release verifies its checksum/);
+});
+
+test("downloads the exact staged asset and refuses a missing asset or mismatching bytes", () => {
+  const work = temp("asset");
+  const bin = join(work, "bin");
+  mkdirSync(bin);
+  const bytes = "the staged tarball\n";
+  const name = "example-thing-1.2.3.tgz";
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  writeFileSync(
+    join(bin, "gh"),
+    [
+      "#!/bin/bash",
+      "set -euo pipefail",
+      'case "$*" in',
+      "  'api --paginate repos/example/project/releases?per_page=100') printf '%s' \"$RELEASES\" ;;",
+      "  'api --paginate repos/example/project/releases/2/assets?per_page=100') printf '%s' \"$ASSETS\" ;;",
+      "  'api -H Accept: application/octet-stream repos/example/project/releases/assets/4') printf '%s' \"$BYTES\" ;;",
+      "  *) exit 7 ;;",
+      "esac",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const env = {
+    PATH: `${bin}:${process.env.PATH}`,
+    GITHUB_REPOSITORY: sourceRepo,
+    RELEASES: JSON.stringify([
+      { id: 1, tag_name: "unrelated" },
+      { id: 2, tag_name: releaseTag },
+    ]),
+    ASSETS: JSON.stringify([
+      { id: 3, name: `${name}.other`, state: "uploaded" },
+      { id: 4, name, state: "uploaded", digest: `sha256:${digest}` },
+    ]),
+    BYTES: bytes,
+  };
+  const helper = ".github/actions/intentional-release/publish/download.sh";
+  passed(run("bash", [helper, releaseTag, work, name], { env }));
+  assert.equal(readFileSync(join(work, name), "utf8"), bytes);
+
+  const missing = run("bash", [helper, releaseTag, work, "missing.tgz"], {
+    env,
+  });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /expected exactly one uploaded asset/);
+  assert.ok(!existsSync(join(work, "missing.tgz")));
+
+  const badBytes = run("bash", [helper, releaseTag, work, name], {
+    env: { ...env, BYTES: "different tarball" },
+  });
+  assert.notEqual(badBytes.status, 0);
+  assert.match(badBytes.stderr, /differs from the digest GitHub recorded/);
+});
+
+test("uploads the npm tarball as staged, skips a matching version, and refuses a mismatch", () => {
+  const work = temp("npm");
+  const archive = join(
+    work,
+    "npm-tarballs",
+    "wyrd-company-intentional-1.2.3-beta.1.tgz",
+  );
+  mkdirSync(join(work, "npm-tarballs"));
+  const bytes = "the staged tarball\n";
+  writeFileSync(archive, bytes);
+  const log = join(work, "npm-publish");
+  const publish = script(
+    "publish-npm",
+    "publish",
+    "Publish the staged tarballs with trusted publishing",
+  );
+  const mock = [
+    "curl() {",
+    "  while [[ $1 != --output ]]; do shift; done",
+    "  [[ $5 == https://registry.npmjs.org/%40wyrd-company%2Fintentional/1.2.3-beta.1 ]] || exit 7",
+    '  printf \'%s\' "$METADATA" >"$2"',
+    "  printf '%s' \"$STATUS\"",
+    "}",
+    'npm() { printf \'%s\\n\' "$@" >"$LOG"; for arg; do :; done; cat -- "$arg" >>"$LOG"; }',
+  ].join("\n");
+  const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+  const env = {
+    RUNNER_TEMP: work,
+    VERSION: "1.2.3-beta.1",
+    PACKAGES: '["@wyrd-company/intentional"]',
+    LOG: log,
+    METADATA: JSON.stringify({ dist: { integrity } }),
+  };
+  passed(bash(`${mock}\n${publish}`, { env: { ...env, STATUS: "404" } }));
+  assert.equal(
+    readFileSync(log, "utf8"),
+    [
+      "publish",
+      "--ignore-scripts",
+      "--access",
+      "public",
+      "--registry=https://registry.npmjs.org",
+      "--tag=next",
+      "--",
+      archive,
+      bytes,
+    ].join("\n"),
+  );
+  writeFileSync(log, "");
+  passed(bash(`${mock}\n${publish}`, { env: { ...env, STATUS: "200" } }));
+  assert.equal(readFileSync(log, "utf8"), "");
+
+  const different = bash(`${mock}\n${publish}`, {
+    env: {
+      ...env,
+      STATUS: "200",
+      METADATA: '{"dist":{"integrity":"sha512-other"}}',
+    },
+  });
+  assert.notEqual(different.status, 0);
+  assert.match(different.stdout, /different integrity/);
+  assert.equal(readFileSync(log, "utf8"), "");
+});
+
+test("commits the staged formula to the tap and can rerun without a new commit", () => {
+  const work = temp("homebrew");
+  const tap = join(work, "tap");
+  const origin = join(work, "origin.git");
+  mkdirSync(join(work, "homebrew-formula"));
+  const bytes = "class Intentional < Formula\nend\n";
+  writeFileSync(join(work, "homebrew-formula", "intentional.rb"), bytes);
+  const gitEnv = {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  const git = (args, cwd = work) =>
+    passed(run("git", args, { cwd, env: gitEnv })).trim();
+  git(["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+  git(["clone", "--quiet", origin, tap]);
+  git(["commit", "--quiet", "--allow-empty", "-m", "Bootstrap tap"], tap);
+  git(["push", "--quiet", "origin", "main"], tap);
+
+  const publish = script(
+    "publish-homebrew",
+    "publish",
+    "Commit and push the staged formula",
+  );
+  const env = {
+    ...gitEnv,
+    FORMULA: "Formula/intentional.rb",
+    GITHUB_REPOSITORY: sourceRepo,
+    RELEASE: releaseTag,
+    RUNNER_TEMP: work,
+  };
+  passed(bash(publish, { cwd: tap, env }));
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    bytes.trim(),
+  );
+  const published = git(["rev-parse", "main"], origin);
+  assert.match(passed(bash(publish, { cwd: tap, env })), /already matches/);
+  assert.equal(git(["rev-parse", "main"], origin), published);
+});
+
+test("isolates draft downloads from npm publishing and the tap deploy key", () => {
+  const secret = "HOMEBREW_TAP_DEPLOY_KEY";
+  for (const file of ["publish-npm", "publish-homebrew"]) {
+    const { download, publish, report } = workflow(file).jobs;
+    assert.equal(download.permissions.contents, "write");
+    assert.equal(publish.permissions.contents, "read");
+    assert.equal(report.permissions.contents, "read");
+    assert.ok(!JSON.stringify(download).includes(secret));
+    assert.ok(!JSON.stringify(report).includes(secret));
+    const upload = download.steps.find((step) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
+    );
+    const transfer = publish.steps.find((step) =>
+      step.uses?.startsWith("actions/download-artifact@"),
+    );
+    assert.equal(upload.with.name, transfer.with.name);
+    const withSecret = publish.steps.filter((step) =>
+      JSON.stringify(step).includes(secret),
+    );
+    assert.deepEqual(
+      withSecret.map((step) => step.name),
+      file === "publish-homebrew" ? ["Checkout the tap's default branch"] : [],
+    );
+  }
+});

@@ -81,6 +81,7 @@ const intentionalFiles = [
   ".github/actions/intentional-release/describe/action.yml",
   ".github/actions/intentional-release/describe/describe.sh",
   ".github/actions/intentional-release/install/action.yml",
+  ".github/actions/intentional-release/publish/download.sh",
   ".github/actions/intentional-release/report/action.yml",
   ".github/actions/intentional-release/report/index.mjs",
   ".github/actions/intentional-release/service.mjs",
@@ -90,6 +91,10 @@ const intentionalFiles = [
   ".github/actions/intentional-release/verify/index.mjs",
   ".github/intentional/plan.json",
   ".github/workflows/abandon.yml",
+  ".github/workflows/publish-crates-io.yml",
+  ".github/workflows/publish-github-release.yml",
+  ".github/workflows/publish-homebrew.yml",
+  ".github/workflows/publish-npm.yml",
   ".github/workflows/release.yml",
   ".github/workflows/version.yml",
 ];
@@ -112,7 +117,7 @@ describe("release chain template", () => {
   test("renders Intentional's answers into an empty repository", () => {
     const run = applied(withModel(intentionalAnswers));
     assert.deepEqual(
-      run.result.files.map(({ action, path }) => `${action} ${path}`),
+      run.result.files.map(({ action, path }) => `${action} ${path}`).sort(),
       intentionalFiles.map((path) => `create ${path}`),
     );
     assert.deepEqual(filesIn(run.target), [...intentionalFiles, ".toha.json"]);
@@ -302,6 +307,13 @@ describe("release chain template", () => {
       const plan = run.read(".github/intentional/plan.json");
       assertValidPlan(plan, Object.keys(intentionalModel.release_units));
       assert.deepEqual(Object.keys(plan.targets), targets, `${targets}`);
+      const workflowFiles = filesIn(run.target);
+      for (const name of offered) {
+        assert.equal(
+          workflowFiles.includes(`.github/workflows/publish-${name}.yml`),
+          targets.includes(name),
+        );
+      }
       for (const name of targets) {
         assert.equal(plan.targets[name].kind, name);
         assert.equal(

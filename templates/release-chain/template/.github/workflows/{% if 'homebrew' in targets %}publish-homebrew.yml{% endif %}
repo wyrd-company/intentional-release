@@ -1,0 +1,150 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+name: Publish Homebrew formula
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release's version tag. Run the workflow at that tag.
+        required: true
+        type: string
+      step:
+        description: The step to run, published:homebrew.
+        required: true
+        type: string
+        default: 'published:homebrew'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # GitHub lists drafts only to a token with push access. This job reads
+  # the staged assets, and only those bytes cross into the publisher.
+  download:
+    name: Download the staged files
+    if: inputs.step == 'published:homebrew'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    outputs:{% raw %}
+      stopped: ${{ steps.verify.outputs.answer == 'stop' }}
+      tap: ${{ steps.files.outputs.tap }}
+      formula: ${{ steps.files.outputs.formula }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      - id: describe
+        if: steps.verify.outputs.answer == 'run'
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - id: files
+        name: Download the staged formula
+        if: steps.verify.outputs.answer == 'run'
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          tap="$(jq -er '.targets.homebrew.consumer_path.repository' "$plan")"
+          formula="$(jq -er '.targets.homebrew.consumer_path.path' "$plan")"
+          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/homebrew-formula" "${formula##*/}"
+          printf 'tap=%s\nformula=%s\n' "$tap" "$formula" >>"$GITHUB_OUTPUT"
+      - name: Save the staged formula
+        if: steps.verify.outputs.answer == 'run'
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-homebrew-formula
+          path: ${{ runner.temp }}/homebrew-formula/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+
+  publish:
+    name: Publish Homebrew formula
+    needs: download
+    if: needs.download.outputs.stopped != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:{% raw %}
+      stopped: ${{ steps.verify.outputs.answer == 'stop' }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      - name: Download the staged formula
+        if: steps.verify.outputs.answer == 'run'
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: staged-homebrew-formula
+          path: ${{ runner.temp }}/homebrew-formula{% endraw %}
+      - name: Checkout the tap's default branch
+        if: steps.verify.outputs.answer == 'run'
+        uses: actions/checkout@{{ actions.checkout }}
+        with:{% raw %}
+          repository: ${{ needs.download.outputs.tap }}
+          path: intentional-release-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}{% endraw %}
+      - name: Commit and push the staged formula
+        if: steps.verify.outputs.answer == 'run'
+        working-directory: intentional-release-tap
+        env:{% raw %}
+          FORMULA: ${{ needs.download.outputs.formula }}
+          RELEASE: ${{ inputs.release }}{% endraw %}
+        run: |
+          destination="$(realpath --canonicalize-missing -- "$FORMULA")"
+          if [[ "$destination" != "$PWD/$FORMULA" ]]; then
+            echo "::error::The tap's formula path must be relative and contain no symbolic links."
+            exit 1
+          fi
+          install -D -m 0644 -- "$RUNNER_TEMP/homebrew-formula/${FORMULA##*/}" "$FORMULA"
+          git add -- "$FORMULA"
+          if git diff --cached --quiet -- "$FORMULA"; then
+            echo "The tap's formula already matches the staged file."
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Publish $GITHUB_REPOSITORY $RELEASE" -- "$FORMULA"
+          git push origin "HEAD:$(git symbolic-ref HEAD)"
+
+  report:
+    name: Report
+    needs: [download, publish]
+    if: always() && inputs.step == 'published:homebrew' && needs.download.outputs.stopped != 'true' && needs.publish.outputs.stopped != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - uses: ./.github/actions/intentional-release/report
+        with:{% raw %}
+          type: ${{ needs.publish.result == 'success' && 'StepSucceeded' || 'StepFailed' }}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}
+          body: >-
+            ${{ needs.publish.result == 'success' && '{"result":{}}' ||
+              format('{{"result":{{"job_result":"{0}"}}}}', needs.download.result != 'success' && needs.download.result || needs.publish.result) }}{% endraw %}

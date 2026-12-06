@@ -36,12 +36,15 @@ data:
   cargo_version: "1.90.0"
   # The Node.js that packs npm packages.
   node_version: "24"
+  # The npm CLI that exchanges the workflow identity with npmjs.
+  npm_version: "11.21.3"
   # The actions the workflows use, pinned to a commit.
   actions:
     checkout: "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
     upload-artifact: "cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
     download-artifact: "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
     setup-node: "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0"
+    crates-io-auth: "3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6"
     rust-toolchain: "df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-15"
 
 interview:
@@ -126,6 +129,7 @@ interview:
       - id: crates_io_packages
         type: text
         prompt: Name a crate the release publishes to crates.io (empty to finish)
+        description: List a crate before any other crate that depends on it.
         required: true
         loop:
           min: 1
@@ -217,7 +221,7 @@ interview:
         default: "Formula/{{ homebrew_unit }}.rb"
         required: true
         validate:
-          regex: '^[^/\s]\S*$'
+          regex: '^(?:[A-Za-z0-9_][A-Za-z0-9._+@-]*/)*[A-Za-z0-9_][A-Za-z0-9._+@-]*\.rb$'
       - id: homebrew_formula_recipe
         type: text
         prompt: Which action writes the Homebrew formula?
