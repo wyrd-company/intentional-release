@@ -3,6 +3,7 @@ import type { GitHub } from "../saga/ports.ts";
 import type { Registration } from "../state/repository-registrations.ts";
 import {
   type createGitHubApp,
+  dispatchDiagnostic,
   GitHubRateLimit,
   type GitHubSagaRepository,
 } from "./app.ts";
@@ -15,9 +16,11 @@ const noRegistration =
   "No matching GitHub App registration for the release repository";
 class UnregisteredRepository extends DependencyFailure {}
 
-const rateLimited = (error: GitHubRateLimit) => ({
+const rateLimited = (error: GitHubRateLimit, forDispatch: boolean) => ({
   outcome: "rate-limited" as const,
   retryAfterSeconds: error.retryAfterSeconds,
+  ...(forDispatch &&
+    !error.diagnostic.retryAfterPresent && { diagnostic: error.diagnostic }),
 });
 
 async function refusalMessage(response: Response): Promise<string> {
@@ -72,6 +75,7 @@ export function createSagaGitHub(
   async function mutate<T>(
     identity: Parameters<typeof repository>[0],
     send: (github: GitHubSagaRepository, signal: AbortSignal) => Promise<T>,
+    { forDispatch = false }: { forDispatch?: boolean } = {},
   ) {
     let github: GitHubSagaRepository;
     try {
@@ -79,7 +83,8 @@ export function createSagaGitHub(
     } catch (error) {
       if (error instanceof UnregisteredRepository)
         return { outcome: "refused", message: error.message } as const;
-      if (error instanceof GitHubRateLimit) return rateLimited(error);
+      if (error instanceof GitHubRateLimit)
+        return rateLimited(error, forDispatch);
       logDependencyFailure(
         "GitHub mutation was not sent",
         "repository access",
@@ -91,36 +96,57 @@ export function createSagaGitHub(
       // Start the POST's deadline after authentication and repository lookup.
       return await send(github, AbortSignal.timeout(REQUEST_TIMEOUT_MS));
     } catch (error) {
-      if (error instanceof GitHubRateLimit) return rateLimited(error);
+      if (error instanceof GitHubRateLimit)
+        return rateLimited(error, forDispatch);
       return {
         outcome: "unknown",
         message: "No confirmed GitHub response",
+        ...(forDispatch && { diagnostic: dispatchDiagnostic() }),
       } as const;
     }
   }
 
   return {
     dispatchWorkflow({ workflow, ref, inputs, ...identity }) {
-      return mutate(identity, async (github, signal) => {
-        const response = await github.request(
-          `/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
-          { method: "POST", signal, body: { ref: `refs/tags/${ref}`, inputs } },
-        );
-        if (response.status === 404)
-          return {
-            outcome: "workflow-not-found",
-            message: `${workflow} (${await refusalMessage(response)})`,
-          } as const;
-        if (response.status !== 200) return mutationRefusal(response);
+      return mutate(
+        identity,
+        async (github, signal) => {
+          const response = await github.request(
+            `/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
+            {
+              method: "POST",
+              signal,
+              body: { ref: `refs/tags/${ref}`, inputs },
+            },
+          );
+          if (response.status === 404)
+            return {
+              outcome: "workflow-not-found",
+              message: `${workflow} (${await refusalMessage(response)})`,
+            } as const;
+          if (response.status !== 200) {
+            const outcome = await mutationRefusal(response);
+            return outcome.outcome === "unknown"
+              ? { ...outcome, diagnostic: dispatchDiagnostic(response) }
+              : outcome;
+          }
 
-        const result = await response.json<{ workflow_run_id?: unknown }>();
-        return positiveInteger(result?.workflow_run_id)
-          ? { outcome: "started" as const, runId: result.workflow_run_id }
-          : {
-              outcome: "unknown" as const,
-              message: "GitHub returned no workflow run ID",
-            };
-      });
+          const result = await response
+            .json<{ workflow_run_id?: unknown }>()
+            .catch(() => undefined);
+          return positiveInteger(result?.workflow_run_id)
+            ? { outcome: "started" as const, runId: result.workflow_run_id }
+            : {
+                outcome: "unknown" as const,
+                message:
+                  result === undefined
+                    ? "No confirmed GitHub response"
+                    : "GitHub returned no workflow run ID",
+                diagnostic: dispatchDiagnostic(response),
+              };
+        },
+        { forDispatch: true },
+      );
     },
 
     rerunFailedJobs({ runId, ...identity }) {

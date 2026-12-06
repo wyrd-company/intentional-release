@@ -1,4 +1,5 @@
 import { DependencyFailure } from "../failures.ts";
+import type { DispatchDiagnostic } from "../saga/ports.ts";
 import type { Registration } from "../state/repository-registrations.ts";
 import { readSecret, type Secret } from "./secrets.ts";
 
@@ -102,17 +103,37 @@ export interface GitHubSagaRepository {
 
 export class GitHubRateLimit extends DependencyFailure {
   readonly retryAfterSeconds: number;
+  readonly diagnostic: DispatchDiagnostic;
 
-  constructor(retryAfterSeconds: number) {
+  constructor(retryAfterSeconds: number, diagnostic: DispatchDiagnostic) {
     super("GitHub rate limited the request");
     this.retryAfterSeconds = retryAfterSeconds;
+    this.diagnostic = diagnostic;
   }
+}
+
+export function dispatchDiagnostic(response?: Response): DispatchDiagnostic {
+  const headers = response?.headers;
+  const remaining = headers?.get("x-ratelimit-remaining");
+  const resource = headers?.get("x-ratelimit-resource");
+  const requestId = headers?.get("x-github-request-id");
+  return {
+    status: response?.status ?? null,
+    retryAfterPresent: headers?.has("retry-after") ?? false,
+    ...(remaining != null && { rateLimitRemaining: remaining }),
+    ...(resource != null && { rateLimitResource: resource }),
+    ...(requestId != null && { githubRequestId: requestId }),
+  };
 }
 
 async function checkRateLimit(response: Response): Promise<void> {
   if (response.status !== 429 && response.status !== 403) return;
   const retryAfter = response.headers.get("retry-after");
   const exhausted = response.headers.get("x-ratelimit-remaining") === "0";
+  const diagnostic = dispatchDiagnostic(response);
+  if (exhausted) diagnostic.rateLimit = "primary";
+  else if (Number(diagnostic.rateLimitRemaining) > 0)
+    diagnostic.rateLimit = "secondary";
   if (response.status === 403 && retryAfter === null && !exhausted) {
     // Secondary limits can use 403 without either rate-limit header.
     const body = await response
@@ -121,6 +142,8 @@ async function checkRateLimit(response: Response): Promise<void> {
       .catch(() => null);
     if (typeof body?.message !== "string" || !/rate limit/i.test(body.message))
       return;
+    if (/secondary rate limit/i.test(body.message))
+      diagnostic.rateLimit = "secondary";
   }
 
   const now = Date.now() / 1000;
@@ -129,11 +152,12 @@ async function checkRateLimit(response: Response): Promise<void> {
       ? Number(retryAfter)
       : Date.parse(retryAfter) / 1000 - now;
     if (Number.isFinite(seconds))
-      throw new GitHubRateLimit(Math.max(1, Math.ceil(seconds)));
+      throw new GitHubRateLimit(Math.max(1, Math.ceil(seconds)), diagnostic);
   }
   const reset = Number(response.headers.get("x-ratelimit-reset"));
   throw new GitHubRateLimit(
     exhausted && reset > 0 ? Math.max(1, Math.ceil(reset - now)) : 60,
+    diagnostic,
   );
 }
 

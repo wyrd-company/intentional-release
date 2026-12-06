@@ -889,6 +889,13 @@ export class Saga {
         return;
       case "rate-limited":
         this.#defer(turn, step, outcome.retryAfterSeconds);
+        if (outcome.diagnostic)
+          console.error("GitHub dispatch deferred", {
+            step: step.name,
+            cause: "GitHub rate limited the request",
+            releaseId: turn.state.releaseId,
+            ...outcome.diagnostic,
+          });
         return;
       case "not-sent":
         this.#defer(turn, step, FIRST_REMINDER_SECONDS);
@@ -901,6 +908,13 @@ export class Saga {
           this.#fail(turn, step, {
             kind: "dispatch-unconfirmed",
             message: outcome.message,
+          });
+        else if (outcome.diagnostic)
+          console.error("GitHub dispatch unconfirmed", {
+            step: step.name,
+            cause: "No confirmed GitHub response",
+            releaseId: turn.state.releaseId,
+            ...outcome.diagnostic,
           });
         return;
     }

@@ -72,6 +72,7 @@ function fixture(replies = {}, options = {}) {
       const reply = replies[path];
       assert.ok(reply, `No recorded response for ${path}`);
       if (reply instanceof Error) throw reply;
+      if (typeof reply === "function") return reply(JSON.parse(init.body));
       return reply;
     },
   );
@@ -288,6 +289,189 @@ test("dispatch distinguishes an absent workflow, rate limit, refusal and unconfi
     retryAfterSeconds: 17,
   });
   assert.equal(calls.length, 1);
+});
+
+test("diagnoses the second ready dispatch when it waits for a reminder", async (t) => {
+  const secret = "private-response-data";
+  const headers = {
+    "x-github-request-id": "FE35:4A4:9A1:B2C:67",
+    "x-ratelimit-remaining": "4999",
+    "x-ratelimit-resource": "core",
+    authorization: `Bearer ${secret}`,
+    "set-cookie": `session=${secret}`,
+  };
+  const responseMetadata = {
+    githubRequestId: headers["x-github-request-id"],
+    rateLimitRemaining: "4999",
+    rateLimitResource: "core",
+  };
+  const cases = [
+    {
+      name: "secondary rate limit without retry-after",
+      response: () =>
+        json(
+          { message: `You have exceeded a secondary rate limit. ${secret}` },
+          {
+            status: 403,
+            headers,
+          },
+        ),
+      outcome: "deferred",
+      diagnostic: [
+        "GitHub dispatch deferred",
+        {
+          cause: "GitHub rate limited the request",
+          status: 403,
+          retryAfterPresent: false,
+          rateLimit: "secondary",
+          ...responseMetadata,
+        },
+      ],
+    },
+    {
+      name: "primary rate limit without retry-after",
+      response: () => empty(429, { ...headers, "x-ratelimit-remaining": "0" }),
+      outcome: "deferred",
+      diagnostic: [
+        "GitHub dispatch deferred",
+        {
+          cause: "GitHub rate limited the request",
+          status: 429,
+          retryAfterPresent: false,
+          rateLimit: "primary",
+          ...responseMetadata,
+          rateLimitRemaining: "0",
+        },
+      ],
+    },
+    {
+      name: "unconfirmed HTTP response",
+      response: () =>
+        json(
+          { message: secret },
+          { status: 503, headers: { ...headers, "retry-after": "15" } },
+        ),
+      outcome: "unknown",
+      diagnostic: [
+        "GitHub dispatch unconfirmed",
+        {
+          cause: "No confirmed GitHub response",
+          status: 503,
+          retryAfterPresent: true,
+          ...responseMetadata,
+        },
+      ],
+    },
+    {
+      name: "malformed run details",
+      response: () => new Response(secret, { headers }),
+      outcome: "unknown",
+      diagnostic: [
+        "GitHub dispatch unconfirmed",
+        {
+          cause: "No confirmed GitHub response",
+          status: 200,
+          retryAfterPresent: false,
+          ...responseMetadata,
+        },
+      ],
+    },
+    {
+      name: "no HTTP response",
+      response: () => {
+        throw new TypeError(secret);
+      },
+      outcome: "unknown",
+      diagnostic: [
+        "GitHub dispatch unconfirmed",
+        {
+          cause: "No confirmed GitHub response",
+          status: null,
+          retryAfterPresent: false,
+        },
+      ],
+    },
+    {
+      name: "rate limit with retry-after",
+      response: () => empty(429, { ...headers, "retry-after": "30" }),
+      outcome: "deferred",
+      delay: 30,
+    },
+    {
+      name: "unconfirmed response on a Versioned release",
+      response: () => empty(503, headers),
+      outcome: "unknown",
+      level: "versioned",
+    },
+  ];
+  for (const {
+    name,
+    response,
+    outcome,
+    diagnostic,
+    delay = FIRST_REMINDER_SECONDS,
+    level = "tracked",
+  } of cases) {
+    await t.test(name, async (t) => {
+      const logs = t.mock.method(console, "error", () => {});
+      const world = new World(
+        {
+          level,
+          tag: dispatchInput.ref,
+          targets: {
+            "github-release": { kind: "github-release" },
+            npm: { kind: "npm" },
+          },
+        },
+        identity,
+      );
+      let smokePosts = 0;
+      const { github } = fixture({
+        [dispatchPath]: json({ workflow_run_id: 6001 }),
+        [`${repo}/actions/workflows/smoke.yml/dispatches`]: () => {
+          smokePosts += 1;
+          if (smokePosts === 2) return response();
+          return json({ workflow_run_id: 6001 + smokePosts });
+        },
+      });
+      world.github.dispatchWorkflow = github.dispatchWorkflow;
+      await world.send(world.releaseStarted());
+      await world.deliver();
+      await world.complete("built");
+
+      assert.equal(smokePosts, 2);
+      assert.equal(await world.dispatchedRun("smoked:github-release"), 6002);
+      assert.equal((await world.step("smoked:npm")).dispatch.outcome, outcome);
+      assert.deepEqual(
+        logs.mock.calls.map(({ arguments: args }) => args),
+        diagnostic
+          ? [
+              [
+                diagnostic[0],
+                {
+                  releaseId: world.releaseId,
+                  step: "smoked:npm",
+                  ...diagnostic[1],
+                },
+              ],
+            ]
+          : [],
+      );
+
+      if (level === "versioned") {
+        assert.equal((await world.step("smoked:npm")).state, "failed");
+        await world.wait(delay);
+        assert.equal(smokePosts, 2);
+        return;
+      }
+      await world.wait(delay - 1);
+      assert.equal(smokePosts, 2);
+      await world.wait(1);
+      assert.equal(smokePosts, 3);
+      assert.equal(await world.dispatchedRun("smoked:npm"), 6004);
+      assert.equal(logs.mock.callCount(), Number(Boolean(diagnostic)));
+    });
+  }
 });
 
 test("a refusal includes GitHub's reason when its response supplies one", async () => {

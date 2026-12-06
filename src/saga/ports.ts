@@ -12,6 +12,16 @@ import type {
 } from "./messages.ts";
 import type { ReleaseStatus } from "./status.ts";
 
+/** The only GitHub response data a dispatch diagnostic may log. */
+export interface DispatchDiagnostic {
+  status: number | null;
+  retryAfterPresent: boolean;
+  rateLimit?: "primary" | "secondary";
+  rateLimitRemaining?: string;
+  rateLimitResource?: string;
+  githubRequestId?: string;
+}
+
 /** What GitHub answered to a `workflow_dispatch`. */
 export type DispatchOutcome =
   /** GitHub started a run and named it in its response. */
@@ -19,13 +29,17 @@ export type DispatchOutcome =
   /** GitHub found no workflow of that path on the default branch. */
   | { outcome: "workflow-not-found"; message: string }
   /** GitHub answered with a rate limit; nothing was dispatched. */
-  | { outcome: "rate-limited"; retryAfterSeconds: number }
+  | {
+      outcome: "rate-limited";
+      retryAfterSeconds: number;
+      diagnostic?: DispatchDiagnostic;
+    }
   /** Repository access failed before the dispatch could be sent. */
   | { outcome: "not-sent" }
   /** GitHub refused the dispatch; no run started. */
   | { outcome: "refused"; message: string }
   /** No response, or one that does not say whether a run started. */
-  | { outcome: "unknown"; message: string };
+  | { outcome: "unknown"; message: string; diagnostic?: DispatchDiagnostic };
 
 /** What GitHub answered to a request to re-run a run's failed jobs. */
 export type RerunOutcome =
