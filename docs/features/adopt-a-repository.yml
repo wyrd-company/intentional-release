@@ -170,6 +170,14 @@ rules:
           - when: The version workflow is about to tag a release.
           - then: >-
               The version workflow fails before it pushes any tag, and its log names the workflow and the trigger to remove.
+      tag-workflow-that-is-not-a-hook:
+        steps:
+          - given: >-
+              The repository is at the Tracked level, and has a workflow that starts on a push of a version tag and is not a release hook.
+          - when: The version workflow tags a release.
+          - then: The release is tagged.
+          - and: >-
+              The version workflow's summary warns that the workflow does not start for the chain's tags, and that a workflow meant to run for each release is a release hook.
   - rule: Release authority choice
     description: >-
       At Proven and above the maintainer chooses the Intentional Release App or
