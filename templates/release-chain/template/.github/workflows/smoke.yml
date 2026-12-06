@@ -285,7 +285,7 @@ jobs:
         if: steps.verify.outputs.answer == 'run'
         uses: {{ github_release_smoke_recipe | tojson }}
         with:
-{%- for build in github_release_builds if build | split(' ') | last == github_action_smoke_runner %}
+{%- for build in github_release_builds if build | split(' ') | last | lower == github_action_smoke_runner %}
 {%- if loop.first %}
           target: {{ build | split(' ') | first | tojson }}
 {%- endif %}

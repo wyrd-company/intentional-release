@@ -318,7 +318,7 @@ interview:
         when: github_action_from_release and github_action_unit != github_release_unit
       - id: github_action_smoke_runner
         computed: >-
-          github_release_smoke_runners | default([], true) | select('in', linux_x64_smoke_runners + ['ubuntu-22.04-arm', 'ubuntu-24.04-arm', 'ubuntu-26.04-arm', 'linux-arm64', 'linux-aarch64']) | first | default('')
+          github_release_smoke_runners | default([], true) | map('lower') | select('in', linux_x64_smoke_runners + ['ubuntu-22.04-arm', 'ubuntu-24.04-arm', 'ubuntu-26.04-arm', 'linux-arm64', 'linux-aarch64']) | first | default('')
       - flow: stop
         label: Configure a Linux smoke runner for a GitHub Release build that supplies the Action's staged files.
         when: github_action_from_release and not github_action_smoke_runner
