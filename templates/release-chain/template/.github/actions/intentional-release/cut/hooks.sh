@@ -8,7 +8,7 @@
 #
 # The phase names the commit checked: direct, the version commit the cut has
 # just made on the default branch route; candidate, the version commit on
-# release/next, which the release pull request merges; landed, the commit
+# intentional-release/next, which the release pull request merges; landed, the commit
 # that landed the release pull request, which the cut is about to tag.
 #
 # A release hook's workflow declares workflow_call with no required input,
