@@ -32,13 +32,34 @@ release_notice() {
 }
 
 branch_push_refusal() {
-  local output="$1" branches="$2"
+  local output="$1" branches="$2" ref
   case "$output" in
     *GH006*|*GH013*|*"protected branch"*|*"repository rule violations"*)
-      release_notice error "GitHub rules refused $branches. Allow GitHub Actions to create, force-push and delete branches matching intentional-release/**/*."
+      ref="$(awk '/GH006|GH013|protected branch|repository rule violations/ {
+        for (i = 1; i <= NF; i++) {
+          if ($i ~ /^refs\/(heads|tags)\//) {
+            sub(/\.$/, "", $i)
+            print $i
+            exit
+          }
+        }
+      }' <<<"$output")"
+      case "$ref" in
+        refs/heads/intentional-release/*)
+          release_notice error "GitHub rules refused $ref. Allow GitHub Actions to create, force-push and delete branches matching intentional-release/**/*."
+          ;;
+        "")
+          release_notice error "GitHub rules refused a ref in this push. See the Git error above."
+          ;;
+        *)
+          release_notice error "GitHub rules refused $ref. Check the GitHub rules for that ref."
+          ;;
+      esac
       ;;
     *"cannot lock ref"*|*"cannot create ref"*|*"stale info"*)
-      release_notice error "Check the conflicting branch in the Git error for $branches. The intentional-release/ prefix is reserved for the release chain."
+      if [[ -n "$branches" ]]; then
+        release_notice error "Check the conflicting branch in the Git error for $branches. The intentional-release/ prefix is reserved for the release chain."
+      fi
       ;;
   esac
 }

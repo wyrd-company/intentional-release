@@ -156,7 +156,12 @@ push_cut() {
   printf '%s\n' "$result" >&2
   if workflow_permission_refused "$result"; then
     if [[ "$phase" == landed ]]; then
-      release_notice error "Could not tag landed commit $commit because no branch tip has its .github/workflows/ files. ${candidate_ref#refs/heads/} was ${marker_was:-missing}. Land an intent, let version.yml rebuild $release_branch, then merge the rebuilt pull request. Or point ${candidate_ref#refs/heads/} at $commit and re-run version.yml for CI on the current default-branch tip."
+      local cause="Could not tag landed commit $commit because no branch tip has its .github/workflows/ files."
+      if [[ "$route" == pull-request ]]; then
+        release_notice error "$cause ${candidate_ref#refs/heads/} was ${marker_was:-missing}. Land an intent, let version.yml rebuild $release_branch, then merge the rebuilt pull request. Or point ${candidate_ref#refs/heads/} at $commit and re-run version.yml for CI on the current default-branch tip."
+      else
+        release_notice error "$cause Restore a branch tip with that commit's workflow files and re-run version.yml for CI on the current default-branch tip."
+      fi
     elif changed="$(git diff --name-only "$commit^1" "$commit" -- .github/workflows/)"; then
       if [[ -n "$changed" ]]; then
         release_notice error "The after-apply command (${AFTER_APPLY:-none}) changed these workflow files: $changed. The version commit must keep the default branch's workflow files. Fix the command or what it writes on the default branch. The next cut applies the pending intents again."
@@ -164,7 +169,7 @@ push_cut() {
         release_notice error "The default branch's .github/workflows/ files changed during the cut. The run for the newer commit rebuilds $release_branch and moves ${candidate_ref#refs/heads/}."
       fi
     fi
-  elif [[ -n "$branches" ]]; then
+  else
     branch_push_refusal "$result" "$branches"
   fi
   return 1

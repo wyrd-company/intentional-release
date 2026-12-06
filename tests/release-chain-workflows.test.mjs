@@ -1609,6 +1609,97 @@ test("a GitHub workflow permission refusal identifies the after-apply edit on bo
   }
 });
 
+const workflowRefusal =
+  "refusing to allow a GitHub App to create or update workflow .github/workflows/changed.yml without workflows permission";
+
+const rejectCutPush = (repo, message) => {
+  writeFileSync(
+    join(repo.origin, "hooks/pre-receive"),
+    `#!/usr/bin/env bash
+echo '${message}' >&2
+exit 1
+`,
+    { mode: 0o755 },
+  );
+};
+
+test("tag cut ruleset diagnostics name the ref reported by GitHub", () => {
+  for (const ref of [
+    "refs/heads/main",
+    "refs/tags/1.0.1",
+    `${anchorPrefix}1.0.1`,
+  ]) {
+    const repo = repository({ targets: [actionTarget] });
+    repo.change("app", "patch", "Fix the app.");
+    rejectCutPush(
+      repo,
+      `error: GH013: Repository rule violations found for ${ref}.`,
+    );
+    const refused = repo.cut("direct");
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.ok(
+      refused.stdout.includes(`GitHub rules refused ${ref}.`),
+      refused.stdout,
+    );
+    assert.equal(
+      refused.stdout.includes("branches matching intentional-release/**/*"),
+      ref.startsWith(anchorPrefix),
+    );
+  }
+});
+
+test("a landed workflow permission refusal gives recovery for the selected cut route", () => {
+  for (const route of ["direct", "pull-request"]) {
+    const repo = repository({
+      targets: [actionTarget],
+      requiresPullRequests: true,
+    });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    const landed = landCandidate(repo);
+    rejectCutPush(repo, workflowRefusal);
+    const refused = repo.cut(route);
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.ok(
+      refused.stdout.includes(`Could not tag landed commit ${landed}`),
+      refused.stdout,
+    );
+    if (route === "direct") {
+      assert.match(
+        refused.stdout,
+        /Restore a branch tip with that commit's workflow files/,
+      );
+      assert.doesNotMatch(
+        refused.stdout,
+        /candidate|merge the rebuilt pull request/,
+      );
+    } else {
+      const marker = repo.at(markerRef);
+      assert.ok(
+        refused.stdout.includes(`intentional-release/candidate was ${marker}`),
+      );
+      assert.match(refused.stdout, /merge the rebuilt pull request/);
+    }
+    assert.deepEqual(refused.outputs, {});
+  }
+});
+
+test("a candidate workflow permission refusal without an after-apply change points to the newer cut", () => {
+  const repo = repository({ requiresPullRequests: true });
+  repo.change("app", "patch", "Fix the app.");
+  rejectCutPush(repo, workflowRefusal);
+  const refused = repo.cut("pull-request");
+  assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+  assert.match(
+    refused.stdout,
+    /The default branch's .github\/workflows\/ files changed during the cut/,
+  );
+  assert.match(
+    refused.stdout,
+    /newer commit rebuilds intentional-release\/next and moves intentional-release\/candidate/,
+  );
+});
+
 test("Release contents compares workflow trees and chooses recovery from the default branch's intents", () => {
   const repo = repository({ requiresPullRequests: true });
   repo.change("app", "patch", "Fix the app.");
