@@ -650,9 +650,28 @@ describe("a late older release", () => {
             body: { gate: "release-order" },
           }),
         ),
+      "a command arrives": (w) =>
+        w.send(
+          w.envelope({
+            id: `${w.releaseId}:built:DispatchStep:1`,
+            kind: "command",
+            type: "DispatchStep",
+            step: "built",
+            body: {
+              workflow: "release.yml",
+              ref: "0.6.0",
+              inputs: { release: "0.6.0", step: "built" },
+            },
+          }),
+        ),
       "a supersession arrives": (w) => w.send(w.superseded("812345678/0.7.0")),
       "the host's alarm settles the saga": () => undefined,
     };
+
+    const waitsForTheIndex = new Set([
+      "a reminder arrives",
+      "a command arrives",
+    ]);
 
     /** The release's calls out, in order: the index, GitHub and the queue. */
     const watch = (repo, w) => {
@@ -710,7 +729,11 @@ describe("a late older release", () => {
         const { repo, w, started } = await interrupted();
         const calls = watch(repo, w);
         repo.unreachable = true;
-        await enter(w, started);
+        if (waitsForTheIndex.has(name))
+          // It would call out while handled, so it is not applied: the queue
+          // delivers it again.
+          await assert.rejects(enter(w, started), /has not registered/);
+        else await enter(w, started);
         assert.equal(await w.saga.project(), false);
         assert.deepEqual(calls, []);
         assert.deepEqual(w.queue, []);

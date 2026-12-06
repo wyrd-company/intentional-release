@@ -96,6 +96,19 @@ export type VerificationAnswer =
   | { answer: "run" }
   | { answer: "stop"; reason: string };
 
+/**
+ * The release index has not registered the release yet, so the saga gives
+ * no answer and lets nothing happen for it now. The caller asks again: the
+ * queue delivers the message again, and a run's verification gets no answer
+ * and calls again, as the message specification has it for any call the
+ * service does not answer.
+ */
+export class ReleaseNotRegistered extends Error {
+  constructor(releaseId: string) {
+    super(`the release index has not registered ${releaseId} yet`);
+  }
+}
+
 /** The work of applying one message. */
 interface Turn {
   state: SagaState;
@@ -203,8 +216,13 @@ export class Saga {
     }
     // The release index orders a repository's releases by when it learns of
     // them, so the release is registered before anything else goes out: on
-    // its start, and on a later turn if no earlier one could.
-    await this.#register(state);
+    // its start, and on a later turn if no earlier one could. A command or
+    // reminder calls out while it is handled, so it waits for the index.
+    if (
+      !(await this.#register(state)) &&
+      (envelope.kind === "command" || envelope.type === "Reminder")
+    )
+      throw new ReleaseNotRegistered(state.releaseId);
 
     const turn: Turn = {
       state,
@@ -275,21 +293,25 @@ export class Saga {
         );
     }
 
-    switch (step.state) {
-      case "expected":
-        return stop(`${step.name} has not been dispatched`);
-      case "succeeded":
-        return stop(`${step.name} has already succeeded`);
-      case "dispatched":
-        if (step.claim !== undefined && step.claim !== request.runId)
-          return stop(`another run of this release has claimed ${step.name}`);
-        this.#claim(step, request.runId);
-        break;
-      case "failed":
-        // The first run to ask for a failed step claims it as a retry.
-        this.#claim(step, request.runId);
-        break;
-    }
+    if (step.state === "expected")
+      return stop(`${step.name} has not been dispatched`);
+    if (step.state === "succeeded")
+      return stop(`${step.name} has already succeeded`);
+    if (
+      step.state === "dispatched" &&
+      step.claim !== undefined &&
+      step.claim !== request.runId
+    )
+      return stop(`another run of this release has claimed ${step.name}`);
+    // Every way on from here lets the run do the step's work, which waits,
+    // like everything else the saga lets happen, for the index to have the
+    // release: until then the run gets no answer and asks again.
+    if (!(await this.#register(state)))
+      throw new ReleaseNotRegistered(state.releaseId);
+    // The run claims the step: the first to ask for a dispatched step, or
+    // the first to ask for a failed step, as a retry. The claiming run keeps
+    // its claim.
+    this.#claim(step, request.runId);
     // The attempt that asked is running: evidence like any other, which moves
     // a failed step back to dispatched.
     this.#evidence(turn, step, request.runId, request.attempt, running);
@@ -1248,6 +1270,19 @@ export class Saga {
   /**
    * Tells the repository's release index of the release, unless it has
    * already acknowledged a summary of it. Returns whether it has the release.
+   *
+   * This is the guard of D3: the index orders a repository's releases by
+   * when it learns of them, so the saga lets nothing happen outside itself
+   * for a release until the index has it. Every such path asks here first:
+   * - what the saga sends (`#effects`): its queued commands and reminders,
+   *   and so every GitHub dispatch, re-run, run read and publish check they
+   *   lead to; its release check; its later summaries to the index;
+   * - a command or reminder it receives (`receive`), which calls out while
+   *   it is handled;
+   * - what it authorizes (`verify`): a claim, and the answer `run`;
+   * - the release-order question to the index (`#askReleaseOrder`).
+   * Until the index has the release, these are held or unanswered, and the
+   * next call, delivery or alarm tries again.
    */
   async #register(state: SagaState): Promise<boolean> {
     if (state.indexed !== undefined) return true;

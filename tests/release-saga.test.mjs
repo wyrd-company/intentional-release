@@ -642,8 +642,71 @@ describe("gates", () => {
     assert.deepEqual(await w.send(started), { outcome: "duplicate" });
   });
 
-  test("nothing goes out, and release-order is not asked, until the index has the release", async () => {
+  test("verification answers no run, and accepts no claim, until the index has the release; then the release dispatches once", async () => {
     const w = world({
+      environments: [
+        { name: "staging", kind: "staging" },
+        { name: "production", kind: "production" },
+      ],
+    });
+    // The index cannot be reached to register the release.
+    const changed = w.index.releaseChanged.bind(w.index);
+    w.index.releaseChanged = async () => {
+      throw new Error("the release index is unreachable");
+    };
+    await w.send(w.releaseStarted());
+    await w.deliver();
+    assert.equal((await w.step("built")).state, "dispatched");
+
+    // A maintainer runs the build by hand. Its verification gets no answer,
+    // so its working job does nothing yet and asks again; its report changes
+    // nothing. So the staging deployment is not dispatched, and a run of it
+    // by hand is told to stop.
+    await assert.rejects(
+      w.saga.verify({ step: "built", runId: 7001, attempt: 1 }),
+      /has not registered/,
+    );
+    await w.send(w.succeeded("built", 7001));
+    assert.deepEqual(
+      await w.saga.verify({ step: "staged:staging", runId: 7002, attempt: 1 }),
+      { answer: "stop", reason: "staged:staging has not been dispatched" },
+    );
+    const built = await w.step("built");
+    assert.equal(built.state, "dispatched");
+    assert.equal(built.claim, undefined);
+    assert.equal(built.run, undefined);
+    assert.equal((await w.step("staged:staging")).claim, undefined);
+    assert.equal((await w.step("staged:staging")).state, "expected");
+    assert.deepEqual(w.queue, []);
+    assert.deepEqual(w.github.dispatches, []);
+    assert.deepEqual(w.github.checks, []);
+
+    // The index is reachable again, and the saga's host settles it: the
+    // release registers and its held dispatch goes out, once.
+    w.index.releaseChanged = changed;
+    assert.equal(await w.saga.project(), true);
+    await w.deliver();
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+    // The dispatch's run claims the step and does the build. The run by hand
+    // reported its attempt finished, so asking again it is told to stop.
+    const dispatched = await w.dispatchedRun("built");
+    assert.deepEqual(
+      await w.saga.verify({ step: "built", runId: dispatched, attempt: 1 }),
+      { answer: "run" },
+    );
+    assert.deepEqual(
+      await w.saga.verify({ step: "built", runId: 7001, attempt: 1 }),
+      { answer: "stop", reason: "attempt 1 of run 7001 has finished" },
+    );
+    await w.send(w.succeeded("built", dispatched));
+    await w.deliver();
+    assert.equal((await w.step("built")).state, "succeeded");
+    assert.deepEqual(w.github.stepsDispatched(), ["built", "staged:staging"]);
+  });
+
+  test("release-order is not asked until the index has the release, even when a Versioned run reports by hand", async () => {
+    const w = world({
+      level: "versioned",
       environments: [{ name: "production", kind: "production" }],
     });
     // The index cannot be reached to register the release, though it would
@@ -654,28 +717,19 @@ describe("gates", () => {
     };
     await w.send(w.releaseStarted());
     await w.deliver();
-    assert.equal((await w.step("built")).state, "dispatched");
-    // Meanwhile a maintainer runs the build by hand, and it succeeds.
-    assert.deepEqual(
-      await w.saga.verify({ step: "built", runId: 7001, attempt: 1 }),
-      { answer: "run" },
-    );
+    // At the Versioned level a run does its work without asking, and the
+    // first to report for a step counts: a build run by hand succeeds.
     await w.send(w.succeeded("built", 7001));
+    assert.equal((await w.step("built")).state, "succeeded");
     assert.equal(await gateState(w, "all-smoked"), "open");
     assert.equal(w.index.asked, 0);
     assert.equal(await gateState(w, "release-order"), "waiting");
-    assert.equal((await w.step("deployed:production")).state, "expected");
     assert.deepEqual(w.queue, []);
     assert.deepEqual(w.github.dispatches, []);
-    assert.deepEqual(w.github.checks, []);
 
-    // The index is reachable again, and the saga's host settles it: what it
-    // held goes out. The build's held dispatch is no longer current, and the
-    // next turn asks release-order.
     w.index.releaseChanged = changed;
     assert.equal(await w.saga.project(), true);
     await w.deliver();
-    assert.equal(w.github.checks[0].checkRunId, undefined, "check created");
     assert.equal(w.index.asked, 1);
     assert.equal(await gateState(w, "release-order"), "open");
     assert.deepEqual(w.github.stepsDispatched(), ["deployed:production"]);
