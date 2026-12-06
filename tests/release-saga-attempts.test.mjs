@@ -79,6 +79,13 @@ const play = async (seed) => {
   const floors = new Map();
   /** The latest attempt the saga had seen of a run when Retry re-ran it. */
   const retriedFrom = new Map();
+  /** What the saga knows of the cause of a run's latest attempt it has seen. */
+  const latestCause = (step, runId) => {
+    const run = step.runs.find((known) => known.id === runId);
+    if (!run) return undefined;
+    const floor = Math.max(0, ...Object.keys(run.attempts).map(Number));
+    return run.attempts[String(floor)]?.cause;
+  };
   const sagaFloor = (step, runId) => {
     const run = step.runs.find((known) => known.id === runId);
     return run ? Math.max(0, ...Object.keys(run.attempts).map(Number)) : 0;
@@ -124,7 +131,10 @@ const play = async (seed) => {
     const floorBefore = new Map(seen);
     github.lastServed = undefined;
     const receipt = await send(envelope);
-    for (const line of github.log.splice(0)) trace.push(`  GitHub: ${line}`);
+    const githubDid = github.log.splice(0);
+    for (const line of githubDid) trace.push(`  GitHub: ${line}`);
+    /** GitHub refused the saga's re-run in this delivery: none is coming. */
+    const refusedNow = githubDid.some((line) => line.includes(": refused"));
     const after = await w.step(STEP);
     let evidence;
     if (envelope.type === "StepSucceeded" || envelope.type === "StepFailed")
@@ -143,10 +153,12 @@ const play = async (seed) => {
       retriedFrom.set(after.run, sagaFloor(after, after.run));
     // Invariant 7: once Retry has asked for a re-run, no report about the
     // attempt it re-runs, or an older one, fails the step again before the
-    // re-run has had ten minutes from the saga's call to show.
+    // re-run has had ten minutes from the saga's call to show, unless GitHub
+    // refused the re-run.
     const calledAt = before.dispatch?.calledAt;
     if (
       evidence &&
+      !refusedNow &&
       envelope.step === STEP &&
       before.state === "dispatched" &&
       after.state === "failed" &&
@@ -191,8 +203,16 @@ const play = async (seed) => {
         `  ${envelope.type} about run ${evidence.runId} attempt ${evidence.attempt}: ${receipt.outcome}; step ${before.state} -> ${after.state}`,
       );
       const floor = floorBefore.get(evidence.runId) ?? 0;
+      // A refusal restores the failure of the latest attempt the saga has
+      // seen; the read made with it does not cause that.
+      const restoredByRefusal =
+        refusedNow &&
+        after.state === "failed" &&
+        JSON.stringify(after.cause) ===
+          JSON.stringify(latestCause(after, evidence.runId));
       if (
         evidence.attempt < floor &&
+        !restoredByRefusal &&
         (before.state !== after.state ||
           JSON.stringify(before.cause) !== JSON.stringify(after.cause))
       )

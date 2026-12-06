@@ -19,7 +19,12 @@ export type FailureCause =
   /** The run completed without claiming the step (Tracked and above). */
   | { kind: "not-claimed"; runId: number }
   /** `built` only: the build's report job completed without succeeding. */
-  | { kind: "report-lost" }
+  /**
+   * `built` only: the build's report job completed without succeeding.
+   * `rerunnable: false` when GitHub shows it skipped or missing, so a re-run
+   * of failed jobs has nothing to re-run.
+   */
+  | { kind: "report-lost"; rerunnable?: false }
   /** GitHub found no workflow of that path on the default branch. */
   | { kind: "workflow-not-found"; message: string }
   /** GitHub refused the dispatch. */

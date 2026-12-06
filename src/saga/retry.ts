@@ -36,8 +36,11 @@ export const retryAction = (step: StepRecord, now: Date): RetryAction => {
       // Versioned: a run may have started; a person looks in GitHub.
       return "leave";
     case "report-lost":
-      // A new dispatch would build again.
-      return canRerun(step, now) ? "rerun" : "leave";
+      // A new dispatch would build again, and a report job GitHub shows
+      // skipped or missing has nothing to re-run.
+      return step.cause.rerunnable !== false && canRerun(step, now)
+        ? "rerun"
+        : "leave";
     case "job":
       // `approved` fails only when a reviewer rejected it or its wait ended.
       return step.name !== "approved" && canRerun(step, now)

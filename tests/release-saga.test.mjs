@@ -1683,3 +1683,89 @@ describe("review round 5: a refused re-run of a lost build report", () => {
     assert.equal((await w.step("built")).state, "succeeded");
   });
 });
+
+describe("review round 6: a re-run GitHub refuses because nothing failed", () => {
+  /** A build whose report job failed, so its report was lost. */
+  const lostReport = async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "failure",
+    });
+    await w.wait(60);
+    assert.deepEqual((await w.step("built")).cause, { kind: "report-lost" });
+    return { w, runId };
+  };
+
+  test("after a stopped full re-run, the build offers Abandon only and Retry starts nothing", async () => {
+    const { w, runId } = await lostReport();
+    // A maintainer re-runs all jobs: attempt 2's working job is told to
+    // stop, and its report job is skipped.
+    assert.equal(
+      (await w.saga.verify({ step: "built", runId, attempt: 2 })).answer,
+      "stop",
+    );
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 2,
+      working: "success",
+      report: "skipped",
+    });
+    // GitHub refuses to re-run failed jobs: attempt 2 has none.
+    w.github.rerunAnswers.push({
+      outcome: "refused",
+      message: "no failed jobs",
+    });
+    await w.send(w.press("RetryRequested", "delivery-y1"));
+    await w.deliver();
+    const built = await w.step("built");
+    assert.equal(built.state, "failed");
+    assert.deepEqual(built.cause, { kind: "report-lost", rerunnable: false });
+    assert.deepEqual(w.github.lastCheck().status.actions, ["abandon"]);
+    // A second press starts nothing and makes no new check run.
+    const checks = w.github.checks.length;
+    assert.equal(
+      (await w.send(w.press("RetryRequested", "delivery-y2"))).outcome,
+      "ignored",
+    );
+    await w.deliver();
+    assert.deepEqual(w.github.reruns, [runId]);
+    assert.equal(w.github.checks.length, checks);
+    // Abandon still ends the release, and nothing was built again.
+    await w.send(w.press("ReleaseAbandoned", "delivery-y3"));
+    assert.equal((await w.state()).state, "abandoned");
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+  });
+
+  test("a refusal GitHub's read of the run cannot explain keeps Retry", async () => {
+    const { w, runId } = await lostReport();
+    w.github.runs.delete(runId);
+    w.github.rerunAnswers.push({ outcome: "refused", message: "unavailable" });
+    await w.send(w.press("RetryRequested", "delivery-y4"));
+    await w.deliver();
+    assert.deepEqual((await w.step("built")).cause, { kind: "report-lost" });
+    assert.deepEqual(w.github.lastCheck().status.actions, ["retry", "abandon"]);
+  });
+
+  test("a report job GitHub shows skipped leaves no job to re-run", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "skipped",
+    });
+    await w.wait(60);
+    assert.deepEqual((await w.step("built")).cause, {
+      kind: "report-lost",
+      rerunnable: false,
+    });
+    assert.deepEqual(w.github.lastCheck().status.actions, ["abandon"]);
+  });
+});

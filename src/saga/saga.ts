@@ -146,14 +146,16 @@ const judgeRun = (
     if (step !== "built") return { state: "succeeded", result: {} };
     // The build's event carries its staged files, so only the event makes
     // `built` succeed; a report job that ended without succeeding fails it.
+    // GitHub re-runs a failed or cancelled job, but not a skipped or missing
+    // one, such as the report job of a run told to stop.
     const reportJob = report.report;
+    if (reportJob === "failure" || reportJob === "cancelled")
+      return failed({ kind: "report-lost" });
     if (
-      reportJob === "failure" ||
-      reportJob === "cancelled" ||
       reportJob === "skipped" ||
       (reportJob === "missing" && report.status === "completed")
     )
-      return failed({ kind: "report-lost" });
+      return failed({ kind: "report-lost", rerunnable: false });
     return running;
   }
   return report.status === "completed"
@@ -453,7 +455,11 @@ export class Saga {
    * Retry button then.
    */
   #remindWhenRetryEnds(turn: Turn, step: StepRecord) {
-    if (turn.state.state !== "open" || step.cause?.kind !== "report-lost")
+    if (
+      turn.state.state !== "open" ||
+      step.cause?.kind !== "report-lost" ||
+      step.cause.rerunnable === false
+    )
       return;
     const ends = rerunEndsAt(step);
     if (ends === undefined) return;
@@ -678,7 +684,7 @@ export class Saga {
       } catch (error) {
         outcome = { outcome: "unknown", message: String(error) };
       }
-      this.#rerun(turn, step, command.body.run_id, outcome);
+      await this.#rerun(turn, step, command.body.run_id, outcome);
     }
     return undefined;
   }
@@ -724,24 +730,49 @@ export class Saga {
     }
   }
 
-  #rerun(turn: Turn, step: StepRecord, runId: number, outcome: RerunOutcome) {
+  async #rerun(
+    turn: Turn,
+    step: StepRecord,
+    runId: number,
+    outcome: RerunOutcome,
+  ) {
     const dispatch = step.dispatch;
     if (!dispatch) return;
     switch (outcome.outcome) {
       case "started":
         dispatch.outcome = "started";
         return;
-      case "refused":
-        attempts.withdraw(this.#run(turn, step, runId));
-        if (step.retrying === "report-lost") {
-          // A new dispatch would build again. GitHub may refuse only for the
-          // moment, such as while another attempt runs, so the lost report
-          // stays retryable while GitHub re-runs the run (30 days).
-          this.#fail(turn, step, { kind: "report-lost" });
-        } else {
+      case "refused": {
+        const run = this.#run(turn, step, runId);
+        attempts.withdraw(run);
+        if (step.retrying !== "report-lost") {
           this.#dispatch(turn, step, "DispatchStep");
+          return;
+        }
+        // A new dispatch would build again, so the lost report stays the
+        // step's failure. GitHub may refuse only for the moment, or because
+        // its latest attempt has nothing to re-run: what GitHub reports of
+        // the run decides, as evidence like any other. A newer attempt still
+        // running is followed; one with no failed job leaves only Abandon;
+        // otherwise, or with no answer, Retry stays.
+        this.#settle(turn, step, run);
+        try {
+          const report = await this.#ports.github.readRun({
+            repositoryId: turn.state.repositoryId,
+            runId,
+          });
+          this.#evidence(
+            turn,
+            step,
+            runId,
+            report.attempt,
+            judgeRun(step.name, runId, report, step.claim === runId),
+          );
+        } catch {
+          // No answer: the refusal may be temporary, and Retry stays.
         }
         return;
+      }
       case "rate-limited":
         this.#defer(turn, step, outcome.retryAfterSeconds);
         return;

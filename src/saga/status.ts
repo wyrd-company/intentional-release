@@ -63,7 +63,9 @@ export const describeCause = (cause: FailureCause): string => {
     case "not-claimed":
       return `run ${cause.runId} completed without claiming the step`;
     case "report-lost":
-      return "the build's report did not arrive";
+      return cause.rerunnable === false
+        ? "the build's report did not arrive, and GitHub has no failed job to re-run for it"
+        : "the build's report did not arrive";
     case "workflow-not-found":
       return `GitHub found no such workflow on the default branch: ${cause.message}`;
     case "dispatch-refused":
