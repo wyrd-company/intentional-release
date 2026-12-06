@@ -147,12 +147,15 @@ jobs:
           echo "STAGED=$RUNNER_TEMP/prepared-release/files" >>"$GITHUB_ENV"
           cp -- "$NOTES" "$RUNNER_TEMP/prepared-release/release-notes.md"
 {%- if 'github-release' in targets %}
-      - name: Download the builds
+{%- for build in github_release_builds %}
+{%- set name = build | split(" ") | first %}
+      - name: Download the {{ name }} build
         if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:
-          pattern: release-files-*{% raw %}
-          path: ${{ runner.temp }}/builds{% endraw %}
+          name: release-files-{{ name }}
+          path: {% raw %}${{ runner.temp }}{% endraw %}/builds/{{ name }}
+{%- endfor %}
       - name: Collect the GitHub Release's files and write SHA256SUMS
         if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
         env:
@@ -163,13 +166,13 @@ jobs:
           read -r -a builds <<<"$BUILDS"
           mkdir -p "$RUNNER_TEMP/builds" "$STAGED/github-release"
           for folder in "$RUNNER_TEMP"/builds/*; do
-            if [[ -e "$folder" && " ${builds[*]} " != *" ${folder##*/release-files-} "* ]]; then
+            if [[ -e "$folder" && " ${builds[*]} " != *" ${folder##*/} "* ]]; then
               echo "::error::${folder##*/} is from no build release.yml runs."
               exit 1
             fi
           done
           for build in "${builds[@]}"; do
-            folder="$RUNNER_TEMP/builds/release-files-$build"
+            folder="$RUNNER_TEMP/builds/$build"
             if [[ ! -d "$folder" || -z "$(find "$folder" -type f -print -quit)" ]]; then
               echo "::error::The build $build wrote no files."
               exit 1

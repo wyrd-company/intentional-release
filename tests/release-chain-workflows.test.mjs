@@ -6,7 +6,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -401,53 +400,78 @@ esac
     );
   });
 
-  test("release.yml writes SHA256SUMS over the builds' files", () => {
-    const script = stepScript(
-      renderIntentional().text(".github/workflows/release.yml"),
-      "Collect the GitHub Release's files and write SHA256SUMS",
-    );
-    const temp = mkdtempSync(join(scratch, "collect-"));
-    const builds = {
-      "release-files-linux/app-linux.tar.gz": "linux",
-      "release-files-macos/app-macos.tar.gz": "macos",
-      "release-files-windows/app-windows.zip": "windows",
-    };
-    for (const [path, content] of Object.entries(builds)) {
-      mkdirSync(join(temp, "builds", path, ".."), { recursive: true });
-      writeFileSync(join(temp, "builds", path), content);
-    }
-    const env = {
-      RUNNER_TEMP: temp,
-      STAGED: join(temp, "staged"),
-      BUILDS: "linux macos windows",
-    };
-    ok("bash", ["-e", "-c", script], { env });
-    const sums = readFileSync(
-      join(temp, "staged/github-release/SHA256SUMS"),
-      "utf8",
-    );
-    const expected = ok(
-      "sha256sum",
-      ["app-linux.tar.gz", "app-macos.tar.gz", "app-windows.zip"],
-      { cwd: join(temp, "staged/github-release") },
-    );
-    assert.equal(sums, `${expected}\n`);
-
-    // Two builds that write the same name fail the job.
-    writeFileSync(
-      join(temp, "builds/release-files-macos/app-linux.tar.gz"),
-      "x",
-    );
-    rmSync(join(temp, "staged"), { recursive: true });
-    mkdirSync(join(temp, "builds/release-files-linux"), { recursive: true });
-    writeFileSync(
-      join(temp, "builds/release-files-linux/app-linux.tar.gz"),
-      "linux",
-    );
-    const twice = run("bash", ["-e", "-c", script], { env });
-    assert.equal(twice.status, 1);
-    assert.match(twice.stdout, /::error::Two builds wrote app-linux\.tar\.gz/);
-  });
+  for (const builds of [["linux"], ["linux", "macos", "windows"]]) {
+    const description = builds.length === 1 ? "one build" : "several builds";
+    test(`release.yml collects and checksums the files from ${description}`, () => {
+      const rendered = renderIntentional({
+        ...intentionalAnswers,
+        github_release_builds: builds.map((build) => `${build} ubuntu-latest`),
+      });
+      const steps = JSON.parse(
+        ok(
+          "yq",
+          ["-o=json", ".jobs.prepare.steps", ".github/workflows/release.yml"],
+          {
+            cwd: rendered.target,
+          },
+        ),
+      );
+      const temp = mkdtempSync(join(scratch, "collect-"));
+      const staged = join(temp, "staged");
+      const artifacts = builds.map((build) => `release-files-${build}`);
+      const downloads = steps.filter((step) =>
+        step.uses?.startsWith("actions/download-artifact@"),
+      );
+      for (const { with: inputs } of downloads) {
+        const destination = inputs.path.replace(
+          /^\$\{\{ runner\.temp \}\}/,
+          temp,
+        );
+        if (inputs.pattern) assert.equal(inputs.pattern, "release-files-*");
+        const matches = inputs.pattern ? artifacts : [inputs.name];
+        for (const artifact of matches) {
+          assert.ok(
+            artifacts.includes(artifact),
+            `artifact ${artifact} exists`,
+          );
+          const build = artifact.slice("release-files-".length);
+          if (inputs.name)
+            assert.equal(destination, join(temp, "builds", build));
+          // The pinned action extracts a lone match directly into path.
+          // A pattern matching several artifacts adds a directory per name.
+          const folder =
+            matches.length === 1 ? destination : join(destination, artifact);
+          mkdirSync(folder, { recursive: true });
+          writeFileSync(join(folder, `app-${build}.tar.gz`), build);
+        }
+      }
+      const collect = steps.find(
+        ({ name }) =>
+          name === "Collect the GitHub Release's files and write SHA256SUMS",
+      );
+      ok(
+        "bash",
+        ["--noprofile", "--norc", "-eo", "pipefail", "-c", collect.run],
+        {
+          env: { ...collect.env, RUNNER_TEMP: temp, STAGED: staged },
+        },
+      );
+      const assets = join(staged, "github-release");
+      const files = builds.map((build) => `app-${build}.tar.gz`);
+      assert.deepEqual(filesIn(assets), ["SHA256SUMS", ...files]);
+      for (const build of builds) {
+        assert.equal(
+          readFileSync(join(assets, `app-${build}.tar.gz`), "utf8"),
+          build,
+        );
+      }
+      const expected = ok("sha256sum", files, { cwd: assets });
+      assert.equal(
+        readFileSync(join(assets, "SHA256SUMS"), "utf8"),
+        `${expected}\n`,
+      );
+    });
+  }
 
   test("gives the formula recipe a read token and uploads its output to the stage job", () => {
     const rendered = renderIntentional();
@@ -486,14 +510,11 @@ esac
     const attempt = (builds) => {
       const temp = mkdtempSync(join(scratch, "collect-"));
       for (const [build, files] of Object.entries(builds)) {
-        mkdirSync(join(temp, "builds", `release-files-${build}`), {
+        mkdirSync(join(temp, "builds", build), {
           recursive: true,
         });
         for (const name of files) {
-          writeFileSync(
-            join(temp, "builds", `release-files-${build}`, name),
-            name,
-          );
+          writeFileSync(join(temp, "builds", build, name), name);
         }
       }
       const result = run("bash", ["-e", "-c", script], {
@@ -526,10 +547,11 @@ esac
       freebsd: ["app-freebsd.tar.gz"],
     });
     assert.notEqual(unknown.status, 0);
-    assert.match(
-      unknown.stdout,
-      /::error::release-files-freebsd is from no build/,
-    );
+    assert.match(unknown.stdout, /::error::freebsd is from no build/);
+    const duplicate = attempt({ linux: ["app.tar.gz"], macos: ["app.tar.gz"] });
+    assert.equal(duplicate.status, 1);
+    assert.match(duplicate.stdout, /::error::Two builds wrote app\.tar\.gz/);
+    assert.equal(duplicate.sums, false);
     assert.equal(
       attempt({ linux: ["a.tar.gz"], macos: ["b.tar.gz"] }).status,
       0,
