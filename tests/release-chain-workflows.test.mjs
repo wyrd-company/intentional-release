@@ -1454,6 +1454,27 @@ fi
       );
     },
   );
+
+  await t.test(
+    "the publisher attempts its own anchor even if older-anchor evaluation fails",
+    () => {
+      const anchor = `${anchorPrefix}${cut.outputs.release}`;
+      ok("git", ["update-ref", anchor, commit], { cwd: repo.origin });
+      writeFileSync(
+        join(bin, "node"),
+        "#!/usr/bin/env bash\necho 'selector failed' >&2\nexit 1\n",
+        { mode: 0o755 },
+      );
+      const published = publish(useWrapper);
+      assert.equal(published.status, 0, published.stdout + published.stderr);
+      assert.equal(hasRef(repo, anchor), false);
+      assert.match(published.stderr, /selector failed/);
+      assert.match(
+        published.stdout,
+        /::warning::Could not evaluate older release anchors/,
+      );
+    },
+  );
 });
 
 const olderAnchors = (cwd, version, lines) =>
@@ -1507,6 +1528,45 @@ test("selects a verified older anchor by the Action unit even when a different u
   );
   assert.equal(olderAnchors(directory, "0.1.1+current", [both]), "");
   assert.equal(olderAnchors(directory, "9.0.0", [both, wrongUnit]), both);
+
+  const bin = mkdtempSync(join(repo.root, "bad-verification-"));
+  writeFileSync(
+    join(bin, "intentional"),
+    `#!/usr/bin/env bash
+if [[ "$*" == *" bad-json" ]]; then echo '{'; exit 0; fi
+exec "$REAL_INTENTIONAL" "$@"
+`,
+    { mode: 0o755 },
+  );
+  const malformed = `${repo.at("main")}\t${anchorPrefix}bad-json`;
+  const swept = run(
+    "node",
+    [
+      ".github/actions/intentional-release/publish/older-anchors.mjs",
+      "app-docs",
+      "9.0.0",
+      anchorPrefix,
+      `${anchorPrefix}current`,
+    ],
+    {
+      cwd: directory,
+      input: [missing, malformed, both, wrongUnit].join("\n"),
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        REAL_INTENTIONAL: ok("bash", ["-c", "command -v intentional"]),
+      },
+    },
+  );
+  assert.equal(swept.status, 0, swept.stdout + swept.stderr);
+  assert.equal(swept.stdout.trim(), both);
+  assert.match(
+    swept.stderr,
+    /::notice::Kept anchor intentional-release\/anchor\/invalid\. intentional verify refused invalid: tag-record-invalid/,
+  );
+  assert.match(
+    swept.stderr,
+    /::notice::Kept anchor intentional-release\/anchor\/bad-json\. intentional verify returned invalid JSON/,
+  );
 });
 
 test("omits the floating tag, its steps, and the unused publish gate from a prerelease", () => {

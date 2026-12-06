@@ -107,8 +107,12 @@ jobs:
             fi
           fi
           if uses_workflow_token "$plan"; then
-            if anchors="$(git_remote ls-remote origin "$anchor_prefix*")" &&
-              obsolete="$(node .github/actions/intentional-release/publish/older-anchors.mjs "$action_unit" "$version" "$anchor_prefix" "$own_anchor" <<<"$anchors")"; then
+            if anchors="$(git_remote ls-remote origin "$anchor_prefix*")"; then
+              own_sha="$(awk -v ref="$own_anchor" '$2 == ref { print $1 }' <<<"$anchors")"
+              delete_release_branch git_remote "$own_anchor" "$own_sha" "The next successful major-tag publish can retry the deletion."
+              if ! obsolete="$(node .github/actions/intentional-release/publish/older-anchors.mjs "$action_unit" "$version" "$anchor_prefix" "$own_anchor" <<<"$anchors")"; then
+                release_notice warning "Could not evaluate older release anchors. The next successful major-tag publish can retry the cleanup."
+              fi
               while IFS=$'\t' read -r sha branch; do
                 if [[ -n "$branch" ]]; then
                   delete_release_branch git_remote "$branch" "$sha" "The next successful major-tag publish can retry the deletion."

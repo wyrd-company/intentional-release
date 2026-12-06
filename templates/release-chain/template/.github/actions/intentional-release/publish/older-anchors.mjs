@@ -34,11 +34,28 @@ const releaseOf = (tag, sha) => {
       encoding: "utf8",
     },
   );
-  if (verification.status !== 0) return [];
-  const result = JSON.parse(verification.stdout);
-  return result.verified && !result.baseline && result.target === sha
-    ? result.identity_tags
-    : [];
+  if (verification.error) throw verification.error;
+  let result;
+  try {
+    result = JSON.parse(verification.stdout || "{}");
+  } catch {
+    throw new Error(`intentional verify returned invalid JSON for ${tag}`);
+  }
+  if (verification.status !== 0 || result.verified !== true) {
+    const details = result.diagnostics
+      ?.map(({ code, message }) => `${code}: ${message}`)
+      .join("; ");
+    throw new Error(
+      `intentional verify refused ${tag}: ${details || verification.stderr.trim() || "no diagnostics"}`,
+    );
+  }
+  if (result.baseline || result.target !== sha) return [];
+  if (!Array.isArray(result.identity_tags)) {
+    throw new Error(
+      `intentional verify did not report identity tags for ${tag}`,
+    );
+  }
+  return result.identity_tags;
 };
 
 const isOlderUnitTag = (tag) => {
@@ -54,11 +71,18 @@ const isOlderUnitTag = (tag) => {
 for (const line of readFileSync(0, "utf8").trim().split("\n")) {
   if (!line) continue;
   const [sha, ref] = line.split("\t");
-  if (
-    ref === own ||
-    (ref.startsWith(prefix) &&
-      releaseOf(ref.slice(prefix.length), sha).some(isOlderUnitTag))
-  ) {
-    console.log(line);
+  if (ref === own || !ref.startsWith(prefix)) continue;
+  try {
+    if (releaseOf(ref.slice(prefix.length), sha).some(isOlderUnitTag)) {
+      console.log(line);
+    }
+  } catch (error) {
+    const message = String(error.message)
+      .replaceAll("%", "%25")
+      .replaceAll("\r", "%0D")
+      .replaceAll("\n", "%0A");
+    console.error(
+      `::notice::Kept anchor ${ref.slice("refs/heads/".length)}. ${message}`,
+    );
   }
 }
