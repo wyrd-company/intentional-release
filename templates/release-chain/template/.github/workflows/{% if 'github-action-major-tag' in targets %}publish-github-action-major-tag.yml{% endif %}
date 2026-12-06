@@ -33,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
+          persist-credentials: false
           fetch-depth: 0
       - id: verify
         uses: ./.github/actions/intentional-release/verify
@@ -47,6 +48,7 @@ jobs:
       - name: Point the major tag at the release commit
         if: steps.verify.outputs.answer == 'run'
         env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ steps.describe.outputs.commit }}
           UNITS: ${{ steps.describe.outputs.units }}{% endraw %}
         run: |
@@ -63,16 +65,38 @@ jobs:
             exit 1
           fi
 
+          # Send the token to the repository server only on the remote Git calls.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git_remote() {
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+              git "$@"
+          }
+
           ref="refs/tags/$major_tag"
-          existing="$(git ls-remote origin "$ref" "$ref^{}")"
+          existing="$(git_remote ls-remote origin "$ref" "$ref^{}")"
           current="$(awk -v ref="$ref" '$2 == ref { print $1 }' <<<"$existing")"
           peeled="$(awk -v ref="$ref^{}" '$2 == ref { print $1 }' <<<"$existing")"
           if [[ "${peeled:-$current}" == "$COMMIT" ]]; then
             echo "The Action major tag $major_tag already points to $COMMIT."
-          elif [[ -z "$current" ]]; then
-            git push origin "$COMMIT:$ref"
+            exit 0
+          fi
+          options=()
+          if [[ -n "$current" ]]; then
+            options+=(--force-with-lease="$ref:$current")
+          fi
+          if output="$(git_remote push "${options[@]}" origin "$COMMIT:$ref" 2>&1)"; then
+            printf '%s\n' "$output" >&2
           else
-            git push --force-with-lease="$ref:$current" origin "$COMMIT:$ref"
+            printf '%s\n' "$output" >&2
+            if [[ "$output" == *"refusing to allow a GitHub App to create or update workflow"* ]]; then
+              echo "::error::GitHub refused to push $major_tag because the release commit's workflow files differ from every branch tip and GITHUB_TOKEN cannot carry the workflows permission."
+            else
+              echo "::error::Could not push the Action major tag $major_tag. See the Git error above."
+            fi
+            exit 1
           fi
 
   report:
