@@ -572,7 +572,14 @@ describe("release hooks in the interview", () => {
       ],
       [["docs version.yml intentional-docs"], /a workflow the template writes/],
       [
-        ["docs run-other.yml intentional-docs"],
+        ["docs run-docs.yml intentional-docs"],
+        /a workflow the template writes/,
+      ],
+      [
+        [
+          "docs publish-docs.yml intentional-docs",
+          "page run-docs.yml intentional",
+        ],
         /a workflow the template writes/,
       ],
       [
@@ -601,6 +608,21 @@ describe("release hooks in the interview", () => {
       assert.match(JSON.stringify(run.result), label, JSON.stringify(hooks));
       assert.deepEqual(filesIn(run.target), [], JSON.stringify(hooks));
     }
+  });
+
+  test("take a workflow of the repository's own whose name starts with run-, when no hook writes that file", () => {
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        hooks: [
+          "docs run-existing.yaml intentional-docs",
+          "page run-docs.yaml intentional",
+        ],
+      }),
+    );
+    const plan = run.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+    assert.deepEqual(Object.keys(plan.hooks), ["docs", "page"]);
   });
 
   test("write only plans the schema takes, for hooks with several targets and every token scope", () => {

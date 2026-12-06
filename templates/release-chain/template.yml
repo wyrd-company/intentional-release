@@ -343,6 +343,10 @@ interview:
   - id: hook_scope_lists
     computed: >-
       hooks | map('split', 'permissions=') | map('last') | map('split', ' ') | map('first') | map('replace', ':read', '') | map('replace', ':write', '') | map('replace', ':none', '') | map('split', ',') | map('list') | list
+  # The run-<hook>.yml workflow the template writes for each hook.
+  - id: hook_wrappers
+    computed: >-
+      ('run-' ~ (hook_names | join('.yml run-')) ~ '.yml') | split(' ') | list
   - flow: stop
     label: A release hook is named more than once. Start the interview again and name each hook once.
     when: hook_names | unique | list | length != hook_names | length
@@ -359,8 +363,8 @@ interview:
     label: A release hook names a permission scope in permissions= more than once. Start the interview again and give each scope one level.
     when: (hook_scope_lists | map('length') | list) != (hook_scope_lists | map('unique') | map('list') | map('length') | list)
   - flow: stop
-    label: A release hook names a workflow the template writes, or one named run-*.yml like the workflows it writes for hooks. Start the interview again and name the repository's own workflow.
-    when: hook_workflows | select('in', chain_workflows) | list | length > 0 or hook_workflows | select('startingwith', 'run-') | list | length > 0
+    label: A release hook names a workflow the template writes, either a workflow of the release chain or the run-<hook>.yml it writes for a hook. Start the interview again and name the repository's own workflow.
+    when: hook_workflows | select('in', chain_workflows + hook_wrappers) | list | length > 0
 
   - id: ci_workflow
     type: text
