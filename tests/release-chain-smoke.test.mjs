@@ -195,7 +195,7 @@ test("the tagged Action runs after the staged build has been installed on its na
     targets: ["github-release", "github-action-major-tag"],
     github_release_builds: [
       "mac-arm macos-latest",
-      "aarch64-unknown-linux-gnu ubuntu-latest ubuntu-24.04-arm",
+      "aarch64-unknown-linux-gnu ubuntu-latest Ubuntu-24.04-ARM",
       "x86_64-unknown-linux-gnu ubuntu-latest",
     ],
     github_action_smoke_inputs: [
