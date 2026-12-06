@@ -141,6 +141,27 @@ rules:
               The release check shows the hook as failed, with a link to its run, and offers Retry.
           - and: The release is not announced.
           - and: When a retry of the hook succeeds, the release is announced and complete.
+      hook-job-fails-while-another-runs:
+        steps:
+          - given: A release hook's workflow has two jobs, and the hook has started.
+          - when: One job fails while the other is still publishing.
+          - then: The release check shows the hook as running until both jobs have finished.
+          - and: A newer release of the hook's release unit waits until both jobs have finished.
+          - and: Only then does the release check show the hook as failed and offer Retry.
+      re-run-of-failed-hook-jobs:
+        steps:
+          - given: A release hook's run failed, and the release check offers Retry.
+          - when: The maintainer re-runs only the run's failed jobs in GitHub.
+          - then: No job of the hook's workflow runs.
+          - and: The release check still shows the hook as failed and offers Retry.
+          - and: When the maintainer presses Retry, every job of the hook's workflow runs again.
+      followed-target-not-in-the-release:
+        steps:
+          - given: >-
+              A release hook for the release unit docs follows the GitHub Release, which publishes the release unit app.
+          - when: A release that carries only the release unit docs runs.
+          - then: >-
+              The hook starts once publishing may start, without waiting for a GitHub Release.
   - rule: Published means available
     description: >-
       A publish target counts as published only once it serves the released
