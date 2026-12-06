@@ -1,5 +1,5 @@
 // Stages the release's files on its draft GitHub Release: creates the draft
-// for the release's version tag, or finds it, attaches each file, reads back
+// at the staging tag, or finds it, attaches each file, reads back
 // the digest GitHub records for each, and writes the result of built: each
 // publish target's staged files with their SHA-256 digests.
 //
@@ -136,7 +136,7 @@ export const stage = async ({
   let draft = matching[0];
   if (draft) {
     log(
-      `Staging on the draft GitHub Release for ${release}, ${draft.html_url}.`,
+      `Staging on the draft GitHub Release at tag ${release}, ${draft.html_url}.`,
     );
   } else {
     // Not sent again: a lost response would leave a second draft.
@@ -150,7 +150,9 @@ export const stage = async ({
       type: "application/json",
       retry: false,
     });
-    log(`Created the draft GitHub Release for ${release}, ${draft.html_url}.`);
+    log(
+      `Created the draft GitHub Release at tag ${release}, ${draft.html_url}.`,
+    );
   }
 
   const assets = async () => gh.all(`${gh.base}/releases/${draft.id}/assets`);

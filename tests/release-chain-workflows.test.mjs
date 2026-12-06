@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { RELEASE_JOB_NAMES } from "../src/github/run.ts";
+import { stage } from "../templates/release-chain/template/.github/actions/intentional-release/stage/index.mjs";
 import {
   applied,
   filesIn,
@@ -1181,7 +1182,7 @@ describe("the release's description in release.yml", () => {
     );
   });
 
-  test("stages the draft under the GitHub Release target's tag when dispatch uses another tag", () => {
+  test("uses the GitHub Release target's tag and notes when dispatch uses another tag", async (t) => {
     const repo = repository({ githubReleaseUnit: "app-docs" });
     repo.change("app", "patch", "Fix the app.");
     repo.change("app-docs", "minor", "Document the fix.");
@@ -1192,22 +1193,104 @@ describe("the release's description in release.yml", () => {
     const directory = repo.checkout(cut.outputs.release);
     const described = repo.describeRelease(cut.outputs.release, directory);
     assert.equal(described.status, 0, described.stdout + described.stderr);
-    assert.equal(described.outputs["staging-tag"], "app-docs@0.1.1");
-    const stage = JSON.parse(
-      ok(
-        "yq",
-        [
-          "-o=json",
-          '.jobs.stage.steps[] | select(.id == "stage")',
-          ".github/workflows/release.yml",
-        ],
-        { cwd: directory },
-      ),
+    const tag = described.outputs["staging-tag"];
+    assert.equal(tag, "app-docs@0.1.1");
+
+    const stageWorkflow = JSON.parse(
+      ok("yq", ["-o=json", ".", ".github/workflows/release.yml"], {
+        cwd: directory,
+      }),
     );
+    const prepare = stageWorkflow.jobs.prepare.steps.find(
+      (step) => step.name === "Prepare the staging folder and release notes",
+    );
+    const stageStep = stageWorkflow.jobs.stage.steps.find(
+      (step) => step.id === "stage",
+    );
+    assert.equal(prepare.env.NOTES, `\${{ steps.describe.outputs.notes }}`);
     assert.equal(
-      stage.with.release,
+      stageStep.with.release,
       `\${{ needs.prepare.outputs.staging-tag }}`,
     );
+    const runnerTemp = join(repo.root, "runner");
+    ok("bash", ["-e", "-c", prepare.run], {
+      cwd: directory,
+      env: {
+        GITHUB_ENV: join(repo.root, "runner-env"),
+        NOTES: described.outputs.notes,
+        RUNNER_TEMP: runnerTemp,
+      },
+    });
+
+    // Read back the draft request without sending anything to GitHub.
+    const drafts = [];
+    const api = "https://github.example";
+    t.mock.method(globalThis, "fetch", async (url, { method, body }) => {
+      const { pathname } = new URL(url);
+      if (method === "POST" && pathname === "/repos/test/app/releases") {
+        drafts.push(JSON.parse(body));
+        return Response.json({
+          id: 1,
+          html_url: `${api}/test/app/releases/1`,
+          upload_url: `${api}/uploads`,
+        });
+      }
+      if (
+        method === "GET" &&
+        [
+          "/repos/test/app/releases",
+          "/repos/test/app/releases/1/assets",
+        ].includes(pathname)
+      ) {
+        return Response.json([]);
+      }
+      assert.fail(`Unexpected request ${method} ${url}`);
+    });
+    const runnerPath = (value) =>
+      value.replace(`\${{ runner.temp }}`, runnerTemp);
+    await stage({
+      release: tag,
+      directory: runnerPath(stageStep.with.directory),
+      notes: readFileSync(runnerPath(stageStep.with.notes), "utf8"),
+      api,
+      token: "test-token",
+      repository: "test/app",
+    });
+    assert.equal(drafts.length, 1);
+    const [draft] = drafts;
+    assert.equal(draft.tag_name, tag);
+    assert.match(draft.body, /^- Document the fix\.$/m);
+    assert.doesNotMatch(draft.body, /Fix the app/);
+
+    const announceWorkflow = JSON.parse(
+      ok("yq", ["-o=json", ".", ".github/workflows/announce.yml"], {
+        cwd: directory,
+      }),
+    );
+    const announcement = announceWorkflow.jobs.announce.steps.find(
+      (step) => step.id === "announcement",
+    );
+    const recipe = announceWorkflow.jobs.announce.steps.find(
+      (step) => step.name === "Send the announcement",
+    );
+    assert.equal(
+      announcement.env.NOTES,
+      `\${{ steps.describe.outputs.notes }}`,
+    );
+    assert.equal(recipe.with.notes, `\${{ steps.announcement.outputs.notes }}`);
+    const output = join(repo.root, "announcement-output");
+    ok("bash", ["-e", "-c", announcement.run], {
+      cwd: directory,
+      env: {
+        GITHUB_OUTPUT: output,
+        GITHUB_REPOSITORY: "test/app",
+        GITHUB_SERVER_URL: api,
+        NOTES: described.outputs.notes,
+        STAGING_TAG: tag,
+        TARGETS: described.outputs.targets,
+      },
+    });
+    assert.equal(outputsOf(output).notes, draft.body);
   });
 
   test("a release that carries only app-docs carries no target", () => {
@@ -1218,6 +1301,10 @@ describe("the release's description in release.yml", () => {
     assert.equal(described.status, 0, described.stdout + described.stderr);
     assert.deepEqual(JSON.parse(described.outputs.targets), []);
     assert.equal(described.outputs["staging-tag"], "app-docs@0.1.1");
+    assert.match(
+      readFileSync(described.outputs.notes, "utf8"),
+      /^- Fix the docs\.$/m,
+    );
   });
 
   test("refuses a run that is not at the release's tag", () => {

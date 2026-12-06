@@ -19,7 +19,7 @@ outputs:
     description: The names of the publish targets the release carries, as JSON.
     value: ${{ steps.describe.outputs.targets }}
   notes:
-    description: A file holding the release notes of the release's first unit.
+    description: A file holding the notes of the unit at the staging tag for the draft and announcement.
     value: ${{ steps.describe.outputs.notes }}
 runs:
   using: composite

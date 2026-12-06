@@ -1,9 +1,9 @@
 name: Stage the release's files
 description: >-
-  Attaches the release's files to its draft GitHub Release, creating the draft for the release's version tag when there is none, and outputs the result of built: each publish target's staged files with their SHA-256 digests, as GitHub reports them.
+  Attaches the release's files to its draft GitHub Release, creating the draft at the staging tag when there is none, and outputs the result of built: each publish target's staged files with their SHA-256 digests, as GitHub reports them.
 inputs:
   release:
-    description: The release's version tag.
+    description: The staging tag, which is the GitHub Release target unit's tag when carried or the dispatch tag otherwise.
     required: true
   directory:
     description: A folder holding one folder per publish target, named as in the plan, with the files to stage for it.

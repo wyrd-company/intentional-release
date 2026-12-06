@@ -97,8 +97,8 @@ jobs:
           name: release-files-${{ matrix.name }}
           path: ${{ runner.temp }}/release-files/{% endraw %}
           if-no-files-found: error
-          # A failed run's jobs can be re-run for 30 days, and the stage
-          # job needs every build's files when it is.
+          # Keep every build's files for 30 days so the prepare job can
+          # download them again when failed jobs are re-run.
           retention-days: 30
 {%- endif %}
 

@@ -2,8 +2,8 @@
 # Describes the release release.yml was started for, from Git alone, after
 # `intentional verify` checks it: the release units it carries, the publish
 # targets of the plan data whose release unit it carries, and the release
-# notes of its first unit. Runs in a checkout of the release's version tag,
-# with its tags and Intentional on PATH.
+# notes of the unit at the staging tag. Runs in a checkout of the release's
+# version tag, with its tags and Intentional on PATH.
 #
 # Usage: describe.sh <release> <work directory>
 #
@@ -12,7 +12,7 @@
 #   versions each release unit's version, as a JSON object keyed by its id
 #   staging-tag  the tag of the draft GitHub Release
 #   targets  the names of the publish targets it carries, as JSON
-#   notes    a file holding the release notes of its first unit
+#   notes    a file holding the release notes of the unit at the staging tag
 
 set -euo pipefail
 
@@ -72,21 +72,20 @@ targets="$(jq --compact-output --argjson units "$units" \
   '($units | map(.id)) as $carried | [.targets | to_entries[] | select(.value.release_unit as $unit | $carried | index($unit)) | .key]' \
   "$plan_data")"
 
-# The draft becomes the public release at the GitHub Release target's tag.
-# With no GitHub Release target, the draft remains under the dispatch tag.
-staging_tag="$(jq --raw-output --arg release "$release" --argjson units "$units" '
+# Use the GitHub Release target's unit for both the draft tag and its
+# notes. Without that target, use the first unit, whose tag dispatched us.
+staging_unit="$(jq --compact-output --argjson units "$units" '
   .targets["github-release"].release_unit as $unit
-  | ([$units[] | select(.id == $unit) | .tag] | first) // $release
+  | first($units[] | select(.id == $unit)) // $units[0]
 ' "$plan_data")"
+staging_tag="$(jq --raw-output '.tag' <<<"$staging_unit")"
 
-# The release notes: the section of the first unit's changelog headed by its
-# version.
-first_unit="$(jq --raw-output '.[0].id' <<<"$units")"
-first_version="$(jq --raw-output '.[0].version' <<<"$units")"
-changelog="$(jq --raw-output --arg id "$first_unit" '.release_units[$id].changelog // empty' "$model")"
+# The draft and announcement share the changelog section for this version.
+version="$(jq --raw-output '.version' <<<"$staging_unit")"
+changelog="$(jq --raw-output --argjson unit "$staging_unit" '.release_units[$unit.id].changelog // empty' "$model")"
 : >"$work/release-notes.md"
 if [[ -n "$changelog" && -f "$changelog" ]]; then
-  awk -v version="$first_version" '
+  awk -v version="$version" '
     /^## / {
       if (found) exit
       heading = $0
