@@ -185,6 +185,9 @@ export class Saga {
       if (envelope.type !== "ReleaseStarted")
         return { outcome: "ignored", reason: "the release has not started" };
       state = this.#start(envelope);
+      // The release index orders a repository's releases by when it learns
+      // of them, so the release is registered before anything else goes out.
+      await this.#register(state);
     } else if (state.releaseId !== envelope.release_id) {
       return {
         outcome: "refused",
@@ -1181,6 +1184,10 @@ export class Saga {
   async #askReleaseOrder(turn: Turn, gate: GateRecord): Promise<boolean> {
     let order: Awaited<ReturnType<SagaPorts["releaseIndex"]["releaseOrder"]>>;
     try {
+      // Nothing behind release-order goes out until the index has the
+      // release in its order.
+      if (!(await this.#register(turn.state)))
+        throw new Error("the release index does not have the release yet");
       order = await this.#ports.releaseIndex.releaseOrder(turn.state.releaseId);
     } catch {
       if (!gate.reminder)
@@ -1208,6 +1215,29 @@ export class Saga {
   }
 
   // What others see.
+
+  /**
+   * Tells the repository's release index of the release, unless it has
+   * already acknowledged a summary of it. Returns whether it has the release.
+   */
+  async #register(state: SagaState): Promise<boolean> {
+    if (state.indexed !== undefined) return true;
+    const { releaseIndex } = this.#ports;
+    const summary = releaseSummary(state);
+    try {
+      if (summary.checkRunId !== undefined)
+        await releaseIndex.recordReleaseCheck(
+          state.releaseId,
+          summary.checkRunId,
+        );
+      await releaseIndex.releaseChanged(summary);
+    } catch (error) {
+      console.error(`release index for ${state.releaseId}: ${error}`);
+      return false;
+    }
+    state.indexed = JSON.stringify(summary);
+    return true;
+  }
 
   async #project(state: SagaState): Promise<boolean> {
     const { github, releaseIndex } = this.#ports;

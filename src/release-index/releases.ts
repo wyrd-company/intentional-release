@@ -4,10 +4,12 @@
 // `release-order` rules of `gates` and `release-end`.
 //
 // The index lists the repository's releases in the order it learned of them.
-// Each saga tells the index in the turn that applies its `ReleaseStarted`, so
-// that is the order their `ReleaseStarted` arrived. A release the index
-// learns of late is placed after every release it already knows, so a release
-// it has already let through can never find an older one placed before it.
+// Each saga registers its release with the index first thing when it applies
+// its `ReleaseStarted`, before it calls GitHub or sends anything, so that is
+// the order their `ReleaseStarted` arrived. A release the index learns of
+// late, because its report was delayed or its saga could not reach the index,
+// is placed after every release it already knows, so a release it has
+// already let through can never find an older one placed before it.
 //
 // For each release it keeps what the release's saga last told it, which the
 // saga owns, and its own last `release-order` answer, which says whether the

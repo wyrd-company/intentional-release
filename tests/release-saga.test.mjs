@@ -568,6 +568,67 @@ describe("gates", () => {
     assert.equal((await w.step("deployed:production")).state, "dispatched");
   });
 
+  test("ReleaseStarted registers the release with its index before the saga calls GitHub or sends anything", async () => {
+    const w = world(chain);
+    const calls = [];
+    const changed = w.index.releaseChanged.bind(w.index);
+    w.index.releaseChanged = async (summary) => {
+      calls.push("index");
+      return changed(summary);
+    };
+    const publish = w.github.publishReleaseCheck.bind(w.github);
+    w.github.publishReleaseCheck = async (request) => {
+      calls.push("github");
+      return publish(request);
+    };
+    const check = w.check;
+    w.check = (message) => {
+      // The world checks the message it delivers, too.
+      if (message.type !== "ReleaseStarted")
+        calls.push(`queue:${message.type}`);
+      check(message);
+    };
+    await w.send(w.releaseStarted());
+    assert.deepEqual(calls, [
+      "index",
+      "queue:DispatchStep",
+      "queue:Reminder",
+      "github",
+      "index",
+    ]);
+  });
+
+  test("release-order is asked only once the index has the release", async () => {
+    const w = world({
+      environments: [{ name: "production", kind: "production" }],
+    });
+    // The index cannot be reached to register the release, though it would
+    // answer release-order.
+    const changed = w.index.releaseChanged.bind(w.index);
+    w.index.releaseChanged = async () => {
+      throw new Error("the release index is unreachable");
+    };
+    await w.send(w.releaseStarted());
+    await w.deliver();
+    assert.equal((await w.step("built")).state, "dispatched");
+    await w.complete("built");
+    assert.equal(await gateState(w, "all-smoked"), "open");
+    assert.equal(w.index.asked, 0);
+    assert.equal(await gateState(w, "release-order"), "waiting");
+    assert.equal((await w.step("deployed:production")).state, "expected");
+    assert.ok(
+      w
+        .reminders()
+        .some((r) => r.subject === "release-order" && r.delaySeconds === 60),
+    );
+
+    w.index.releaseChanged = changed;
+    await w.wait(60);
+    assert.equal(w.index.asked, 1);
+    assert.equal(await gateState(w, "release-order"), "open");
+    assert.equal((await w.step("deployed:production")).state, "dispatched");
+  });
+
   test("a release with nothing to promote completes and announces only once release-order opens", async () => {
     const w = await start(world({ announced: true }));
     w.index.order = { state: "waiting", waitsFor: "812345678/0.5.2" };

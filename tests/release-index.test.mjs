@@ -428,12 +428,55 @@ describe("a late older release", () => {
     assert.equal(await stepState(candidate, "announced"), "expected");
   });
 
-  test("a release the index learns of late is placed after the releases it already knows", async () => {
+  test("a release keeps its place when its saga's first call to GitHub is slow", async () => {
+    const repo = repository();
+    const older = release(repo, [
+      unit("intentional", "0.6.0"),
+      unit("action", "1.4.0", "action@1.4.0"),
+    ]);
+    const newer = release(repo, [unit("intentional", "0.7.0")]);
+    // The older saga's first call to GitHub, to create its release check,
+    // does not answer until the newer release has been built.
+    let resume;
+    const paused = new Promise((resolve) => {
+      resume = resolve;
+    });
+    const publish = older.github.publishReleaseCheck.bind(older.github);
+    older.github.publishReleaseCheck = async (request) => {
+      await paused;
+      return publish(request);
+    };
+    const olderStarted = older.send(older.releaseStarted(4001));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    await newer.send(newer.releaseStarted(4002));
+    await newer.deliver();
+    await newer.complete("built");
+    assert.deepEqual(await orderGate(newer), {
+      gate: "release-order",
+      state: "waiting",
+      waitsFor: older.releaseId,
+    });
+    assert.equal(await stepState(newer, "deployed:production"), "expected");
+
+    resume();
+    await olderStarted;
+    await repo.deliver();
+    assert.deepEqual(
+      (await repo.index.list()).map((summary) => summary.releaseId),
+      [older.releaseId, newer.releaseId],
+    );
+    await older.complete("built");
+    await repo.deliver();
+    assert.equal((await orderGate(older)).state, "open");
+  });
+
+  test("a release whose saga cannot reach the index to register it is placed when the index first hears of it", async () => {
     const repo = repository();
     const older = release(repo, [unit("intentional", "0.6.0")]);
     const newer = release(repo, [unit("intentional", "0.7.0")]);
-    // The older release starts first, but its saga cannot reach the index
-    // until the newer one has told it.
+    // The older release starts first, but its saga cannot reach the index to
+    // register it until the newer one has registered.
     repo.unreachable = true;
     await start(repo, older);
     repo.unreachable = false;
