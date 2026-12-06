@@ -150,7 +150,8 @@ rules:
           - and: Only then does the release check show the hook as failed and offer Retry.
       re-run-of-failed-hook-jobs:
         steps:
-          - given: A release hook's run failed, and the release check offers Retry.
+          - given: >-
+              The repository is at the Tracked level, a job of a release hook's workflow failed after the run's verification answered run, and the release check offers Retry.
           - when: The maintainer re-runs only the run's failed jobs in GitHub.
           - then: No job of the hook's workflow runs.
           - and: The release check still shows the hook as failed and offers Retry.
