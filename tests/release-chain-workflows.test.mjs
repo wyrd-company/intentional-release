@@ -162,8 +162,11 @@ describe("the rendered workflows", () => {
         github_release_recipe: build,
         homebrew_formula_recipe: formula,
       }).text(".github/workflows/release.yml");
-      assert.ok(release.includes(`uses: ${build}\n`), build);
-      assert.ok(release.includes(`uses: ${formula}\n`), formula);
+      assert.ok(release.includes(`uses: ${JSON.stringify(build)}\n`), build);
+      assert.ok(
+        release.includes(`uses: ${JSON.stringify(formula)}\n`),
+        formula,
+      );
     }
     // An answer that names no action is refused.
     for (const [id, recipe] of [
@@ -197,9 +200,13 @@ describe("the rendered workflows", () => {
     );
     assert.ok(files.includes(".github/actions/build-release/action.yml"));
     for (const path of files) {
-      for (const [, reference] of rendered
+      for (const [, written] of rendered
         .text(path)
         .matchAll(/^\s*(?:- )?uses: (\S+)/gm)) {
+        // The recipe answers render quoted, as JSON strings.
+        const reference = written.startsWith('"')
+          ? JSON.parse(written)
+          : written;
         assert.match(
           reference,
           /^(\.\/\S+|[\w.-]+\/[\w./-]+@[0-9a-f]{40})$/,
@@ -319,9 +326,9 @@ esac
         name,
       );
     }
-    assert.match(release, /uses: \.\/\.github\/actions\/build-release\n/);
+    assert.match(release, /uses: "\.\/\.github\/actions\/build-release"\n/);
     assert.match(release, /sha256sum -- "\$\{files\[@\]\}" >SHA256SUMS/);
-    assert.match(release, /uses: \.\/\.github\/actions\/homebrew-formula\n/);
+    assert.match(release, /uses: "\.\/\.github\/actions\/homebrew-formula"\n/);
     assert.match(
       release,
       /output: \$\{\{ env\.STAGED \}\}\/homebrew\/intentional\.rb/,
