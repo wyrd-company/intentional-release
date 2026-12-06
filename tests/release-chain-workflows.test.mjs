@@ -1640,6 +1640,35 @@ test("a conflicting anchor leaves both the release tags and the default branch u
   assert.deepEqual(repo.tagsAt(main), []);
 });
 
+test("a Proven cut writes no workflow-token anchor or candidate marker", () => {
+  for (const route of ["direct", "pull-request"]) {
+    const repo = repository({
+      targets: [actionTarget],
+      requiresPullRequests: route === "pull-request",
+    });
+    const path = ".github/intentional/plan.json";
+    const plan = JSON.parse(readFileSync(join(repo.seed, path), "utf8"));
+    plan.level = "proven";
+    repo.change("app", "patch", "Fix the app.", {
+      [path]: JSON.stringify(plan),
+    });
+    const cut = repo.cut(route);
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(hasRef(repo, markerRef), false);
+    if (route === "pull-request") {
+      assert.equal(cut.outputs["pull-request"], "true");
+      landCandidate(repo);
+      const landed = repo.cut(route);
+      assert.equal(landed.status, 0, landed.stdout + landed.stderr);
+      assert.equal(landed.outputs.release, "1.0.1");
+    } else {
+      assert.equal(cut.outputs.release, "1.0.1");
+    }
+    assert.equal(hasRef(repo, `${anchorPrefix}1.0.1`), false);
+    assert.equal(hasRef(repo, markerRef), false);
+  }
+});
+
 test("a GitHub workflow permission refusal identifies the after-apply edit on both cut routes", () => {
   for (const route of ["direct", "pull-request"]) {
     const repo = repository({ targets: [actionTarget] });
