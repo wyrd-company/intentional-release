@@ -1,4 +1,5 @@
 import { isEvent } from "../../.wrangler/release-message-validators.cjs";
+import { readJson } from "./body.ts";
 
 interface ReleasePlan {
   units: { id: string; version: string; tag: string }[];
@@ -125,21 +126,7 @@ function validPlan(event: ReleaseStarted): boolean {
 export async function readEvent(
   request: Request,
 ): Promise<WorkflowEvent | undefined> {
-  const mediaType = request.headers.get("Content-Type")?.split(";")[0].trim();
-  if (mediaType?.toLowerCase() !== "application/json") {
-    return undefined;
-  }
-
-  let body: unknown;
-  try {
-    const text = new TextDecoder("utf-8", {
-      fatal: true,
-      ignoreBOM: false,
-    }).decode(await request.arrayBuffer());
-    body = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
+  const body = await readJson(request);
   if (!isEvent(body)) {
     return undefined;
   }
