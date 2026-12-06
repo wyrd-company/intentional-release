@@ -4,20 +4,22 @@ import { RERUN_CONFIRM_SECONDS } from "../src/saga/saga.ts";
 import { AttemptGitHub } from "./support/attempt-github.ts";
 import { World } from "./support/saga-world.ts";
 
-// A property test of how the saga follows a publish step's workflow runs and
-// their attempts. Each seed plays a random interleaving of what GitHub, the
-// people and the queue can do: attempts verifying and finishing, reports
-// arriving late, out of order and twice, people re-running a run in GitHub,
-// stale reads of a run, timers firing, Retry, re-runs GitHub refuses,
-// rate-limits, never receives or never confirms, commands held on the queue,
-// and the release being abandoned at any point. After every action it checks
-// the invariants below; then it plays the release to its end and checks it
-// got there.
+// A property test of how the saga follows a step's workflow runs and their
+// attempts: the build, whose event carries its staged files, on odd seeds,
+// and a publish step on even ones. Each seed plays a random interleaving of
+// what GitHub, the people and the queue can do: attempts verifying and
+// finishing, the working job and the report job ending apart (a report job
+// cancelled or failed after it sent its event, or before), reports arriving
+// late, out of order and twice, people re-running a run in GitHub, stale and
+// lagging reads, timers firing, Retry, re-runs GitHub refuses, rate-limits,
+// never receives or never confirms, commands held on the queue, and the
+// release being abandoned at any point. After every action it checks the
+// invariants below; then it plays the release to its end and checks it got
+// there.
 //
 // A failure names its seed and the actions that led to it. Replay one seed
 // with SAGA_PROPERTY_SEED=<seed>; run more with SAGA_PROPERTY_RUNS=<count>.
 
-const STEP = "published:npm";
 const plan = { targets: { npm: { kind: "npm" } } };
 const runs = Number(process.env.SAGA_PROPERTY_RUNS ?? 300);
 const only = process.env.SAGA_PROPERTY_SEED;
@@ -36,6 +38,7 @@ const generator = (seed) => {
 };
 
 const play = async (seed) => {
+  const STEP = seed % 2 === 0 ? "published:npm" : "built";
   const random = generator(seed);
   const pick = (items) => items[Math.floor(random() * items.length)];
   const github = new AttemptGitHub();
@@ -50,7 +53,7 @@ const play = async (seed) => {
 
   await w.send(w.releaseStarted());
   await w.deliver();
-  for (const step of ["built", "smoked:npm"]) {
+  for (const step of STEP === "built" ? [] : ["built", "smoked:npm"]) {
     const runId = await w.dispatchedRun(step);
     await w.complete(step);
     Object.assign(github.latest(runId), {
@@ -117,6 +120,7 @@ const play = async (seed) => {
       return { outcome: "held" };
     }
     const before = await w.step(STEP);
+    const openBefore = (await w.state()).state === "open";
     const floorBefore = new Map(seen);
     github.lastServed = undefined;
     const receipt = await send(envelope);
@@ -164,6 +168,24 @@ const play = async (seed) => {
       envelope.type !== "RetryRequested"
     )
       fail(`a ${envelope.type} brought ${STEP} back from failed`);
+    // Invariant 8: a success event from the step's run about the latest
+    // attempt the saga has seen is never lost: the step succeeds, with the
+    // event's staged files for the build.
+    if (
+      envelope.type === "StepSucceeded" &&
+      envelope.step === STEP &&
+      openBefore &&
+      receipt.outcome !== "duplicate" &&
+      before.run === evidence.runId &&
+      evidence.attempt >= sagaFloor(before, evidence.runId) &&
+      (after.state !== "succeeded" ||
+        (STEP === "built" &&
+          JSON.stringify(after.result) !==
+            JSON.stringify(envelope.body.result)))
+    )
+      fail(
+        `the success event of attempt ${evidence.attempt} of run ${evidence.runId}, the latest the saga had seen, was lost: ${STEP} is ${after.state}`,
+      );
     if (evidence && envelope.step === STEP) {
       trace.push(
         `  ${envelope.type} about run ${evidence.runId} attempt ${evidence.attempt}: ${receipt.outcome}; step ${before.state} -> ${after.state}`,
@@ -207,7 +229,8 @@ const play = async (seed) => {
         (attempt) =>
           attempt.n >= newest &&
           attempt.status === "completed" &&
-          attempt.working !== "success",
+          (attempt.working !== "success" ||
+            (STEP === "built" && attempt.report !== "success")),
       );
       if (newest > 0 && !failedSince)
         fail(
@@ -219,10 +242,15 @@ const play = async (seed) => {
     if (open && step.state === "dispatched" && !step.reminder)
       fail(`${label}: ${STEP} is dispatched with no follow-up`);
     if (step.run !== undefined) {
+      // An attempt may still succeed while its working job has not finished.
+      // After the release ends, only a release run (a production deployment
+      // or a publish) keeps its follow-ups.
       const latest = github.latest(step.run);
       if (
         latest?.status === "running" &&
+        latest.working === "pending" &&
         isVerified(step.run, latest.n) &&
+        (open || STEP.startsWith("published:")) &&
         (step.state !== "dispatched" ||
           !step.reminder ||
           (!open && step.releaseRun !== "in-progress"))
@@ -243,18 +271,66 @@ const play = async (seed) => {
     return answer;
   };
 
-  /** The attempt's report job's event, when it sends one. */
+  /** The attempt's report job's event. */
   const report = (runId, attempt) =>
     attempt.working === "success"
       ? w.succeeded(STEP, runId, attempt.n)
       : w.failed(STEP, runId, attempt.working, attempt.n);
+  /** Whether any attempt of the run claimed the step. */
+  const claimed = (runId) => (verified.get(runId)?.size ?? 0) > 0;
 
-  const finish = (runId, attempt, working, reportJob) => {
-    Object.assign(attempt, { status: "completed", working, report: reportJob });
-    // Only an attempt that claimed the step reports; one told to stop, or
-    // one that never asked, sends nothing.
-    if (isVerified(runId, attempt.n) && reportJob === "success")
+  /**
+   * Ends an attempt. A working job that runs asks dispatch verification as
+   * it starts, unless the service is unreachable; one told to stop does no
+   * work. A re-run of failed jobs carries a working job that succeeded. The
+   * report job sends the result of work done for the claiming run, and can
+   * then end cancelled or failed after sending, or fail before.
+   */
+  const finish = async (runId, attempt, outcome = {}) => {
+    let working = "success";
+    let reports = false;
+    if (!attempt.workingRan) {
+      reports = claimed(runId);
+    } else if (!outcome.working && random() < 0.1) {
+      working = "failure";
+      trace.push(
+        `  run ${runId} attempt ${attempt.n} cannot reach the service`,
+      );
+    } else {
+      if (!isVerified(runId, attempt.n)) await verify(runId, attempt.n);
+      if (isVerified(runId, attempt.n)) {
+        working =
+          outcome.working ??
+          pick(["success", "success", "failure", "cancelled"]);
+        reports = true;
+      }
+    }
+    const reportJob = !reports
+      ? "nothing to send"
+      : (outcome.report ??
+        pick([
+          "sent",
+          "sent",
+          "sent",
+          "cancelled after sending",
+          "failed after sending",
+          "failed before sending",
+        ]));
+    Object.assign(attempt, {
+      status: "completed",
+      working,
+      report:
+        reportJob === "sent" || reportJob === "nothing to send"
+          ? "success"
+          : reportJob === "cancelled after sending"
+            ? "cancelled"
+            : "failure",
+    });
+    if (reports && reportJob !== "failed before sending")
       pending.push(report(runId, attempt));
+    trace.push(
+      `  run ${runId} attempt ${attempt.n} ends: working ${working}${attempt.workingRan ? "" : " (carried)"}, report ${reportJob}`,
+    );
   };
 
   const actions = [
@@ -264,7 +340,9 @@ const play = async (seed) => {
       async () => {
         const runId = await someRun();
         const latest = github.latest(runId);
-        if (latest?.status === "running") await verify(runId, latest.n);
+        // A carried working job does not run, so it does not ask.
+        if (latest?.status === "running" && latest.workingRan)
+          await verify(runId, latest.n);
       },
     ],
     [
@@ -287,15 +365,7 @@ const play = async (seed) => {
       async () => {
         const runId = await someRun();
         const latest = github.latest(runId);
-        if (latest?.status !== "running") return;
-        const working = isVerified(runId, latest.n)
-          ? pick(["success", "failure", "cancelled"])
-          : pick(["success", "failure"]);
-        const reportJob = pick(["success", "success", "failure"]);
-        finish(runId, latest, working, reportJob);
-        trace.push(
-          `  run ${runId} attempt ${latest.n} ends ${working}, report ${reportJob}`,
-        );
+        if (latest?.status === "running") await finish(runId, latest);
       },
     ],
     [
@@ -315,9 +385,12 @@ const play = async (seed) => {
       "re-run the run in GitHub",
       async () => {
         const runId = await someRun();
-        if (github.startAttempt(runId))
+        // A person re-runs the run's failed jobs, or all of them; a build
+        // that would build again is covered by the examples.
+        const all = STEP !== "built" && random() < 0.5;
+        if (github.startAttempt(runId, all))
           trace.push(
-            `  a person re-runs run ${runId}: attempt ${github.latest(runId).n}`,
+            `  a person re-runs ${all ? "all" : "the failed"} jobs of run ${runId}: attempt ${github.latest(runId).n}`,
           );
       },
     ],
@@ -421,12 +494,21 @@ const play = async (seed) => {
   holding = false;
   for (const command of held.splice(0)) await w.send(command);
   github.rerunScript = [];
+  /**
+   * The one hold the design leaves for a person: a build whose report was
+   * lost, once GitHub will not re-run its report job, waits to be abandoned,
+   * as a new dispatch would build again.
+   */
+  const holdsForAbandon = (step) =>
+    step.state === "failed" &&
+    step.cause?.kind === "report-lost" &&
+    step.runs.find((run) => run.id === step.run)?.rerunRefused === true;
   for (let i = 0; i < 30; i += 1) {
     const state = await w.state();
     const step = state.steps[STEP];
     if (
       state.state === "open"
-        ? step.state === "succeeded"
+        ? step.state === "succeeded" || holdsForAbandon(step)
         : step.releaseRun !== "in-progress"
     )
       break;
@@ -437,8 +519,7 @@ const play = async (seed) => {
     for (const runId of runsOfStep()) {
       const latest = github.latest(runId);
       if (latest?.status !== "running") continue;
-      if (!isVerified(runId, latest.n)) await verify(runId, latest.n);
-      finish(runId, latest, "success", "success");
+      await finish(runId, latest, { working: "success", report: "sent" });
     }
     for (const event of pending.splice(0)) await w.send(event);
     await w.wait(3600);
@@ -446,7 +527,11 @@ const play = async (seed) => {
   }
   const state = await w.state();
   const step = state.steps[STEP];
-  if (state.state === "open" && step.state !== "succeeded")
+  if (
+    state.state === "open" &&
+    step.state !== "succeeded" &&
+    !holdsForAbandon(step)
+  )
     fail(`the release never got past ${STEP}: it is ${step.state}`);
   if (state.state !== "open") {
     if (step.releaseRun === "in-progress")
@@ -458,7 +543,7 @@ const play = async (seed) => {
   }
 };
 
-test(`a publish step's attempts only move forward, over ${only ? `seed ${only}` : `${runs} random interleavings`}`, {
+test(`a step's attempts only move forward, over ${only ? `seed ${only}` : `${runs} random interleavings`}`, {
   timeout: 300_000,
 }, async () => {
   const seeds = only

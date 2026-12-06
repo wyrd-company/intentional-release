@@ -13,7 +13,11 @@ import { FakeGitHub } from "./saga-world.ts";
 export interface Attempt {
   n: number;
   status: "running" | "completed";
+  /** The working job's result; a re-run of failed jobs carries a success. */
   working: JobState;
+  /** Whether the working job ran in this attempt, not carried from an earlier one. */
+  workingRan: boolean;
+  /** The report job's result as GitHub shows it, whether or not it sent its event. */
   report: JobState;
 }
 
@@ -71,7 +75,13 @@ export class AttemptGitHub extends FakeGitHub {
     const answer = await super.dispatchWorkflow(request);
     if (answer.outcome === "started") {
       this.truth.set(answer.runId, [
-        { n: 1, status: "running", working: "pending", report: "pending" },
+        {
+          n: 1,
+          status: "running",
+          working: "pending",
+          workingRan: true,
+          report: "pending",
+        },
       ]);
       const runs = this.runsOf.get(request.inputs.step) ?? [];
       runs.push(answer.runId);
@@ -80,23 +90,35 @@ export class AttemptGitHub extends FakeGitHub {
     return answer;
   }
 
-  /** Whether GitHub would re-run the run now. */
+  /** Whether GitHub would re-run the run's failed jobs now. */
   canRerun(runId: number): boolean {
     const latest = this.truth.get(runId)?.at(-1);
-    return latest?.status === "completed" && !this.appearing.has(runId);
+    return (
+      latest?.status === "completed" &&
+      (latest.working !== "success" || latest.report !== "success") &&
+      !this.appearing.has(runId)
+    );
   }
 
-  /** Starts the run's next attempt, as a re-run does; false if GitHub would not. */
-  startAttempt(runId: number): boolean {
+  /**
+   * Starts the run's next attempt: a re-run of all its jobs, or of its failed
+   * jobs, which carries a working job that succeeded. False if GitHub would
+   * not start it.
+   */
+  startAttempt(runId: number, all = false): boolean {
     const attempts = this.truth.get(runId);
     const latest = attempts?.at(-1);
     if (!attempts || !latest || latest.status !== "completed") return false;
     const due = this.appearing.get(runId);
     if (due !== undefined && due > this.now()) return false;
+    if (!all && latest.working === "success" && latest.report === "success")
+      return false;
+    const carried = !all && latest.working === "success";
     attempts.push({
       n: latest.n + 1,
       status: "running",
-      working: "pending",
+      working: carried ? "success" : "pending",
+      workingRan: !carried,
       report: "pending",
     });
     return true;
