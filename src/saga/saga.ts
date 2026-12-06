@@ -181,22 +181,27 @@ export class Saga {
       return { outcome: "duplicate" };
 
     let state = await this.#store.load();
+    const starting = !state;
     if (!state) {
       if (envelope.type !== "ReleaseStarted")
         return { outcome: "ignored", reason: "the release has not started" };
       state = this.#start(envelope);
-      // The release index orders a repository's releases by when it learns
-      // of them, so the release is registered before anything else goes out.
-      await this.#register(state);
+      // The saga keeps its state before the index can know of the release,
+      // so that a message the index sends it, such as ReleaseSuperseded,
+      // finds the release started even if the rest of this turn fails and
+      // the consumer delivers ReleaseStarted again. That delivery resumes the
+      // start.
+      await this.#store.save(state);
     } else if (state.releaseId !== envelope.release_id) {
       return {
         outcome: "refused",
         reason: `the message is for ${envelope.release_id}, not ${state.releaseId}`,
       };
-    } else if (envelope.type === "ReleaseStarted") {
-      await this.#store.save(state, { applied: envelope.id });
-      return { outcome: "ignored", reason: "the release has already started" };
     }
+    // The release index orders a repository's releases by when it learns of
+    // them, so the release is registered before anything else goes out: on
+    // its start, and on a later turn if no earlier one could.
+    await this.#register(state);
 
     const turn: Turn = {
       state,
@@ -204,10 +209,7 @@ export class Saga {
       now: this.#ports.now(),
       outbox: [],
     };
-    const ignored =
-      envelope.type === "ReleaseStarted"
-        ? undefined
-        : await this.#apply(turn, envelope);
+    const ignored = starting ? undefined : await this.#apply(turn, envelope);
     await this.#advance(turn);
     await this.#store.save(state, {
       applied: envelope.id,
@@ -360,7 +362,9 @@ export class Saga {
   async #apply(turn: Turn, envelope: Envelope): Promise<string | undefined> {
     switch (envelope.type) {
       case "ReleaseStarted":
-        return undefined;
+        // It changes nothing. When it is the start delivered again after its
+        // turn failed, this turn dispatches what the start left undispatched.
+        return "the release has already started";
       case "StepSucceeded":
       case "StepFailed":
         return this.#stepEvent(turn, envelope);

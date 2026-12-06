@@ -598,6 +598,50 @@ describe("gates", () => {
     ]);
   });
 
+  test("a start whose save failed resumes when ReleaseStarted comes again, registering before it dispatches", async () => {
+    const w = world(chain);
+    const calls = [];
+    const changed = w.index.releaseChanged.bind(w.index);
+    let reachable = false;
+    w.index.releaseChanged = async (summary) => {
+      calls.push("index");
+      if (!reachable) throw new Error("the release index is unreachable");
+      return changed(summary);
+    };
+    const check = w.check;
+    w.check = (message) => {
+      if (message.type !== "ReleaseStarted")
+        calls.push(`queue:${message.type}`);
+      check(message);
+    };
+    // The start's save of its first dispatch fails, and the index could not
+    // be reached either.
+    const save = w.store.save.bind(w.store);
+    let failures = 1;
+    w.store.save = async (state, effects) => {
+      if (effects?.outbox?.length && failures > 0) {
+        failures -= 1;
+        throw new Error("storage is unavailable");
+      }
+      return save(state, effects);
+    };
+    const started = w.releaseStarted();
+    await assert.rejects(w.send(started), /storage is unavailable/);
+    assert.deepEqual(w.queue, []);
+
+    reachable = true;
+    calls.length = 0;
+    assert.deepEqual(await w.send(started), {
+      outcome: "ignored",
+      reason: "the release has already started",
+    });
+    assert.deepEqual(calls.slice(0, 2), ["index", "queue:DispatchStep"]);
+    await w.deliver();
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+    assert.equal(w.index.summaries[0].releaseId, w.releaseId);
+    assert.deepEqual(await w.send(started), { outcome: "duplicate" });
+  });
+
   test("release-order is asked only once the index has the release", async () => {
     const w = world({
       environments: [{ name: "production", kind: "production" }],

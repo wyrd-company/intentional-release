@@ -376,6 +376,47 @@ describe("supersession", () => {
     assert.equal((await b1.state()).state, "completed");
   });
 
+  test("a supersession delivered while an older release's start waits to be retried still ends it", async () => {
+    const repo = repository();
+    const older = release(repo, [unit("intentional", "1.0.0")]);
+    const newer = release(repo, [unit("intentional", "2.0.0")]);
+    // The first save the older saga makes once the index has registered its
+    // release fails, so the consumer will deliver its ReleaseStarted again.
+    const save = older.store.save.bind(older.store);
+    let failed = false;
+    older.store.save = async (...args) => {
+      const registered = (await repo.index.list()).some(
+        (summary) => summary.releaseId === older.releaseId,
+      );
+      if (registered && !failed) {
+        failed = true;
+        throw new Error("storage is unavailable");
+      }
+      return save(...args);
+    };
+    const started = older.releaseStarted(4001);
+    await assert.rejects(older.send(started), /storage is unavailable/);
+    assert.ok(failed);
+
+    // Before the retry, the newer release starts and supersedes it.
+    await start(repo, newer);
+    assert.deepEqual(
+      repo.store.sent.map((message) => [message.type, message.release_id]),
+      [["ReleaseSuperseded", older.releaseId]],
+    );
+    await older.send(started);
+    await repo.deliver();
+    const status = await older.status();
+    assert.equal(status.state, "superseded");
+    assert.equal(status.supersededBy, newer.releaseId);
+    assert.deepEqual(older.github.stepsDispatched(), []);
+
+    await newer.complete("built");
+    await repo.deliver();
+    assert.equal((await orderGate(newer)).state, "open");
+    assert.equal(await stepState(newer, "deployed:production"), "dispatched");
+  });
+
   test("a release started twice supersedes once", async () => {
     const repo = repository();
     const older = release(repo, [unit("intentional", "0.6.0")]);
