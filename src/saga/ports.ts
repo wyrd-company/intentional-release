@@ -16,6 +16,8 @@ import type { ReleaseStatus } from "./status.ts";
 export interface DispatchDiagnostic {
   status: number | null;
   retryAfterPresent: boolean;
+  retryAfterSeconds?: number;
+  request?: "token" | "repository" | "dispatch";
   rateLimit?: "primary" | "secondary";
   rateLimitRemaining?: string;
   rateLimitResource?: string;

@@ -41,27 +41,28 @@ function fixture(replies = {}, options = {}) {
     async (url, init) => {
       const { pathname, search, origin } = new URL(url);
       const path = pathname + search;
-      calls.push({
-        path,
-        method: init.method,
-        body: init.body && JSON.parse(init.body),
-      });
+      const body = init.body && JSON.parse(init.body);
+      calls.push({ path, method: init.method, body });
       assert.equal(origin, "https://api.github.com");
       assert.equal(init.redirect, "manual");
       assert.ok(init.signal instanceof AbortSignal);
       assert.equal(init.headers["x-github-api-version"], "2026-03-10");
       options.beforeResponse?.(path, init.signal);
+      const reply =
+        typeof replies[path] === "function"
+          ? replies[path](body)
+          : replies[path];
       if (path === tokenPath) {
         assert.match(
           init.headers.authorization,
           /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/,
         );
-        return replies[path] ?? json({ token: "fixture" }, { status: 201 });
+        return reply ?? json({ token: "fixture" }, { status: 201 });
       }
       assert.equal(init.headers.authorization, "Bearer fixture");
       if (path === repositoryPath)
         return (
-          replies[path] ??
+          reply ??
           json({
             id: identity.repositoryId,
             owner: { id: options.actualOwnerId ?? identity.repositoryOwnerId },
@@ -69,10 +70,8 @@ function fixture(replies = {}, options = {}) {
             default_branch: "main",
           })
         );
-      const reply = replies[path];
       assert.ok(reply, `No recorded response for ${path}`);
       if (reply instanceof Error) throw reply;
-      if (typeof reply === "function") return reply(JSON.parse(init.body));
       return reply;
     },
   );
@@ -287,6 +286,12 @@ test("dispatch distinguishes an absent workflow, rate limit, refusal and unconfi
   assert.deepEqual(await github.dispatchWorkflow(dispatchInput), {
     outcome: "rate-limited",
     retryAfterSeconds: 17,
+    diagnostic: {
+      status: 429,
+      retryAfterPresent: true,
+      retryAfterSeconds: 17,
+      request: "token",
+    },
   });
   assert.equal(calls.length, 1);
 });
@@ -323,6 +328,8 @@ test("diagnoses the second ready dispatch when it waits for a reminder", async (
           cause: "GitHub rate limited the request",
           status: 403,
           retryAfterPresent: false,
+          request: "dispatch",
+          delaySeconds: 60,
           rateLimit: "secondary",
           ...responseMetadata,
         },
@@ -338,6 +345,8 @@ test("diagnoses the second ready dispatch when it waits for a reminder", async (
           cause: "GitHub rate limited the request",
           status: 429,
           retryAfterPresent: false,
+          request: "dispatch",
+          delaySeconds: 60,
           rateLimit: "primary",
           ...responseMetadata,
           rateLimitRemaining: "0",
@@ -396,6 +405,57 @@ test("diagnoses the second ready dispatch when it waits for a reminder", async (
       response: () => empty(429, { ...headers, "retry-after": "30" }),
       outcome: "deferred",
       delay: 30,
+      diagnostic: [
+        "GitHub dispatch deferred",
+        {
+          cause: "GitHub rate limited the request",
+          status: 429,
+          retryAfterPresent: true,
+          retryAfterSeconds: 30,
+          rateLimit: "secondary",
+          request: "dispatch",
+          delaySeconds: 30,
+          ...responseMetadata,
+        },
+      ],
+    },
+    {
+      name: "rate limit while minting the installation token",
+      response: () => json({ message: secret }, { status: 429, headers }),
+      responsePath: tokenPath,
+      outcome: "deferred",
+      diagnostic: [
+        "GitHub dispatch deferred",
+        {
+          cause: "GitHub rate limited the request",
+          status: 429,
+          retryAfterPresent: false,
+          rateLimit: "secondary",
+          request: "token",
+          delaySeconds: 60,
+          ...responseMetadata,
+        },
+      ],
+    },
+    {
+      name: "rate limit while reading repository metadata with a zero retry-after",
+      response: () => empty(429, { ...headers, "retry-after": "0" }),
+      responsePath: repositoryPath,
+      outcome: "deferred",
+      delay: 1,
+      diagnostic: [
+        "GitHub dispatch deferred",
+        {
+          cause: "GitHub rate limited the request",
+          status: 429,
+          retryAfterPresent: true,
+          retryAfterSeconds: 0,
+          rateLimit: "secondary",
+          request: "repository",
+          delaySeconds: 1,
+          ...responseMetadata,
+        },
+      ],
     },
     {
       name: "unconfirmed response on a Versioned release",
@@ -404,9 +464,11 @@ test("diagnoses the second ready dispatch when it waits for a reminder", async (
       level: "versioned",
     },
   ];
+  const smokePath = `${repo}/actions/workflows/smoke.yml/dispatches`;
   for (const {
     name,
     response,
+    responsePath = smokePath,
     outcome,
     diagnostic,
     delay = FIRST_REMINDER_SECONDS,
@@ -426,20 +488,34 @@ test("diagnoses the second ready dispatch when it waits for a reminder", async (
         identity,
       );
       let smokePosts = 0;
-      const { github } = fixture({
+      let requestsAtResponsePath = 0;
+      const limitDuringPreparation = responsePath !== smokePath;
+      const responseOnSecondSmoke = () => {
+        requestsAtResponsePath += 1;
+        // Token and metadata requests also happen for the build.
+        if (requestsAtResponsePath === (limitDuringPreparation ? 3 : 2))
+          return response();
+      };
+      const replies = {
         [dispatchPath]: json({ workflow_run_id: 6001 }),
-        [`${repo}/actions/workflows/smoke.yml/dispatches`]: () => {
+        [smokePath]: () => {
           smokePosts += 1;
-          if (smokePosts === 2) return response();
+          if (!limitDuringPreparation) {
+            const reply = responseOnSecondSmoke();
+            if (reply) return reply;
+          }
           return json({ workflow_run_id: 6001 + smokePosts });
         },
-      });
+      };
+      if (limitDuringPreparation) replies[responsePath] = responseOnSecondSmoke;
+      const { github } = fixture(replies);
       world.github.dispatchWorkflow = github.dispatchWorkflow;
       await world.send(world.releaseStarted());
       await world.deliver();
       await world.complete("built");
 
-      assert.equal(smokePosts, 2);
+      const postsBeforeReminder = limitDuringPreparation ? 1 : 2;
+      assert.equal(smokePosts, postsBeforeReminder);
       assert.equal(await world.dispatchedRun("smoked:github-release"), 6002);
       assert.equal((await world.step("smoked:npm")).dispatch.outcome, outcome);
       assert.deepEqual(
@@ -465,10 +541,10 @@ test("diagnoses the second ready dispatch when it waits for a reminder", async (
         return;
       }
       await world.wait(delay - 1);
-      assert.equal(smokePosts, 2);
+      assert.equal(smokePosts, postsBeforeReminder);
       await world.wait(1);
-      assert.equal(smokePosts, 3);
-      assert.equal(await world.dispatchedRun("smoked:npm"), 6004);
+      assert.equal(smokePosts, postsBeforeReminder + 1);
+      assert.equal(await world.dispatchedRun("smoked:npm"), 6001 + smokePosts);
       assert.equal(logs.mock.callCount(), Number(Boolean(diagnostic)));
     });
   }

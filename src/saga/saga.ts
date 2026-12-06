@@ -887,16 +887,18 @@ export class Saga {
           message: outcome.message,
         });
         return;
-      case "rate-limited":
-        this.#defer(turn, step, outcome.retryAfterSeconds);
+      case "rate-limited": {
+        const delaySeconds = this.#defer(turn, step, outcome.retryAfterSeconds);
         if (outcome.diagnostic)
           console.error("GitHub dispatch deferred", {
             step: step.name,
             cause: "GitHub rate limited the request",
             releaseId: turn.state.releaseId,
             ...outcome.diagnostic,
+            delaySeconds,
           });
         return;
+      }
       case "not-sent":
         this.#defer(turn, step, FIRST_REMINDER_SECONDS);
         return;
@@ -997,6 +999,7 @@ export class Saga {
       MAX_REMINDER_SECONDS,
     );
     step.reminder = this.#remind(turn, { step: step.name }, delay);
+    return delay;
   }
 
   // Reminders.

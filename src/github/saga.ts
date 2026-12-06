@@ -19,8 +19,7 @@ class UnregisteredRepository extends DependencyFailure {}
 const rateLimited = (error: GitHubRateLimit, forDispatch: boolean) => ({
   outcome: "rate-limited" as const,
   retryAfterSeconds: error.retryAfterSeconds,
-  ...(forDispatch &&
-    !error.diagnostic.retryAfterPresent && { diagnostic: error.diagnostic }),
+  ...(forDispatch && { diagnostic: error.diagnostic }),
 });
 
 async function refusalMessage(response: Response): Promise<string> {
@@ -116,6 +115,7 @@ export function createSagaGitHub(
             {
               method: "POST",
               signal,
+              rateLimitRequest: "dispatch",
               body: { ref: `refs/tags/${ref}`, inputs },
             },
           );

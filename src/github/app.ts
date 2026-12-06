@@ -91,13 +91,17 @@ interface CallOptions {
   body?: object;
   signal?: AbortSignal;
   apiVersion?: "2026-03-10";
+  rateLimitRequest?: DispatchDiagnostic["request"];
 }
 
 export interface GitHubSagaRepository {
   fullName: string;
   request(
     path: string,
-    options?: Pick<CallOptions, "method" | "body" | "signal">,
+    options?: Pick<
+      CallOptions,
+      "method" | "body" | "signal" | "rateLimitRequest"
+    >,
   ): Promise<Response>;
 }
 
@@ -126,11 +130,15 @@ export function dispatchDiagnostic(response?: Response): DispatchDiagnostic {
   };
 }
 
-async function checkRateLimit(response: Response): Promise<void> {
+async function checkRateLimit(
+  response: Response,
+  request?: DispatchDiagnostic["request"],
+): Promise<void> {
   if (response.status !== 429 && response.status !== 403) return;
   const retryAfter = response.headers.get("retry-after");
   const exhausted = response.headers.get("x-ratelimit-remaining") === "0";
   const diagnostic = dispatchDiagnostic(response);
+  if (request !== undefined) diagnostic.request = request;
   if (exhausted) diagnostic.rateLimit = "primary";
   else if (Number(diagnostic.rateLimitRemaining) > 0)
     diagnostic.rateLimit = "secondary";
@@ -151,8 +159,11 @@ async function checkRateLimit(response: Response): Promise<void> {
     const seconds = /^\d+$/.test(retryAfter)
       ? Number(retryAfter)
       : Date.parse(retryAfter) / 1000 - now;
-    if (Number.isFinite(seconds))
-      throw new GitHubRateLimit(Math.max(1, Math.ceil(seconds)), diagnostic);
+    if (Number.isFinite(seconds)) {
+      const roundedSeconds = Math.ceil(seconds);
+      diagnostic.retryAfterSeconds = Math.max(0, roundedSeconds);
+      throw new GitHubRateLimit(Math.max(1, roundedSeconds), diagnostic);
+    }
   }
   const reset = Number(response.headers.get("x-ratelimit-reset"));
   throw new GitHubRateLimit(
@@ -178,7 +189,13 @@ export function createGitHubApp(
   async function call(
     path: string,
     token: string,
-    { method = "GET", body, signal, apiVersion }: CallOptions = {},
+    {
+      method = "GET",
+      body,
+      signal,
+      apiVersion,
+      rateLimitRequest,
+    }: CallOptions = {},
   ): Promise<Response> {
     const response = await request(`${githubApi}${path}`, {
       method,
@@ -193,7 +210,8 @@ export function createGitHubApp(
       },
       body: body && JSON.stringify(body),
     });
-    if (apiVersion === "2026-03-10") await checkRateLimit(response);
+    if (apiVersion === "2026-03-10")
+      await checkRateLimit(response, rateLimitRequest);
     return response;
   }
 
@@ -211,6 +229,7 @@ export function createGitHubApp(
       {
         ...options,
         method: "POST",
+        rateLimitRequest: "token",
         body: {
           repository_ids: [registration.repositoryId],
           permissions,
@@ -235,7 +254,7 @@ export function createGitHubApp(
     const response = await call(
       `/repositories/${registration.repositoryId}`,
       token,
-      options,
+      { ...options, rateLimitRequest: "repository" },
     );
     if (!response.ok)
       throw new DependencyFailure(
