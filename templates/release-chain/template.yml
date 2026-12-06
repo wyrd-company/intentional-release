@@ -10,6 +10,8 @@ schemas: schemas
 # they are.
 static:
   - .github/actions/intentional-release/service.mjs
+  - .github/actions/intentional-release/branch-refs.sh
+  - .github/actions/intentional-release/publish/older-anchors.mjs
   - .github/actions/intentional-release/release-targets.jq
   - .github/actions/intentional-release/*/index.mjs
   - .github/actions/intentional-release/*/*.sh
@@ -516,6 +518,9 @@ messages:
     {%- endif %}
     {%- if release_contents_check %}
     - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
+    {%- endif %}
+    {%- if level in ['versioned', 'tracked'] and (requires_pull_requests or 'github-action-major-tag' in targets) %}
+    - Reserve intentional-release/ for the release chain. Its branches include intentional-release/next, intentional-release/candidate and the branches under intentional-release/anchor/. Let GitHub Actions create, force-push and delete branches matching intentional-release/**/* in your branch protection rules and rulesets. You can delete the candidate marker once no release pull request is open and the latest release on the default branch is tagged. You can delete an anchor once its release has ended and no major-tag publish run for it is queued or in progress in GitHub.
     {%- endif %}
     {%- if 'crates-io' in targets %}
     - On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: {{ crates_io_packages | join(', ') }}.

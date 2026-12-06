@@ -2,11 +2,10 @@
 #
 # The check Release contents. On the release pull request, it runs
 # `intentional status` on GitHub's merge preview whenever the pull request's
-# branch changes, and fails when merging would leave a pending intent: one
-# that merged after version.yml last rebuilt intentional-release/next. Every other pull
-# request passes it. Make it a required check, and require branches to be up
-# to date before they merge, so the release pull request merges only once
-# version.yml has rebuilt it.
+# branch changes. It checks that no intent would be left pending and the
+# candidate marker holds the merge preview's workflow files. Every other
+# pull request passes it. Make the check required and require branches to
+# be up to date before they merge.
 name: Release contents
 
 on:
@@ -30,12 +29,8 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/intentional-release/install
         if: github.head_ref == 'intentional-release/next' && github.event.pull_request.head.repo.full_name == github.repository
-      - name: Check that merging leaves no pending intent
+      - name: Check the merge preview and candidate marker
         if: github.head_ref == 'intentional-release/next' && github.event.pull_request.head.repo.full_name == github.repository
-        run: |
-          pending="$(intentional status --json | jq --raw-output '.intents | join(", ")')"
-          if [[ -n "$pending" ]]; then
-            echo "::error::Merging would leave pending intents the release does not list: $pending. version.yml folds them in when it next rebuilds intentional-release/next."
-            exit 1
-          fi
-          echo "Merging releases every pending intent."
+        env:{% raw %}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}{% endraw %}
+        run: bash .github/actions/intentional-release/cut/release-contents.sh "$DEFAULT_BRANCH"

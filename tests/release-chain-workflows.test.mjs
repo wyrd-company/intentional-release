@@ -1145,6 +1145,8 @@ const releaseStarted = (outputs) => {
 };
 
 const actionTarget = "github-action-major-tag";
+const anchorPrefix = "refs/heads/intentional-release/anchor/";
+const markerRef = "refs/heads/intentional-release/candidate";
 
 test("publishes the Action unit's floating tag at the release commit and refuses a different unit commit", async (t) => {
   const repo = repository({
@@ -1188,6 +1190,7 @@ test("publishes the Action unit's floating tag at the release commit and refuses
       env: {
         UNITS: description.outputs.units,
         COMMIT: commit,
+        RELEASE: cut.outputs.release,
         GH_TOKEN: "test-token",
         GITHUB_SERVER_URL: "https://github.example",
         ...env,
@@ -1252,7 +1255,10 @@ case "$1" in
     test "$GIT_CONFIG_VALUE_0" = "AUTHORIZATION: basic $(printf x-access-token:test-token | base64 -w0)"
     ;;
 esac
-if [[ "$1" == ls-remote && -n "\${RACED_COMMIT:-}" ]]; then
+if [[ "$1" == ls-remote && "$3" == 'refs/heads/intentional-release/anchor/*' && -n "\${RACED_ANCHOR:-}" ]]; then
+  "$REAL_GIT" "$@"
+  "$REAL_GIT" -C "$ORIGIN" update-ref "$ANCHOR" "$RACED_ANCHOR"
+elif [[ "$1" == ls-remote && -n "\${RACED_COMMIT:-}" ]]; then
   "$REAL_GIT" "$@"
   "$REAL_GIT" -C "$ORIGIN" update-ref "$REF" "$RACED_COMMIT"
 elif [[ "$1" == push && "\${REFUSE_WORKFLOWS:-}" == true ]]; then
@@ -1302,6 +1308,80 @@ fi
       assert.equal(repo.at(ref), later);
     },
   );
+
+  await t.test(
+    "an anchor moved after the read keeps its branch and produces a warning",
+    () => {
+      const anchor = `${anchorPrefix}${cut.outputs.release}`;
+      ok("git", ["update-ref", anchor, commit], { cwd: repo.origin });
+      const summary = join(repo.root, "anchor-cleanup.md");
+      const published = publish({
+        ...useWrapper,
+        ANCHOR: anchor,
+        RACED_ANCHOR: later,
+        GITHUB_STEP_SUMMARY: summary,
+      });
+      assert.equal(published.status, 0, published.stderr);
+      assert.equal(repo.at(ref), commit);
+      assert.equal(repo.at(anchor), later);
+      assert.match(
+        readFileSync(summary, "utf8"),
+        /Could not delete intentional-release\/anchor\/1\.0\.1/,
+      );
+    },
+  );
+});
+
+const olderAnchors = (cwd, version, lines) =>
+  ok(
+    "node",
+    [
+      ".github/actions/intentional-release/publish/older-anchors.mjs",
+      "app-docs",
+      version,
+      anchorPrefix,
+      `${anchorPrefix}current`,
+    ],
+    { cwd, input: lines.join("\n") },
+  );
+
+test("selects a verified older anchor by the Action unit even when a different unit names the release", () => {
+  const repo = repository({
+    targets: [actionTarget],
+    githubActionUnit: "app-docs",
+  });
+  repo.change("app", "patch", "Fix the app with the docs.");
+  repo.change("app-docs", "patch", "Fix the docs.");
+  const together = repo.cut("direct");
+  assert.equal(together.status, 0, together.stderr);
+  assert.equal(together.outputs.release, "1.0.1");
+  const both = `${repo.at("main")}\t${anchorPrefix}1.0.1`;
+  assert.equal(repo.at(`${anchorPrefix}1.0.1`), repo.at("main"));
+
+  repo.change("app", "patch", "Fix only the app.");
+  const app = repo.cut("direct");
+  assert.equal(app.status, 0, app.stderr);
+  assert.equal(app.outputs.release, "1.0.2");
+  const wrongUnit = `${repo.at("main")}\t${anchorPrefix}1.0.2`;
+  const wrongCommit = `${repo.at("main")}\t${anchorPrefix}1.0.1`;
+  const missing = `${repo.at("main")}\t${anchorPrefix}invalid`;
+  const directory = repo.checkout();
+  ok(
+    "git",
+    [
+      "tag",
+      "-a",
+      "invalid",
+      "-m",
+      "intentional release record\n\ntag-id: release-unit/app-docs/primary\nversion: 0.1.fake",
+    ],
+    { cwd: directory },
+  );
+  assert.equal(
+    olderAnchors(directory, "0.1.2", [both, wrongUnit, wrongCommit, missing]),
+    both,
+  );
+  assert.equal(olderAnchors(directory, "0.1.1+current", [both]), "");
 });
 
 test("omits the floating tag, its steps, and the unused publish gate from a prerelease", () => {
@@ -1342,6 +1422,118 @@ esac
   const description = repo.describeRelease(cut.outputs.release);
   assert.equal(description.status, 0, description.stderr);
   assert.deepEqual(JSON.parse(description.outputs.targets), []);
+  assert.equal(
+    run(
+      "git",
+      [
+        "show-ref",
+        "--verify",
+        "--quiet",
+        `${anchorPrefix}${cut.outputs.release}`,
+      ],
+      { cwd: repo.origin },
+    ).status,
+    1,
+  );
+});
+
+test("a conflicting anchor leaves both the release tags and the default branch untouched", () => {
+  const repo = repository({ targets: [actionTarget] });
+  repo.change("app", "patch", "Fix the app.");
+  const main = repo.at("main");
+  const conflict = `${anchorPrefix}1.0.1`;
+  ok("git", ["update-ref", conflict, main], { cwd: repo.origin });
+  const refused = repo.cut("direct");
+  assert.equal(refused.status, 1);
+  assert.match(
+    refused.stdout,
+    /intentional-release\/anchor\/1\.0\.1 already points/,
+  );
+  assert.deepEqual(refused.outputs, {});
+  assert.equal(repo.at("main"), main);
+  assert.equal(repo.at(conflict), main);
+  assert.deepEqual(repo.tagsAt(main), []);
+});
+
+test("a GitHub workflow permission refusal identifies the after-apply edit on both cut routes", () => {
+  for (const route of ["direct", "pull-request"]) {
+    const repo = repository({ targets: [actionTarget] });
+    repo.change("app", "patch", "Fix the app.");
+    const main = repo.at("main");
+    writeFileSync(
+      join(repo.origin, "hooks/pre-receive"),
+      "#!/usr/bin/env bash\necho 'refusing to allow a GitHub App to create or update workflow .github/workflows/changed.yml without workflows permission' >&2\nexit 1\n",
+      { mode: 0o755 },
+    );
+    const afterApply = "echo 'name: Changed' > .github/workflows/changed.yml";
+    const summary = join(repo.root, "refusal.md");
+    const refused = repo.cut(route, {
+      env: { AFTER_APPLY: afterApply, GITHUB_STEP_SUMMARY: summary },
+    });
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, /without workflows permission/);
+    const explanation = readFileSync(summary, "utf8");
+    assert.ok(explanation.includes(afterApply));
+    assert.match(
+      explanation,
+      /version commit must keep the default branch's workflow files/,
+    );
+    assert.deepEqual(refused.outputs, {});
+    assert.equal(repo.at("main"), main);
+    assert.deepEqual(repo.tagsAt(main), []);
+  }
+});
+
+test("Release contents compares workflow trees and chooses recovery from the default branch's intents", () => {
+  const repo = repository({ requiresPullRequests: true });
+  repo.change("app", "patch", "Fix the app.");
+  const prepared = repo.cut("pull-request");
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const next = repo.at("refs/heads/intentional-release/next");
+  const check = (checkout = "origin/intentional-release/next") =>
+    run(
+      "bash",
+      [".github/actions/intentional-release/cut/release-contents.sh", "main"],
+      {
+        cwd: repo.checkout(checkout),
+        env: { RUNNER_TEMP: repo.root },
+      },
+    );
+  assert.equal(check().status, 0);
+  ok("git", ["update-ref", "-d", markerRef], { cwd: repo.origin });
+  const missing = check();
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.match(
+    missing.stdout,
+    /Pending intents in the merge preview: none\. Pending intents on main: .+\. Branch intentional-release\/candidate is missing/,
+  );
+  assert.match(
+    missing.stdout,
+    /rebuilds intentional-release\/next.*re-run Release contents/,
+  );
+  // The default tip now includes the release's changes and has no intent.
+  // Model an Update branch preview carrying a workflow change.
+  ok("git", ["update-ref", "refs/heads/main", next], { cwd: repo.origin });
+  ok("git", ["update-ref", markerRef, next], { cwd: repo.origin });
+  repo.change(null, null, "Change a workflow after the cut.", {
+    ".github/workflows/probe.yml": "name: Changed workflow\n",
+  });
+  const different = check("main");
+  assert.equal(different.status, 1, different.stderr);
+  assert.match(
+    different.stdout,
+    /Pending intents in the merge preview: none\. Pending intents on main: none/,
+  );
+  assert.match(
+    different.stdout,
+    /tree differs from intentional-release\/candidate/,
+  );
+  assert.match(
+    different.stdout,
+    /at the release pull request's head and re-run Release contents/,
+  );
+  ok("git", ["update-ref", markerRef, repo.at("main")], { cwd: repo.origin });
+  assert.equal(check("main").status, 0);
 });
 
 describe("the cut on the default branch route", () => {
@@ -1448,6 +1640,7 @@ describe("the cut on the release pull request route", () => {
     assert.equal(cut.status, 0, cut.stdout + cut.stderr);
     assert.equal(repo.at("main"), main);
     assert.equal(repo.at("intentional-release/next^"), main);
+    assert.equal(repo.at(markerRef), repo.at("intentional-release/next"));
     assert.equal(
       repo.subject("intentional-release/next"),
       "chore(release): app 1.1.0",
@@ -1463,6 +1656,7 @@ describe("the cut on the release pull request route", () => {
 
     // A cut with nothing new leaves the branch as it is.
     const branch = repo.at("intentional-release/next");
+    ok("git", ["update-ref", "-d", markerRef], { cwd: repo.origin });
     const again = repo.cut("pull-request");
     assert.equal(again.status, 0, again.stderr);
     assert.match(
@@ -1470,6 +1664,7 @@ describe("the cut on the release pull request route", () => {
       /intentional-release\/next already holds this release/,
     );
     assert.equal(repo.at("intentional-release/next"), branch);
+    assert.equal(repo.at(markerRef), branch);
   });
 
   test("leaves intentional-release/next alone when the default branch moves during the cut", () => {
