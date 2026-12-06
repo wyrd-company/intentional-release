@@ -329,7 +329,8 @@ interview:
         loop:
           min: 0
         validate:
-          regex: '^[A-Za-z_][A-Za-z0-9_-]*=[^\r\n]*$'
+          # Keep characters that Toha can write literally in a YAML value.
+          regex: '^[A-Za-z_][A-Za-z0-9_-]*=[^\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}]*$'
       - flow: stop
         label: A smoke test input is named more than once for the Action. Start the interview again and name each input once.
         when: >-
