@@ -24,7 +24,7 @@ evidence:
   - >-
     The experiment's branches, tags and workflow file were deleted afterwards, and its runs remain.
   - >-
-    Hosted branch and tag writes, 2026-12-06, on wyrd-company/intentional-release-test. The reusable harness ran the rendered cut and the publisher's Git step with `GITHUB_TOKEN` and `contents: write`. It checked the workflow trees of the branch tips before each relevant push and read the refs back afterwards. https://github.com/wyrd-company/intentional-release-test/blob/da1d516bd06e3f8db41dfb7b3b689e4dfbb39d47/anchor-proof/README.md
+    Hosted branch and tag writes, 2026-12-06, on wyrd-company/intentional-release-test. The reusable harness ran the rendered cut and the publisher's Git step with `GITHUB_TOKEN` and `contents: write`. It checked the workflow trees of the branch tips before each relevant push and read the refs back afterwards. The cut and publisher script bytes match the reviewed `d9f5e33` revision. The recorded runs used an earlier formatting of `older-anchors.mjs` with different line wrapping and trailing commas. The fixture now matches that revision's formatting, and the hosted runs were retained without repeating them for this formatter-only sync. https://github.com/wyrd-company/intentional-release-test/blob/086fd5f6500bc2f34ad51b145688dcc25e7514d3/anchor-proof/README.md
   - >-
     The direct cut pushed its version commit, version tag and anchor atomically while only `main`'s pre-push tip matched its workflow files. https://github.com/wyrd-company/intentional-release-test/actions/runs/47671732655
   - >-
