@@ -13,6 +13,7 @@ const repositoryPath = "/repositories/74";
 const repo = "/repos/example/renamed";
 const dispatchPath = `${repo}/actions/workflows/release.yml/dispatches`;
 const runPath = `${repo}/actions/runs/6001`;
+const rerunPath = `${runPath}/rerun-failed-jobs`;
 const jobsPath = `${runPath}/jobs?filter=all&per_page=100&page=`;
 const dispatchInput = {
   ...identity,
@@ -109,7 +110,7 @@ test("dispatch records the returned run ID and sends the full tag ref through a 
   ]);
 });
 
-test("dispatch gets its own deadline after a slow installation-token exchange", async (t) => {
+function delayedResponses(t, delays) {
   let now = 0;
   const deadlines = [];
   t.mock.method(AbortSignal, "timeout", (duration) => {
@@ -117,27 +118,58 @@ test("dispatch gets its own deadline after a slow installation-token exchange", 
     deadlines.push({ controller, at: now + duration });
     return controller.signal;
   });
+  return {
+    deadlines,
+    beforeResponse(path, signal) {
+      now += delays[path] ?? 0;
+      for (const { controller, at } of deadlines) {
+        if (now >= at) controller.abort();
+      }
+      signal.throwIfAborted();
+    },
+  };
+}
+
+test("dispatch gets its own deadline after a slow installation-token exchange", async (t) => {
+  const clock = delayedResponses(t, {
+    [tokenPath]: 9_700,
+    [dispatchPath]: 600,
+  });
   const { github } = fixture(
     { [dispatchPath]: json({ workflow_run_id: 6001 }) },
-    {
-      beforeResponse(path, signal) {
-        if (path === tokenPath) now += 9_700;
-        if (path === dispatchPath) now += 600;
-        for (const { controller, at } of deadlines) {
-          if (now >= at) controller.abort();
-        }
-        signal.throwIfAborted();
-      },
-    },
+    clock,
   );
-
   assert.deepEqual(await github.dispatchWorkflow(dispatchInput), {
     outcome: "started",
     runId: 6001,
   });
   assert.deepEqual(
-    deadlines.map(({ at }) => at),
+    clock.deadlines.map(({ at }) => at),
     [10_000, 19_700],
+  );
+});
+
+test("rerun gets its own deadline after a slow installation-token exchange", async (t) => {
+  const clock = delayedResponses(t, { [tokenPath]: 9_700, [rerunPath]: 600 });
+  const { github, calls } = fixture({ [rerunPath]: empty(201) }, clock);
+  assert.deepEqual(await github.rerunFailedJobs({ ...identity, runId: 6001 }), {
+    outcome: "started",
+  });
+  assert.deepEqual(
+    calls.map(({ path }) => path),
+    [tokenPath, repositoryPath, rerunPath],
+  );
+});
+
+test("a token exchange that times out leaves the rerun not sent", async (t) => {
+  const clock = delayedResponses(t, { [tokenPath]: 10_100 });
+  const { github, calls } = fixture({}, clock);
+  assert.deepEqual(await github.rerunFailedJobs({ ...identity, runId: 6001 }), {
+    outcome: "not-sent",
+  });
+  assert.deepEqual(
+    calls.map(({ path }) => path),
+    [tokenPath],
   );
 });
 
@@ -274,7 +306,6 @@ test("a refusal includes GitHub's reason when its response supplies one", async 
 });
 
 test("retry sends only the failed-jobs endpoint for the same run", async () => {
-  const path = `${runPath}/rerun-failed-jobs`;
   for (const [reply, expected] of [
     [empty(201), { outcome: "started" }],
     [empty(403), { outcome: "refused", message: "HTTP 403" }],
@@ -284,12 +315,16 @@ test("retry sends only the failed-jobs endpoint for the same run", async () => {
     ],
     [empty(502), { outcome: "unknown", message: "HTTP 502" }],
   ]) {
-    const { github, calls } = fixture({ [path]: reply });
+    const { github, calls } = fixture({ [rerunPath]: reply });
     assert.deepEqual(
       await github.rerunFailedJobs({ ...identity, runId: 6001 }),
       expected,
     );
-    assert.deepEqual(calls.at(-1), { path, method: "POST", body: undefined });
+    assert.deepEqual(calls.at(-1), {
+      path: rerunPath,
+      method: "POST",
+      body: undefined,
+    });
   }
 
   const { github, calls } = fixture({ [repositoryPath]: empty(503) });
