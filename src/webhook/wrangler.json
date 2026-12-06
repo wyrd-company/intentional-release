@@ -13,6 +13,21 @@
       "zone_name": "intentional.foo"
     }
   ],
+  "vars": {
+    "GITHUB_APP_ID": "6078318"
+  },
+  "secrets_store_secrets": [
+    {
+      "binding": "GITHUB_APP_PRIVATE_KEY",
+      "store_id": "1002d15e68ed44b3aecd652c42d99752",
+      "secret_name": "INTENTIONAL_RELEASE_GITHUB_APP_PRIVATE_KEY"
+    },
+    {
+      "binding": "GITHUB_WEBHOOK_SECRET",
+      "store_id": "1002d15e68ed44b3aecd652c42d99752",
+      "secret_name": "INTENTIONAL_RELEASE_GITHUB_WEBHOOK_SECRET"
+    }
+  ],
   "durable_objects": {
     "bindings": [
       {
