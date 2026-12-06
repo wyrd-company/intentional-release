@@ -1,9 +1,12 @@
 import { DependencyFailure, logDependencyFailure } from "../failures.ts";
 import { createGitHubApp, type GitHubAppEnv } from "../github/app.ts";
 import { type EventQueue, enqueueEvent } from "../messages/envelope.ts";
-import type { RepositoryRegistrations } from "../state/repository-registrations.ts";
+import type {
+  Registration,
+  RepositoryRegistrations,
+} from "../state/repository-registrations.ts";
 import { readEvent } from "./events.ts";
-import { createOidcVerifier } from "./oidc.ts";
+import { createOidcVerifier, type WorkflowIdentity } from "./oidc.ts";
 
 interface Env extends GitHubAppEnv {
   RELEASE_EVENTS: EventQueue;
@@ -21,14 +24,90 @@ function refuse(error: keyof typeof refusalStatus, detail: string): Response {
   return Response.json({ error, detail }, { status: refusalStatus[error] });
 }
 
+/** A workflow's call, once its token and its repository's registration are checked. */
+interface WorkflowCall {
+  request: Request;
+  env: Env;
+  identity: WorkflowIdentity;
+  registration: Registration;
+  /** Names the dependency the call is waiting on, for the failure log. */
+  waitingOn(step: string): void;
+}
+
 export function createIngress(
   fetchGitHub: typeof fetch = (...args) => fetch(...args),
 ) {
   const verifyOidc = createOidcVerifier(fetchGitHub);
 
+  /** `POST /v1/events`: queues a release event from a workflow. */
+  async function receiveEvent(call: WorkflowCall): Promise<Response> {
+    const { request, env, identity, registration, waitingOn } = call;
+    const { repositoryId, repositoryOwnerId, provenance } = identity;
+    waitingOn("event validation");
+    const event = await readEvent(request);
+    if (!event) {
+      return refuse(
+        "invalid-message",
+        "Expected a JSON release event conforming to the v1 specification",
+      );
+    }
+
+    // The environment-reviewers approval path belongs to the Gated level.
+    if (event.type === "ReleaseApproved") {
+      return refuse(
+        "workflow-not-allowed",
+        "Workflow approval requires the Gated release service",
+      );
+    }
+    if (event.type === "ReleaseStarted") {
+      waitingOn("repository metadata");
+      const repository = await createGitHubApp(env, fetchGitHub).getRepository(
+        registration,
+      );
+      if (!repository) {
+        return refuse(
+          "unregistered-repository",
+          "The registration no longer matches GitHub",
+        );
+      }
+      const ref = `refs/heads/${repository.defaultBranch}`;
+      if (
+        provenance.ref !== ref ||
+        provenance.workflow_ref !==
+          `${repository.fullName}/.github/workflows/version.yml@${ref}`
+      ) {
+        return refuse(
+          "workflow-not-allowed",
+          "ReleaseStarted requires version.yml on the repository's default branch",
+        );
+      }
+    }
+
+    const { type, release, body } = event;
+    const eventStep = "step" in event ? event.step : undefined;
+    waitingOn("queue");
+    await enqueueEvent(env.RELEASE_EVENTS, {
+      id: `${provenance.run_id}:${provenance.run_attempt}:${type}`,
+      type,
+      repository_id: repositoryId,
+      repository_owner_id: repositoryOwnerId,
+      release_id: `${repositoryId}/${release}`,
+      ...(eventStep === undefined ? {} : { step: eventStep }),
+      provenance,
+      body,
+    });
+
+    return new Response(null, { status: 202 });
+  }
+
+  const routes = new Map<string, (call: WorkflowCall) => Promise<Response>>([
+    ["/v1/events", receiveEvent],
+  ]);
+
   return {
     async fetch(request, env) {
-      if (new URL(request.url).pathname !== "/v1/events") {
+      const route = routes.get(new URL(request.url).pathname);
+      if (!route) {
         return new Response(null, { status: 404 });
       }
       if (request.method !== "POST") {
@@ -45,7 +124,7 @@ export function createIngress(
           );
         }
 
-        const { repositoryId, repositoryOwnerId, provenance } = identity;
+        const { repositoryId, repositoryOwnerId } = identity;
         step = "registration";
         if (!env.REPOSITORY_REGISTRATIONS) {
           throw new DependencyFailure(
@@ -67,62 +146,15 @@ export function createIngress(
           );
         }
 
-        step = "event validation";
-        const event = await readEvent(request);
-        if (!event) {
-          return refuse(
-            "invalid-message",
-            "Expected a JSON release event conforming to the v1 specification",
-          );
-        }
-
-        // The environment-reviewers approval path belongs to the Gated level.
-        if (event.type === "ReleaseApproved") {
-          return refuse(
-            "workflow-not-allowed",
-            "Workflow approval requires the Gated release service",
-          );
-        }
-        if (event.type === "ReleaseStarted") {
-          step = "repository metadata";
-          const repository = await createGitHubApp(
-            env,
-            fetchGitHub,
-          ).getRepository(registration);
-          if (!repository) {
-            return refuse(
-              "unregistered-repository",
-              "The registration no longer matches GitHub",
-            );
-          }
-          const ref = `refs/heads/${repository.defaultBranch}`;
-          if (
-            provenance.ref !== ref ||
-            provenance.workflow_ref !==
-              `${repository.fullName}/.github/workflows/version.yml@${ref}`
-          ) {
-            return refuse(
-              "workflow-not-allowed",
-              "ReleaseStarted requires version.yml on the repository's default branch",
-            );
-          }
-        }
-
-        const { type, release, body } = event;
-        const eventStep = "step" in event ? event.step : undefined;
-        step = "queue";
-        await enqueueEvent(env.RELEASE_EVENTS, {
-          id: `${provenance.run_id}:${provenance.run_attempt}:${type}`,
-          type,
-          repository_id: repositoryId,
-          repository_owner_id: repositoryOwnerId,
-          release_id: `${repositoryId}/${release}`,
-          ...(eventStep === undefined ? {} : { step: eventStep }),
-          provenance,
-          body,
+        return await route({
+          request,
+          env,
+          identity,
+          registration,
+          waitingOn: (next) => {
+            step = next;
+          },
         });
-
-        return new Response(null, { status: 202 });
       } catch (error) {
         logDependencyFailure("Workflow ingress failed", step, error);
         return new Response(null, { status: 503 });

@@ -6,7 +6,7 @@ import type { WorkflowProvenance } from "../messages/envelope.ts";
 const issuer = "https://token.actions.githubusercontent.com";
 const audience = "https://release.intentional.foo";
 
-interface WorkflowIdentity {
+export interface WorkflowIdentity {
   repositoryId: number;
   repositoryOwnerId: number;
   provenance: WorkflowProvenance;
