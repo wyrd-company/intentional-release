@@ -13,9 +13,11 @@ relationships:
     - release-authority
     - dispatch
     - dispatch-verification
+    - release-hook
     - release-pull-request
     - release-check
     - accountability-ladder
+    - release-messages
   assumes:
     - workflow-dispatch-needs-only-actions-write
     - github-oidc-token-carries-numeric-ids
@@ -23,17 +25,14 @@ relationships:
     - requested-action-webhook-names-the-sender
     - app-can-read-a-collaborators-permission
     - check-run-buttons-show-on-a-commit
+    - called-workflow-runs-as-the-dispatched-tag
+    - github-token-tags-need-a-matching-branch-tip
   mitigates:
     - intentional-release-app-key-is-compromised
     - forged-webhook-reaches-the-service
     - button-pressed-without-write-access
 objective: >-
-  Define how Intentional Release and a repository know each other: how a
-  repository registers, how the service authenticates the events a workflow
-  sends and the webhooks GitHub sends, how a workflow confirms that a
-  dispatch or a run by hand may run, who may approve, retry or abandon a
-  release, which GitHub Apps hold which permissions, and how the release
-  workflow gets a credential for the release authority.
+  Define how Intentional Release and a repository know each other: how a repository registers, how the service authenticates the events a workflow sends and the webhooks GitHub sends, how a workflow confirms that a dispatch or a run by hand may run, who may approve, retry or abandon a release, which GitHub Apps hold which permissions, what the workflow token pushes below the Proven level, and how the release workflow gets a credential for the release authority.
 background:
   current-design: >-
     Intentional 0.5.1 holds no credential and calls no service. The
@@ -163,59 +162,17 @@ proposed-design:
     required reviewers decide who approves. The user who pressed is recorded
     with the release.
   dispatch-verification: >-
-    At the Tracked level and above, the first step of each job that does a
-    step's work, the build in `release.yml` included, calls the service's
-    verification endpoint with its OIDC token, the `release` and the `step`
-    it was started for. Because the call is part of the working job,
-    re-running that job calls it again. The service authenticates the token
-    as for an event, refuses a token whose `workflow_ref` does not name the
-    step's workflow file at the release's tag, and asks the release's saga.
-    The saga answers `run` when the release is open, every gate before the
-    step is open, and the asking run may claim the step. The first run to
-    ask for a dispatched step that no run has claimed claims it, and after
-    that the saga answers `run` only to that run, so when a lost dispatch
-    response leads the saga to dispatch again, only one of the runs does the
-    work. The first run to ask for a failed step claims it as a retry, and
-    the saga moves the step back to `dispatched`. When Retry dispatches a
-    failed step again, the saga clears the step's claim, so the first run of
-    the new dispatch to ask claims it; a re-run of a run's failed jobs is
-    the same run, and keeps its claim. The runs a dispatch's response names
-    are recorded apart from the claim, and decide nothing about who may run.
-    Otherwise the saga answers `stop`: the working job ends before its work
-    and succeeds with the output `stopped`, its report job sends nothing,
-    and the saga never counts a run that did not claim the step as the
-    step's run. A run by hand names the release and the step as its
-    `workflow_dispatch` inputs and makes the same call, so a gate holds a
-    run by hand as it holds a dispatch. `abandon.yml` makes no such call:
-    the service accepts its `ReleaseAbandoned` for any open release of the
-    repository its token names, and records the run's `actor` as who
-    abandoned it.
+    At the Tracked level and above, the first step of each job that does a step's work, the build in `release.yml` included, calls the service's verification endpoint with its OIDC token, the `release` and the `step` it was started for. Because the call is part of the working job, re-running that job calls it again. In a hook's `run-<hook>.yml` the call is a `verify` job of its own, which the `hook` job needs, because a job that calls a reusable workflow has no steps of its own. A re-run that does not pick `verify`, such as a re-run of failed jobs after a job of the hook's workflow failed, carries a `verify` job that succeeded over with its outputs, without asking again, so `verify` also outputs the run attempt it asked in, and `hook` runs only in that attempt. A re-run that runs `verify` again asks, as `hook-jobs` in `release-workflow-templates` lists case by case. A re-run that does not run `verify` again therefore does no work of the hook's, so a hook's work runs only straight after its own attempt asked, as every other step's work does, and never on an answer an earlier attempt got before the step's claim moved to another run or the release ended. The service authenticates the token as for an event, refuses a token whose `workflow_ref` does not name the step's workflow file at the tag the saga dispatches the step at, which is the release's version tag, or for `ran:<hook>` the version tag of the hook's release unit, and asks the release's saga. The saga answers `run` when the release is open, every gate before the step is open, and the asking run may claim the step. The first run to ask for a dispatched step that no run has claimed claims it, and after that the saga answers `run` only to that run, so when a lost dispatch response leads the saga to dispatch again, only one of the runs does the work. The first run to ask for a failed step claims it as a retry, and the saga moves the step back to `dispatched`. When Retry dispatches a failed step again, the saga clears the step's claim, so the first run of the new dispatch to ask claims it; a re-run of a run's failed jobs is the same run, and keeps its claim. The runs a dispatch's response names are recorded apart from the claim, and decide nothing about who may run. Otherwise the saga answers `stop`: the working job ends before its work and succeeds with the output `stopped`, its report job sends nothing, and the saga never counts a run that did not claim the step as the step's run. A run by hand names the release and the step as its `workflow_dispatch` inputs and makes the same call, so a gate holds a run by hand as it holds a dispatch. `abandon.yml` makes no such call: the service accepts its `ReleaseAbandoned` for any open release of the repository its token names, and records the run's `actor` as who abandoned it.
+  workflow-token: >-
+    Below the Proven level the chain's workflows push with their own `GITHUB_TOKEN`, and grant `contents: write` only to the job that pushes. The cut job of `version.yml` pushes the version commit, the release's tags, `release/next`, the candidate marker and the anchor branch, and deletes the candidate marker; and the publish job of a GitHub Action's major tag moves the tag and deletes anchor branches. GitHub refuses that token a tag onto a commit whose `.github/workflows/` files match no branch tip, except that `git push` may move a tag between two commits with the same workflow files, as the assumption `github-token-tags-need-a-matching-branch-tip` states for tags; no permission a workflow grants its token lifts the rule. The design assumes the same rule when the token creates or moves a branch, and that deleting a branch needs no match, which the assumption records as unproven.
+
+    Each write has a branch tip that matches it before the push starts. On the default branch route, the tip of the default branch, the version commit's parent, matches the version commit, its tags and its anchor branch, because the version commit leaves `.github/workflows/` as it is. On the release pull request route, the tip of the default branch that `release/next` is rebuilt on matches `release/next` and the candidate marker; and at the landed commit the candidate marker matches the version tags and the anchor branch when the release pull request merged with the marker's workflow files, as does the tip of the default branch while it has the landed commit's workflow files, which need not be the landed commit itself. The anchor branch matches the move of the major tag. No write relies on a branch created in the same push.
+
+    In the normal cut, every commit the chain points a branch at has workflow files the tip of the default branch has had: a version commit keeps those of the default branch's tip it is built on, which is the tip that matches it, and a landed commit was the tip when it landed. The exception is an after-apply command that changes a file under `.github/workflows/`: GitHub then accepts the push only when the tip of another branch already has the version commit's workflow files, as `workflow-file-refusals` in `release-workflow-templates` describes, so the default branch need not have held them. The anchor branches and the candidate marker, as `anchor-branch` and `candidate-marker` in `release-workflow-templates` describe, therefore keep within the token's reach only workflow files that a branch tip already had, the default branch's tip in the normal cut, and a push by the workflow token starts no workflow.
   release-authority: >-
-    At the Proven level and above the version workflow creates the version
-    commit and tag with the credential of the release authority the
-    interview names. On the release pull request route it also pushes the
-    release branch and opens the release pull request, which needs Pull
-    requests write. The release authority is the only App on the repository
-    with Contents write.
+    At the Proven level and above the version workflow creates the version commit and tag with the credential of the release authority the interview names, and the publish workflow of a GitHub Action's major tag moves that tag with the same credential. On the release pull request route it also pushes the release branch and opens the release pull request, which needs Pull requests write. The release authority is the only App on the repository with Contents write.
   intentional-release-app: >-
-    The Intentional Release App holds the repository permissions Contents
-    write, Pull requests write and Metadata read, and no other. Pull
-    requests write is used only on the release pull request route. The
-    service holds its private key, as the risk
-    `intentional-release-app-key-is-compromised` describes. The version
-    workflow's job calls the service's token endpoint with its OIDC token,
-    and names whether it needs Pull requests write. The service
-    authenticates the token as for an event, and issues a token only to the
-    version workflow on the default branch: the token's `workflow_ref` must
-    name `.github/workflows/version.yml` of the token's repository, and its
-    `ref` the repository's default branch, which the service reads from
-    GitHub at each request. It finds the Intentional Release App's
-    installation on the repository in its registrations, and returns an
-    installation token restricted to that one repository and to Contents
-    write, with Pull requests write added only when asked for. The token
-    expires within an hour, as GitHub's installation tokens do, and the job
-    uses it only to push the version commit, the release branch and the tag,
-    and to open the release pull request.
+    The Intentional Release App holds the repository permissions Contents write, Pull requests write and Metadata read, and no other. Pull requests write is used only on the release pull request route. The service holds its private key, as the risk `intentional-release-app-key-is-compromised` describes. The version workflow's job calls the service's token endpoint with its OIDC token, and names whether it needs Pull requests write, and the publish job of a GitHub Action's major tag calls it the same way. The service authenticates the token as for an event, and issues a token to those two jobs only. For the version workflow, the token's `workflow_ref` must name `.github/workflows/version.yml` of the token's repository, and its `ref` the repository's default branch, which the service reads from GitHub at each request. For the major tag's publish job, the token's `workflow_ref` must name the workflow file the release's plan gives that step, at the version tag of an open release of the token's repository, and the run must be the one that claimed the step at dispatch verification, which the service asks the release's saga. It finds the Intentional Release App's installation on the repository in its registrations, and returns an installation token restricted to that one repository and to Contents write, with Pull requests write added only when the version workflow asks for it. The token expires within an hour, as GitHub's installation tokens do, and the jobs use it only to push the version commit, the release branch and the tag, to open the release pull request, and to move the major tag.
   owner-provided-app: >-
     An owner who provides the release authority App chooses where its
     private key is held, and the template renders the matching step. With

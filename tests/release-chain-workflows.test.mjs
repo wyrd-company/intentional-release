@@ -1,0 +1,2243 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { RELEASE_JOB_NAMES } from "../src/github/run.ts";
+import { stage } from "../templates/release-chain/template/.github/actions/intentional-release/stage/index.mjs";
+import {
+  applied,
+  filesIn,
+  fixturePath,
+  intentionalAnswers,
+  intentionalModel,
+  planProblems,
+  scratch,
+  template,
+  validator,
+} from "./fixtures/release-chain/render.mjs";
+
+// Renders the version, release and abandon workflows and the actions they
+// use, checks them with actionlint, and runs the cut and the release's
+// description they run against Git repositories with Intentional.
+
+const validateEvent = validator("event");
+
+const run = (command, args, { cwd, env, input } = {}) => {
+  const result = spawnSync(command, args, {
+    cwd,
+    input,
+    encoding: "utf8",
+    env: { ...process.env, ...gitEnv, ...env },
+  });
+  assert.ifError(result.error);
+  return result;
+};
+const ok = (command, args, options) => {
+  const result = run(command, args, options);
+  assert.equal(
+    result.status,
+    0,
+    `${command} ${args.join(" ")}: ${result.stdout}${result.stderr}`,
+  );
+  return result.stdout.trim();
+};
+
+// Git as a fresh runner has it: no user or system configuration.
+const gitHome = mkdtempSync(join(scratch, "git-home-"));
+const gitEnv = {
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: join(gitHome, "gitconfig"),
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+};
+writeFileSync(
+  gitEnv.GIT_CONFIG_GLOBAL,
+  "[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n",
+);
+
+describe("the tools the workflows are checked with", () => {
+  test("are on PATH", () => {
+    assert.match(ok("intentional", ["--version"]), /^intentional 0\.5\.1$/);
+    assert.match(ok("actionlint", ["--version"]), /^\d+\.\d+\.\d+/);
+    // actionlint checks run: scripts with shellcheck only when it finds it.
+    assert.match(ok("shellcheck", ["--version"]), /^version: 0\.11\.0$/m);
+    // The recipe action tests read rendered workflows back with yq.
+    assert.match(ok("yq", ["--version"]), /version v4\./);
+    ok("jq", ["--version"]);
+  });
+});
+
+// Renders Intentional's answers, with Intentional's own build and formula
+// actions beside them, as adopting the template in wyrd-company/intentional
+// would, and the stand-in workflow its release hooks call.
+const renderIntentional = (answers = intentionalAnswers, options) => {
+  const rendered = applied(
+    { release_model: intentionalModel, ...answers },
+    options,
+  );
+  if (answers.hooks?.length) {
+    cpSync(
+      fixturePath("hook-workflows/publish-docs.yml"),
+      join(rendered.target, ".github/workflows/publish-docs.yml"),
+    );
+  }
+  for (const action of [
+    "announce-release",
+    "build-release",
+    "homebrew-formula",
+    "smoke-release",
+  ]) {
+    cpSync(
+      fixturePath(`intentional-actions/${action}`),
+      join(rendered.target, ".github", "actions", action),
+      { recursive: true },
+    );
+  }
+  return rendered;
+};
+
+// The run script of the step a workflow names, as bash runs it.
+const stepScript = (workflow, name) => {
+  const lines = workflow.split("\n");
+  const start = lines.findIndex(
+    (line) => line.trim().replace(/^- /, "") === `name: ${name}`,
+  );
+  assert.notEqual(start, -1, `the workflow has the step ${name}`);
+  const run = lines.findIndex(
+    (line, index) => index > start && line.trim() === "run: |",
+  );
+  const indent = lines[run].indexOf("run:") + 2;
+  const script = [];
+  for (const line of lines.slice(run + 1)) {
+    if (line.trim() !== "" && line.search(/\S/) < indent) break;
+    script.push(line.slice(indent));
+  }
+  return script.join("\n");
+};
+
+const actionlint = (directory) => {
+  const result = run("actionlint", ["-no-color"], { cwd: directory });
+  assert.equal(
+    result.status,
+    0,
+    `actionlint: ${result.stdout}${result.stderr}`,
+  );
+};
+
+const assertSagaJobNames = (rendered) => {
+  const plan = rendered.read(".github/intentional/plan.json");
+  const workflows = new Set([
+    "version.yml",
+    "abandon.yml",
+    "smoke.yml",
+    ...Object.values(plan.workflows),
+  ]);
+  for (const workflow of workflows) {
+    const file = join(rendered.target, ".github/workflows", workflow);
+    assert.ok(existsSync(file), `${workflow}: required workflow is missing`);
+    const jobs = Object.values(
+      JSON.parse(ok("yq", ["-o=json", ".jobs", file])),
+    );
+    const namedJobUsing = (action, expected) => {
+      const matching = jobs.filter((job) =>
+        job.steps?.some(
+          (step) =>
+            step.uses === `./.github/actions/intentional-release/${action}`,
+        ),
+      );
+      assert.deepEqual(
+        matching.map((job) => job.name),
+        [expected],
+        `${workflow}: the job that runs ${action} has the name the saga reads`,
+      );
+    };
+    namedJobUsing("report", RELEASE_JOB_NAMES.report);
+    if (workflow === plan.workflows.built)
+      namedJobUsing("stage", RELEASE_JOB_NAMES.stage);
+    if (/^run-.+\.yml$/.test(workflow)) {
+      // GitHub lists a hook's own jobs as "hook / <job>", which the saga
+      // reads, so the calling job keeps the id hook and no name.
+      const all = JSON.parse(ok("yq", ["-o=json", ".jobs", file]));
+      assert.ok(all.hook, `${workflow}: the calling job's id is hook`);
+      assert.equal(all.hook.name, undefined, `${workflow}: hook has no name`);
+      assert.match(all.hook.uses, /^\.\/\.github\/workflows\/[^/]+\.ya?ml$/);
+    }
+  }
+};
+
+describe("the rendered workflows", () => {
+  test("pass actionlint for Intentional's answers", () => {
+    actionlint(renderIntentional().target);
+  });
+
+  test("pass actionlint on the release pull request route and its stricter path", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      requires_pull_requests: true,
+      release_contents_check: true,
+    });
+    assert.ok(
+      existsSync(
+        join(rendered.target, ".github/workflows/release-contents.yml"),
+      ),
+    );
+    actionlint(rendered.target);
+  });
+
+  test("use the saga's job names for the release pull request route", () => {
+    assertSagaJobNames(
+      renderIntentional({
+        ...intentionalAnswers,
+        requires_pull_requests: true,
+        release_contents_check: true,
+      }),
+    );
+  });
+
+  test("pass actionlint and use the saga's job names for every set of the offered targets", () => {
+    const offered = ["github-release", "crates-io", "npm", "homebrew"];
+    for (let mask = 1; mask < 2 ** offered.length; mask += 1) {
+      const targets = offered.filter((_, index) => mask & (2 ** index));
+      const rendered = renderIntentional({ ...intentionalAnswers, targets });
+      actionlint(rendered.target);
+      assertSagaJobNames(rendered);
+    }
+  });
+
+  test("pin every action they and Intentional's own actions use to a full commit", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      requires_pull_requests: true,
+      release_contents_check: true,
+    });
+    const files = filesIn(rendered.target).filter((path) =>
+      /\.ya?ml$/.test(path),
+    );
+    assert.ok(files.includes(".github/actions/build-release/action.yml"));
+    for (const path of files) {
+      for (const [, written] of rendered
+        .text(path)
+        .matchAll(/^\s*(?:- )?uses: (\S+)/gm)) {
+        // The recipe answers render quoted, as JSON strings.
+        const reference = written.startsWith('"')
+          ? JSON.parse(written)
+          : written;
+        assert.match(
+          reference,
+          /^(\.\/\S+|[\w.-]+\/[\w./-]+@[0-9a-f]{40})$/,
+          `${path}: ${reference}`,
+        );
+      }
+    }
+  });
+
+  test("pass ShellCheck for every rendered release action shell script", () => {
+    const { target } = renderIntentional();
+    const scripts = filesIn(target).filter(
+      (path) =>
+        path.startsWith(".github/actions/intentional-release/") &&
+        path.endsWith(".sh"),
+    );
+    assert.ok(scripts.length > 0);
+    ok("shellcheck", scripts, { cwd: target });
+  });
+
+  test("copy the actions' scripts unchanged", () => {
+    const rendered = renderIntentional();
+    for (const path of [
+      "service.mjs",
+      "verify/index.mjs",
+      "report/index.mjs",
+      "stage/index.mjs",
+      "cut/cut.sh",
+      "cut/hooks.sh",
+      "describe/describe.sh",
+    ]) {
+      const source = join(
+        template,
+        "template/.github/actions/intentional-release",
+        path,
+      );
+      assert.equal(
+        rendered.text(`.github/actions/intentional-release/${path}`),
+        readFileSync(source, "utf8"),
+        path,
+      );
+    }
+  });
+
+  test("cut releases after CI, by the route the answers choose", () => {
+    const direct = renderIntentional().text(".github/workflows/version.yml");
+    assert.match(direct, /workflows: \["CI"\]/);
+    assert.match(direct, /route: direct\n/);
+    assert.match(direct, /after-apply: "cargo update --workspace"\n/);
+    assert.doesNotMatch(direct, /pull-requests: write/);
+    assert.doesNotMatch(direct, /gh pr create/);
+    const route = renderIntentional({
+      ...intentionalAnswers,
+      ci_workflow: "Build and test",
+      after_apply: "",
+      requires_pull_requests: true,
+    }).text(".github/workflows/version.yml");
+    assert.match(route, /workflows: \["Build and test"\]/);
+    assert.match(route, /route: pull-request\n/);
+    assert.doesNotMatch(route, /after-apply/);
+    assert.match(route, /pull-requests: write/);
+    assert.match(route, /gh pr create --head release\/next/);
+  });
+
+  test("version.yml opens or updates the release pull request only on an unmoved base", () => {
+    const script = stepScript(
+      renderIntentional({
+        ...intentionalAnswers,
+        requires_pull_requests: true,
+      }).text(".github/workflows/version.yml"),
+      "Open or update the release pull request",
+    );
+    // gh answers the default branch's tip and records the pull request
+    // commands it gets.
+    const bin = mkdtempSync(join(scratch, "gh-"));
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/usr/bin/env bash
+case "$1 $2" in
+  "api repos/o/r/git/ref/heads/main") echo "$FAKE_TIP" ;;
+  "pr list") echo "$FAKE_PR" ;;
+  *) echo "$*" >>"$FAKE_LOG" ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const attempt = (tip, pr = "") => {
+      const log = join(bin, `log-${tip}-${pr}`);
+      writeFileSync(log, "");
+      const result = run("bash", ["-e", "-c", script], {
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_REPOSITORY: "o/r",
+          BASE: "main",
+          BASE_SHA: "base",
+          TITLE: "chore(release): app 1.0.1",
+          BODY_FILE: "body.md",
+          FAKE_TIP: tip,
+          FAKE_PR: pr,
+          FAKE_LOG: log,
+        },
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      return { ...result, calls: readFileSync(log, "utf8") };
+    };
+    const moved = attempt("newer");
+    assert.equal(moved.calls, "");
+    assert.match(moved.stdout, /main has moved on from base to newer/);
+    assert.match(
+      attempt("base").calls,
+      /^pr create --head release\/next --base main --title chore\(release\): app 1\.0\.1 --body-file body\.md$/m,
+    );
+    assert.match(
+      attempt("base", "7").calls,
+      /^pr edit 7 --title chore\(release\): app 1\.0\.1 --body-file body\.md$/m,
+    );
+  });
+
+  test("release.yml builds and stages every file Intentional ships", () => {
+    const release = renderIntentional().text(".github/workflows/release.yml");
+    for (const [name, runner] of [
+      ["x86_64-unknown-linux-gnu", "ubuntu-latest"],
+      ["aarch64-unknown-linux-gnu", "ubuntu-latest"],
+      ["aarch64-apple-darwin", "macos-latest"],
+      ["x86_64-pc-windows-msvc", "windows-latest"],
+    ]) {
+      assert.ok(
+        release.includes(`- name: "${name}"\n            runner: "${runner}"`),
+        name,
+      );
+    }
+    assert.match(release, /uses: "\.\/\.github\/actions\/build-release"\n/);
+    assert.match(release, /sha256sum -- "\$\{files\[@\]\}" >SHA256SUMS/);
+    assert.match(release, /uses: "\.\/\.github\/actions\/homebrew-formula"\n/);
+    assert.match(
+      release,
+      /output: \$\{\{ env\.STAGED \}\}\/homebrew\/intentional\.rb/,
+    );
+    assert.match(
+      release,
+      /version: \$\{\{ fromJSON\(steps\.describe\.outputs\.versions\)\['intentional'\] \}\}/,
+    );
+    assert.match(release, /CRATES: "intentional-core intentional-cli"/);
+    assert.match(release, /CARGO_VERSION: "1\.90\.0"/);
+    assert.match(release, /toolchain: "1\.90\.0"/);
+    assert.match(
+      release,
+      /cargo "\+\$CARGO_VERSION" package --locked --no-verify/,
+    );
+    assert.match(release, /PACKAGES: "\[\\"@wyrd-company\/intentional\\"\]"/);
+    assert.match(release, /npm pack "\.\/\$folder" --pack-destination/);
+    assert.match(
+      release,
+      /uses: \.\/\.github\/actions\/intentional-release\/stage/,
+    );
+  });
+
+  test("release.yml writes SHA256SUMS over the builds' files", () => {
+    const script = stepScript(
+      renderIntentional().text(".github/workflows/release.yml"),
+      "Collect the GitHub Release's files and write SHA256SUMS",
+    );
+    const temp = mkdtempSync(join(scratch, "collect-"));
+    const builds = {
+      "release-files-linux/app-linux.tar.gz": "linux",
+      "release-files-macos/app-macos.tar.gz": "macos",
+      "release-files-windows/app-windows.zip": "windows",
+    };
+    for (const [path, content] of Object.entries(builds)) {
+      mkdirSync(join(temp, "builds", path, ".."), { recursive: true });
+      writeFileSync(join(temp, "builds", path), content);
+    }
+    const env = {
+      RUNNER_TEMP: temp,
+      STAGED: join(temp, "staged"),
+      BUILDS: "linux macos windows",
+    };
+    ok("bash", ["-e", "-c", script], { env });
+    const sums = readFileSync(
+      join(temp, "staged/github-release/SHA256SUMS"),
+      "utf8",
+    );
+    const expected = ok(
+      "sha256sum",
+      ["app-linux.tar.gz", "app-macos.tar.gz", "app-windows.zip"],
+      { cwd: join(temp, "staged/github-release") },
+    );
+    assert.equal(sums, `${expected}\n`);
+
+    // Two builds that write the same name fail the job.
+    writeFileSync(
+      join(temp, "builds/release-files-macos/app-linux.tar.gz"),
+      "x",
+    );
+    rmSync(join(temp, "staged"), { recursive: true });
+    mkdirSync(join(temp, "builds/release-files-linux"), { recursive: true });
+    writeFileSync(
+      join(temp, "builds/release-files-linux/app-linux.tar.gz"),
+      "linux",
+    );
+    const twice = run("bash", ["-e", "-c", script], { env });
+    assert.equal(twice.status, 1);
+    assert.match(twice.stdout, /::error::Two builds wrote app-linux\.tar\.gz/);
+  });
+
+  test("gives the formula recipe a read token and uploads its output to the stage job", () => {
+    const rendered = renderIntentional();
+    const jobs = JSON.parse(
+      ok("yq", ["-o=json", ".jobs", ".github/workflows/release.yml"], {
+        cwd: rendered.target,
+      }),
+    );
+    assert.equal(jobs.prepare.permissions.contents, "read");
+    assert.ok(
+      jobs.prepare.steps.some(
+        (step) => step.uses === intentionalAnswers.homebrew_formula_recipe,
+      ),
+    );
+    assert.equal(jobs.stage.permissions.contents, "write");
+    assert.ok(
+      jobs.stage.steps.every(
+        (step) => step.uses !== intentionalAnswers.homebrew_formula_recipe,
+      ),
+    );
+    assert.equal(
+      jobs.prepare.steps.find((step) =>
+        step.uses?.startsWith("actions/upload-artifact@"),
+      ).with.name,
+      jobs.stage.steps.find((step) =>
+        step.uses?.startsWith("actions/download-artifact@"),
+      ).with.name,
+    );
+  });
+
+  test("release.yml stages nothing unless every build wrote its files", () => {
+    const script = stepScript(
+      renderIntentional().text(".github/workflows/release.yml"),
+      "Collect the GitHub Release's files and write SHA256SUMS",
+    );
+    const attempt = (builds) => {
+      const temp = mkdtempSync(join(scratch, "collect-"));
+      for (const [build, files] of Object.entries(builds)) {
+        mkdirSync(join(temp, "builds", `release-files-${build}`), {
+          recursive: true,
+        });
+        for (const name of files) {
+          writeFileSync(
+            join(temp, "builds", `release-files-${build}`, name),
+            name,
+          );
+        }
+      }
+      const result = run("bash", ["-e", "-c", script], {
+        env: {
+          RUNNER_TEMP: temp,
+          STAGED: join(temp, "staged"),
+          BUILDS: "linux macos",
+        },
+        input: "",
+      });
+      return {
+        ...result,
+        sums: existsSync(join(temp, "staged/github-release/SHA256SUMS")),
+      };
+    };
+    const none = attempt({});
+    assert.notEqual(none.status, 0);
+    assert.match(none.stdout, /::error::The build linux wrote no files/);
+    assert.equal(none.sums, false);
+    const missing = attempt({ linux: ["app-linux.tar.gz"] });
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stdout, /::error::The build macos wrote no files/);
+    assert.equal(missing.sums, false);
+    const empty = attempt({ linux: ["app-linux.tar.gz"], macos: [] });
+    assert.notEqual(empty.status, 0);
+    assert.match(empty.stdout, /::error::The build macos wrote no files/);
+    const unknown = attempt({
+      linux: ["app-linux.tar.gz"],
+      macos: ["app-macos.tar.gz"],
+      freebsd: ["app-freebsd.tar.gz"],
+    });
+    assert.notEqual(unknown.status, 0);
+    assert.match(
+      unknown.stdout,
+      /::error::release-files-freebsd is from no build/,
+    );
+    assert.equal(
+      attempt({ linux: ["a.tar.gz"], macos: ["b.tar.gz"] }).status,
+      0,
+    );
+  });
+
+  test("release.yml keeps the builds for as long as a failed run can be re-run", () => {
+    const release = renderIntentional().text(".github/workflows/release.yml");
+    assert.match(release, /retention-days: 30\n/);
+    assert.match(
+      release,
+      /BUILDS: "x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc"/,
+    );
+  });
+
+  test("release.yml reports the stage's result, or the first failure", () => {
+    const script = stepScript(
+      renderIntentional().text(".github/workflows/release.yml"),
+      "Choose the event",
+    );
+    const event = (env) => {
+      const temp = mkdtempSync(join(scratch, "event-"));
+      const output = join(temp, "output");
+      writeFileSync(output, "");
+      ok("bash", ["-e", "-c", script], {
+        env: { GITHUB_OUTPUT: output, ...env },
+      });
+      const outputs = Object.fromEntries(
+        readFileSync(output, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => [
+            line.slice(0, line.indexOf("=")),
+            line.slice(line.indexOf("=") + 1),
+          ]),
+      );
+      const message = {
+        type: outputs.type,
+        release: "1.0.0",
+        step: "built",
+        body: JSON.parse(outputs.body),
+      };
+      validateEvent(message);
+      return message;
+    };
+    const result = {
+      targets: {
+        npm: { files: [{ name: "app-1.0.0.tgz", sha256: "a".repeat(64) }] },
+      },
+    };
+    assert.deepEqual(
+      event({
+        RESULTS: JSON.stringify(["success", "success", "success"]),
+        STAGE: "success",
+        RESULT: JSON.stringify(result),
+      }).body,
+      { result },
+    );
+    for (const [results, jobResult] of [
+      [["success", "failure", "skipped"], "failure"],
+      [["success", "cancelled", "skipped"], "cancelled"],
+      [["failure", "skipped", "skipped"], "failure"],
+      [["success", "success", "skipped"], "skipped"],
+    ]) {
+      const failed = event({
+        RESULTS: JSON.stringify(results),
+        STAGE: results[2],
+        RESULT: "",
+      });
+      assert.equal(failed.type, "StepFailed");
+      assert.deepEqual(failed.body, { result: { job_result: jobResult } });
+    }
+  });
+
+  test("render only the steps of the targets the answers name", () => {
+    const release = renderIntentional({
+      ...intentionalAnswers,
+      targets: ["npm"],
+    }).text(".github/workflows/release.yml");
+    assert.doesNotMatch(release, /^ {2}build:/m);
+    assert.doesNotMatch(release, /cargo/);
+    assert.doesNotMatch(release, /homebrew/);
+    assert.doesNotMatch(release, /SHA256SUMS/);
+    assert.match(release, /npm pack/);
+    assert.match(release, /needs: \[describe, prepare, stage\]/);
+  });
+
+  test("install the pinned Intentional, checked against its digests", () => {
+    const install = renderIntentional().text(
+      ".github/actions/intentional-release/install/action.yml",
+    );
+    assert.match(install, /INTENTIONAL_VERSION: "0\.5\.1"/);
+    assert.match(
+      install,
+      /INTENTIONAL_SHA256_X86_64: "b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2"/,
+    );
+    assert.match(install, /sha256sum --check --strict/);
+  });
+
+  test("install the pinned yq for the cut's hook check, checked against its digests", () => {
+    const rendered = renderIntentional();
+    const install = JSON.parse(
+      ok("yq", [
+        "-o=json",
+        ".runs.steps",
+        join(
+          rendered.target,
+          ".github/actions/intentional-release/install/action.yml",
+        ),
+      ]),
+    );
+    const step = install.find(({ name }) => name === "Install yq 4.54.3");
+    assert.ok(step, "the install action has a step that installs yq");
+    assert.equal(step.if, "inputs.yq == 'true'");
+    assert.deepEqual(step.env, {
+      YQ_VERSION: "4.54.3",
+      YQ_SHA256_X86_64:
+        "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973",
+      YQ_SHA256_ARM64:
+        "89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67",
+    });
+    assert.match(step.run, /sha256sum --check --strict/);
+    const cut = JSON.parse(
+      ok("yq", [
+        "-o=json",
+        ".runs.steps",
+        join(
+          rendered.target,
+          ".github/actions/intentional-release/cut/action.yml",
+        ),
+      ]),
+    );
+    assert.deepEqual(cut[0], {
+      uses: "./.github/actions/intentional-release/install",
+      with: { yq: "true" },
+    });
+  });
+
+  test("fail version.yml on the release pull request route, after the pull request is updated, while a release hook is refused", () => {
+    const stepsOf = (answers) =>
+      JSON.parse(
+        ok("yq", [
+          "-o=json",
+          ".jobs.cut.steps",
+          join(
+            renderIntentional(answers).target,
+            ".github/workflows/version.yml",
+          ),
+        ]),
+      );
+    const steps = stepsOf({
+      ...intentionalAnswers,
+      requires_pull_requests: true,
+    });
+    const names = steps.map(({ name, id }) => name ?? id);
+    const fail = names.indexOf("Fail while a release hook is refused");
+    assert.ok(fail > names.indexOf("Open or update the release pull request"));
+    assert.equal(fail, names.length - 1);
+    assert.equal(steps[fail].if, "steps.cut.outputs.hooks-refused == 'true'");
+    assert.equal(run("bash", ["-c", steps[fail].run]).status, 1);
+    // The default branch route refuses before it lands anything instead.
+    assert.ok(
+      !stepsOf(intentionalAnswers).some(
+        ({ name }) => name === "Fail while a release hook is refused",
+      ),
+    );
+  });
+
+  test("call Intentional Release at release.intentional.foo", () => {
+    const rendered = renderIntentional();
+    for (const action of ["verify", "report"]) {
+      assert.match(
+        rendered.text(
+          `.github/actions/intentional-release/${action}/action.yml`,
+        ),
+        /default: "https:\/\/release\.intentional\.foo"/,
+      );
+    }
+  });
+
+  test("abandon.yml takes the release alone and reports ReleaseAbandoned", () => {
+    const abandon = renderIntentional().text(".github/workflows/abandon.yml");
+    assert.match(abandon, /inputs:\n {6}release:\n/);
+    assert.doesNotMatch(abandon, /step:/);
+    assert.doesNotMatch(abandon, /verify/);
+    assert.match(abandon, /type: ReleaseAbandoned/);
+  });
+
+  test("render the Release contents check only on the stricter path", () => {
+    for (const answers of [
+      intentionalAnswers,
+      { ...intentionalAnswers, requires_pull_requests: true },
+    ]) {
+      const rendered = renderIntentional(answers);
+      assert.ok(
+        !existsSync(
+          join(rendered.target, ".github/workflows/release-contents.yml"),
+        ),
+      );
+    }
+  });
+});
+
+// A repository with two release units, app and app-docs, as Intentional's
+// are shaped: app is published to the GitHub Release and npm, and app-docs
+// is released on its own tag and published nowhere. Its origin is a bare
+// repository beside it.
+const intentionalHooks = [
+  "docs publish-docs.yml intentional-docs follows=github-release",
+  "product-page publish-docs.yml intentional follows=github-release permissions=contents:read,pages:write",
+];
+
+const jobsOf = (rendered, workflow) =>
+  JSON.parse(
+    ok("yq", [
+      "-o=json",
+      ".jobs",
+      join(rendered.target, ".github/workflows", workflow),
+    ]),
+  );
+
+// A copy of the template that also offers the Versioned level, which this
+// version of the template does not, so the Versioned job graph of
+// run-<hook>.yml can be rendered.
+const versionedTemplate = () => {
+  const copy = mkdtempSync(join(scratch, "template-versioned-"));
+  cpSync(template, copy, { recursive: true });
+  const file = join(copy, "template.yml");
+  const text = readFileSync(file, "utf8");
+  assert.match(text, /rendered_levels: \[tracked\]/);
+  writeFileSync(
+    file,
+    text.replace(
+      "rendered_levels: [tracked]",
+      "rendered_levels: [versioned, tracked]",
+    ),
+  );
+  return copy;
+};
+
+describe("a release hook's workflow", () => {
+  test("passes actionlint and uses the saga's job names", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    });
+    actionlint(rendered.target);
+    assertSagaJobNames(rendered);
+  });
+
+  test("at the Tracked level, runs the hook only in the attempt whose own verification asked", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    });
+    const jobs = jobsOf(rendered, "run-product-page.yml");
+    assert.deepEqual(Object.keys(jobs), ["verify", "hook", "report"]);
+    // GitHub Actions expressions, which the job's outputs are.
+    const expression = (text) => `$\{{ ${text} }}`;
+    assert.deepEqual(jobs.verify.outputs, {
+      decision: expression("steps.verify.outputs.answer"),
+      attempt: expression("steps.attempt.outputs.attempt"),
+    });
+    assert.ok(
+      jobs.verify.steps.some(
+        (step) => step.uses === "./.github/actions/intentional-release/verify",
+      ),
+    );
+    assert.equal(
+      jobs.verify.steps.find((step) => step.id === "attempt").run,
+      'echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"',
+    );
+    assert.equal(jobs.hook.needs, "verify");
+    assert.equal(
+      jobs.hook.if,
+      "needs.verify.outputs.decision == 'run' && needs.verify.outputs.attempt == github.run_attempt",
+    );
+    assert.equal(jobs.hook.uses, "./.github/workflows/publish-docs.yml");
+    assert.equal(jobs.hook.secrets, "inherit");
+    assert.deepEqual(jobs.hook.permissions, {
+      contents: "read",
+      pages: "write",
+    });
+    assert.deepEqual(jobs.report.needs, ["verify", "hook"]);
+    assert.equal(
+      jobs.report.if,
+      "always() && needs.verify.result == 'success' && needs.verify.outputs.decision == 'run'",
+    );
+    // A hook that names no permissions gets contents: read.
+    assert.deepEqual(jobsOf(rendered, "run-docs.yml").hook.permissions, {
+      contents: "read",
+    });
+  });
+
+  test("at the Versioned level, calls the hook without verification and reports its result", () => {
+    const rendered = renderIntentional(
+      { ...intentionalAnswers, hooks: intentionalHooks, level: "versioned" },
+      { templateCopy: versionedTemplate() },
+    );
+    const jobs = jobsOf(rendered, "run-docs.yml");
+    assert.deepEqual(Object.keys(jobs), ["hook", "report"]);
+    assert.equal(jobs.hook.needs, undefined);
+    assert.equal(jobs.hook.if, undefined);
+    assert.equal(jobs.hook.uses, "./.github/workflows/publish-docs.yml");
+    assert.equal(jobs.report.needs, "hook");
+    assert.equal(jobs.report.if, "always()");
+    actionlint(rendered.target);
+    // Its header says a re-run runs the hook again, which it does here.
+    const header = rendered.text(".github/workflows/run-docs.yml");
+    assert.match(
+      header,
+      /# that includes the hook job runs the hook's workflow again/,
+    );
+    assert.doesNotMatch(header, /does no work of the hook's/);
+  });
+
+  test("at the Tracked level, says a re-run of failed jobs does no work of the hook's", () => {
+    const header = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    }).text(".github/workflows/run-docs.yml");
+    assert.match(
+      header,
+      /# hook's jobs, does no work of the hook's, because the hook job runs only in/,
+    );
+    assert.doesNotMatch(header, /runs the hook's workflow again/);
+  });
+
+  test("grants every GitHub token scope the interview takes, and passes actionlint", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: [
+        "docs publish-docs.yml intentional-docs permissions=actions:read,artifact-metadata:write,attestations:write,checks:write,contents:read,deployments:write,discussions:read,id-token:write,issues:none,models:read,packages:read,pages:write,pull-requests:read,repository-projects:none,security-events:read,statuses:write",
+      ],
+    });
+    assert.equal(
+      Object.keys(jobsOf(rendered, "run-docs.yml").hook.permissions).length,
+      16,
+    );
+    actionlint(rendered.target);
+  });
+
+  test("reports StepSucceeded for a successful hook and StepFailed with any other result", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    });
+    const script = stepScript(
+      rendered.text(".github/workflows/run-docs.yml"),
+      "Choose the event",
+    );
+    for (const [hook, type, result] of [
+      ["success", "StepSucceeded", {}],
+      ["failure", "StepFailed", { job_result: "failure" }],
+      ["cancelled", "StepFailed", { job_result: "cancelled" }],
+      ["skipped", "StepFailed", { job_result: "skipped" }],
+    ]) {
+      const output = join(rendered.target, `event-${hook}`);
+      writeFileSync(output, "");
+      ok("bash", ["-c", script], {
+        env: { HOOK: hook, GITHUB_OUTPUT: output },
+      });
+      const lines = Object.fromEntries(
+        readFileSync(output, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => line.split(/=(.*)/s).slice(0, 2)),
+      );
+      assert.equal(lines.type, type, hook);
+      const body = JSON.parse(lines.body);
+      assert.deepEqual(body, { result }, hook);
+      validateEvent({ type, release: "0.6.0", step: "ran:docs", body });
+    }
+  });
+
+  test("refuses a dispatch for another step", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    });
+    const script = stepScript(
+      rendered.text(".github/workflows/run-docs.yml"),
+      "Check the step",
+    );
+    const env = { EXPECTED: "ran:docs" };
+    assert.equal(
+      run("bash", ["-c", script], { env: { ...env, STEP: "ran:docs" } }).status,
+      0,
+    );
+    const other = run("bash", ["-c", script], {
+      env: { ...env, STEP: "ran:product-page" },
+    });
+    assert.equal(other.status, 1);
+    assert.match(other.stdout, /runs the step ran:docs, not ran:product-page/);
+  });
+});
+
+const appModelConfig = `$schema: https://intentional.foo/schemas/config.yml
+contract: contract-2
+release-units:
+  app:
+    path: .
+    projections:
+      - adapter: npm
+        file: package.json
+        mode: committed
+    tags:
+      primary:
+        role: primary
+        template: "{version}"
+  app-docs:
+    path: docs
+    depends-on:
+      - app
+    projections:
+      - adapter: yaml
+        file: /docs/docs.yml
+        pointer: /version
+        mode: committed
+    tags:
+      primary:
+        role: primary
+        template: "{id}@{version}"
+`;
+
+let repositories = 0;
+const repository = ({
+  githubReleaseUnit = "app",
+  requiresPullRequests = false,
+  hooks = [],
+  workflows = {},
+} = {}) => {
+  repositories += 1;
+  const root = mkdtempSync(join(scratch, `repository-${repositories}-`));
+  const origin = join(root, "origin.git");
+  const seed = join(root, "seed");
+  ok("git", ["init", "--quiet", "--bare", origin]);
+  ok("git", ["clone", "--quiet", origin, seed]);
+  writeFileSync(
+    join(seed, "package.json"),
+    `${JSON.stringify({ name: "@example/app", version: "1.0.0" }, null, 2)}\n`,
+  );
+  mkdirSync(join(seed, "docs"));
+  writeFileSync(join(seed, "docs/docs.yml"), "version: 0.1.0\n");
+  writeFileSync(join(seed, "CHANGELOG.md"), "# Changelog\n");
+  writeFileSync(join(seed, "docs/CHANGELOG.md"), "# Changelog\n");
+  mkdirSync(join(seed, ".intentional"));
+  writeFileSync(join(seed, ".intentional/config.yml"), appModelConfig);
+  ok("intentional", ["model"], { cwd: seed });
+  applied(
+    {
+      targets: ["github-release", "npm"],
+      github_release_builds: ["linux ubuntu-latest"],
+      github_release_unit: githubReleaseUnit,
+      npm_from_release: true,
+      ci_workflow: "CI",
+      requires_pull_requests: requiresPullRequests,
+      reaches_users: true,
+      hooks,
+    },
+    { target: seed },
+  );
+  for (const [file, content] of Object.entries(workflows)) {
+    writeFileSync(join(seed, ".github/workflows", file), content);
+  }
+  ok("git", ["add", "--all"], { cwd: seed });
+  ok(
+    "git",
+    ["commit", "--quiet", "--message", "chore: adopt the release chain"],
+    {
+      cwd: seed,
+    },
+  );
+  ok("intentional", ["tag", "--baseline"], { cwd: seed });
+  ok("git", ["push", "--quiet", "origin", "main", "--tags"], { cwd: seed });
+
+  const change = (unit, bump, message, files = {}) => {
+    ok("git", ["pull", "--quiet", "--rebase", "origin", "main"], { cwd: seed });
+    for (const [path, content] of Object.entries(files)) {
+      writeFileSync(join(seed, path), content);
+    }
+    if (unit) {
+      ok(
+        "intentional",
+        ["add", "--release-unit", `${unit}:${bump}`, "--message", message],
+        { cwd: seed },
+      );
+    }
+    ok("git", ["add", "--all"], { cwd: seed });
+    ok("git", ["commit", "--quiet", "--message", message], { cwd: seed });
+    ok("git", ["push", "--quiet", "origin", "main"], { cwd: seed });
+  };
+
+  let checkouts = 0;
+  // A checkout of the default branch's tip, as version.yml makes.
+  const checkout = (ref = "main") => {
+    checkouts += 1;
+    const directory = join(root, `checkout-${checkouts}`);
+    ok("git", ["clone", "--quiet", origin, directory]);
+    ok("git", ["checkout", "--quiet", "--detach", ref], { cwd: directory });
+    return directory;
+  };
+
+  const cut = (route, { directory = checkout(), env = {} } = {}) => {
+    checkouts += 1;
+    const output = join(root, `output-${checkouts}`);
+    writeFileSync(output, "");
+    const result = run(
+      "bash",
+      [
+        ".github/actions/intentional-release/cut/cut.sh",
+        route,
+        "main",
+        join(root, `work-${checkouts}`),
+      ],
+      {
+        cwd: directory,
+        env: {
+          GITHUB_OUTPUT: output,
+          GIT_AUTHOR_NAME: "github-actions[bot]",
+          GIT_COMMITTER_NAME: "github-actions[bot]",
+          ...env,
+        },
+      },
+    );
+    return { ...result, outputs: outputsOf(output), directory };
+  };
+
+  const describeRelease = (release, directory = checkout(release)) => {
+    const output = join(root, `describe-${release.replace(/\W/g, "-")}`);
+    writeFileSync(output, "");
+    const result = run(
+      "bash",
+      [
+        ".github/actions/intentional-release/describe/describe.sh",
+        release,
+        join(root, `describe-work-${checkouts}`),
+      ],
+      { cwd: directory, env: { GITHUB_OUTPUT: output } },
+    );
+    return { ...result, outputs: outputsOf(output) };
+  };
+
+  const at = (ref) => ok("git", ["rev-parse", ref], { cwd: origin });
+  const tagsAt = (ref) =>
+    ok("git", ["tag", "--points-at", ref], { cwd: origin })
+      .split("\n")
+      .filter(Boolean)
+      .sort();
+  const subject = (ref) =>
+    ok("git", ["log", "-1", "--format=%s", ref], { cwd: origin });
+
+  return {
+    root,
+    origin,
+    seed,
+    change,
+    checkout,
+    cut,
+    describeRelease,
+    at,
+    tagsAt,
+    subject,
+  };
+};
+
+const outputsOf = (file) => {
+  const outputs = {};
+  const lines = readFileSync(file, "utf8").split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = lines[index].match(/^([^<]+)<<(.+)$/);
+    if (!match) continue;
+    const end = lines.indexOf(match[2], index + 1);
+    outputs[match[1]] = lines.slice(index + 1, end).join("\n");
+    index = end;
+  }
+  return outputs;
+};
+
+// The ReleaseStarted a cut's report job sends, checked against the message
+// specification.
+const releaseStarted = (outputs) => {
+  const event = {
+    type: "ReleaseStarted",
+    release: outputs.release,
+    body: JSON.parse(outputs["event-body"]),
+  };
+  validateEvent(event);
+  const { plan } = event.body;
+  assert.equal(plan.units[0].tag, event.release);
+  assert.deepEqual(
+    planProblems(
+      plan,
+      plan.units.map(({ id }) => id),
+    ),
+    [],
+  );
+  return plan;
+};
+
+describe("the cut on the default branch route", () => {
+  test("lands the version commit and its tag together, and reports the release plan", () => {
+    const repo = repository();
+    repo.change("app", "minor", "Add a feature.");
+    const cut = repo.cut("direct");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(repo.subject("main"), "chore(release): app 1.1.0");
+    assert.deepEqual(repo.tagsAt("main"), ["1.1.0"]);
+    assert.equal(cut.outputs.release, "1.1.0");
+    assert.deepEqual(JSON.parse(cut.outputs.units), [
+      { id: "app", version: "1.1.0", tag: "1.1.0" },
+    ]);
+    const plan = releaseStarted(cut.outputs);
+    assert.deepEqual(Object.keys(plan.targets), ["github-release", "npm"]);
+    assert.deepEqual(plan.targets.npm.follows, ["github-release"]);
+    assert.deepEqual(plan.units, [
+      { id: "app", version: "1.1.0", tag: "1.1.0" },
+    ]);
+    const verified = JSON.parse(
+      run("intentional", ["verify", "1.1.0", "--json"], {
+        cwd: repo.checkout(),
+      }).stdout,
+    );
+    assert.equal(verified.verified, true, JSON.stringify(verified));
+    // The next cut finds nothing to release.
+    const again = repo.cut("direct");
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.match(again.stdout, /the last release, app 1\.1\.0, is tagged/);
+  });
+
+  test("a release that carries no unit a target publishes has no publish target", () => {
+    const repo = repository();
+    repo.change("app-docs", "patch", "Fix the docs.");
+    const cut = repo.cut("direct");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs.release, "app-docs@0.1.1");
+    const plan = releaseStarted(cut.outputs);
+    assert.deepEqual(plan.targets, {});
+    assert.deepEqual(plan.gates, [
+      "all-smoked",
+      "release-order",
+      "release-complete",
+    ]);
+    assert.deepEqual(plan.workflows, {
+      built: "release.yml",
+      announced: "announce.yml",
+    });
+  });
+
+  test("a release of both units is named by the first unit's tag", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "minor", "Document the fix.");
+    const cut = repo.cut("direct");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.deepEqual(repo.tagsAt("main"), ["1.0.1", "app-docs@0.1.1"]);
+    assert.equal(cut.outputs.release, "1.0.1");
+    const plan = releaseStarted(cut.outputs);
+    assert.deepEqual(
+      plan.units.map(({ id }) => id),
+      ["app", "app-docs"],
+    );
+    assert.deepEqual(Object.keys(plan.targets), ["github-release", "npm"]);
+  });
+
+  test("commits what the after-apply command changes with the version commit", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    const cut = repo.cut("direct", {
+      env: { AFTER_APPLY: "jq -r .version package.json > app.lock" },
+    });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(
+      ok("git", ["show", "main:app.lock"], { cwd: repo.origin }),
+      "1.0.1",
+    );
+    assert.deepEqual(repo.tagsAt("main"), ["1.0.1"]);
+  });
+
+  test("cuts only at the tip of the default branch", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    const stale = repo.checkout();
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    const tip = repo.at("main");
+    const cut = repo.cut("direct", { directory: stale });
+    assert.equal(cut.status, 0, cut.stderr);
+    assert.match(cut.stdout, /main has moved on/);
+    assert.deepEqual(cut.outputs, {});
+    assert.equal(repo.at("main"), tip);
+    assert.deepEqual(repo.tagsAt("main"), []);
+  });
+});
+
+describe("the cut on the release pull request route", () => {
+  test("keeps release/next one version commit ahead of the default branch", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "minor", "Add a feature.");
+    const main = repo.at("main");
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(repo.at("main"), main);
+    assert.equal(repo.at("release/next^"), main);
+    assert.equal(repo.subject("release/next"), "chore(release): app 1.1.0");
+    assert.deepEqual(repo.tagsAt("release/next"), []);
+    assert.equal(cut.outputs["pull-request"], "true");
+    assert.equal(cut.outputs.base, main);
+    assert.equal(cut.outputs.title, "chore(release): app 1.1.0");
+    const body = readFileSync(cut.outputs["pull-request-body"], "utf8");
+    assert.match(body, /^Merge this pull request when you want to release\./);
+    assert.match(body, /### app 1\.1\.0\n\n### Features\n\n- Add a feature\./);
+    assert.equal(cut.outputs.release, undefined);
+
+    // A cut with nothing new leaves the branch as it is.
+    const branch = repo.at("release/next");
+    const again = repo.cut("pull-request");
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /release\/next already holds this release/);
+    assert.equal(repo.at("release/next"), branch);
+  });
+
+  test("leaves release/next alone when the default branch moves during the cut", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    const other = repo.checkout();
+    const cut = repo.cut("pull-request", {
+      env: {
+        AFTER_APPLY: `git -C '${other}' commit --quiet --allow-empty --message moved && git -C '${other}' push --quiet origin HEAD:main`,
+      },
+    });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.match(cut.stdout, /main has moved on/);
+    assert.deepEqual(cut.outputs, {});
+    assert.equal(
+      run("git", ["rev-parse", "--verify", "--quiet", "release/next"], {
+        cwd: repo.origin,
+      }).status,
+      1,
+    );
+  });
+
+  test("does not overwrite a release/next that changed during the cut", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    repo.change("app", "minor", "Add a feature.");
+    // Someone pushes release/next while the next cut runs.
+    const other = repo.checkout();
+    const cut = repo.cut("pull-request", {
+      env: {
+        AFTER_APPLY: `git -C '${other}' commit --quiet --allow-empty --message by-hand && git -C '${other}' push --quiet --force origin HEAD:release/next`,
+      },
+    });
+    assert.notEqual(cut.status, 0);
+    assert.match(cut.stderr, /release\/next changed while this cut ran/);
+    assert.equal(cut.outputs["pull-request"], undefined);
+    assert.equal(repo.subject("release/next"), "by-hand");
+  });
+
+  test("tags the merged release pull request, though the default branch moved meanwhile", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "minor", "Add a feature.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    // A person merges the release pull request with a merge commit.
+    const merge = repo.checkout();
+    ok("git", ["fetch", "--quiet", "origin", "release/next"], { cwd: merge });
+    ok(
+      "git",
+      ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", "Merge release/next"],
+      {
+        cwd: merge,
+      },
+    );
+    ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: merge });
+
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.deepEqual(repo.tagsAt("main"), ["1.1.0"]);
+    assert.equal(cut.outputs.release, "1.1.0");
+    releaseStarted(cut.outputs);
+    const verified = JSON.parse(
+      run("intentional", ["verify", "1.1.0", "--json"], {
+        cwd: repo.checkout(),
+      }).stdout,
+    );
+    assert.equal(verified.verified, true, JSON.stringify(verified));
+    const again = repo.cut("pull-request");
+    assert.deepEqual(again.outputs, {});
+  });
+
+  test("tags the commit that landed the release pull request, not a later one", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    const merge = repo.checkout();
+    ok("git", ["fetch", "--quiet", "origin", "release/next"], { cwd: merge });
+    ok(
+      "git",
+      ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", "Merge release/next"],
+      { cwd: merge },
+    );
+    ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: merge });
+    const landed = repo.at("main");
+    // A change with no intent lands before version.yml runs for the merge.
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(repo.at("1.0.1^{commit}"), landed);
+    assert.deepEqual(repo.tagsAt("main"), []);
+    releaseStarted(cut.outputs);
+    const verified = JSON.parse(
+      run("intentional", ["verify", "1.0.1", "--json"], {
+        cwd: repo.checkout(),
+      }).stdout,
+    );
+    assert.equal(verified.verified, true, JSON.stringify(verified));
+  });
+
+  test("tags a squash-merged release pull request", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    const merge = repo.checkout();
+    ok("git", ["fetch", "--quiet", "origin", "release/next"], { cwd: merge });
+    ok("git", ["merge", "--quiet", "--squash", "FETCH_HEAD"], { cwd: merge });
+    ok(
+      "git",
+      ["commit", "--quiet", "--message", "chore(release): app 1.0.1 (#7)"],
+      {
+        cwd: merge,
+      },
+    );
+    ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: merge });
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.deepEqual(repo.tagsAt("main"), ["1.0.1"]);
+    releaseStarted(cut.outputs);
+  });
+
+  test("folds a change that merged before the release pull request into it, and tags the merged fold", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    // A change with an intent merges, and then the release pull request
+    // merges before version.yml rebuilds it.
+    repo.change("app", "minor", "Add a feature.");
+    const merge = repo.checkout();
+    ok("git", ["fetch", "--quiet", "origin", "release/next"], { cwd: merge });
+    ok(
+      "git",
+      ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", "Merge release/next"],
+      {
+        cwd: merge,
+      },
+    );
+    ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: merge });
+
+    const fold = repo.cut("pull-request");
+    assert.equal(fold.status, 0, fold.stdout + fold.stderr);
+    assert.deepEqual(repo.tagsAt("main"), []);
+    assert.equal(fold.outputs.release, undefined);
+    assert.equal(fold.outputs.title, "chore(release): app 1.1.0");
+    const body = readFileSync(fold.outputs["pull-request-body"], "utf8");
+    assert.match(body, /- Add a feature\./);
+    assert.match(body, /- Fix the app\./);
+
+    // A person merges the rebuilt release pull request, and the next cut
+    // tags the commit that landed it with the folded version.
+    const again = repo.checkout();
+    ok("git", ["fetch", "--quiet", "origin", "release/next"], { cwd: again });
+    ok(
+      "git",
+      ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", "Merge release/next"],
+      { cwd: again },
+    );
+    ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: again });
+    const landed = repo.at("main");
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs.release, "1.1.0");
+    assert.equal(repo.at("1.1.0^{commit}"), landed);
+    assert.equal(
+      run("git", ["rev-parse", "--verify", "--quiet", "refs/tags/1.0.1"], {
+        cwd: repo.origin,
+      }).status,
+      1,
+    );
+    const plan = releaseStarted(cut.outputs);
+    assert.deepEqual(plan.units, [
+      { id: "app", version: "1.1.0", tag: "1.1.0" },
+    ]);
+    const verified = JSON.parse(
+      run("intentional", ["verify", "1.1.0", "--json"], {
+        cwd: repo.checkout(),
+      }).stdout,
+    );
+    assert.equal(verified.verified, true, JSON.stringify(verified));
+    const described = repo.describeRelease("1.1.0");
+    assert.equal(described.status, 0, described.stdout + described.stderr);
+    const notes = readFileSync(described.outputs.notes, "utf8");
+    assert.match(notes, /- Add a feature\./);
+    assert.match(notes, /- Fix the app\./);
+  });
+});
+
+// A repository's own docs workflow, as a release hook's workflow and with
+// each of the problems the hook check refuses.
+const docsWorkflow = (on) =>
+  `name: Publish docs
+on:
+${on}
+permissions: {}
+jobs:
+  publish:
+    name: Publish to the docs site
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - run: echo "Publishing the docs at $GITHUB_REF_NAME"
+`;
+const callable = docsWorkflow("  workflow_call:\n  workflow_dispatch:");
+const docsHook = "docs publish-docs.yml app-docs follows=github-release";
+const pageHook = "product-page publish-docs.yml app follows=github-release";
+
+// Runs hooks.sh on a directory holding the plan data and the workflows given,
+// and returns its exit status, errors, warnings and the job summary.
+let checks = 0;
+const checkHooks = (
+  { hooks = {}, wrappers = {}, workflows = {}, level = "tracked" },
+  phase = "landed",
+) => {
+  checks += 1;
+  const directory = mkdtempSync(join(scratch, `hooks-${checks}-`));
+  mkdirSync(join(directory, ".github/intentional"), { recursive: true });
+  mkdirSync(join(directory, ".github/workflows"));
+  writeFileSync(
+    join(directory, ".github/intentional/plan.json"),
+    JSON.stringify({ level, hooks }),
+  );
+  for (const [name, uses] of Object.entries(wrappers)) {
+    writeFileSync(
+      join(directory, `.github/workflows/run-${name}.yml`),
+      `name: Release hook ${name}\non: workflow_dispatch\njobs:\n  hook:\n    uses: ${uses}\n    secrets: inherit\n`,
+    );
+  }
+  for (const [file, content] of Object.entries(workflows)) {
+    writeFileSync(join(directory, ".github/workflows", file), content);
+  }
+  const summary = join(directory, "summary.md");
+  const refusals = join(directory, "refusals.md");
+  const result = run(
+    "bash",
+    [
+      join(
+        template,
+        "template/.github/actions/intentional-release/cut/hooks.sh",
+      ),
+      directory,
+      phase,
+    ],
+    { env: { GITHUB_STEP_SUMMARY: summary, HOOKS_REFUSALS: refusals } },
+  );
+  const lines = (prefix) =>
+    result.stdout.split("\n").filter((line) => line.startsWith(prefix));
+  return {
+    status: result.status,
+    errors: lines("::error "),
+    warnings: lines("::warning "),
+    summary: existsSync(summary) ? readFileSync(summary, "utf8") : "",
+    refusals: existsSync(refusals) ? readFileSync(refusals, "utf8") : "",
+  };
+};
+// Plan data that is not exactly one JSON object: jq reads an empty or
+// whitespace-only file as no value, and reads two values one after another.
+const plansFromCommits = [
+  ["", "an empty file"],
+  [" \n\t\n", "whitespace only"],
+  ['{"level":"tracked"}\n{"level":"tracked"}\n', "two values"],
+];
+const unreadablePlans = [
+  ...plansFromCommits,
+  ["null\n", "null"],
+  ["[]\n", "an array"],
+  ["{ not json", "not JSON"],
+];
+const docsHookAt = (on) => ({
+  hooks: { docs: { release_unit: "app-docs", follows: [] } },
+  wrappers: { docs: "./.github/workflows/publish-docs.yml" },
+  workflows: { "publish-docs.yml": docsWorkflow(on) },
+});
+
+describe("the hook check before a release is tagged", () => {
+  test("warns of each workflow that starts on a tag push, a tag's creation or a GitHub Release and is not a hook", () => {
+    const tagStarted = {
+      "bare-push.yml": "  push",
+      "event-list.yml": null,
+      "tags.yml": "  push:\n    tags: ['v*']",
+      "tags-ignore.yml": "  push:\n    tags-ignore: ['v*']",
+      "branches-and-tags-ignore.yml":
+        "  push:\n    branches: [main]\n    tags-ignore: ['v*']",
+      "paths-only.yml": "  push:\n    paths: ['docs/**']",
+      "create.yml": "  create:",
+    };
+    const workflows = Object.fromEntries(
+      Object.entries(tagStarted).map(([file, on]) => [
+        file,
+        on === null
+          ? docsWorkflow("  [push, pull_request]").replace("on:\n  [", "on: [")
+          : docsWorkflow(on),
+      ]),
+    );
+    workflows["release.yml"] = docsWorkflow(
+      "  release:\n    types: [published]",
+    );
+    workflows["branch-push.yml"] = docsWorkflow(
+      "  push:\n    branches: [main]",
+    );
+    workflows["pull-request.yml"] = docsWorkflow("  pull_request:");
+    workflows["dispatch.yml"] = docsWorkflow("  workflow_dispatch:");
+    const check = checkHooks({ workflows });
+    assert.equal(check.status, 0, check.errors.join("\n"));
+    assert.deepEqual(check.errors, []);
+    const warned = (pattern) =>
+      check.warnings
+        .filter((line) => pattern.test(line))
+        .map((line) => line.match(/file=\.github\/workflows\/([^:]+)::/)[1])
+        .sort();
+    assert.deepEqual(
+      warned(/starts on a tag push or a tag's creation/),
+      Object.keys(tagStarted).sort(),
+    );
+    assert.deepEqual(warned(/starts on a GitHub Release/), ["release.yml"]);
+    for (const line of check.warnings) {
+      assert.match(
+        line,
+        /A workflow meant to run for each release is a release hook/,
+      );
+    }
+    assert.match(
+      check.warnings.find((line) => line.includes("tags.yml")),
+      /At the Tracked level the chain's tags start no workflow/,
+    );
+    assert.match(
+      check.warnings.find((line) => line.includes("release.yml")),
+      /start no workflow at any level/,
+    );
+    assert.equal(
+      check.summary.split("\n").filter((line) => line.startsWith("- ")).length,
+      check.warnings.length,
+    );
+  });
+
+  test("says a tag-started workflow starts outside the release at the Proven level", () => {
+    const check = checkHooks({
+      level: "proven",
+      workflows: { "tags.yml": docsWorkflow("  push:\n    tags: ['v*']") },
+    });
+    assert.equal(check.status, 0);
+    assert.match(
+      check.warnings[0],
+      /At the Proven level the release authority's push of a tag starts it when its filter matches the tag, outside the release/,
+    );
+  });
+
+  test("passes a hook's workflow that is callable and starts on no tag or GitHub Release", () => {
+    const check = checkHooks(
+      docsHookAt(
+        "  workflow_call:\n    inputs:\n      ref:\n        type: string\n  workflow_dispatch:\n  push:\n    branches: [main]",
+      ),
+    );
+    assert.equal(check.status, 0, check.errors.join("\n"));
+    assert.deepEqual(check.errors, []);
+    assert.deepEqual(check.warnings, []);
+  });
+
+  test("refuses a hook's workflow that is not callable, needs an input, or starts on a tag or a GitHub Release", () => {
+    for (const [on, problem] of [
+      ["  workflow_dispatch:", /does not declare workflow_call/],
+      [
+        "  workflow_call:\n    inputs:\n      ref:\n        required: true\n        type: string",
+        /declares required workflow_call inputs: ref/,
+      ],
+      ["  workflow_call:\n  push:\n    tags: ['v*']", /starts on a tag push/],
+      ["  workflow_call:\n  push:", /starts on a tag push/],
+      ["  workflow_call:\n  create:", /starts on create/],
+      [
+        "  workflow_call:\n  release:\n    types: [published]",
+        /starts on a GitHub Release/,
+      ],
+    ]) {
+      const check = checkHooks(docsHookAt(on));
+      assert.equal(check.status, 1, on);
+      assert.ok(
+        check.errors.some((line) => problem.test(line)),
+        `${on}: ${check.errors.join("\n")}`,
+      );
+      assert.match(check.refusals, problem, on);
+      // A hook's own workflow is refused, not warned of.
+      assert.deepEqual(check.warnings, [], on);
+    }
+  });
+
+  test("refuses a hook whose run workflow or workflow is missing", () => {
+    const noWrapper = checkHooks({
+      hooks: { docs: { release_unit: "app-docs", follows: [] } },
+    });
+    assert.equal(noWrapper.status, 1);
+    assert.match(
+      noWrapper.errors[0],
+      /has no workflow \.github\/workflows\/run-docs\.yml/,
+    );
+    const noWorkflow = checkHooks({
+      hooks: { docs: { release_unit: "app-docs", follows: [] } },
+      wrappers: { docs: "./.github/workflows/publish-docs.yml" },
+    });
+    assert.equal(noWorkflow.status, 1);
+    assert.match(
+      noWorkflow.errors[0],
+      /runs \.github\/workflows\/publish-docs\.yml, which does not exist/,
+    );
+    const elsewhere = checkHooks({
+      hooks: { docs: { release_unit: "app-docs", follows: [] } },
+      wrappers: { docs: "example/docs/.github/workflows/publish.yml@main" },
+    });
+    assert.equal(elsewhere.status, 1);
+    assert.match(elsewhere.errors[0], /not a workflow of this repository/);
+  });
+
+  test("warns of a workflow that is not a hook and cannot be read, and goes on", () => {
+    const unreadable = "name: Broken\non: [push,\njobs: {\n";
+    for (const configured of [{}, docsHookAt("  workflow_call:")]) {
+      const check = checkHooks({
+        ...configured,
+        workflows: {
+          ...(configured.workflows ?? {}),
+          "broken.yml": unreadable,
+        },
+      });
+      assert.equal(check.status, 0, check.errors.join("\n"));
+      assert.deepEqual(check.errors, []);
+      assert.equal(check.warnings.length, 1);
+      assert.match(
+        check.warnings[0],
+        /file=\.github\/workflows\/broken\.yml::\.github\/workflows\/broken\.yml cannot be read as YAML.*so the cut goes on/,
+      );
+    }
+  });
+
+  test("refuses, by name, a hook's workflow, its run workflow or the plan data that cannot be read", () => {
+    const unreadable = "name: Broken\non: [push,\njobs: {\n";
+    const hooked = checkHooks({
+      ...docsHookAt("  workflow_call:"),
+      workflows: { "publish-docs.yml": unreadable },
+    });
+    assert.equal(hooked.status, 1);
+    assert.match(
+      hooked.errors[0],
+      /cannot read \.github\/workflows\/publish-docs\.yml, the workflow of the release hook docs, as YAML/,
+    );
+    assert.match(hooked.refusals, /publish-docs\.yml/);
+
+    const wrapper = checkHooks(docsHookAt("  workflow_call:"));
+    const broken = checkHooks({
+      hooks: { docs: { release_unit: "app-docs", follows: [] } },
+      wrappers: { docs: "[unfinished" },
+      workflows: { "publish-docs.yml": callable },
+    });
+    assert.equal(wrapper.status, 0);
+    assert.equal(broken.status, 1);
+    assert.match(
+      broken.errors[0],
+      /cannot read \.github\/workflows\/run-docs\.yml as YAML/,
+    );
+
+    const plan = checkHooks({ workflows: { "publish-docs.yml": callable } });
+    assert.equal(plan.status, 0);
+    const directory = mkdtempSync(join(scratch, "hooks-plan-"));
+    mkdirSync(join(directory, ".github/intentional"), { recursive: true });
+    mkdirSync(join(directory, ".github/workflows"));
+    writeFileSync(
+      join(directory, ".github/intentional/plan.json"),
+      "{ not json",
+    );
+    const unreadablePlan = run("bash", [
+      join(
+        template,
+        "template/.github/actions/intentional-release/cut/hooks.sh",
+      ),
+      directory,
+      "direct",
+    ]);
+    assert.equal(unreadablePlan.status, 1);
+    assert.match(
+      unreadablePlan.stdout,
+      /cannot read \.github\/intentional\/plan\.json as one JSON object/,
+    );
+  });
+
+  test("refuses plan data that is not exactly one JSON object", () => {
+    for (const [content, shape] of unreadablePlans) {
+      const directory = mkdtempSync(join(scratch, "hooks-plan-shape-"));
+      mkdirSync(join(directory, ".github/intentional"), { recursive: true });
+      mkdirSync(join(directory, ".github/workflows"));
+      writeFileSync(join(directory, ".github/intentional/plan.json"), content);
+      for (const phase of ["direct", "candidate", "landed"]) {
+        const check = run("bash", [
+          join(
+            template,
+            "template/.github/actions/intentional-release/cut/hooks.sh",
+          ),
+          directory,
+          phase,
+        ]);
+        assert.equal(check.status, 1, `${shape}, ${phase}`);
+        assert.match(
+          check.stdout,
+          /::error file=\.github\/intentional\/plan\.json::version\.yml cannot read \.github\/intentional\/plan\.json as one JSON object/,
+          `${shape}, ${phase}`,
+        );
+      }
+    }
+  });
+
+  test("says how each phase's refusal is fixed", () => {
+    const broken = docsHookAt("  workflow_dispatch:");
+    assert.match(
+      checkHooks(broken, "direct").errors[0],
+      /Fix it on the default branch: the next cut applies the pending intents again/,
+    );
+    assert.match(
+      checkHooks(broken, "candidate").errors[0],
+      /Fix it before you merge the release pull request/,
+    );
+    assert.match(
+      checkHooks(broken, "landed").errors[0],
+      /land the fix with an intent for a release unit this release carries/,
+    );
+  });
+});
+
+describe("the cut with release hooks", () => {
+  test("names in the plan only the hooks of the release units the release carries", () => {
+    const repo = repository({
+      hooks: [docsHook, pageHook],
+      workflows: { "publish-docs.yml": callable },
+    });
+    repo.change("app-docs", "patch", "Fix the docs.");
+    const docsOnly = repo.cut("direct");
+    assert.equal(docsOnly.status, 0, docsOnly.stdout + docsOnly.stderr);
+    const plan = releaseStarted(docsOnly.outputs);
+    // The GitHub Release publishes app, so a docs-only release has none, and
+    // docs follows no target.
+    assert.deepEqual(plan.hooks, {
+      docs: { release_unit: "app-docs", follows: [] },
+    });
+    assert.equal(plan.workflows["ran:docs"], "run-docs.yml");
+    assert.equal(plan.workflows["ran:product-page"], undefined);
+
+    repo.change("app", "minor", "Add a feature.");
+    const appOnly = repo.cut("direct");
+    assert.equal(appOnly.status, 0, appOnly.stdout + appOnly.stderr);
+    assert.deepEqual(releaseStarted(appOnly.outputs).hooks, {
+      "product-page": { release_unit: "app", follows: ["github-release"] },
+    });
+
+    // A release of both units keeps docs behind the GitHub Release.
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "patch", "Fix the docs again.");
+    const both = repo.cut("direct");
+    assert.equal(both.status, 0, both.stdout + both.stderr);
+    const bothPlan = releaseStarted(both.outputs);
+    assert.deepEqual(bothPlan.hooks, {
+      docs: { release_unit: "app-docs", follows: ["github-release"] },
+      "product-page": { release_unit: "app", follows: ["github-release"] },
+    });
+  });
+
+  test("on the default branch route, lands nothing while a hook is refused, and tags once it is fixed", () => {
+    const repo = repository({
+      hooks: [docsHook],
+      workflows: {
+        "publish-docs.yml": docsWorkflow(
+          "  workflow_call:\n  push:\n    tags: ['app-docs@*']",
+        ),
+      },
+    });
+    repo.change("app", "minor", "Add a feature.");
+    const main = repo.at("main");
+    const refused = repo.cut("direct");
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stdout, /starts on a tag push/);
+    assert.equal(repo.at("main"), main);
+    assert.deepEqual(repo.tagsAt("main"), []);
+    assert.equal(refused.outputs.release, undefined);
+
+    repo.change(null, null, "ci: let run-docs.yml call the docs workflow", {
+      ".github/workflows/publish-docs.yml": callable,
+    });
+    const fixed = repo.cut("direct");
+    assert.equal(fixed.status, 0, fixed.stdout + fixed.stderr);
+    assert.deepEqual(repo.tagsAt("main"), ["1.1.0"]);
+    assert.equal(fixed.outputs.release, "1.1.0");
+  });
+
+  test("on the default branch route, releases although a workflow that is not a hook cannot be read", () => {
+    const repo = repository({
+      workflows: { "broken.yml": "name: Broken\non: [push,\njobs: {\n" },
+    });
+    repo.change("app", "minor", "Add a feature.");
+    const cut = repo.cut("direct");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.deepEqual(repo.tagsAt("main"), ["1.1.0"]);
+    assert.match(cut.stdout, /broken\.yml cannot be read as YAML/);
+  });
+
+  test("on the default branch route, lands nothing while the plan data is not one JSON object", () => {
+    for (const [content, shape] of plansFromCommits) {
+      const repo = repository({
+        hooks: [docsHook],
+        workflows: { "publish-docs.yml": callable },
+      });
+      repo.change("app", "minor", "Add a feature.");
+      repo.change(null, null, "chore: break the plan data", {
+        ".github/intentional/plan.json": content,
+      });
+      const main = repo.at("main");
+      const cut = repo.cut("direct");
+      assert.equal(cut.status, 1, `${shape}: ${cut.stdout}${cut.stderr}`);
+      assert.match(
+        cut.stdout,
+        /cannot read \.github\/intentional\/plan\.json as one JSON object/,
+        shape,
+      );
+      assert.equal(repo.at("main"), main, shape);
+      assert.deepEqual(repo.tagsAt("main"), [], shape);
+    }
+  });
+
+  test("on the release pull request route, names plan data that is not one JSON object on the release pull request, and tags nothing once it lands", () => {
+    for (const [content, shape] of plansFromCommits) {
+      const repo = repository({
+        requiresPullRequests: true,
+        hooks: [docsHook],
+        workflows: { "publish-docs.yml": callable },
+      });
+      repo.change("app", "minor", "Add a feature.");
+      repo.change(null, null, "chore: break the plan data", {
+        ".github/intentional/plan.json": content,
+      });
+      const candidate = repo.cut("pull-request");
+      assert.equal(candidate.status, 0, `${shape}: ${candidate.stderr}`);
+      assert.equal(candidate.outputs["hooks-refused"], "true", shape);
+      assert.match(
+        readFileSync(candidate.outputs["pull-request-body"], "utf8"),
+        /> - `\.github\/intentional\/plan\.json`: version\.yml cannot read \.github\/intentional\/plan\.json as one JSON object/,
+        shape,
+      );
+
+      const merge = repo.checkout();
+      ok("git", ["fetch", "--quiet", "origin", "release/next"], {
+        cwd: merge,
+      });
+      ok(
+        "git",
+        [
+          "merge",
+          "--quiet",
+          "--no-ff",
+          "FETCH_HEAD",
+          "-m",
+          "Merge release/next",
+        ],
+        { cwd: merge },
+      );
+      ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: merge });
+      const landed = repo.cut("pull-request");
+      assert.equal(landed.status, 1, `${shape}: ${landed.stdout}`);
+      assert.match(
+        landed.stdout,
+        /cannot read \.github\/intentional\/plan\.json as one JSON object/,
+        shape,
+      );
+      assert.deepEqual(repo.tagsAt("main"), [], shape);
+    }
+  });
+
+  test("on the release pull request route, names an unreadable hook workflow on the release pull request, and never leaves the warning empty", () => {
+    const repo = repository({
+      requiresPullRequests: true,
+      hooks: [docsHook],
+      workflows: { "publish-docs.yml": "name: Docs\non: [workflow_call,\n" },
+    });
+    repo.change("app", "minor", "Add a feature.");
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs["hooks-refused"], "true");
+    assert.match(
+      readFileSync(cut.outputs["pull-request-body"], "utf8"),
+      /> - `\.github\/workflows\/publish-docs\.yml`: version\.yml cannot read/,
+    );
+
+    // A check that fails without naming a problem still names one.
+    repo.change("app", "patch", "Fix the app.");
+    const directory = repo.checkout();
+    writeFileSync(
+      join(directory, ".github/actions/intentional-release/cut/hooks.sh"),
+      "exit 1\n",
+    );
+    const silent = repo.cut("pull-request", { directory });
+    assert.equal(silent.status, 0, silent.stdout + silent.stderr);
+    assert.equal(silent.outputs["hooks-refused"], "true");
+    assert.match(
+      readFileSync(silent.outputs["pull-request-body"], "utf8"),
+      /> - The release hook check failed without naming a problem\./,
+    );
+  });
+
+  test("on the release pull request route, flags a refused hook on the release pull request without blocking it", () => {
+    const repo = repository({
+      requiresPullRequests: true,
+      hooks: [docsHook],
+      workflows: { "publish-docs.yml": docsWorkflow("  workflow_dispatch:") },
+    });
+    repo.change("app", "minor", "Add a feature.");
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(repo.subject("release/next"), "chore(release): app 1.1.0");
+    assert.equal(cut.outputs["hooks-refused"], "true");
+    const body = readFileSync(cut.outputs["pull-request-body"], "utf8");
+    assert.match(
+      body,
+      /^> \[!WARNING\]\n> version\.yml will not tag this release once it is merged/,
+    );
+    assert.match(body, /does not declare workflow_call/);
+    assert.match(body, /Merge this pull request when you want to release\./);
+
+    repo.change(null, null, "ci: let run-docs.yml call the docs workflow", {
+      ".github/workflows/publish-docs.yml": callable,
+    });
+    const fixed = repo.cut("pull-request");
+    assert.equal(fixed.status, 0, fixed.stdout + fixed.stderr);
+    assert.equal(fixed.outputs["hooks-refused"], "false");
+    assert.match(
+      readFileSync(fixed.outputs["pull-request-body"], "utf8"),
+      /^Merge this pull request when you want to release\./,
+    );
+  });
+
+  test("on the release pull request route, tags nothing while the landed commit's hook is refused, and recovers through the fold", () => {
+    const repo = repository({
+      requiresPullRequests: true,
+      hooks: [docsHook],
+      workflows: { "publish-docs.yml": callable },
+    });
+    repo.change("app", "minor", "Add a feature.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    // The hook's workflow breaks after release/next was rebuilt, and the
+    // release pull request merges before version.yml rebuilds it.
+    repo.change(null, null, "ci: start the docs on a tag push", {
+      ".github/workflows/publish-docs.yml": docsWorkflow(
+        "  workflow_call:\n  push:\n    tags: ['app-docs@*']",
+      ),
+    });
+    const merge = (message) => {
+      const directory = repo.checkout();
+      ok("git", ["fetch", "--quiet", "origin", "release/next"], {
+        cwd: directory,
+      });
+      ok("git", ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", message], {
+        cwd: directory,
+      });
+      ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: directory });
+    };
+    merge("Merge release/next");
+    const refused = repo.cut("pull-request");
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stdout, /starts on a tag push/);
+    assert.match(refused.stdout, /land the fix with an intent/);
+    assert.deepEqual(repo.tagsAt("main"), []);
+    // Every later run refuses the same landed commit.
+    assert.equal(repo.cut("pull-request").status, 1);
+
+    // The fix lands with an intent, the next run folds it into the release,
+    // and the release pull request merges again.
+    repo.change("app", "patch", "Run the docs workflow in each release.", {
+      ".github/workflows/publish-docs.yml": callable,
+    });
+    const fold = repo.cut("pull-request");
+    assert.equal(fold.status, 0, fold.stdout + fold.stderr);
+    assert.equal(fold.outputs["hooks-refused"], "false");
+    assert.equal(fold.outputs.title, "chore(release): app 1.1.0");
+    merge("Merge release/next again");
+    const landed = repo.at("main");
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs.release, "1.1.0");
+    assert.equal(repo.at("1.1.0^{commit}"), landed);
+  });
+});
+
+describe("release.yml's packages", () => {
+  test("packs each npm package from the folder the release model names", () => {
+    const repo = repository();
+    const directory = repo.checkout();
+    const script = stepScript(
+      readFileSync(join(directory, ".github/workflows/release.yml"), "utf8"),
+      "Pack the npm packages",
+    );
+    const staged = join(repo.root, "staged");
+    ok("bash", ["-e", "-c", script], {
+      cwd: directory,
+      env: { STAGED: staged, PACKAGES: JSON.stringify(["@example/app"]) },
+    });
+    assert.deepEqual(ok("ls", [join(staged, "npm")]).split("\n"), [
+      "example-app-1.0.0.tgz",
+    ]);
+    const unknown = run("bash", ["-e", "-c", script], {
+      cwd: directory,
+      env: { STAGED: staged, PACKAGES: JSON.stringify(["@example/other"]) },
+    });
+    assert.notEqual(unknown.status, 0);
+    assert.match(
+      unknown.stderr,
+      /names 0 package\.json files for @example\/other/,
+    );
+  });
+});
+
+describe("the release's description in release.yml", () => {
+  test("names the units, targets and notes of the release at its tag", () => {
+    const repo = repository();
+    repo.change("app", "minor", "Add a feature.");
+    assert.equal(repo.cut("direct").status, 0);
+    const described = repo.describeRelease("1.1.0");
+    assert.equal(described.status, 0, described.stdout + described.stderr);
+    assert.deepEqual(JSON.parse(described.outputs.units), [
+      { id: "app", version: "1.1.0", tag: "1.1.0" },
+    ]);
+    assert.deepEqual(JSON.parse(described.outputs.versions), { app: "1.1.0" });
+    assert.deepEqual(JSON.parse(described.outputs.targets), [
+      "github-release",
+      "npm",
+    ]);
+    assert.equal(
+      readFileSync(described.outputs.notes, "utf8"),
+      "### Features\n\n- Add a feature.\n",
+    );
+  });
+
+  test("uses the GitHub Release target's tag and notes when dispatch uses another tag", async (t) => {
+    const repo = repository({ githubReleaseUnit: "app-docs" });
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "minor", "Document the fix.");
+    const cut = repo.cut("direct");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs.release, "1.0.1");
+
+    const directory = repo.checkout(cut.outputs.release);
+    const described = repo.describeRelease(cut.outputs.release, directory);
+    assert.equal(described.status, 0, described.stdout + described.stderr);
+    const tag = described.outputs["staging-tag"];
+    assert.equal(tag, "app-docs@0.1.1");
+
+    const stageWorkflow = JSON.parse(
+      ok("yq", ["-o=json", ".", ".github/workflows/release.yml"], {
+        cwd: directory,
+      }),
+    );
+    const prepare = stageWorkflow.jobs.prepare.steps.find(
+      (step) => step.name === "Prepare the staging folder and release notes",
+    );
+    const stageStep = stageWorkflow.jobs.stage.steps.find(
+      (step) => step.id === "stage",
+    );
+    assert.equal(prepare.env.NOTES, `\${{ steps.describe.outputs.notes }}`);
+    assert.equal(
+      stageStep.with.release,
+      `\${{ needs.prepare.outputs.staging-tag }}`,
+    );
+    const runnerTemp = join(repo.root, "runner");
+    ok("bash", ["-e", "-c", prepare.run], {
+      cwd: directory,
+      env: {
+        GITHUB_ENV: join(repo.root, "runner-env"),
+        NOTES: described.outputs.notes,
+        RUNNER_TEMP: runnerTemp,
+      },
+    });
+
+    // Read back the draft request without sending anything to GitHub.
+    const drafts = [];
+    const api = "https://github.example";
+    t.mock.method(globalThis, "fetch", async (url, { method, body }) => {
+      const { pathname } = new URL(url);
+      if (method === "POST" && pathname === "/repos/test/app/releases") {
+        drafts.push(JSON.parse(body));
+        return Response.json({
+          id: 1,
+          html_url: `${api}/test/app/releases/1`,
+          upload_url: `${api}/uploads`,
+        });
+      }
+      if (
+        method === "GET" &&
+        [
+          "/repos/test/app/releases",
+          "/repos/test/app/releases/1/assets",
+        ].includes(pathname)
+      ) {
+        return Response.json([]);
+      }
+      assert.fail(`Unexpected request ${method} ${url}`);
+    });
+    const runnerPath = (value) =>
+      value.replace(`\${{ runner.temp }}`, runnerTemp);
+    await stage({
+      release: tag,
+      directory: runnerPath(stageStep.with.directory),
+      notes: readFileSync(runnerPath(stageStep.with.notes), "utf8"),
+      api,
+      token: "test-token",
+      repository: "test/app",
+    });
+    assert.equal(drafts.length, 1);
+    const [draft] = drafts;
+    assert.equal(draft.tag_name, tag);
+    assert.match(draft.body, /^- Document the fix\.$/m);
+    assert.doesNotMatch(draft.body, /Fix the app/);
+
+    const announceWorkflow = JSON.parse(
+      ok("yq", ["-o=json", ".", ".github/workflows/announce.yml"], {
+        cwd: directory,
+      }),
+    );
+    const announcement = announceWorkflow.jobs.announce.steps.find(
+      (step) => step.id === "announcement",
+    );
+    const recipe = announceWorkflow.jobs.announce.steps.find(
+      (step) => step.name === "Send the announcement",
+    );
+    assert.equal(
+      announcement.env.NOTES,
+      `\${{ steps.describe.outputs.notes }}`,
+    );
+    assert.equal(
+      announcement.env.STAGING_TAG,
+      `\${{ steps.describe.outputs.staging-tag }}`,
+    );
+    assert.equal(
+      recipe.with["release-url"],
+      `\${{ steps.announcement.outputs.url }}`,
+    );
+    assert.equal(recipe.with.notes, `\${{ steps.announcement.outputs.notes }}`);
+    const output = join(repo.root, "announcement-output");
+    ok("bash", ["-e", "-c", announcement.run], {
+      cwd: directory,
+      env: {
+        GITHUB_OUTPUT: output,
+        GITHUB_REPOSITORY: "test/app",
+        GITHUB_SERVER_URL: api,
+        NOTES: described.outputs.notes,
+        STAGING_TAG: tag,
+        TARGETS: described.outputs.targets,
+      },
+    });
+    const url = readFileSync(output, "utf8").match(/^url=(.+)$/m)?.[1];
+    assert.equal(url, `${api}/test/app/releases/tag/app-docs%400.1.1`);
+    assert.equal(outputsOf(output).notes, draft.body);
+  });
+
+  test("a release that carries only app-docs carries no target", () => {
+    const repo = repository();
+    repo.change("app-docs", "patch", "Fix the docs.");
+    assert.equal(repo.cut("direct").status, 0);
+    const described = repo.describeRelease("app-docs@0.1.1");
+    assert.equal(described.status, 0, described.stdout + described.stderr);
+    assert.deepEqual(JSON.parse(described.outputs.targets), []);
+    assert.equal(described.outputs["staging-tag"], "app-docs@0.1.1");
+    assert.match(
+      readFileSync(described.outputs.notes, "utf8"),
+      /^- Fix the docs\.$/m,
+    );
+  });
+
+  test("refuses a run that is not at the release's tag", () => {
+    const repo = repository();
+    repo.change("app", "minor", "Add a feature.");
+    assert.equal(repo.cut("direct").status, 0);
+    const described = repo.describeRelease("1.1.0", repo.checkout("main^"));
+    assert.equal(described.status, 1);
+    assert.match(described.stderr, /Run it at the release's tag/);
+  });
+
+  test("refuses a tag that is not the release's version tag", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "minor", "Document the fix.");
+    assert.equal(repo.cut("direct").status, 0);
+    const described = repo.describeRelease("app-docs@0.1.1");
+    assert.equal(described.status, 1);
+    assert.match(
+      described.stderr,
+      /app-docs@0\.1\.1 is not this release's version tag: that is the tag of its first release unit, 1\.0\.1/,
+    );
+  });
+
+  test("refuses a release that intentional verify refuses", () => {
+    const repo = repository();
+    // A tag Intentional did not make.
+    ok("git", ["tag", "--annotate", "2.0.0", "--message", "by hand"], {
+      cwd: repo.seed,
+    });
+    ok("git", ["push", "--quiet", "origin", "2.0.0"], { cwd: repo.seed });
+    const described = repo.describeRelease("2.0.0");
+    assert.equal(described.status, 1);
+    assert.match(described.stderr, /intentional verify refuses 2\.0\.0/);
+  });
+});

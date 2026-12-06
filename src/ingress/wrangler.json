@@ -1,0 +1,49 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "intentional-release-ingress",
+  "main": "index.ts",
+  "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["no_nodejs_compat", "no_nodejs_compat_v2"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "send_metrics": false,
+  "routes": [
+    {
+      "pattern": "release.intentional.foo",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "GITHUB_APP_ID": "6078318"
+  },
+  "secrets_store_secrets": [
+    {
+      "binding": "GITHUB_APP_PRIVATE_KEY",
+      "store_id": "1002d15e68ed44b3aecd652c42d99752",
+      "secret_name": "INTENTIONAL_RELEASE_GITHUB_APP_PRIVATE_KEY"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RELEASE_EVENTS",
+        "class_name": "ReleaseEventQueue",
+        "script_name": "intentional-release-state"
+      },
+      {
+        "name": "REPOSITORY_REGISTRATIONS",
+        "class_name": "RepositoryRegistrations",
+        "script_name": "intentional-release-state"
+      },
+      {
+        "name": "RELEASE_SAGAS",
+        "class_name": "ReleaseSaga",
+        "script_name": "intentional-release-state"
+      }
+    ]
+  },
+  "build": {
+    "command": "pnpm run build:message-validators",
+    "watch_dir": ["../../docs/specifications", "../../scripts"]
+  }
+}

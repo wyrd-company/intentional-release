@@ -1,0 +1,109 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+#
+# Cuts a release after CI passes on the default branch: lands the version
+# commit for the pending intents{% if requires_pull_requests %} through the release pull request{% else %} on the default branch{% endif %}, tags the landed
+# commit with `intentional tag --plan`, and reports ReleaseStarted with the
+# release plan, which opens the release in Intentional Release.
+name: Version
+
+on:
+  workflow_run:
+    workflows: [{{ ci_workflow | tojson }}]
+    types: [completed]
+
+# One cut runs at a time. A run that waits while another cuts is replaced by
+# a newer one, whose cut takes in its changes.
+concurrency:
+  group: intentional-release-version
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  cut:
+    name: Cut
+    # Only after a successful CI run for a push to this repository's default
+    # branch.
+    if: >-{% raw %}
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.head_repository.full_name == github.repository{% endraw %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+{%- if requires_pull_requests %}
+      pull-requests: write
+{%- endif %}
+    outputs:{% raw %}
+      release: ${{ steps.cut.outputs.release }}
+      event-body: ${{ steps.cut.outputs.event-body }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:{% raw %}
+          ref: ${{ github.event.workflow_run.head_sha }}{% endraw %}
+          fetch-depth: 0
+      - name: Commit as GitHub Actions
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - id: cut
+        uses: ./.github/actions/intentional-release/cut
+        with:
+          route: {{ "pull-request" if requires_pull_requests else "direct" }}{% raw %}
+          default-branch: ${{ github.event.repository.default_branch }}{% endraw %}
+{%- if after_apply %}
+          after-apply: {{ after_apply | tojson }}
+{%- endif %}
+{%- if requires_pull_requests %}
+      - name: Open or update the release pull request
+        if: steps.cut.outputs.pull-request == 'true'
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          BASE_SHA: ${{ steps.cut.outputs.base }}
+          TITLE: ${{ steps.cut.outputs.title }}
+          BODY_FILE: ${{ steps.cut.outputs.pull-request-body }}{% endraw %}
+        run: |
+          # The default branch must still be release/next's base, or the run
+          # for its newer commit opens or updates the pull request instead.
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE" --jq .object.sha)"
+          if [[ "$tip" != "$BASE_SHA" ]]; then
+            echo "$BASE has moved on from $BASE_SHA to $tip; the run for its newer commit updates the release pull request."
+            exit 0
+          fi
+          number="$(gh pr list --head release/next --base "$BASE" --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$number" ]]; then
+            gh pr edit "$number" --title "$TITLE" --body-file "$BODY_FILE"
+          else
+            gh pr create --head release/next --base "$BASE" --title "$TITLE" --body-file "$BODY_FILE"
+          fi
+      # After the release pull request shows the problem, the run fails, so a
+      # refused release hook shows on the default branch too.
+      - name: Fail while a release hook is refused
+        if: steps.cut.outputs.hooks-refused == 'true'
+        run: |
+          echo "::error::A release hook of release/next is refused, and version.yml will not tag the release once it is merged. The release pull request's description says what to change."
+          exit 1
+{%- endif %}
+
+  report:
+    name: Report
+    needs: cut
+    # Once the release's tags are pushed, whether or not the cut then failed.
+    if: always() && needs.cut.outputs.release != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - uses: ./.github/actions/intentional-release/report
+        with:
+          type: ReleaseStarted{% raw %}
+          release: ${{ needs.cut.outputs.release }}
+          body: ${{ needs.cut.outputs.event-body }}{% endraw %}

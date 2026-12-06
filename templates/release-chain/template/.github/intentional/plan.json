@@ -1,0 +1,42 @@
+{
+  "level": {{ level | tojson }},
+  "targets": {
+{%- for target in plan_targets %}{% if not loop.first %},{% endif %}
+    {{ target.name | tojson }}: {
+      "kind": {{ target.kind | tojson }},
+      "release_unit": {{ target.release_unit | tojson }},
+      "follows": {{ target.follows | tojson(indent=2) | indent(6) }},
+      "consumer_path": {{ target.consumer_path | tojson(indent=2) | indent(6) }}
+    }
+{%- endfor %}
+  },
+{%- if hooks %}
+  "hooks": {
+{%- for hook in hooks %}{% if not loop.first %},{% endif %}
+{%- set parts = hook | split(" ") | list %}
+{%- set follows = ((parts | select("startingwith", "follows=") | first) or "follows=")[8:] | split(",") | reject("eq", "") | list %}
+    {{ parts[0] | tojson }}: {
+      "release_unit": {{ parts[2] | tojson }},
+      "follows": {{ follows | tojson(indent=2) | indent(6) }}
+    }
+{%- endfor %}
+  },
+{%- endif %}
+  "environments": {{ environments | tojson }},
+  "gates": {{ gates | tojson(indent=2) | indent(2) }},
+  "workflows": {
+    "built": "release.yml"
+{%- for target in plan_targets %},
+    {{ ("smoked:" ~ target.name) | tojson }}: "smoke.yml"
+{%- endfor %}
+{%- for target in plan_targets %},
+    {{ ("published:" ~ target.name) | tojson }}: {{ ("publish-" ~ target.name ~ ".yml") | tojson }}
+{%- endfor %}
+{%- for hook in hooks %},
+    {{ ("ran:" ~ (hook | split(" ") | first)) | tojson }}: {{ ("run-" ~ (hook | split(" ") | first) ~ ".yml") | tojson }}
+{%- endfor %}
+{%- if announce %},
+    "announced": "announce.yml"
+{%- endif %}
+  }
+}

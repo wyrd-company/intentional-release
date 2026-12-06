@@ -20,21 +20,18 @@ relationships:
     - stand-in-registry
     - publish-target
     - package-index
+    - release-hook
     - release-authority
     - release-pull-request
+    - release-messages
   assumes:
     - publish-targets-are-checkable-from-a-worker
     - cargo-package-is-reproducible
     - environment-approval-holds-a-job-until-reviewed
+    - called-workflow-runs-as-the-dispatched-tag
+    - github-token-tags-need-a-matching-branch-tip
 objective: >-
-  Define the repository side of Intentional Release: the chain of small
-  workflows a Toha template renders into a repository, what starts each one
-  and the event each one ends with, how the version commit reaches the
-  default branch and is tagged, how one build is staged, tested and
-  promoted, the plan for testing each publish target before it is
-  published, the adoption interview and the data its answers render into,
-  what each level of the accountability ladder adds, and the setup the
-  interview lists for the owner.
+  Define the repository side of Intentional Release: the chain of small workflows a Toha template renders into a repository, what starts each one and the event each one ends with, how the version commit reaches the default branch and is tagged, the branches that let the workflow token tag a commit that is no longer the tip of the default branch, how one build is staged, tested and promoted, the plan for testing each publish target before it is published, how the repository's own workflows run in each release as release hooks, the adoption interview and the data its answers render into, what each level of the accountability ladder adds, and the setup the interview lists for the owner.
 background:
   current-design: >-
     Intentional 0.5.1 computes versions from intents, writes the release
@@ -84,114 +81,25 @@ design-challenges:
     The template renders the checks the level calls for into the workflows,
     so changing the level is a re-answered interview that arrives as a pull
     request of changed workflow files.
+  own-workflows-run-in-the-release: >-
+    A repository often has workflows of its own that start on a push of a version tag, or on a GitHub Release being published, such as one that publishes its documentation. GitHub starts no workflow run for a tag a workflow pushes, or a GitHub Release it publishes, with its `GITHUB_TOKEN`; only a `workflow_dispatch` or `repository_dispatch` sent with that token starts one. `version.yml` pushes the tags with its `GITHUB_TOKEN` below the Proven level, and the GitHub Release's publish workflow publishes it with its `GITHUB_TOKEN` at every level, so those workflows do not start for the chain's releases. The chain runs each of them itself, as a release hook: the owner names it in the interview, and the service dispatches it as a step of every release that carries its release unit, at that unit's tag, as `release-hooks` describes. A hook therefore runs the same way at every level, is held by the gates that hold every production step, and shows, fails and is retried on the release check like any other step.
+  tags-need-a-matching-branch-tip: >-
+    Below the Proven level the chain pushes its tags with a workflow's `GITHUB_TOKEN`. GitHub lets that token create or move a tag onto a commit only while the tip of some branch has the same `.github/workflows/` files as that commit, as the assumption `github-token-tags-need-a-matching-branch-tip` states, and no permission a workflow grants its token lifts the rule. Two of the chain's tags go on a commit that can have stopped being a tip by the time they are pushed: the version tag on the release pull request route, which the run after the merge pushes, and a GitHub Action's major tag, which moves once the release is published, minutes or days after the cut. A change to `.github/workflows/` merged in between leaves no branch tip with the release commit's workflow files. The chain keeps such a tip itself, with branches of its own under the prefix `intentional-release/`: the anchor branch of each release for its major tag, as `anchor-branch` describes, and the candidate marker for the version tag, as `candidate-marker` describes. Each is a branch the chain owns, so GitHub's deletion of a merged pull request's branch leaves it in place, and its push by the workflow token starts no workflow. The rule is observed for tags; that it holds the same way when the token creates or moves these branches, and that the token can delete them, is assumed, and the assumption names the hosted run of the chain that proves each of the chain's branch writes.
 proposed-design:
   high-level-overview: >-
-    The template renders a chain of small workflows into the repository, one
-    for each step of a release. `version.yml` lands the version commit, tags
-    it and reports Release Started to the service. The service dispatches
-    `release.yml`, which builds the tagged commit once and stages its files,
-    and then each later step at the release's tag, and each workflow reports
-    its result to the service in a job of its own. The interview's answers
-    decide which workflows the template renders, and render into the plan
-    the service follows.
+    The template is a Toha template in `wyrd-company/intentional-release`, the repository that holds the service's code. It renders a chain of small workflows into the repository, one for each step of a release. `version.yml` lands the version commit, tags it and reports Release Started to the service. The service dispatches `release.yml`, which builds the tagged commit once and stages its files, and then each later step at the release's tag, or a release hook at its release unit's tag, and each workflow reports its result to the service in a job of its own. The repository's own workflows that run for each release, such as one that publishes its documentation, run in the release as release hooks. The interview's answers decide which workflows the template renders, and render into the plan the service follows.
   workflow-chain: >-
-    The template renders one workflow file per step under
-    `.github/workflows/`. `ci.yml` builds and tests on every push.
-    `version.yml` lands the version commit on the default branch, tags it,
-    and sends `ReleaseStarted` with the release plan, as `cut-and-tag`
-    describes. `release.yml`, which the service dispatches first for the
-    release's tag, runs `intentional verify`, builds the release once from
-    the tagged commit, and stages its files, as `builds` describes.
-    `stage.yml` deploys the build to one staging environment, and
-    `deploy.yml` to one production environment, each named by an input.
-    `smoke.yml` smoke tests one environment, or installs one staged file on
-    a clean runner and tests it. `publish-<target>.yml` publishes the staged
-    file to one publish target. `announce.yml` sends the release's
-    announcements. `abandon.yml`, run by hand with a release's version tag,
-    reports `ReleaseAbandoned` for it. On the environment reviewers path,
-    `approve.yml` holds for the production environment's reviewers. The
-    template renders only the files the interview's answers call for.
+    The template renders one workflow file per step under `.github/workflows/`. `ci.yml` builds and tests on every push. `version.yml` lands the version commit on the default branch, tags it, and sends `ReleaseStarted` with the release plan, as `cut-and-tag` describes. `release.yml`, which the service dispatches first for the release's tag, runs `intentional verify`, builds the release once from the tagged commit, and stages its files, as `builds` describes. `stage.yml` deploys the build to one staging environment, and `deploy.yml` to one production environment, each named by an input. `smoke.yml` smoke tests one environment, installs one staged file on a clean runner and tests it, or runs a GitHub Action from the tagged commit. `publish-<target>.yml` publishes the staged file to one publish target. `announce.yml` sends the release's announcements. `run-<hook>.yml` runs one release hook, a workflow of the repository's own, as `release-hooks` describes. `abandon.yml`, run by hand with a release's version tag, reports `ReleaseAbandoned` for it. On the environment reviewers path, `approve.yml` holds for the production environment's reviewers. The template renders only the files the interview's answers call for.
   triggers: >-
-    `ci.yml` starts on `push`. `version.yml` starts on `workflow_run` of CI
-    on the default branch, in one concurrency group, so one cut runs at a
-    time; a run GitHub cancels while it waits leaves its changes for the
-    next cut. Every other workflow starts on `workflow_dispatch` at the ref
-    of the release's version tag, so each runs the workflow files of the
-    tagged commit. The service dispatches each of them, `release.yml` first,
-    with the inputs `release`, the version tag, and `step`. For a release of
-    several release units it dispatches `release.yml` once, at the tag of
-    the release unit named first in the plan, so the release is built once
-    however many tags it has. `abandon.yml` takes `release` alone, and a
-    person runs it by hand. A person can send any step's dispatch by hand
-    from GitHub to retry or troubleshoot it.
+    `ci.yml` starts on `push`. `version.yml` starts on `workflow_run` of CI on the default branch, in one concurrency group, so one cut runs at a time; a run GitHub cancels while it waits leaves its changes for the next cut. Every other workflow starts on `workflow_dispatch` at the ref of the release's version tag, so each runs the workflow files of the tagged commit. A hook's `run-<hook>.yml` starts at the version tag of the hook's release unit instead, which names the same commit, because every tag of a release is on its one tagged commit. The service dispatches each of them, `release.yml` first, with the inputs `release`, the release's version tag, and `step`. For a release of several release units it dispatches `release.yml` once, at the tag of the release unit named first in the plan, so the release is built once however many tags it has. `abandon.yml` takes `release` alone, and a person runs it by hand. A person can send any step's dispatch by hand from GitHub to retry or troubleshoot it.
   event-step: >-
-    `version.yml` and every workflow after it end with a report job, which
-    needs the workflow's working job and runs whether it succeeded or
-    failed. Its `intentional-release/report` action sends the workflow's
-    event: `ReleaseStarted` with the release plan from `version.yml` once
-    the tag is pushed; `ReleaseApproved` from `approve.yml` when its working
-    job succeeded; `ReleaseAbandoned` from `abandon.yml`; and
-    `StepSucceeded` or `StepFailed`, with the working job's result, from
-    every other workflow and from `approve.yml` when its working job failed.
-    The result of `release.yml` is its staged files and candidate images
-    with their SHA-256 digests. A working job that dispatch verification
-    stopped succeeds with the output `stopped`, and its report job sends
-    nothing. A `version.yml` that fails before it pushes a tag sends
-    nothing, because no release exists yet, and holds as that failed run in
-    GitHub. The action retries until the service accepts the event, and
-    fails its job if the service does not, so a run whose event never
-    reached the service shows as failed. Because the report is a job of its
-    own, re-running a run's failed jobs sends a lost event again without
-    repeating the step's work, and the service also reads a working job's
-    success from GitHub, as `release-orchestration` describes. The action
-    authenticates with the run's OIDC token, as `repository-trust` defines,
-    and the workflows request the `id-token: write` permission for it.
+    `version.yml` and every workflow after it end with a report job, which needs the workflow's working job and runs whether it succeeded or failed. Its `intentional-release/report` action sends the workflow's event: `ReleaseStarted` with the release plan from `version.yml` once the tag is pushed; `ReleaseApproved` from `approve.yml` when its working job succeeded; `ReleaseAbandoned` from `abandon.yml`; and `StepSucceeded` or `StepFailed`, with the working job's result, from every other workflow and from `approve.yml` when its working job failed. The result of `release.yml` is the commit it built, and its staged files and candidate images with their SHA-256 digests. A working job that dispatch verification stopped succeeds with the output `stopped`, and its report job sends nothing. A `version.yml` that fails before it pushes a tag sends nothing, because no release exists yet, and holds as that failed run in GitHub. The action retries until the service accepts the event, and fails its job if the service does not, so a run whose event never reached the service shows as failed. Because the report is a job of its own, re-running a run's failed jobs sends a lost event again without repeating the step's work, and the service also reads a working job's success from GitHub, as `release-orchestration` describes. The action authenticates with the run's OIDC token, as `repository-trust` defines, and the workflows request the `id-token: write` permission for it.
   cut-and-tag: >-
-    Each run of `version.yml` runs `intentional apply` for the pending
-    intents, which prepares a release or, over a release still waiting for
-    its tags, folds them into it, as `raced-release-backstop` describes, and
-    the version commit lands on the default branch by one of two routes. By
-    default it commits to the default branch directly. Where the repository
-    requires pull requests, it lands through the release pull request, as
-    `release-pull-request-route` describes. Once the version commit has
-    landed and no intent is pending, `version.yml` tags the landed commit
-    with `intentional tag --plan` and pushes the tag, and its report job
-    sends `ReleaseStarted`, which opens the release in the service.
+    Each run of `version.yml` runs `intentional apply` for the pending intents, which prepares a release or, over a release still waiting for its tags, folds them into it, as `raced-release-backstop` describes, and the version commit lands on the default branch by one of two routes. By default it commits to the default branch directly. GitHub allows the workflow token's push of the version commit, its tags and its anchor branch on this route because the tip of the default branch before the push, the version commit's parent, has the version commit's workflow files: the version commit changes nothing under `.github/workflows/`. An after-apply command that changes a file there takes that match away, and GitHub then refuses the push unless the tip of another branch has the version commit's workflow files, as `workflow-file-refusals` describes. Where the repository requires pull requests, it lands through the release pull request, as `release-pull-request-route` describes. Once the version commit has landed and no intent is pending, `version.yml` tags the landed commit with `intentional tag --plan` and pushes the tags in one atomic push, with the release's anchor branch when the release has one, as `anchor-branch` describes, and its report job sends `ReleaseStarted`, which opens the release in the service. On the release pull request route the run then deletes the candidate marker, as `candidate-marker` describes. GitHub refuses the push when no branch tip has the landed commit's workflow files, and the run names that cause, as `workflow-file-refusals` describes. Before it tags, it checks the workflow of each release hook, as `hook-triggers` describes, in the commit it is about to tag, and a refused check tags nothing; the run's log names the file and what to change in it. On the default branch route that commit is the version commit the run has just made, and the run checks it before the one atomic push of the commit, its tags and its anchor branch, so a refusal pushes none of them, the intents stay pending, and the cut that follows a fix of the hook's workflow on the default branch applies them again and tags its own version commit. On the release pull request route the run checks twice. Each time it rebuilds `release/next`, it checks the version commit there, the release pull request's candidate, and a refusal still updates the branch, puts the failure at the top of the pull request's description and fails the run, so the problem shows before anyone merges, without blocking the merge. The check that blocks is the one on the landed commit: a refusal there tags nothing, and every later run refuses that landed commit again, because a release is tagged on the commit that landed it. The release then recovers through the fold `raced-release-backstop` describes. The fix of the hook's workflow merges with an intent for a release unit the waiting release carries; a patch intent leaves the version unchanged when the release already carries a patch or larger bump of that unit. The next run of `version.yml` folds the intent into the waiting release in one more version commit on `release/next`, a person merges the release pull request again, and the new landed commit holds the fix, passes the check and is tagged. On this route the refused check's log also says that the fix needs an intent. For every other workflow of the landed commit that starts on a tag or a GitHub Release, `version.yml` writes a warning to its job summary and goes on with the cut. `hook-triggers` says which workflows the check and the warnings cover, and what each warning says.
   release-pull-request-route: >-
-    The release pull request is how the version commit reaches a default
-    branch that requires pull requests. It is not a gate. `version.yml`
-    keeps one release pull request open, from the branch `release/next`,
-    with the changelog as its description. On each push to the default
-    branch, it rebuilds the branch from the default branch and applies the
-    pending intents again, so the release pull request holds the default
-    branch plus its version commit, and changes keep merging meanwhile. A
-    person merges it, by any merge method, when they want to release. The
-    next run of `version.yml` finds the applied release on the default
-    branch waiting for its tag, and tags the landed commit with the release
-    plan kept from the apply. Below the Proven level `version.yml` pushes
-    the branch and opens the pull request with its own `GITHUB_TOKEN`, and
-    GitHub holds the runs that a pull request opened or updated by that
-    token starts until a person with write access approves them, so the
-    release pull request's checks wait for that approval. At the Proven
-    level and above the release authority pushes it, and its checks run at
-    once.
+    The release pull request is how the version commit reaches a default branch that requires pull requests. It is not a gate. `version.yml` keeps one release pull request open, from the branch `release/next`, with the changelog as its description. `version.yml` runs after CI succeeds on a push to the default branch, and a run that finds pending intents rebuilds the branch from the default branch and applies them again, folding them into a release still waiting for its tags, so the release pull request holds the default branch plus its version commit, and changes keep merging meanwhile. A run that finds no pending intent rebuilds nothing: it tags a landed release still waiting for its tags, if there is one. A run whose commit is no longer the tip of the default branch exits without cutting, because the run for the newer commit cuts. A person merges it, by any merge method, when they want to release. The next run of `version.yml` finds the applied release on the default branch waiting for its tag, and tags the landed commit with the release plan kept from the apply. Below the Proven level `version.yml` pushes the branch, with the candidate marker at the same commit, as `candidate-marker` describes, and opens the pull request with its own `GITHUB_TOKEN`, and GitHub holds the runs that a pull request opened or updated by that token starts until a person with write access approves them, so the release pull request's checks wait for that approval. At the Proven level and above the release authority pushes it, and its checks run at once.
   release-contents-check: >-
-    A change can merge into the default branch after the release branch was
-    last rebuilt, before CI and `version.yml` have run for it. A release
-    pull request merged in that window lands a commit carrying a pending
-    intent its changelog does not list, and the plan-bound tag refuses it,
-    as `raced-release-backstop` describes. On a stricter path the interview
-    offers, the merge waits instead. The owner requires pull requests into
-    the default branch to be up to date before they merge, and makes the
-    check `Release contents` required. That check runs `intentional status`
-    on GitHub's merge preview of the release pull request whenever its
-    branch changes, and fails when merging would leave a pending intent. A
-    release pull request brought up to date by merging the default branch
-    into it therefore cannot merge until `version.yml` rebuilds it. GitHub
-    runs a pull request's checks again when its branch changes, not when its
-    base moves, so the check alone does not prevent the race, and the
-    up-to-date rule is part of the path. That rule applies to every pull
-    request into the default branch, so the path is not the default.
+    A change can merge into the default branch after the release branch was last rebuilt, before CI and `version.yml` have run for it. A release pull request merged in that window lands a commit carrying a pending intent its changelog does not list, and the plan-bound tag refuses it, as `raced-release-backstop` describes. On a stricter path the interview offers, the merge waits instead. The owner requires pull requests into the default branch to be up to date before they merge, and makes the check `Release contents` required. That check runs on GitHub's merge preview of the release pull request whenever its branch changes. It fails when `intentional status` finds that merging would leave a pending intent, and, below the Proven level, when the merge preview's `.github/workflows/` directory is not the same Git tree as that of the candidate marker's commit, or no candidate marker exists. Each failure names its cause and the recovery for the state it finds. While an intent is pending on the default branch, the next run of `version.yml` rebuilds `release/next` and moves the marker with it, and a person can start that run by re-running the run of `version.yml` that followed CI's success on the default branch's current tip. While none is pending, no run rebuilds the branch, so a person points the candidate marker at the release pull request's head and re-runs the `Release contents` check. A release pull request brought up to date by merging the default branch into it, such as with GitHub's Update branch, therefore cannot merge until `version.yml` rebuilds it when the default branch brought it an intent; when the default branch brought it only a change to `.github/workflows/`, the check passes once a person points the candidate marker at the release pull request's head and re-runs it. A release pull request that merges on this path lands a commit with the candidate marker's workflow files, so GitHub allows its version tag whatever merges after it, as `candidate-marker` describes, while the marker stays where the check saw it. A passing check belongs to the pull request's revision, so a person who moves or deletes the marker after it passed can still merge; if the default branch then moves on to other workflow files before the tag, the landed commit recovers as on the default path, as `candidate-marker` describes. When the check failed because the marker was missing, and a run of `version.yml` points the marker again without pushing `release/next`, the pull request's revision is unchanged and GitHub does not run the check again, so the person re-runs the `Release contents` check, and the failure's message says so. GitHub runs a pull request's checks again when its branch changes, not when its base moves, so the check alone does not prevent the race, and the up-to-date rule is part of the path. That rule applies to every pull request into the default branch, so the path is not the default.
   raced-release-backstop: >-
     A change can merge after its release was prepared and before the
     release's version commit lands, so the version commit omits the change's
@@ -227,6 +135,22 @@ proposed-design:
     tag, and the release is named by it. Intentional's `--channel`
     prereleases are not candidates for a final version either: each is a
     separate version, built and released on its own.
+  anchor-branch: >-
+    Below the Proven level, a release whose plan has a GitHub Action's major-tag target has an anchor branch, `intentional-release/anchor/<release tag>`, named by the release's version tag and pointing at its tagged commit, so that a branch tip with the release commit's workflow files lasts until the major tag has moved. Anchors live under a prefix of their own, apart from the candidate marker `intentional-release/candidate`, so no release tag gives an anchor that collides with the marker or nests under or over it: the tag `candidate/1.2.3` gives the anchor `intentional-release/anchor/candidate/1.2.3`, which exists beside the marker. Each anchor's name is its tag's name under that prefix, so tags that can exist together give anchors that can exist together. A release whose plan has no such target, such as a prerelease or a release that does not carry the Action's release unit, has none, because nothing it pushes later needs one. `version.yml` creates the anchor in the atomic push of the release's tags, so the tags and the anchor land together or not at all, and GitHub judges both by one rule on one commit. The push requires that no branch of the anchor's name exists, so it never moves a branch it did not make; an anchor already at the tagged commit is left out of the push and kept.
+
+    Only the major tag's publish workflow deletes anchors. Once the major tag points at the release commit, whether the workflow moved it or found it there, it deletes the release's own anchor and the anchors of older releases of the Action's release unit: each branch under `intentional-release/anchor/` whose commit carries a version tag of that unit at a version lower than this release's version of the unit. It picks them by the unit and its version, never by Git ancestry, because `release-order` holds releases by the units they carry. As `release-end` in `release-orchestration` describes, the service dispatches this publish step only once this release is next for the Action's release unit: every release that started before it and carries that unit has ended with no release run still in progress, and a release that carries the unit at an older version and starts after it is never next. No release whose anchor the workflow deletes can therefore move the major tag again. At the Versioned level a run whose dispatch GitHub did not confirm is outside that promise; if such a run of an older release finds its anchor gone after the default branch's workflow files changed, GitHub refuses its move, which keeps an older version from replacing a newer one. The anchor of a release that carries the unit at a newer version stays.
+
+    The anchor of a release that ends without moving the major tag, because it is abandoned or superseded, and the anchor of a release whose `ReleaseStarted` never reaches the service, stay until the next successful move of the major tag deletes them with the others. Besides the anchors of open releases, the anchors left at any time are therefore those of the Action's release unit's releases that ended without moving the tag since its last successful move or never reached the service, and the anchors whose deletion GitHub refused or that failed, which the step warned about, the anchor of the release that moved the tag included. The next publish's sweep selects each of those again, because each is the anchor of an older version of the same unit, and so retries its deletion. The repository deletes no anchor when its release is abandoned or superseded, because nothing in it can tell that a release has ended: `abandon.yml`'s report is accepted once its event is queued, the saga ignores a `ReleaseAbandoned` that arrives before its `ReleaseStarted`, and a supersession runs no workflow. A person can delete an anchor by hand once its release has ended and no release run of it is still in progress, as `adoption-setup` says. An anchor of a release that does not carry the Action's current release unit, such as one cut before the Action moved to another unit, stays until a person deletes it. An older release that carries the current unit alongside another is selected by the current unit's version, and `release-order` has held it as it holds every release of that unit.
+
+    Each deletion expects the anchor at the commit the workflow read it at, and a deletion that finds no anchor has nothing to do. One that GitHub refuses, or that fails, writes a warning naming the branch to the job summary and does not fail the step, because the major tag already points at the release commit; the next successful move retries that anchor's deletion with the others. While the service is down it dispatches nothing, and every anchor stays until a publish step runs. A person who deletes an anchor before its release's major tag has moved leaves the move allowed only while some branch tip still has the release commit's workflow files; otherwise GitHub refuses it, and the step names that cause, as `workflow-file-refusals` describes. Pointing the anchor back at the release's version tag and pressing Retry then lets the step move the tag, still under `release-order`. The service reads, writes and knows of no anchor branch.
+  candidate-marker: >-
+    On the release pull request route below the Proven level, `version.yml` keeps the candidate marker, the branch `intentional-release/candidate`, at the commit `release/next` holds, so that a branch tip with the workflow files of the release pull request's candidate lasts after GitHub deletes `release/next` once it merges. Each cut that leaves `release/next` holding the release, whether it pushed the branch or found it already holding the release, points the marker at the branch's commit: in the same atomic push as `release/next` when it pushes the branch, and in a push of its own when it finds the marker elsewhere or missing. GitHub allows it, because that commit has the workflow files of the default branch's tip it was built on. A cut that folds intents into a waiting release rebuilds `release/next` and moves the marker with it, so the marker follows the release pull request the person merges again.
+
+    A release pull request whose merge brings in no change to `.github/workflows/` since `version.yml` last rebuilt it lands a commit with the marker's workflow files, by any merge method, so GitHub allows its version tag and its anchor branch even after a change to `.github/workflows/` has merged since. The cut that pushes the landed commit's tags then deletes the marker, in a push of its own once the tags are pushed, expecting it at the commit it found it at. A deletion that finds no marker has nothing to do, and one GitHub refuses writes a warning, because the next rebuild moves the marker on. The marker is one branch, and it is needed while `release/next` holds a release pull request's candidate or a landed release waits for its tags. Otherwise it is a leftover: after a release pull request is closed without merging and no intent is pending, so no cut rebuilds `release/next`, or after a refused deletion with no rebuild since. The next rebuild moves a leftover marker on. A person can delete it by hand once no release pull request is open and the latest release on the default branch is tagged, as `adoption-setup` says. A refused deletion's warning says when a person can delete it.
+
+    On the stricter path the `Release contents` check holds the merge until the release pull request has the marker's workflow files, as `release-contents-check` describes, so a merged release pull request has a matching tip unless a person moved or deleted the marker after the check passed. On the default path, a release pull request that merges after a change to `.github/workflows/` merged since the last rebuild, whether it merges out of date or after a person brought it up to date, lands a commit whose workflow files differ from the marker's, and on either path a person who moved or deleted the marker leaves the landed commit without it. Its tag is still allowed while the tip of the default branch has the landed commit's workflow files. When a change to `.github/workflows/` then merges before the tag, the default branch's tip no longer matches, GitHub refuses the tag unless the tip of another branch still does, and the run names that cause, as `workflow-file-refusals` describes. No cut recovers it by itself: GitHub refuses every later cut's tag of the landed commit until a branch tip matches it, and a cut rebuilds `release/next` only for a pending intent. When a change with an intent merges, the next cut folds it into the waiting release and rebuilds `release/next`, and the person merges the release pull request again after that rebuild; the new landed commit, when its merge brings in no change to `.github/workflows/`, has the marker's workflow files and is tagged. Until then, a person who points `intentional-release/candidate` at the landed commit and re-runs the run of `version.yml` that followed CI's success on the default branch's current tip gets the landed commit tagged, and the run deletes the marker.
+  workflow-file-refusals: >-
+    Where GitHub still refuses a push of the chain's workflow token because no branch tip has the pushed commit's workflow files, the step that pushed names that cause. The chain pushes with `git push`, whose refusal names the workflow file and says `refusing to allow a GitHub App to create or update workflow`, so a step tells this refusal from others by that text. A refused tag push fails the run of `version.yml` before its report job sends anything, and the run's log and job summary name the landed commit, say that no branch tip has its `.github/workflows/` files, say where the candidate marker points or that it is missing, and give the two ways on that `candidate-marker` describes. Only once GitHub gives this workflow-permission refusal for a push of a version commit, on either route, does the cut compare the version commit with its parent. When the version commit changes a file under `.github/workflows/`, which only the after-apply command makes it do, the run names the file and the command, and says that the version commit must leave those files as the default branch has them; the intents stay pending, nothing is pushed, and once a change to the after-apply command, or to what it writes, merges to the default branch, the cut that follows it applies them again. When it changes no such file and the refused push was of `release/next` and the candidate marker, a change to `.github/workflows/` merged after the cut read the default branch, and the run says that the run for that newer commit rebuilds the branch. When the comparison itself fails, the run reports GitHub's refusal unchanged, with its details. A refused move of the major tag fails the publish step, whose log names the release commit, says where the anchor branch points or that it is missing, and says to point `intentional-release/anchor/<release tag>` at the release's version tag, or to move the major tag to the release commit by hand, and press Retry; the re-run then finds the anchor, or the tag already at the release commit. A push of an anchor branch or of the candidate marker that GitHub refuses because a branch of that name exists, or a branch it would nest under or that would nest under it, names that branch and says that the prefix `intentional-release/` is the chain's. A push or deletion that a branch protection rule or ruleset refuses names the branch and the setup item `adoption-setup` gives for the prefix.
   builds: >-
     `release.yml` builds the release once from the tagged commit, and that
     one build is what ships: it is staged, smoke tested, deployed to
@@ -246,40 +170,7 @@ proposed-design:
     uploads that same file. `publish-target-plans` gives the plan for each
     kind of target.
   publish-target-plans: >-
-    Each kind of target, with what is staged, how it is smoke tested and how
-    it is published. GitHub Release binaries: the tarballs attached to the
-    draft GitHub Release, downloaded and run from the draft on a clean
-    runner, and published by publishing the draft with the same files. npm,
-    GitHub Packages' npm registry included: the `npm pack` tarball attached
-    to the draft, installed in a clean folder or through Verdaccio, and
-    published by `npm publish` of the same tarball. PyPI: the wheel and
-    source distribution attached to the draft, installed with `pip` in a
-    clean environment, and published by `twine upload` of the same files.
-    NuGet, GitHub Packages' NuGet registry included, and Chocolatey: the
-    `.nupkg` attached to the draft, installed from a local folder feed, and
-    published by pushing the same file. Containers on Docker Hub, GitHub
-    Container Registry or another registry: the image pushed under a
-    candidate tag, pulled by its digest and tested, and published by adding
-    the release tag to the same digest, with no rebuild. APT and RPM
-    repositories: the `.deb` or `.rpm` attached to the draft, installed with
-    `dpkg` or `rpm` in a clean container, and published by uploading the
-    same file. Package indexes that point at a release's files, Homebrew,
-    Scoop, WinGet and AUR: a formula, manifest or `PKGBUILD` that points at
-    the staged file, installed from a local tap made with `brew tap-new`,
-    from the local manifest, or with `makepkg` in a clean Arch Linux
-    container, and published by updating or submitting the index once the
-    files it points at are public. crates.io: the `.crate` from `cargo
-    package` attached to the draft, built and tested from the extracted
-    crate. `release.yml` and the publish workflow pin the same Cargo
-    version, because Cargo 1.88.0 reproduced the published bytes on another
-    machine and Cargo 1.100.0 did not. Cargo documents that `cargo publish`
-    packages the crate again rather than uploading an existing file, so for
-    crates.io the promise is narrower: publish verification opens only when
-    the checksum crates.io records for the version matches the staged file's
-    digest, as the assumption `cargo-package-is-reproducible` states. When
-    they differ, publish verification for crates.io is refused with the
-    mismatch, and the targets that follow it and the announcement wait, for
-    a person to yank the version and abandon the release.
+    Each kind of target, with what is staged, how it is smoke tested and how it is published. GitHub Release binaries: the tarballs attached to the draft GitHub Release, downloaded and run from the draft on a clean runner, and published by publishing the draft with the same files. npm, GitHub Packages' npm registry included: the `npm pack` tarball attached to the draft, installed in a clean folder or through Verdaccio, and published by `npm publish` of the same tarball. PyPI: the wheel and source distribution attached to the draft, installed with `pip` in a clean environment, and published by `twine upload` of the same files. NuGet, GitHub Packages' NuGet registry included, and Chocolatey: the `.nupkg` attached to the draft, installed from a local folder feed, and published by pushing the same file. Containers on Docker Hub, GitHub Container Registry or another registry: the image pushed under a candidate tag, pulled by its digest and tested, and published by adding the release tag to the same digest, with no rebuild. APT and RPM repositories: the `.deb` or `.rpm` attached to the draft, installed with `dpkg` or `rpm` in a clean container, and published by uploading the same file. Package indexes that point at a release's files, Homebrew, Scoop, WinGet and AUR: a formula, manifest or `PKGBUILD` that points at the staged file, installed from a local tap made with `brew tap-new`, from the local manifest, or with `makepkg` in a clean Arch Linux container, and published by updating or submitting the index once the files it points at are public. crates.io: the `.crate` from `cargo package` attached to the draft, built and tested from the extracted crate. `release.yml` and the publish workflow pin the same Cargo version, because Cargo 1.88.0 reproduced the published bytes on another machine and Cargo 1.100.0 did not. Cargo documents that `cargo publish` packages the crate again rather than uploading an existing file, so for crates.io the promise is narrower: publish verification opens only when the checksum crates.io records for the version matches the staged file's digest, as the assumption `cargo-package-is-reproducible` states. When they differ, publish verification for crates.io is refused with the mismatch, and the targets that follow it and the announcement wait, for a person to yank the version and abandon the release. GitHub Action major tags: the Action is the files of the tagged commit, which the cut pushed under the version tag, and the result of `release.yml` names that commit. An Action that installs its release's files from the GitHub Release, as Intentional's does, installs by default the files of the version its own commit carries, so the commit a major tag names decides both the Action's files and the release files they install. `smoke.yml`, which runs at the version tag as `release.yml` does, checks out the tagged commit on a clean runner and runs the Action from it with `uses: ./`, with the inputs that choose what it installs left at their defaults and the other inputs the interview names, so the test takes the path a call through the major tag takes. An Action that installs its release's files runs after the smoke job has installed the staged files from the draft, and uses an installed file of the version it would install instead of downloading one, so the test runs the Action with the files that will be published. The Action is published by pointing its major tag at that same commit, as `package-index-updates` describes.
   stand-in-registries: >-
     For more fidelity, a target can be smoke tested through a stand-in
     registry that runs on the smoke runner, such as Verdaccio for npm or a
@@ -306,73 +197,83 @@ proposed-design:
     Free, Pro and Team plans only for public repositories, so this path
     suits public repositories and private repositories on GitHub Enterprise.
   adoption-interview: >-
-    The interview asks: the publish targets, from npm, crates.io, PyPI,
-    NuGet, Docker Hub, GitHub Container Registry, GitHub Packages, GitHub
-    Release binaries, Chocolatey, Homebrew, WinGet, Scoop, AUR and APT or
-    RPM repositories, and for each whether to smoke test it through a
-    stand-in registry; the deployment environments, in chain order, each
-    marked staging or production; whether the default branch requires pull
-    requests, and if so whether the release pull request takes the stricter
-    path; what a bad release of the repository can reach, as yes-or-no
-    questions; the accountability level, with the level those answers
-    suggest as its default; at the Proven level and above, the release
-    authority and where its key is held; and, at the Gated level, the
-    approval path. Toha records the answers in `.toha.json`.
+    The interview asks: the publish targets, from npm, crates.io, PyPI, NuGet, Docker Hub, GitHub Container Registry, GitHub Packages, GitHub Release binaries, Chocolatey, Homebrew, WinGet, Scoop, AUR, APT or RPM repositories and a GitHub Action's major tag, and for each whether to smoke test it through a stand-in registry; for a GitHub Action, the release unit it is released with, whether it installs the release's files from the GitHub Release, and the inputs its smoke test runs it with; the deployment environments, in chain order, each marked staging or production; the repository's own workflows to run in each release as release hooks, each with its workflow file, its release unit, the publish targets it follows and the permissions it needs, and with a description that says a workflow starting on a push of a version tag or on a published GitHub Release belongs here; whether the default branch requires pull requests, and if so whether the release pull request takes the stricter path; what a bad release of the repository can reach, as yes-or-no questions; the accountability level, with the level those answers suggest as its default; at the Proven level and above, the release authority and where its key is held; and, at the Gated level, the approval path. Toha records the answers in `.toha.json`.
   plan-data: >-
-    The template renders the answers into `.github/intentional/plan.json`,
-    which `version.yml` reads and sends as the plan, adding the release
-    units, versions and tags from the release model. The file holds each
-    publish target with its consumer path and the targets it follows, each
-    environment with its kind and chain position, each gate, the approval
-    path, the level, and the workflow file of each step. The staged files
-    and candidate images reach the saga as the result of `release.yml`.
+    The template renders the answers into `.github/intentional/plan.json`, which `version.yml` reads and sends as the plan, adding the release units, versions and tags from the release model, and the major tag of each GitHub Action from the version of its release unit. When that version is a prerelease, `version.yml` leaves the Action's major-tag target out of the plan, so the release has no smoke test or publish step for it. The file holds each publish target with its consumer path and the targets it follows, each environment with its kind and chain position, each release hook with its release unit and the targets it follows, each gate, the approval path, the level, and the workflow file of each step. `version.yml` leaves out of the plan each hook whose release unit the release does not carry, with its workflow entry, as it leaves out that unit's publish targets, and removes from each hook's follows every target it leaves out. The commit `release.yml` built, its staged files and its candidate images reach the saga as its result.
   levels: >-
-    Every level runs the same chain, the service follows every release and
-    dispatches each of its steps, and each level adds checks or gates.
-    Versioned renders the workflow chain with its report jobs, and a step's
-    run does its work without asking the service; a dispatch whose outcome
-    GitHub did not confirm therefore holds for a person instead of being
-    sent again. Tracked adds dispatch verification to the working job of
-    each workflow the service dispatches, `release.yml` included, so the
-    service decides whether each run may proceed: gates hold a run by hand
-    as they hold a dispatch, and only the run that claims a step does its
-    work. Proven adds the release authority's credential step to
-    `version.yml`, so the release authority pushes the version commit and
-    tag; a provenance attestation for each artifact in `release.yml`; a
-    provenance check of each staged file in its smoke step; and an evidence
-    file attached to the GitHub Release. Gated adds the production approval
-    on the chosen path, before every production deployment and publish step,
-    and marks template update pull requests for review.
+    Every level runs the same chain, the service follows every release and dispatches each of its steps, and each level adds checks or gates. Versioned renders the workflow chain with its report jobs, and a step's run does its work without asking the service; a dispatch whose outcome GitHub did not confirm therefore holds for a person instead of being sent again. Tracked adds dispatch verification to the working job of each workflow the service dispatches, `release.yml` included, so the service decides whether each run may proceed: gates hold a run by hand as they hold a dispatch, and only the run that claims a step does its work. Proven adds the release authority's credential step to `version.yml` and to the publish workflow of a GitHub Action's major tag, so the release authority pushes the version commit and tag and moves the major tag, in place of the workflow token and the anchor branches and candidate marker that token needs; a provenance attestation for each artifact in `release.yml`; a provenance check of each staged file in its smoke step; and an evidence file attached to the GitHub Release. Gated adds the production approval on the chosen path, before every production deployment, publish step and release hook, and marks template update pull requests for review. Release hooks run the same way at every level. A workflow of the repository's own that is not a hook and starts on a tag starts at the Proven level and above, where the release authority pushes the tags, outside the release and before its build, and below the Proven level does not start; one that starts on a GitHub Release starts at no level. `version.yml` warns of each on every cut, as `hook-triggers` describes.
   package-index-updates: >-
-    A package index that points at a release, such as a Homebrew tap, the
-    WinGet manifest repository, a Scoop bucket or an AUR package, is a
-    publish target with its own `publish-<target>.yml`. The workflow writes
-    the release's version, download URL and checksum into the index's
-    manifest, with the credential the owner sets up for that index, and the
-    service verifies the index through its consumer path like any other
-    publish target. An index follows the target its download URL points at,
-    usually the GitHub Release, so it is updated only once those files are
-    public.
+    A package index that points at a release, such as a Homebrew tap, the WinGet manifest repository, a Scoop bucket or an AUR package, is a publish target with its own `publish-<target>.yml`. The workflow writes the release's version, download URL and checksum into the index's manifest, with the credential the owner sets up for that index, and the service verifies the index through its consumer path like any other publish target. An index follows the target its download URL points at, usually the GitHub Release, so it is updated only once those files are public. A GitHub Action's major tag is a package index too, whose entry is a commit rather than a manifest: it tells `uses:` which commit holds the Action. The major tag is the version tag of the Action's release unit cut to its major number, such as `v2` for `v2.3.1` or `0` for `0.5.2`. A prerelease, such as `2.4.0-beta.1` from Intentional's `--channel`, moves no major tag, because a major tag carries its major version's stable releases, so a prerelease's plan has no major-tag target, as `plan-data` describes. The major tag's publish workflow points the tag at the commit the result of `release.yml` names, by that commit's SHA, creating the tag for a new major version and moving it otherwise, so the tag names the commit that was built and tested. Below the Proven level the workflow does this with its own `GITHUB_TOKEN` and the `contents: write` permission, with `git push`, which GitHub allows because the release's anchor branch keeps a branch tip with the release commit's workflow files; once the tag points at the release commit, it deletes the anchor branches `anchor-branch` names. At the Proven level and above it moves the tag with the release authority's credential, as `levels` describes. An Action that installs its release's files from the GitHub Release follows that target, so its tag moves only once those files are public, and a call through the tag then runs the tagged commit with the release files it was tested with. An Action whose commit holds everything it runs follows no target.
+  release-hooks: >-
+    A release hook is a workflow of the repository's own that runs as a step of each release that carries its release unit, such as a workflow that publishes the repository's documentation. The interview names each hook with its workflow file, its release unit, the publish targets it follows, and the `GITHUB_TOKEN` permissions its workflow needs, `contents: read` unless the owner names others. Two hooks can name one workflow, for two release units. The template renders `run-<hook>.yml` for each hook, with the jobs `hook-jobs` gives for the repository's level, and the service dispatches it as the step `ran:<hook>` at the version tag of the hook's release unit, with the inputs `release` and `step` that every dispatched workflow declares. Its `hook` job calls the hook's workflow from the tagged commit as a reusable workflow, with `uses: ./.github/workflows/<file>`, `secrets: inherit`, and the hook's permissions as its own, which GitHub caps the called workflow's permissions at. The hook's workflow keeps to the contract `hook-triggers` sets, which `version.yml` checks before it tags, and the owner changes it as `hook-migration` describes. A called workflow runs in its caller's `github` context, as the assumption `called-workflow-runs-as-the-dispatched-tag` states, so in the hook's workflow `github.ref`, `github.ref_name`, `github.ref_type` and `github.sha` are what a push of the unit's tag gives, `github.event_name` is `workflow_dispatch`, `github.workflow` is the name of `run-<hook>.yml`, and both `inputs` and `github.event.inputs` hold `release` and `step`, so an input of the hook's own workflow named `release` or `step` reads the chain's value. A hook whose workflow asks for a permission its answer does not grant does not start: GitHub ends the run with the conclusion `startup_failure` and no jobs, and names the permission only on the run's page, so the step fails as a run that never started, and the release check links the run. A hook is a production step: it is dispatched once `built` has succeeded, `all-smoked`, `release-order` and at the Gated level `approval` are open, and the publish verification of each target it follows has opened, as `release-orchestration` describes. So an approval holds a hook as it holds a publish step, and a hook whose workflow reads what a target publishes, such as the GitHub Release, follows that target. `follows` orders a hook behind each target it names that is in the release's plan. `version.yml` leaves a target out of the plan when the release does not carry its release unit, and leaves a GitHub Action's floating major-tag target out of a prerelease even when the hook's own unit is in the release, as `plan-data` describes. Such a target drops out of the hook's `follows`, and the hook still waits for every other target it follows, or, when none is left, is dispatched once production opens. A hook whose workflow needs a target that a release can leave out does its work without that target in such a release. A release that does not carry a hook's release unit has no step for that hook. The release is complete, and announced, only once every one of its hooks has succeeded. `release-order` keeps the releases of each release unit in order, so a hook of an older release never runs after a hook of a newer release of the same unit. The hooks of one release run at the same time, as do the hooks of releases of different units. Hooks whose workflows reach one destination, such as two hooks that both publish the repository's documentation, meet in that destination's concurrency group if it has one. GitHub keeps one run pending in a group by default, and cancels it when another run arrives, which fails that hook's step until Retry runs it again. A concurrency group that hooks share therefore sets `queue: max`, under which GitHub keeps up to 100 runs pending.
+  hook-jobs: >-
+    `run-<hook>.yml` has a job graph for each level. At the Versioned level it has two jobs. `hook` calls the hook's workflow. `report` needs `hook`, runs whatever `hook`'s result with `if: always()`, and sends `StepSucceeded` when `needs.hook.result` is `success` and `StepFailed` with that result otherwise. At the Tracked level and above it has three jobs. `verify` runs dispatch verification, as `repository-trust` describes, and outputs the answer as `decision` and the run attempt it asked in, `github.run_attempt`, as `attempt`; a refusal, or no answer once its retries are spent, fails the job. `hook` needs `verify`, and runs only when `needs.verify.outputs.decision` is `run` and `needs.verify.outputs.attempt` equals `github.run_attempt`, so the hook's workflow runs only in an attempt whose own `verify` asked the service. `report` needs `verify` and `hook`, runs when `verify` succeeded with the decision `run`, whatever `hook`'s result, and sends `StepSucceeded` when `needs.hook.result` is `success` and `StepFailed` with that result otherwise. A failed `verify` skips both other jobs, and the run completes with no hook work done, which fails the step, as `hook-settlement` in `release-orchestration` describes. `report` needs the whole call, so it starts only once every job of the hook's workflow has finished, and its event settles nothing, because `hook-settlement` settles the step from GitHub's jobs. A person can re-run a hook's run in GitHub in several ways. GitHub runs again the jobs a re-run picks and every job that needs them, and carries every other job over with its outputs. At the Tracked level and above, a re-run of all jobs runs `verify`, which asks the service in the new attempt, and the hook runs when the answer is `run`; Retry is this re-run, with the endpoint `dispatching` in `release-orchestration` gives, so every job of the hook's workflow runs again, including those that succeeded before. A re-run of `verify` itself, or of the run's failed jobs when `verify` failed, runs `verify` and the jobs that need it, so it asks too, and the hook runs when the answer is `run`. A re-run of the run's failed jobs when a job of the hook's workflow failed, or of one job of the hook's workflow, carries `verify` over with its earlier `attempt`: `hook` is skipped and listed as one skipped job named `hook`, no job of the hook's workflow runs, GitHub also carried `report` over in the spike behind the assumption, and GitHub concludes the attempt `success`. A re-run of `report` alone carries `verify` and `hook` over and sends their earlier result again, which settles nothing; the next follow-up settles the step from the attempt's jobs, which GitHub carries over with their results. At the Versioned level the graph has no `verify`, and every re-run that includes `hook`, of all jobs, of failed jobs or of one job of the hook's workflow, runs the hook's workflow again without asking, as every step at the Versioned level does its work; a re-run of `report` alone does as at the Tracked level.
+  hook-triggers: >-
+    `version.yml` classifies each workflow under `.github/workflows/` of the landed commit by its `on:` key, which names one event, a list of events, or a map of events. A workflow starts on a tag push when `on:` names `push` with no filter, in any of the three forms, or names `push` with `tags` or `tags-ignore`, or names `push` with neither `branches` nor `branches-ignore`, such as with `paths` alone, because GitHub applies no `paths` filter to a tag push. A `push` that names `branches` or `branches-ignore` and neither `tags` nor `tags-ignore` starts on branch pushes only. A workflow starts on a tag's creation when `on:` names `create`, and on a GitHub Release when `on:` names `release`, with or without `types`. `version.yml` does not match tag filters against the release's tags, so a workflow whose filter would match none of them is classified all the same. A release hook's workflow declares `workflow_call` with no required input, and starts on no tag push, no tag's creation and no GitHub Release; a hook's workflow that breaks this fails the cut, as `cut-and-tag` describes. Its other triggers are its own, such as a `workflow_dispatch` for a run outside any release. Every other workflow that starts on a tag push, a tag's creation or a GitHub Release gets a warning in the job summary, which names its file and trigger and says what the trigger does at the repository's level. Below the Proven level, a tag push or a tag's creation by the chain starts no workflow. At the Proven level and above, the release authority's push of a tag starts it when its filter matches the tag, outside the release and before its build. At every level, a GitHub Release the chain publishes starts no workflow, because its publish workflow publishes it with its `GITHUB_TOKEN`. Each warning ends by saying that a workflow meant to run for each release is a release hook, and points at `hook-migration`.
+  hook-migration: |-
+    The setup list names, for each hook, the changes that make its workflow a hook's workflow, and the adoption guide shows them:
+
+    1. `on:` declares `workflow_call`, with no required input.
+    2. `on:` names none of the triggers `hook-triggers` counts as starting on a tag or a GitHub Release. A `push` that also serves branches keeps them with a `branches` filter.
+    3. Every guard that tests the event accepts the hook's run, whose `github.event_name` is `workflow_dispatch` and whose `github.event` is the dispatch of `run-<hook>.yml`. A guard such as `github.event_name == 'push'`, `github.event_name == 'release'` or `github.event.action == 'published'` skips its job under a hook, and the hook's step then succeeds with no work done. A guard on `startsWith(github.ref, 'refs/tags/')` or on `github.ref_name` holds as it did.
+    4. Every read of the original event's payload reads the hook's context instead: the tag from `github.ref_name` and the commit from `github.sha`, in place of `github.event.release.tag_name`, `github.event.ref`, `github.event.head_commit` or `github.event.workflow_run.head_branch`; and the GitHub Release by its tag, with `gh release view "$GITHUB_REF_NAME"` or `GET /repos/{owner}/{repo}/releases/tags/{tag}`, in place of `github.event.release` and its `assets`, `upload_url` or `html_url`. A hook that reads the GitHub Release follows the `github-release` target, so the release is public when the hook runs.
+    5. Secrets are read by name as before. `run-<hook>.yml` passes the repository and organization secrets it can read with `secrets: inherit`; a job that names an `environment` reads that environment's secrets; and a reusable workflow the hook's workflow calls in turn still receives only the secrets the hook's workflow passes it.
+
+    Intentional's `publish-docs.yml` starts on a docs tag push and on the completion of the workflow `Release`, which adopting the chain removes. It becomes the workflow of two hooks, both following `github-release`: `docs`, for the release unit `intentional-docs`, and `product-page`, for `intentional`. Its triggers, its job's guard and its `ref` change; its inputs, its call to the wyrd.foo publisher and the secrets it passes stay as they are:
+
+    ```diff
+     on:
+    -  workflow_run: # zizmor: ignore[dangerous-triggers]
+    -    workflows: [ Release ]
+    -    types: [ completed ]
+    -  push:
+    -    tags:
+    -      - "intentional-docs@*"
+    +  workflow_call:
+       workflow_dispatch:
+         inputs:
+           ref:
+    @@
+       publish:
+         name: Publish to wyrd.foo
+    -    if: >-
+    -      github.event_name != 'workflow_run' ||
+    -      (github.event.workflow_run.conclusion == 'success' &&
+    -      github.event.workflow_run.event == 'push' &&
+    -      github.event.workflow_run.head_repository.full_name == github.repository)
+         permissions:
+           contents: read
+         uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@v2
+         with:
+    -      ref: ${{ inputs.ref || github.event.workflow_run.head_branch || github.ref_name }}
+    +      ref: ${{ inputs.ref || github.ref_name }}
+    ```
+
+    Under a hook, `inputs` holds `release` and `step` and no `ref`, so `ref` is the unit's tag; a run by hand still names its own `ref`. Every hook waits for `built`, `all-smoked`, `release-order` and, at the Gated level, `approval`. In a release of both units, `docs` and `product-page` each also wait until the GitHub Release is served, because the publisher reads the GitHub Release of a code tag. A docs-only release has no `github-release` target, so `docs` waits for the gates alone, and the publisher, which needs no GitHub Release for a docs tag, does its work without one. A prerelease of `intentional` keeps its GitHub Release, so `product-page` still waits for it.
+
+    A workflow that starts when a GitHub Release is published, and reads it from the event, changes the same way:
+
+    ```diff
+     on:
+    -  release:
+    -    types: [published]
+    +  workflow_call:
+     jobs:
+       attach:
+    -    if: github.event.action == 'published'
+         runs-on: ubuntu-latest
+         permissions:
+           contents: write
+         steps:
+           - env:
+               GH_TOKEN: ${{ github.token }}
+    -          TAG: ${{ github.event.release.tag_name }}
+    +          TAG: ${{ github.ref_name }}
+             run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.tar.gz'
+    ```
+
+    Its hook names the release unit of the GitHub Release, follows `github-release`, and has the permission `contents: write`.
   adoption-setup: >-
-    The interview ends with the setup its answers call for, which the owner
-    does once: install the Intentional GitHub App on the repository; at the
-    Proven level and above, install the Intentional Release App or set up
-    the owner's App and its key source; on the release pull request route,
-    give the App that pushes the version commit Pull requests write, or
-    below the Proven level allow GitHub Actions to create pull requests, and
-    on the stricter path require branches to be up to date before they merge
-    and make the `Release contents` check required; on the environment
-    reviewers path, create the production environment and set its required
-    reviewers; and add the credential each publish target and package index
-    needs.
+    The interview ends with the setup its answers call for, which the owner does once: install the Intentional GitHub App on the repository; at the Proven level and above, install the Intentional Release App or set up the owner's App and its key source; on the release pull request route, give the App that pushes the version commit Pull requests write, or below the Proven level allow GitHub Actions to create pull requests, and on the stricter path require branches to be up to date before they merge and make the `Release contents` check required; below the Proven level, on the release pull request route or with a GitHub Action's major tag among the publish targets, keep the branch prefix `intentional-release/` for the chain, which uses the candidate marker `intentional-release/candidate` and the anchor branches under `intentional-release/anchor/`: no branch of the owner's own under that prefix, and no branch protection rule or ruleset that stops GitHub Actions creating, force-pushing or deleting branches that match `intentional-release/**/*`, and a person may delete the candidate marker by hand once no release pull request is open and the latest release on the default branch is tagged, and an anchor branch, in GitHub's branch list or with `git push origin --delete`, once the release it names has ended, as its release check shows, and no run of the major tag's publish workflow for that release is still queued or in progress in GitHub, because `release-end` in `release-orchestration` lets a release end while one of its release runs is still in progress, and at the Versioned level a run whose dispatch GitHub did not confirm is one the release check does not show; on the environment reviewers path, create the production environment and set its required reviewers; for each release hook, change its workflow as `hook-migration` describes: add `workflow_call`, remove the triggers that start it on a tag or a GitHub Release, and make its event guards and payload reads work in the hook's context; and add the credential each publish target and package index needs.
   template-updates: >-
-    A template update arrives as a Toha pull request of changed workflow
-    files. It keeps the path and inputs of every workflow the service
-    dispatches, because GitHub dispatches a workflow at a tag only when a
-    file of the same path is on the default branch, and a release that is
-    under way dispatches the paths its plan names. A workflow the
-    interview's answers no longer call for stays on the default branch until
-    a person removes it. A dispatch of a removed workflow fails its step
-    with that cause, and the person restores the file and retries, or
-    abandons the release. At the Gated level a person reviews a template
-    update before it merges.
+    A template update arrives as a Toha pull request of changed workflow files. It keeps the path and inputs of every workflow the service dispatches, each hook's `run-<hook>.yml` included, because GitHub dispatches a workflow at a tag only when a file of the same path is on the default branch, and a release that is under way dispatches the paths its plan names. A workflow the interview's answers no longer call for stays on the default branch until a person removes it. A dispatch of a removed workflow fails its step with that cause, and the person restores the file and retries, or abandons the release. At the Gated level a person reviews a template update before it merges.

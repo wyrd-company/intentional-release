@@ -3,14 +3,12 @@ relationships:
   references:
     - release-orchestration
 description: >-
-  Cloudflare Queues and Durable Objects are both available on the Workers
-  plan Intentional Release runs on, within limits that hold one Durable
-  Object per release and the queue traffic of every release in flight.
+  Cloudflare Queues and Durable Objects are both available on the Workers plan Intentional Release runs on, within limits that hold one Durable Object per release and the queue traffic of every release in flight.
 end-descendant-type: spike
 evidence:
-  - The operator states that Queues is available on the free and paid
-    plans. Not verified against Cloudflare's pricing.
-  - Durable Objects' availability on the free plan, and each plan's limits
-    on requests, storage and queue operations, are not verified.
-  - Proven by reading Cloudflare's current plan limits and deploying the
-    service's Workers to the chosen plan.
+  - >-
+    On 2026-12-05, the account owner confirmed the upgrade of the Wyrd Company account to Workers Paid. The Cloudflare Queues API returned the newly created release-messages queue with four-day retention and no producers or consumers attached. Live queue delivery and Durable Object namespace creation are verified during deployment.
+  - >-
+    Cloudflare's Queues pricing and limits, checked 2026-12-05, list 1 million included operations per month on Workers Paid. A successfully delivered message of up to 64 KB, including queue metadata, typically uses three operations. The plan allows 128 KB messages, 5,000 messages per second per queue, and up to 24 hours of send or retry delay. Retention defaults to four days and can be set to up to 14 days. See https://developers.cloudflare.com/queues/platform/pricing/ and https://developers.cloudflare.com/queues/platform/limits/.
+  - >-
+    Cloudflare's Durable Objects pricing and limits, checked 2026-12-05, list up to 500 classes per Workers Paid account, unlimited object instances and 10 GB of SQLite storage per object. The state Worker declares four SQLite-backed classes for release sagas, repository indexes, registrations and release event queues. Workers Paid includes 1 million object requests and 50 million SQLite rows written per month. See https://developers.cloudflare.com/durable-objects/platform/pricing/ and https://developers.cloudflare.com/durable-objects/platform/limits/.

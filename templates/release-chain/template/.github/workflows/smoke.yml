@@ -1,0 +1,321 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+# One dispatch tests one target. Only the download job can read drafts with
+# a write token. Test jobs receive the files as a run artifact.
+{% macro smoke_files() %}
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}
+      - name: Require a claim before counting this job
+        if: steps.verify.outputs.answer != 'run'
+        run: exit 1
+      - uses: actions/download-artifact@{% endraw %}{{ actions["download-artifact"] }}
+        if: steps.verify.outputs.answer == 'run'
+        with:
+          name: staged-smoke-files{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+{%- endmacro %}
+name: Release smoke tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release's version tag. Run the workflow at that tag.
+        required: true
+        type: string
+      step:
+        description: The smoke step to run, such as smoked:github-release.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    name: Download the staged files
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # GitHub lists draft releases only to callers with push access.
+      id-token: write
+    outputs:{% raw %}
+      answer: ${{ steps.verify.outputs.answer }}
+      target: ${{ steps.select.outputs.target }}
+      version: ${{ steps.select.outputs.version }}
+      staging-tag: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      - id: describe
+        if: steps.verify.outputs.answer == 'run'
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - id: select
+        name: Select the files for this smoke step
+        if: steps.verify.outputs.answer == 'run'
+        env:{% raw %}
+          STEP: ${{ inputs.step }}
+          TARGETS: ${{ steps.describe.outputs.targets }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
+        run: |
+          target="${STEP#smoked:}"
+          if [[ "$STEP" != smoked:* ]] || ! jq -e --arg target "$target" 'index($target) != null' <<<"$TARGETS" >/dev/null; then
+            echo "::error::No smoke test for $STEP in this release."
+            exit 1
+          fi
+          settings="$(jq -ec --arg target "$target" '.targets[$target]' .github/intentional/plan.json)"
+          unit="$(jq -er '.release_unit' <<<"$settings")"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+          archives=false
+          files='[]'
+          case "$target" in
+{%- if 'github-release' in targets %}
+            github-release) archives=true ;;
+{%- endif %}
+{%- if 'crates-io' in targets %}
+            crates-io)
+              files="$(jq -c --arg version "$version" '.consumer_path.packages | map(. + "-" + $version + ".crate")' <<<"$settings")"
+              ;;
+{%- endif %}
+{%- if 'npm' in targets %}
+            npm)
+              files="$(jq -c --arg version "$version" '.consumer_path.packages | map(ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz")' <<<"$settings")"
+{%- if 'github-release' in targets and npm_from_release %}
+              archives=true
+{%- endif %}
+              ;;
+{%- endif %}
+{%- if 'homebrew' in targets %}
+            homebrew)
+              files="$(jq -c '[.consumer_path.path | split("/") | last]' <<<"$settings")"
+{%- if 'github-release' in targets and homebrew_from_release %}
+              archives=true
+{%- endif %}
+              ;;
+{%- endif %}
+            *) echo "::error::Unsupported smoke target $target."; exit 1 ;;
+          esac
+          {
+            echo "target=$target"
+            echo "version=$version"
+            echo "files=$files"
+            echo "archives=$archives"
+          } >>"$GITHUB_OUTPUT"
+      - name: Download files from the draft
+        if: steps.verify.outputs.answer == 'run'
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          FILES: ${{ steps.select.outputs.files }}
+          ARCHIVES: ${{ steps.select.outputs.archives }}{% endraw %}
+        run: |
+          options=(--draft)
+          if [[ "$ARCHIVES" == true ]]; then
+            options+=(--archives)
+          fi
+          mapfile -t files < <(jq -r '.[]' <<<"$FILES")
+          bash .github/actions/intentional-release/publish/download.sh "${options[@]}" "$TAG" "$RUNNER_TEMP/staged" "${files[@]}"
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        if: steps.verify.outputs.answer == 'run'
+        with:
+          name: staged-smoke-files{% raw %}
+          path: ${{ runner.temp }}/staged/{% endraw %}
+          if-no-files-found: error
+          compression-level: 0
+{%- if 'github-release' in targets %}
+
+  binaries:
+    name: Test the staged archives{% raw %} (${{ matrix.target }}){% endraw %}
+    needs: download
+    if: needs.download.outputs.target == 'github-release'
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+{%- for build in github_release_builds %}
+          - target: {{ build | split(" ") | first | tojson }}
+            runner: {{ build | split(" ") | last | tojson }}
+{%- endfor %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:
+{{ smoke_files() }}
+      - name: Install and test the staged build
+        if: steps.verify.outputs.answer == 'run'
+        uses: {{ github_release_smoke_recipe | tojson }}
+        with:{% raw %}
+          target: ${{ matrix.target }}
+          version: ${{ needs.download.outputs.version }}
+          files-directory: ${{ runner.temp }}/staged/github-release{% endraw %}
+{%- endif %}
+{%- if 'crates-io' in targets %}
+
+  crates:
+    name: Test the staged crates
+    needs: download
+    if: needs.download.outputs.target == 'crates-io'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+{{ smoke_files() }}
+      - uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
+        if: steps.verify.outputs.answer == 'run'
+        with:
+          toolchain: {{ cargo_version | tojson }}
+      - name: Build and test the packages from their extracted crates
+        if: steps.verify.outputs.answer == 'run'
+        env:
+          CARGO_VERSION: {{ cargo_version | tojson }}{% raw %}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+        run: bash .github/actions/intentional-release/download/smoke-crates.sh
+{%- endif %}
+{%- if 'npm' in targets %}
+
+  npm:
+    name: Test the staged npm packages{% raw %} (${{ matrix.runner }}){% endraw %}
+    needs: download
+    if: needs.download.outputs.target == 'npm'
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+{%- if 'github-release' in targets and npm_from_release %}
+        runner:
+{%- for runner in github_release_smoke_runners %}
+          - {{ runner | tojson }}
+{%- endfor %}
+{%- else %}
+        runner: [ubuntu-latest]
+{%- endif %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:
+{{ smoke_files() }}
+      - uses: actions/setup-node@{{ actions["setup-node"] }}
+        if: steps.verify.outputs.answer == 'run'
+        with:
+          node-version: {{ node_version | tojson }}
+      - name: Install and test the staged npm tarballs
+        if: steps.verify.outputs.answer == 'run'
+        shell: bash
+        env:{% raw %}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+{%- if 'github-release' in targets and npm_from_release %}{% raw %}
+          INTENTIONAL_RELEASE_FILES: ${{ runner.temp }}/staged/github-release{% endraw %}
+{%- endif %}
+{%- if npm_stand_in %}
+          VERDACCIO_VERSION: {{ verdaccio_version | tojson }}
+{%- endif %}
+        run: bash .github/actions/intentional-release/download/smoke-npm.sh
+{%- endif %}
+{%- if 'homebrew' in targets %}
+
+  homebrew:
+    name: Test the staged Homebrew formula{% raw %} (${{ matrix.runner }}){% endraw %}
+    needs: download
+    if: needs.download.outputs.target == 'homebrew'
+    strategy:
+      fail-fast: false
+      matrix:
+{%- if 'github-release' in targets and homebrew_from_release %}
+        runner:
+{%- if github_release_has_linux_x64 %}
+          - ubuntu-latest
+{%- endif %}
+{%- for runner in github_release_smoke_runners if runner | lower | split("-") | first == "macos" %}
+{%- if loop.first %}
+          - {{ runner | tojson }}
+{%- endif %}
+{%- endfor %}
+{%- else %}
+        runner: [ubuntu-latest, macos-latest]
+{%- endif %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+{{ smoke_files() }}
+      - name: Install and test the formula from a local tap
+        if: steps.verify.outputs.answer == 'run'
+        env:{% raw %}
+          STAGING_TAG: ${{ needs.download.outputs.staging-tag }}{% endraw %}
+{%- if 'github-release' in targets and homebrew_from_release %}{% raw %}
+          INTENTIONAL_RELEASE_FILES: ${{ runner.temp }}/staged/github-release{% endraw %}
+{%- endif %}
+        run: bash .github/actions/intentional-release/download/smoke-homebrew.sh
+{%- endif %}
+
+  report:
+    name: Report
+    needs:
+      - download
+{%- if 'github-release' in targets %}
+      - binaries
+{%- endif %}
+{%- if 'crates-io' in targets %}
+      - crates
+{%- endif %}
+{%- if 'npm' in targets %}
+      - npm
+{%- endif %}
+{%- if 'homebrew' in targets %}
+      - homebrew
+{%- endif %}
+    if: always() && needs.download.outputs.answer == 'run'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      - id: event
+        name: Choose the event
+        if: steps.verify.outputs.answer == 'run'
+        env:{% raw %}
+          DOWNLOAD: ${{ needs.download.result }}
+          RESULTS: ${{ toJSON(needs.*.result) }}{% endraw %}
+        run: |
+          if [[ "$DOWNLOAD" == success ]] &&
+             jq -e '[.[] | select(. == "success")] | length == 2' <<<"$RESULTS" >/dev/null &&
+             jq -e 'all(.[]; . == "success" or . == "skipped")' <<<"$RESULTS" >/dev/null; then
+            echo "type=StepSucceeded" >>"$GITHUB_OUTPUT"
+            echo 'body={"result":{}}' >>"$GITHUB_OUTPUT"
+          else
+            result="$(jq -r '[.[] | select(. == "failure")] + [.[] | select(. == "cancelled")] + ["skipped"] | first' <<<"$RESULTS")"
+            echo "type=StepFailed" >>"$GITHUB_OUTPUT"
+            echo "body={\"result\":{\"job_result\":\"$result\"}}" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/intentional-release/report
+        if: steps.verify.outputs.answer == 'run'
+        with:{% raw %}
+          type: ${{ steps.event.outputs.type }}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}
+          body: ${{ steps.event.outputs.body }}{% endraw %}

@@ -1,0 +1,646 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import {
+  applied,
+  assertValidPlan,
+  filesIn,
+  intentionalAnswers,
+  intentionalModel,
+  render,
+  setupList,
+  template,
+} from "./fixtures/release-chain/render.mjs";
+
+// Renders templates/release-chain with Toha, as a maintainer adopting a
+// repository would, and checks the plan data it writes against the message
+// specification: the plan-data schema and the plan rules of its
+// validation-criteria.
+
+const intentionalPlan = {
+  level: "tracked",
+  targets: {
+    "github-release": {
+      kind: "github-release",
+      release_unit: "intentional",
+      follows: [],
+      consumer_path: {},
+    },
+    "crates-io": {
+      kind: "crates-io",
+      release_unit: "intentional",
+      follows: [],
+      consumer_path: {
+        registry: "https://index.crates.io",
+        packages: ["intentional-core", "intentional-cli"],
+      },
+    },
+    npm: {
+      kind: "npm",
+      release_unit: "intentional",
+      follows: ["github-release"],
+      consumer_path: {
+        registry: "https://registry.npmjs.org",
+        packages: ["@wyrd-company/intentional"],
+      },
+    },
+    homebrew: {
+      kind: "homebrew",
+      release_unit: "intentional",
+      follows: ["github-release"],
+      consumer_path: {
+        repository: "wyrd-company/homebrew-tools",
+        path: "Formula/intentional.rb",
+      },
+    },
+  },
+  environments: [],
+  gates: [
+    "all-smoked",
+    "release-order",
+    "publish-verification",
+    "release-complete",
+  ],
+  workflows: {
+    built: "release.yml",
+    "smoked:github-release": "smoke.yml",
+    "smoked:crates-io": "smoke.yml",
+    "smoked:npm": "smoke.yml",
+    "smoked:homebrew": "smoke.yml",
+    "published:github-release": "publish-github-release.yml",
+    "published:crates-io": "publish-crates-io.yml",
+    "published:npm": "publish-npm.yml",
+    "published:homebrew": "publish-homebrew.yml",
+    announced: "announce.yml",
+  },
+};
+
+// What the template writes for Intentional's answers.
+const intentionalFiles = [
+  ".github/actions/intentional-release/cut/action.yml",
+  ".github/actions/intentional-release/cut/cut.sh",
+  ".github/actions/intentional-release/cut/hooks.sh",
+  ".github/actions/intentional-release/describe/action.yml",
+  ".github/actions/intentional-release/describe/describe.sh",
+  ".github/actions/intentional-release/download/smoke-crates.sh",
+  ".github/actions/intentional-release/download/smoke-homebrew.sh",
+  ".github/actions/intentional-release/download/smoke-npm.sh",
+  ".github/actions/intentional-release/install/action.yml",
+  ".github/actions/intentional-release/publish/download.sh",
+  ".github/actions/intentional-release/report/action.yml",
+  ".github/actions/intentional-release/report/index.mjs",
+  ".github/actions/intentional-release/service.mjs",
+  ".github/actions/intentional-release/stage/action.yml",
+  ".github/actions/intentional-release/stage/index.mjs",
+  ".github/actions/intentional-release/verify/action.yml",
+  ".github/actions/intentional-release/verify/index.mjs",
+  ".github/intentional/plan.json",
+  ".github/workflows/abandon.yml",
+  ".github/workflows/announce.yml",
+  ".github/workflows/publish-crates-io.yml",
+  ".github/workflows/publish-github-release.yml",
+  ".github/workflows/publish-homebrew.yml",
+  ".github/workflows/publish-npm.yml",
+  ".github/workflows/release.yml",
+  ".github/workflows/smoke.yml",
+  ".github/workflows/version.yml",
+];
+
+const intentionalSetup = [
+  "- Install the Intentional GitHub App on this repository. Installing it registers the repository with Intentional Release.",
+  "- Add the action ./.github/actions/build-release, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. release.yml runs it for each of x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-pc-windows-msvc.",
+  "- Add the action ./.github/actions/smoke-release, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.",
+  "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, it writes to output a formula for version that installs the GitHub Release files in files-directory from release's GitHub Release.",
+  "- On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: intentional-core, intentional-cli.",
+  "- On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: @wyrd-company/intentional.",
+  "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. When it is unset, the installer uses its normal download path.",
+  "- Let publish-homebrew.yml push to wyrd-company/homebrew-tools: add a deploy key with write access to that repository, and save its private key in this repository as the Actions secret HOMEBREW_TAP_DEPLOY_KEY.",
+  "- Add the action ./.github/actions/announce-release. It takes release (the release's tag), release-url (the public GitHub Release URL, or empty when there is no GitHub Release target), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.",
+];
+
+const withModel = (answers, model = intentionalModel) => ({
+  release_model: model,
+  ...answers,
+});
+
+describe("release chain template", () => {
+  test("renders Intentional's answers into an empty repository", () => {
+    const run = applied(withModel(intentionalAnswers));
+    assert.deepEqual(
+      run.result.files.map(({ action, path }) => `${action} ${path}`).sort(),
+      intentionalFiles.map((path) => `create ${path}`),
+    );
+    assert.deepEqual(filesIn(run.target), [...intentionalFiles, ".toha.json"]);
+    const plan = run.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+    assert.deepEqual(plan, intentionalPlan);
+  });
+
+  test("records the answers, the Tracked level included, in .toha.json", () => {
+    const run = applied(withModel(intentionalAnswers));
+    const [application] = run.read(".toha.json").applications;
+    assert.equal(application.template, template);
+    for (const [id, answer] of Object.entries(intentionalAnswers)) {
+      assert.deepEqual(application.answers[id], answer, id);
+    }
+  });
+
+  test("lists the setup Intentional's answers call for", () => {
+    const run = applied(withModel(intentionalAnswers));
+    assert.deepEqual(setupList(run.result), intentionalSetup);
+  });
+
+  test("reads the release model from the repository", () => {
+    const run = applied(intentionalAnswers, { modelFile: true });
+    assert.deepEqual(
+      run.read(".github/intentional/plan.json"),
+      intentionalPlan,
+    );
+  });
+
+  test("asks for the release model when the repository has none", () => {
+    const run = render(intentionalAnswers);
+    assert.equal(run.exit, 4);
+    assert.equal(run.result.status, "questions");
+    assert.deepEqual(run.result.errors, { release_model: ["is required"] });
+    assert.deepEqual(filesIn(run.target), []);
+  });
+
+  test("takes each target's release unit from the release model", () => {
+    const run = render(
+      withModel({ ...intentionalAnswers, npm_unit: "intentional-npm" }),
+    );
+    assert.equal(run.exit, 4);
+    assert.deepEqual(Object.keys(run.result.errors), ["npm_unit"]);
+    assert.deepEqual(filesIn(run.target), []);
+  });
+
+  test("defaults the npm packages to those the release model names", () => {
+    const { npm_packages, ...answers } = intentionalAnswers;
+    const run = applied(withModel(answers));
+    assert.deepEqual(
+      run.read(".github/intentional/plan.json").targets.npm.consumer_path
+        .packages,
+      npm_packages,
+    );
+  });
+
+  test("asks no release unit question when the model has one unit", () => {
+    const model = structuredClone(intentionalModel);
+    delete model.release_units["intentional-docs"];
+    const {
+      github_release_unit,
+      crates_io_unit,
+      npm_unit,
+      homebrew_unit,
+      ...answers
+    } = intentionalAnswers;
+    const run = applied(withModel(answers, model));
+    assert.deepEqual(
+      run.read(".github/intentional/plan.json"),
+      intentionalPlan,
+    );
+  });
+
+  test("a skipped release unit question supplies its default over a null answer", () => {
+    const model = structuredClone(intentionalModel);
+    delete model.release_units["intentional-docs"];
+    const run = applied(
+      withModel(
+        {
+          ...intentionalAnswers,
+          github_release_unit: null,
+          crates_io_unit: null,
+          npm_unit: null,
+          homebrew_unit: null,
+        },
+        model,
+      ),
+    );
+    assert.deepEqual(
+      run.read(".github/intentional/plan.json"),
+      intentionalPlan,
+    );
+  });
+
+  test("an explicit null answer is refused or still renders a valid plan", () => {
+    // Toha takes an explicit null as an empty answer and skips the defaults,
+    // so every answer the plan needs must be required.
+    const refused = [];
+    for (const id of [
+      ...Object.keys(intentionalAnswers),
+      "release_contents_check",
+    ]) {
+      const run = render(withModel({ ...intentionalAnswers, [id]: null }));
+      if (run.exit === 4) {
+        assert.deepEqual(run.result.errors, { [id]: ["is required"] }, id);
+        assert.deepEqual(filesIn(run.target), [], id);
+        refused.push(id);
+      } else {
+        assert.equal(run.exit, 0, id);
+        assertValidPlan(
+          run.read(".github/intentional/plan.json"),
+          Object.keys(intentionalModel.release_units),
+        );
+      }
+    }
+    assert.deepEqual(refused.sort(), [
+      "announce_recipe",
+      "ci_workflow",
+      "crates_io_packages",
+      "crates_io_unit",
+      "github_release_builds",
+      "github_release_recipe",
+      "github_release_smoke_recipe",
+      "github_release_unit",
+      "homebrew_formula",
+      "homebrew_formula_recipe",
+      "homebrew_tap",
+      "homebrew_unit",
+      "level",
+      "npm_packages",
+      "npm_unit",
+      "targets",
+    ]);
+  });
+
+  test("stops when a package or build is named more than once", () => {
+    for (const [repeat, label] of [
+      [
+        { npm_packages: ["@example/cli", "@example/cli"] },
+        "A package is named more than once for npm. Start the interview again and name each package once.",
+      ],
+      [
+        {
+          github_release_builds: [
+            "linux ubuntu-latest",
+            "linux ubuntu-24.04-arm",
+          ],
+        },
+        "A build is named more than once for the GitHub Release. Start the interview again and name each build once.",
+      ],
+      [
+        { crates_io_packages: ["example", "Example"] },
+        "A crate is named more than once for crates.io. Start the interview again and name each crate once.",
+      ],
+    ]) {
+      const run = render(withModel({ ...intentionalAnswers, ...repeat }));
+      assert.equal(run.result.status, "ended", label);
+      assert.equal(run.result.kind, "stop", label);
+      assert.equal(run.result.label, label);
+      assert.deepEqual(filesIn(run.target), [], label);
+    }
+    // npm package names differ by case, so these are two packages.
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        npm_packages: ["JSONStream", "jsonstream"],
+      }),
+    );
+    assertValidPlan(
+      run.read(".github/intentional/plan.json"),
+      Object.keys(intentionalModel.release_units),
+    );
+  });
+
+  test("renders a valid plan for every set of the offered targets", () => {
+    const offered = ["github-release", "crates-io", "npm", "homebrew"];
+    const answers = {
+      github_release_builds: ["linux ubuntu-latest"],
+      crates_io_packages: ["example"],
+      npm_packages: ["@example/cli"],
+      homebrew_tap: "example/homebrew-tap",
+      reaches_users: true,
+    };
+    for (let mask = 1; mask < 2 ** offered.length; mask += 1) {
+      const targets = offered.filter((_, index) => mask & (2 ** index));
+      const announce = mask % 2 === 0;
+      const run = applied(withModel({ ...answers, targets, announce }));
+      const plan = run.read(".github/intentional/plan.json");
+      assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+      assert.deepEqual(Object.keys(plan.targets), targets, `${targets}`);
+      const workflowFiles = filesIn(run.target);
+      for (const name of offered) {
+        assert.equal(
+          workflowFiles.includes(`.github/workflows/publish-${name}.yml`),
+          targets.includes(name),
+        );
+      }
+      for (const name of targets) {
+        assert.equal(plan.targets[name].kind, name);
+        assert.equal(
+          plan.workflows[`published:${name}`],
+          `publish-${name}.yml`,
+        );
+        assert.equal(plan.workflows[`smoked:${name}`], "smoke.yml");
+      }
+      assert.equal("announced" in plan.workflows, announce, `${targets}`);
+      assert.equal(
+        workflowFiles.includes(".github/workflows/announce.yml"),
+        announce,
+      );
+    }
+  });
+
+  test("a package index follows the GitHub Release by default", () => {
+    const run = applied(
+      withModel({
+        targets: ["github-release", "homebrew"],
+        github_release_builds: ["linux ubuntu-latest"],
+        homebrew_tap: "example/homebrew-tap",
+      }),
+    );
+    const plan = run.read(".github/intentional/plan.json");
+    assert.deepEqual(plan.targets.homebrew.follows, ["github-release"]);
+    assert.deepEqual(plan.targets.homebrew.consumer_path, {
+      repository: "example/homebrew-tap",
+      path: "Formula/intentional.rb",
+    });
+  });
+
+  test("the release pull request route adds its setup", () => {
+    const route = applied(
+      withModel({ ...intentionalAnswers, requires_pull_requests: true }),
+    );
+    const stricter = applied(
+      withModel({
+        ...intentionalAnswers,
+        requires_pull_requests: true,
+        release_contents_check: true,
+      }),
+    );
+    const actionsItem =
+      "- In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.";
+    const stricterItem =
+      "- In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.";
+    const [app, build, smoke, formula, ...credentials] = intentionalSetup;
+    assert.deepEqual(setupList(route.result), [
+      app,
+      build,
+      smoke,
+      formula,
+      actionsItem,
+      ...credentials,
+    ]);
+    assert.deepEqual(setupList(stricter.result), [
+      app,
+      build,
+      smoke,
+      formula,
+      actionsItem,
+      stricterItem,
+      ...credentials,
+    ]);
+    for (const run of [route, stricter]) {
+      assert.deepEqual(
+        run.read(".github/intentional/plan.json"),
+        intentionalPlan,
+      );
+      const [application] = run.read(".toha.json").applications;
+      assert.equal(application.answers.requires_pull_requests, true);
+    }
+  });
+
+  test("suggests a level from what a bad release can reach", () => {
+    const suggestion = (reach) => {
+      const run = applied(withModel({ ...intentionalAnswers, ...reach }));
+      return run.result.messages.find((message) =>
+        message.startsWith("Your answers suggest"),
+      );
+    };
+    const none = {
+      reaches_users: false,
+      reaches_pipelines: false,
+      reaches_accounts: false,
+    };
+    assert.match(suggestion(none), /suggest the Versioned level/);
+    assert.match(
+      suggestion({ ...none, reaches_users: true }),
+      /suggest the Tracked level/,
+    );
+    assert.match(
+      suggestion({ ...none, reaches_users: true, reaches_pipelines: true }),
+      /suggest the Proven level/,
+    );
+    assert.match(
+      suggestion({ ...none, reaches_accounts: true }),
+      /suggest the Gated level/,
+    );
+  });
+
+  test("records the level picked over the suggestion", () => {
+    // A repository that people sign in through: the interview suggests
+    // Gated, and the maintainer picks Tracked.
+    const run = applied(
+      withModel({ ...intentionalAnswers, reaches_accounts: true }),
+    );
+    assert.ok(
+      run.result.messages.some((message) =>
+        message.startsWith("Your answers suggest the Gated level."),
+      ),
+    );
+    const [application] = run.read(".toha.json").applications;
+    assert.equal(application.answers.level, "tracked");
+    assert.equal(run.read(".github/intentional/plan.json").level, "tracked");
+  });
+
+  test("offers only the levels the template renders", () => {
+    for (const level of ["versioned", "proven", "gated"]) {
+      const run = render(withModel({ ...intentionalAnswers, level }));
+      assert.equal(run.exit, 4, level);
+      assert.deepEqual(Object.keys(run.result.errors), ["level"], level);
+      assert.deepEqual(filesIn(run.target), [], level);
+    }
+    // When the suggestion is not offered, the level defaults to Tracked.
+    const { level, ...answers } = intentionalAnswers;
+    const run = applied(withModel({ ...answers, reaches_accounts: true }));
+    assert.equal(run.read(".github/intentional/plan.json").level, level);
+  });
+});
+
+// Intentional's docs workflow as two release hooks, as the release hooks
+// design's migration gives them.
+const intentionalHooks = [
+  "docs publish-docs.yml intentional-docs follows=github-release",
+  "product-page publish-docs.yml intentional follows=github-release permissions=contents:read,pages:write",
+];
+
+describe("release hooks in the interview", () => {
+  test("render each hook into the plan, with its ran step and its workflow", () => {
+    const run = applied(
+      withModel({ ...intentionalAnswers, hooks: intentionalHooks }),
+    );
+    const plan = run.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+    assert.deepEqual(plan.hooks, {
+      docs: { release_unit: "intentional-docs", follows: ["github-release"] },
+      "product-page": {
+        release_unit: "intentional",
+        follows: ["github-release"],
+      },
+    });
+    assert.equal(plan.workflows["ran:docs"], "run-docs.yml");
+    assert.equal(plan.workflows["ran:product-page"], "run-product-page.yml");
+    assert.deepEqual(
+      filesIn(run.target).filter((path) => path.includes("/run-")),
+      [
+        ".github/workflows/run-docs.yml",
+        ".github/workflows/run-product-page.yml",
+      ],
+    );
+  });
+
+  test("a hook that follows no target follows nothing", () => {
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        hooks: ["notes release-notes.yml intentional"],
+      }),
+    );
+    const plan = run.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+    assert.deepEqual(plan.hooks, {
+      notes: { release_unit: "intentional", follows: [] },
+    });
+  });
+
+  test("render no hooks and no run workflow when the answers name none", () => {
+    const run = applied(withModel(intentionalAnswers));
+    const plan = run.read(".github/intentional/plan.json");
+    assert.equal("hooks" in plan, false);
+    assert.equal(
+      Object.keys(plan.workflows).some((step) => step.startsWith("ran:")),
+      false,
+    );
+    assert.equal(
+      filesIn(run.target).some((path) => path.includes("/run-")),
+      false,
+    );
+  });
+
+  test("list each hook's changes in the setup", () => {
+    const run = applied(
+      withModel({ ...intentionalAnswers, hooks: intentionalHooks }),
+    );
+    const hooks = setupList(run.result).filter((line) =>
+      line.startsWith("- Change .github/workflows/"),
+    );
+    assert.deepEqual(hooks, [
+      "- Change .github/workflows/publish-docs.yml into the workflow of the release hook docs, which run-docs.yml calls at the version tag of intentional-docs in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-docs.yml grants it contents:read and passes it this repository's secrets.",
+      "- Change .github/workflows/publish-docs.yml into the workflow of the release hook product-page, which run-product-page.yml calls at the version tag of intentional in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-product-page.yml grants it contents:read, pages:write and passes it this repository's secrets.",
+    ]);
+  });
+
+  test("refuse a hook line it cannot read", () => {
+    for (const line of [
+      "docs publish-docs.yml",
+      "Docs publish-docs.yml intentional-docs",
+      "docs publish-docs intentional-docs",
+      "docs publish-docs.yml intentional-docs follows=",
+      "docs publish-docs.yml intentional-docs permissions=contents:admin",
+      "docs publish-docs.yml intentional-docs permissions=root:write",
+      "docs publish-docs.yml intentional-docs permissions=id-token:read",
+      "docs publish-docs.yml intentional-docs permissions=models:write",
+      "docs publish-docs.yml intentional-docs permissions=contents:read follows=github-release",
+    ]) {
+      const run = render(withModel({ ...intentionalAnswers, hooks: [line] }));
+      assert.notEqual(run.exit, 0, line);
+      assert.notEqual(run.result.status, "applied", line);
+      assert.equal(
+        filesIn(run.target).some((path) => path.includes("/run-")),
+        false,
+        line,
+      );
+    }
+  });
+
+  test("stop on a hook it cannot render", () => {
+    const stops = [
+      [
+        [
+          "docs publish-docs.yml intentional-docs",
+          "docs other.yml intentional",
+        ],
+        /named more than once/,
+      ],
+      [
+        ["docs publish-docs.yml no-such-unit"],
+        /release unit the release model/,
+      ],
+      [
+        ["docs publish-docs.yml intentional-docs follows=pypi"],
+        /publish target this repository does not release to/,
+      ],
+      [["docs version.yml intentional-docs"], /a workflow the template writes/],
+      [
+        ["docs run-docs.yml intentional-docs"],
+        /a workflow the template writes/,
+      ],
+      [
+        [
+          "docs publish-docs.yml intentional-docs",
+          "page run-docs.yml intentional",
+        ],
+        /a workflow the template writes/,
+      ],
+      [
+        [
+          "docs publish-docs.yml intentional-docs follows=github-release,github-release",
+        ],
+        /names a publish target in follows= more than once/,
+      ],
+      [
+        [
+          "docs publish-docs.yml intentional-docs",
+          "page publish-docs.yml intentional follows=npm,github-release,npm",
+        ],
+        /names a publish target in follows= more than once/,
+      ],
+      [
+        [
+          "docs publish-docs.yml intentional-docs permissions=contents:read,contents:write",
+        ],
+        /names a permission scope in permissions= more than once/,
+      ],
+    ];
+    for (const [hooks, label] of stops) {
+      const run = render(withModel({ ...intentionalAnswers, hooks }));
+      assert.equal(run.result.status, "ended", JSON.stringify(hooks));
+      assert.match(JSON.stringify(run.result), label, JSON.stringify(hooks));
+      assert.deepEqual(filesIn(run.target), [], JSON.stringify(hooks));
+    }
+  });
+
+  test("take a workflow of the repository's own whose name starts with run-, when no hook writes that file", () => {
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        hooks: [
+          "docs run-existing.yaml intentional-docs",
+          "page run-docs.yaml intentional",
+        ],
+      }),
+    );
+    const plan = run.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+    assert.deepEqual(Object.keys(plan.hooks), ["docs", "page"]);
+  });
+
+  test("write only plans the schema takes, for hooks with several targets and every token scope", () => {
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        hooks: [
+          "docs publish-docs.yml intentional-docs follows=github-release,npm,homebrew permissions=contents:read,id-token:write,models:read,artifact-metadata:write",
+          "page publish-docs.yml intentional follows=crates-io,github-release",
+        ],
+      }),
+    );
+    const plan = run.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+    assert.deepEqual(plan.hooks.docs.follows, [
+      "github-release",
+      "npm",
+      "homebrew",
+    ]);
+  });
+});

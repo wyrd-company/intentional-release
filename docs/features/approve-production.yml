@@ -7,6 +7,7 @@ relationships:
     - release-check
     - promotion
     - gate
+    - release-hook
     - intentional-release
     - approver
     - maintainer
@@ -70,8 +71,7 @@ rules:
           - and: Nothing is deployed to production or published.
   - rule: Nothing reaches production first
     description: >-
-      No production deployment and no publish step starts before the release is
-      approved.
+      No production deployment, no publish step and no release hook starts before the release is approved.
     scenarios:
       release-waits-for-approval:
         steps:

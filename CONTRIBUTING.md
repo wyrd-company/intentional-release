@@ -1,0 +1,34 @@
+# Contributing to Intentional Release
+
+## Reporting an issue
+
+Use [GitHub Issues](https://github.com/wyrd-company/intentional-release/issues) to report a bug or propose a change. For a bug, include the steps to reproduce it and what you expected to happen.
+
+## Setting up
+
+Use the Node.js version in [.node-version](.node-version), Python 3.11 or later, [Task](https://taskfile.dev/installation/) 3.55.0, [uv](https://docs.astral.sh/uv/getting-started/installation/), and the tools the release chain template's tests run: [Toha](https://wyrd.foo/docs/toha/install/) 0.5.1, [Intentional](https://github.com/wyrd-company/intentional) 0.5.1, [actionlint](https://github.com/rhysd/actionlint) 1.7.12, [ShellCheck](https://github.com/koalaman/shellcheck) 0.11.0, [yq](https://github.com/mikefarah/yq) 4.54.3, jq and Git. Corepack reads the pnpm version from [package.json](package.json). Task uses uv to run the pinned Markdown and YAML tools.
+
+```sh
+corepack enable
+task setup
+```
+
+Install [Lefthook](https://lefthook.dev/installation/) and run `task hooks:install` to enable formatting and lint checks before commits and validate commit subjects.
+
+## Making a change
+
+Create a branch from the branch your pull request will target and use [Conventional Commits](https://www.conventionalcommits.org/). In the pull request, describe the change, link the issue it serves and include the checks you ran.
+
+## Checking a change
+
+Run `task check` before pushing. It runs the same project checks as pull request CI.
+
+| Command | Result |
+| --- | --- |
+| `task build` | Bundles all four Workers into `dist/` using Wrangler's dry run. |
+| `task typecheck` | Generates the Cloudflare runtime types and checks the TypeScript. |
+| `task lint` | Checks source, Markdown and YAML. |
+| `task test` | Runs the Workers locally and exercises queue delivery and both Durable Object bindings, validates the [message specification](docs/specifications/release-messages.yml)'s examples and invalid messages against its schema, drives the release saga with messages against fakes of GitHub, the publish targets and the release index, and drives several releases of one repository through their sagas and the release index's rules. Renders the [release chain template](templates/release-chain/template.yml) with Toha, validates the plan data it writes and checks its workflows with actionlint. Runs the template's actions against a fake Intentional Release and GitHub API, and its cut against Git repositories with Intentional. |
+| `task dev` | Starts the local Wrangler runtime with the ingress Worker as the HTTP entry point. |
+
+The release saga's rules live in `src/saga/`, apart from the Workers, and reach GitHub, publish targets and the release index only through the ports in `src/saga/ports.ts`. `tests/support/saga-world.ts` drives a saga with a fake clock and a fake of each port. `src/state/ports.ts` holds stand-ins for the ports that are not built yet. The release index's rules live in `src/release-index/`, apart from its Durable Object in `src/state/release-index.ts`, and `tests/support/repository-world.ts` drives several releases of one repository with them.

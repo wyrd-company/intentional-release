@@ -1,0 +1,127 @@
+{%- set parts = hook | split(" ") | list %}
+{%- set name = parts[0] %}
+{%- set workflow = parts[1] %}
+{%- set unit = parts[2] %}
+{%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | split(",") | list -%}
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+#
+# The step ran:{{ name }}, a release hook. It runs this repository's own
+# workflow {{ workflow }} in each release that carries the release unit {{ unit }}.
+# Intentional Release dispatches it at that unit's version tag, with the
+# inputs release, the release's version tag, and step. {{ workflow }} runs
+# from the tagged commit as a reusable workflow, with this repository's
+# secrets and the permissions the hook job grants.
+{%- if level != "versioned" %} To retry it in GitHub,
+# re-run all of a run's jobs: a re-run of its failed jobs, or of one of the
+# hook's jobs, does no work of the hook's, because the hook job runs only in
+# the attempt whose own verify job asked Intentional Release.
+{%- else %} A re-run of its jobs
+# that includes the hook job runs the hook's workflow again, without asking
+# Intentional Release.
+{%- endif %}
+name: Release hook {{ name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release's version tag. Run the workflow at the version tag of {{ unit }}.
+        required: true
+        type: string
+      step:
+        description: The step to run, ran:{{ name }}.
+        required: true
+        type: string
+        default: ran:{{ name }}
+
+permissions: {}
+
+jobs:
+{%- if level != "versioned" %}
+  verify:
+    name: Verify the dispatch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:{% raw %}
+      decision: ${{ steps.verify.outputs.answer }}
+      attempt: ${{ steps.attempt.outputs.attempt }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - name: Check the step
+        env:{% raw %}
+          STEP: ${{ inputs.step }}{% endraw %}
+          EXPECTED: {{ ("ran:" ~ name) | tojson }}
+        run: |
+          if [[ "$STEP" != "$EXPECTED" ]]; then
+            echo "::error::This workflow runs the step $EXPECTED, not $STEP."
+            exit 1
+          fi
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      # A re-run that carries this job over keeps the attempt it asked in, so
+      # the hook job runs only in an attempt whose own verification asked.
+      - id: attempt
+        name: Record the attempt that asked
+        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
+{% endif %}
+  # GitHub lists the hook's own jobs as "hook / <job>". The job keeps the id
+  # hook and no name, because Intentional Release reads it by that name.
+  hook:
+{%- if level != "versioned" %}
+    needs: verify
+    if: needs.verify.outputs.decision == 'run' && needs.verify.outputs.attempt == github.run_attempt
+{%- endif %}
+    permissions:
+{%- for permission in permissions %}
+      {{ permission | split(":") | first }}: {{ permission | split(":") | last }}
+{%- endfor %}
+    uses: ./.github/workflows/{{ workflow }}
+    secrets: inherit
+
+  report:
+    name: Report
+{%- if level == "versioned" %}
+    needs: hook
+    # Whatever the hook's result.
+    if: always()
+{%- else %}
+    needs: [verify, hook]
+    # Whatever the hook's result, unless dispatch verification failed or
+    # stopped the run.
+    if: always() && needs.verify.result == 'success' && needs.verify.outputs.decision == 'run'
+{%- endif %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - id: event
+        name: Choose the event
+        env:{% raw %}
+          HOOK: ${{ needs.hook.result }}{% endraw %}
+        run: |
+          if [[ "$HOOK" == success ]]; then
+            echo "type=StepSucceeded" >>"$GITHUB_OUTPUT"
+            echo 'body={"result":{}}' >>"$GITHUB_OUTPUT"
+          else
+            echo "type=StepFailed" >>"$GITHUB_OUTPUT"
+            echo "body={\"result\":{\"job_result\":\"$HOOK\"}}" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/intentional-release/report
+        with:{% raw %}
+          type: ${{ steps.event.outputs.type }}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}
+          body: ${{ steps.event.outputs.body }}{% endraw %}

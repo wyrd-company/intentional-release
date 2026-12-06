@@ -5,12 +5,7 @@ relationships:
     - publish-target
     - package-index
 description: >-
-  A Cloudflare Worker checks whether each supported publish target serves a
-  released version, through the same path a consumer uses: the registry
-  APIs of npm, crates.io, PyPI, NuGet, Chocolatey and GitHub Packages, the
-  registry API of GHCR and Docker Hub, GitHub Releases, the index files of
-  APT and RPM repositories, and the manifests of package indexes such as a
-  Homebrew tap, WinGet, Scoop and the AUR.
+  A Cloudflare Worker checks whether each supported publish target serves a released version, through the same path a consumer uses: the registry APIs of npm, crates.io, PyPI, NuGet, Chocolatey and GitHub Packages, the registry API of GHCR and Docker Hub, GitHub Releases, the index files of APT and RPM repositories, the manifests of package indexes such as a Homebrew tap, WinGet, Scoop and the AUR, and GitHub's REST API for the commit a GitHub Action's major tag names.
 end-descendant-type: spike
 evidence:
   - The package and container registries publish HTTP APIs that list a
@@ -18,4 +13,12 @@ evidence:
   - Package indexes are git repositories or HTTP endpoints. Whether each
     can be read from a Worker without a package manager, and how long each
     takes to show a new version, is not verified.
+  - >-
+    GitHub's REST API returns the commit a public repository's tag names: on 2026-12-05 `GET /repos/actions/checkout/git/ref/tags/v4` returned the commit `v4` names to an authenticated `gh` call from the workspace. It was not called with the Intentional GitHub App's token or from a Worker. GitHub's table of the permissions each endpoint needs lists `GET /repos/{owner}/{repo}/git/ref/{ref}` and `GET /repos/{owner}/{repo}/releases/tags/{tag}` under Contents read, which the Intentional GitHub App does not hold, so in a private repository neither a major tag nor a GitHub Release is readable with the App's token (from GitHub's documentation, not tried).
   - Proven by a spike that checks one released version on each target.
+  - >-
+    On 2026-12-06 UTC, the service's checker ran in Wrangler's local Worker runtime (workerd) and queried five live public targets over HTTPS. For Intentional 0.5.1 it found the public GitHub Release and the digests for its four binaries and SHA256SUMS, found both crates in the Cargo sparse index with checksums matching the archives downloaded from crates.io, checked the npm tarball against the exact version's npm integrity and an independently calculated SHA-256, and matched the Homebrew tap's default-branch formula bytes against the formula at tap commit 3ead3e6b10f0c14b647b9ebaa871038b7e01d65d. For actions/checkout, GitHub returned the v4 floating tag pointing at the commit of v4.4.0. The checker waited when given the commit of v4.3.1 and refused when given a different staged checksum for the published intentional-cli crate.
+  - >-
+    The probe used public reads and inputs from already published releases. The npm registry returned Brotli metadata the local runtime could not decode on the first run. The repeated probe requested identity encoding and passed. Cloudflare-hosted egress, propagation timing, private repositories, and the other target kinds remain unverified by this probe.
+  - >-
+    In the follow-up tests, local workerd used a fixture App key and faked GitHub responses to verify that the service requests a token scoped to the release repository, uses it for release and floating-tag reads, and reports GitHub HTTP 403 and 429 while the gate waits. The Worker's authenticated reads with the live Intentional GitHub App remain unverified.

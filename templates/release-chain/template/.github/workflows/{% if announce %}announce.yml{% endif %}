@@ -1,0 +1,97 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+name: Announce release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release's version tag. Run the workflow at that tag.
+        required: true
+        type: string
+      step:
+        description: The step to run, announced.
+        required: true
+        type: string
+        default: announced
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  announce:
+    name: Announce
+    if: inputs.step == 'announced'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:{% raw %}
+      stopped: ${{ steps.verify.outputs.answer == 'stop' }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      - id: describe
+        if: steps.verify.outputs.answer == 'run'
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - id: announcement
+        name: Prepare announcement inputs
+        if: steps.verify.outputs.answer == 'run'
+        env:{% raw %}
+          NOTES: ${{ steps.describe.outputs.notes }}
+          STAGING_TAG: ${{ steps.describe.outputs.staging-tag }}
+          TARGETS: ${{ steps.describe.outputs.targets }}{% endraw %}
+        run: |
+          url=""
+          if jq -e 'index("github-release") != null' <<<"$TARGETS" >/dev/null; then
+            encoded_tag="$(jq -rn --arg tag "$STAGING_TAG" '$tag | @uri')"
+            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$encoded_tag"
+          fi
+          delimiter="$(openssl rand -hex 16)"
+          {
+            printf 'url=%s\nnotes<<%s\n' "$url" "$delimiter"
+            cat -- "$NOTES"
+            printf '\n%s\n' "$delimiter"
+          } >>"$GITHUB_OUTPUT"
+      - name: Send the announcement
+        if: steps.verify.outputs.answer == 'run'
+        uses: {{ announce_recipe | tojson }}
+        env:{% raw %}
+          INTENTIONAL_ANNOUNCEMENT_SECRET: ${{ secrets.INTENTIONAL_ANNOUNCEMENT_SECRET }}
+        with:
+          release: ${{ inputs.release }}
+          release-url: ${{ steps.announcement.outputs.url }}
+          notes: ${{ steps.announcement.outputs.notes }}{% endraw %}
+
+  report:
+    name: Report
+    needs: announce
+    if: always() && inputs.step == 'announced' && needs.announce.outputs.stopped != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - uses: ./.github/actions/intentional-release/report
+        with:{% raw %}
+          type: ${{ needs.announce.result == 'success' && 'StepSucceeded' || 'StepFailed' }}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}
+          body: >-
+            ${{ needs.announce.result == 'success' && '{"result":{}}' ||
+              format('{{"result":{{"job_result":"{0}"}}}}', needs.announce.result) }}{% endraw %}

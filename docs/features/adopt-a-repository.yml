@@ -9,6 +9,7 @@ relationships:
     - release-authority
     - release-pull-request
     - stand-in-registry
+    - release-hook
     - intentional-release
     - maintainer
   addresses:
@@ -149,6 +150,34 @@ rules:
           - and: >-
               The setup list names the production environment and its required
               reviewers, to set in GitHub.
+  - rule: Own workflows become release hooks
+    description: >-
+      A workflow of the repository's own that starts on a push of a version tag, or on a GitHub Release being published, does not start for the tags the chain pushes below the Proven level, or for the GitHub Releases it publishes. The maintainer names it in the interview as a release hook, and the chain runs it in each release instead.
+    scenarios:
+      adopt-with-a-tag-triggered-workflow:
+        steps:
+          - given: >-
+              The repository has a workflow that publishes its documentation on a push of a version tag.
+          - when: >-
+              The maintainer names it in the interview as a release hook for the release unit of the documentation.
+          - then: >-
+              The template writes a workflow that runs the documentation workflow in each release of that unit.
+          - and: >-
+              The setup list tells the maintainer to let the documentation workflow be called by another workflow, and to remove its tag trigger.
+      hook-still-starts-on-a-tag:
+        steps:
+          - given: A release hook's workflow still starts on a push of a version tag.
+          - when: The version workflow is about to tag a release.
+          - then: >-
+              The version workflow fails before it pushes any tag, and its log names the workflow and the trigger to remove.
+      tag-workflow-that-is-not-a-hook:
+        steps:
+          - given: >-
+              The repository is at the Tracked level, and has a workflow that starts on a push of a version tag and is not a release hook.
+          - when: The version workflow tags a release.
+          - then: The release is tagged.
+          - and: >-
+              The version workflow's summary warns that the workflow does not start for the chain's tags, and that a workflow meant to run for each release is a release hook.
   - rule: Release authority choice
     description: >-
       At Proven and above the maintainer chooses the Intentional Release App or

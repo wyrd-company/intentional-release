@@ -11,6 +11,7 @@ relationships:
     - staged-file
     - publish-target
     - package-index
+    - release-hook
     - release-check
     - supersession
     - intentional-release
@@ -102,8 +103,7 @@ rules:
               run.
   - rule: Production waits for smoke tests
     description: >-
-      Production deployment and publishing wait until every staging deployment
-      and every smoke test of the staged build has succeeded.
+      Production deployment, publishing and release hooks wait until every staging deployment and every smoke test of the staged build has succeeded.
     scenarios:
       production-waits-for-staging:
         steps:
@@ -115,6 +115,54 @@ rules:
           - and: >-
               The release check shows which staging environment it is waiting
               on.
+  - rule: Own workflows run in the release
+    description: >-
+      A workflow of the repository's own that the maintainer named as a release hook runs as a step of each release that carries the hook's release unit, at that unit's version tag. It starts once publishing may start and the publish targets it follows serve the release. The release is announced and complete only once every hook has succeeded.
+    scenarios:
+      hook-runs-after-the-target-it-follows:
+        steps:
+          - given: >-
+              The maintainer named the repository's docs workflow as a release hook for the release's unit, following the GitHub Release.
+          - and: The release plan's publish targets include the GitHub Release.
+          - when: The GitHub Release serves the release's files.
+          - then: >-
+              Intentional Release starts the docs workflow for the release, at the version tag of the hook's release unit.
+          - and: The release check shows the docs workflow as a step of the release.
+      hook-of-another-unit:
+        steps:
+          - given: A release hook runs for the release unit docs.
+          - when: A release that carries only the release unit app runs.
+          - then: The release has no step for the hook, and its workflow does not run.
+      failed-hook-holds-the-release:
+        steps:
+          - given: Every publish target serves the release.
+          - when: The release's docs hook fails.
+          - then: >-
+              The release check shows the hook as failed, with a link to its run, and offers Retry.
+          - and: The release is not announced.
+          - and: When a retry of the hook succeeds, the release is announced and complete.
+      hook-job-fails-while-another-runs:
+        steps:
+          - given: A release hook's workflow has two jobs, and the hook has started.
+          - when: One job fails while the other is still publishing.
+          - then: The release check shows the hook as running until both jobs have finished.
+          - and: A newer release of the hook's release unit waits until both jobs have finished.
+          - and: Only then does the release check show the hook as failed and offer Retry.
+      re-run-of-failed-hook-jobs:
+        steps:
+          - given: >-
+              The repository is at the Tracked level, a job of a release hook's workflow failed after the run's verification answered run, and the release check offers Retry.
+          - when: The maintainer re-runs only the run's failed jobs in GitHub.
+          - then: No job of the hook's workflow runs.
+          - and: The release check still shows the hook as failed and offers Retry.
+          - and: When the maintainer presses Retry, every job of the hook's workflow runs again.
+      followed-target-not-in-the-release:
+        steps:
+          - given: >-
+              A release hook for the release unit docs follows the GitHub Release, which publishes the release unit app.
+          - when: A release that carries only the release unit docs runs.
+          - then: >-
+              The hook starts once publishing may start, without waiting for a GitHub Release.
   - rule: Published means available
     description: >-
       A publish target counts as published only once it serves the released

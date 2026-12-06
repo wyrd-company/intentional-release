@@ -1,0 +1,79 @@
+name: Check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38  # v6.5.0
+        with:
+          node-version-file: .node-version
+      - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52  # v3.0.0
+        with:
+          version: "3.55.0"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: "0.13.12"
+          enable-cache: false
+      - name: Install Toha for the release chain template's tests
+        env:
+          TOHA_VERSION: "0.5.1"
+          TOHA_SHA256: 764891a397e7d3b83d6ae775bc9fa0a3dfea01d90292f27dcce134b11e54b2ad
+        run: |
+          archive="$RUNNER_TEMP/toha.tar.gz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            "https://github.com/wyrd-company/toha/releases/download/$TOHA_VERSION/toha_${TOHA_VERSION}_linux_x86_64.tar.gz"
+          echo "$TOHA_SHA256  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/toha"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/toha" ./toha
+          echo "$RUNNER_TEMP/toha" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/toha/toha" --version
+      - name: Install the tools the release chain workflow tests run
+        env:
+          INTENTIONAL_VERSION: "0.5.1"
+          INTENTIONAL_SHA256: b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          SHELLCHECK_VERSION: "0.11.0"
+          SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+          YQ_VERSION: "4.54.3"
+          YQ_SHA256: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+        run: |
+          tools="$RUNNER_TEMP/release-chain-tools"
+          mkdir -p "$tools"
+          download() {
+            curl --fail --silent --show-error --location --output "$1" "$2"
+            echo "$3  $1" | sha256sum --check --strict
+          }
+          download "$tools/intentional.tar.gz" \
+            "https://github.com/wyrd-company/intentional/releases/download/$INTENTIONAL_VERSION/intentional-linux-x86_64.tar.gz" \
+            "$INTENTIONAL_SHA256"
+          tar --extract --gzip --file "$tools/intentional.tar.gz" --directory "$tools" --strip-components 1 intentional-linux-x86_64/intentional
+          download "$tools/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            "$ACTIONLINT_SHA256"
+          tar --extract --gzip --file "$tools/actionlint.tar.gz" --directory "$tools" actionlint
+          download "$tools/shellcheck.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz" \
+            "$SHELLCHECK_SHA256"
+          tar --extract --xz --file "$tools/shellcheck.tar.xz" --directory "$tools" --strip-components 1 "shellcheck-v$SHELLCHECK_VERSION/shellcheck"
+          download "$tools/yq" \
+            "https://github.com/mikefarah/yq/releases/download/v$YQ_VERSION/yq_linux_amd64" \
+            "$YQ_SHA256"
+          chmod +x "$tools/yq"
+          echo "$tools" >> "$GITHUB_PATH"
+          "$tools/intentional" --version
+          "$tools/actionlint" --version
+          "$tools/shellcheck" --version
+          "$tools/yq" --version
+      - run: corepack enable
+      - run: task setup
+      - run: task check

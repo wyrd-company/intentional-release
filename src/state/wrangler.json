@@ -1,0 +1,50 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "intentional-release-state",
+  "main": "index.ts",
+  "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["no_nodejs_compat", "no_nodejs_compat_v2"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "send_metrics": false,
+  "vars": {
+    "GITHUB_APP_ID": "6078318"
+  },
+  "secrets_store_secrets": [
+    {
+      "binding": "GITHUB_APP_PRIVATE_KEY",
+      "store_id": "1002d15e68ed44b3aecd652c42d99752",
+      "secret_name": "INTENTIONAL_RELEASE_GITHUB_APP_PRIVATE_KEY"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "RELEASE_MESSAGES",
+        "queue": "release-messages"
+      }
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RELEASE_INDEX",
+        "class_name": "ReleaseIndex"
+      },
+      {
+        "name": "REPOSITORY_REGISTRATIONS",
+        "class_name": "RepositoryRegistrations"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ReleaseSaga", "ReleaseIndex"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["RepositoryRegistrations", "ReleaseEventQueue"]
+    }
+  ]
+}
