@@ -1489,6 +1489,30 @@ describe("review round 1: a lost build report", () => {
     assert.equal((await w.step("built")).state, "succeeded");
   });
 
+  test("an unsent re-run waits and retries the same run without another Retry press", async () => {
+    const { w, runId } = await lostReport();
+    const previousReads = w.github.reads.length;
+    w.github.rerunAnswers.push({ outcome: "not-sent" });
+    await w.send(w.press("RetryRequested", "delivery-unsent-rerun"));
+    await w.deliver();
+
+    const deferred = await w.step("built");
+    assert.equal(deferred.dispatch.outcome, "deferred");
+    assert.equal(deferred.reminder.delaySeconds, 60);
+    assert.equal(deferred.claim, runId);
+    assert.deepEqual(w.github.reruns, [runId]);
+    await w.wait(59);
+    assert.deepEqual(w.github.reruns, [runId]);
+
+    await w.wait(1);
+    assert.deepEqual(w.github.reruns, [runId, runId]);
+    assert.equal(w.github.reads.length, previousReads);
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+    assert.equal((await w.step("built")).dispatch.outcome, "started");
+    await w.send(w.succeeded("built", runId, 2));
+    assert.equal((await w.step("built")).state, "succeeded");
+  });
+
   test("the release check drops Retry once the report can no longer be re-run", async () => {
     const { w } = await lostReport();
     assert.deepEqual(w.github.lastCheck().status.actions, ["retry", "abandon"]);

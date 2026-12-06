@@ -61,7 +61,8 @@ export interface DispatchRecord {
   /**
    * `queued`: the command is on its way to the saga. `calling`: the saga
    * recorded the call and has not recorded GitHub's answer. `started`:
-   * GitHub confirmed it. `deferred`: GitHub's rate limit delayed it.
+   * GitHub confirmed it. `deferred`: a rate limit or pre-send failure
+   * delayed the command until a reminder arrives.
    * `unknown`: whether a run started is unknown.
    */
   outcome: "queued" | "calling" | "started" | "deferred" | "unknown";

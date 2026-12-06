@@ -849,7 +849,7 @@ export class Saga {
     step.dispatch.runId = step.claim;
   }
 
-  /** Delays a command that can safely be sent after a reminder. */
+  /** Delays a command after a rate limit or a failure before sending. */
   #defer(turn: Turn, step: StepRecord, retryAfterSeconds: number) {
     if (step.dispatch) step.dispatch.outcome = "deferred";
     const delay = Math.min(
@@ -1384,8 +1384,8 @@ const rerunAwaited = (step: StepRecord): boolean => {
 /**
  * Whether the step is a release run that may be putting a version out: a
  * production deployment or publish step with a run whose result counts,
- * unless its latest dispatch is a re-run still to reach GitHub (queued, or
- * delayed by a rate limit) and no newer attempt of the run has been seen, so
+ * unless its latest dispatch is a re-run still to reach GitHub (queued or
+ * deferred) and no newer attempt of the run has been seen, so
  * the run's last attempt has completed.
  */
 const isReleaseRun = (step: StepRecord): boolean =>
