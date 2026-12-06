@@ -78,7 +78,8 @@ test("the build and smoke runner answer round-trips through both workflows", () 
       ? `build.${index} ${label}`
       : `build.${index} ${label} ${smoke}`;
   });
-  const rendered = applied({ ...answers, github_release_builds: builds });
+  const githubOnly = { ...answers, targets: ["github-release"] };
+  const rendered = applied({ ...githubOnly, github_release_builds: builds });
   const release = readWorkflow(rendered, "release").jobs.build.strategy.matrix
     .include;
   const smoke = readWorkflow(rendered, "smoke").jobs.binaries.strategy.matrix
@@ -95,7 +96,7 @@ test("the build and smoke runner answer round-trips through both workflows", () 
     }),
   );
   const invalid = render({
-    ...answers,
+    ...githubOnly,
     github_release_builds: ["build ubuntu-latest ubuntu-24.04-arm extra"],
   });
   assert.equal(invalid.exit, 4);
@@ -127,14 +128,16 @@ test("npm downloaders receive the staged file convention only when selected", ()
   }
 });
 
+const homebrewMatrix = (github_release_builds) =>
+  readWorkflow(applied({ ...answers, github_release_builds }), "smoke").jobs
+    .homebrew.strategy.matrix.runner;
+
 test("Homebrew follows the release smoke runners for its supported platforms", () => {
-  const matrix = (github_release_builds) =>
-    readWorkflow(applied({ ...answers, github_release_builds }), "smoke").jobs
-      .homebrew.strategy.matrix.runner;
-  assert.deepEqual(matrix(["aarch64-apple-darwin macos-latest macos-15"]), [
-    "macos-15",
-  ]);
-  assert.deepEqual(matrix(intentionalAnswers.github_release_builds), [
+  assert.deepEqual(
+    homebrewMatrix(["aarch64-apple-darwin macos-latest macos-15"]),
+    ["macos-15"],
+  );
+  assert.deepEqual(homebrewMatrix(intentionalAnswers.github_release_builds), [
     "ubuntu-latest",
     "macos-latest",
   ]);
@@ -145,7 +148,37 @@ test("Homebrew follows the release smoke runners for its supported platforms", (
   assert.equal(unsupported.result.kind, "stop");
   assert.match(
     unsupported.result.label,
-    /formula needs a Linux or macOS smoke runner/,
+    /Homebrew needs an x86-64 Linux or macOS archive/,
+  );
+});
+
+const armLinuxBuild = "linux-arm64 ubuntu-latest ubuntu-24.04-arm";
+
+test("Homebrew uses ubuntu-latest for x86-64 Linux even when the ARM build is listed first", () => {
+  const builds = [
+    armLinuxBuild,
+    "linux-x86_64 ubuntu-24.04",
+    "mac-arm macos-15",
+  ];
+  assert.deepEqual(homebrewMatrix(builds), ["ubuntu-latest", "macos-15"]);
+  assert.deepEqual(homebrewMatrix(builds.toReversed()), [
+    "ubuntu-latest",
+    "macos-15",
+  ]);
+  assert.deepEqual(homebrewMatrix([armLinuxBuild, "mac-arm macos-15"]), [
+    "macos-15",
+  ]);
+});
+
+test("the interview refuses Homebrew when the only build is ARM Linux", () => {
+  const unsupported = render({
+    ...answers,
+    github_release_builds: [armLinuxBuild],
+  });
+  assert.equal(unsupported.result.kind, "stop");
+  assert.match(
+    unsupported.result.label,
+    /Homebrew needs an x86-64 Linux or macOS archive/,
   );
 });
 

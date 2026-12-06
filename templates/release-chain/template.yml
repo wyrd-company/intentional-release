@@ -39,6 +39,8 @@ data:
   # The npm CLI that exchanges the workflow identity with npmjs.
   npm_version: "11.21.3"
   verdaccio_version: "6.11.4"
+  # Build smoke runners that identify a native x86-64 Linux archive.
+  linux_x64_smoke_runners: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, ubuntu-slim, linux-x64, linux-x86_64]
   # The actions the workflows use, pinned to a commit.
   actions:
     checkout: "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
@@ -104,6 +106,9 @@ interview:
         when: github_release_builds | map('split', ' ') | map('first') | unique | list | length != github_release_builds | length
       - id: github_release_smoke_runners
         computed: github_release_builds | map('split', ' ') | map('last') | unique | list
+      - id: github_release_has_linux_x64
+        computed: >-
+          github_release_smoke_runners | map('lower') | select('in', linux_x64_smoke_runners) | list | length > 0
       - id: github_release_smoke_systems
         computed: github_release_smoke_runners | map('lower') | map('split', '-') | map('first') | list
       - id: github_release_recipe
@@ -249,13 +254,13 @@ interview:
         type: confirm
         prompt: Does the formula download its files from the GitHub Release?
         description: >-
-          If it does, the formula is updated only once the GitHub Release is public. Its smoke test uses the first configured smoke runner for each available system, from labels beginning with ubuntu, linux or macos, with a hyphen before any suffix.
+          If it does, the formula is updated only once the GitHub Release is public. Use a native smoke runner for each archive. The formula is tested on ubuntu-latest when a build names an x86-64 Linux smoke runner ({{ linux_x64_smoke_runners | join(', ') }}). It is also tested on the first macos smoke runner if a build names one.
         default: true
         when: "'github-release' in targets"
       - flow: stop
-        label: The formula needs a Linux or macOS smoke runner for its GitHub Release archives. Name one with a label beginning with ubuntu, linux or macos, with a hyphen before any suffix.
+        label: Homebrew needs an x86-64 Linux or macOS archive from the GitHub Release. Configure a native x86-64 Linux or macOS smoke runner for a build that supplies it.
         when: >-
-          'github-release' in targets and homebrew_from_release and 'ubuntu' not in github_release_smoke_systems and 'linux' not in github_release_smoke_systems and 'macos' not in github_release_smoke_systems
+          'github-release' in targets and homebrew_from_release and not github_release_has_linux_x64 and 'macos' not in github_release_smoke_systems
       - id: homebrew_target
         computed: >-
           {"name": "homebrew", "kind": "homebrew", "release_unit": homebrew_unit, "follows": ["github-release"] if homebrew_from_release and 'github-release' in targets else [], "consumer_path": {"repository": homebrew_tap, "path": homebrew_formula}}

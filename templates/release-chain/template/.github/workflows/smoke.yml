@@ -237,11 +237,9 @@ jobs:
       matrix:
 {%- if 'github-release' in targets and homebrew_from_release %}
         runner:
-{%- for runner in github_release_smoke_runners if runner | lower | split("-") | first in ["ubuntu", "linux"] %}
-{%- if loop.first %}
-          - {{ runner | tojson }}
+{%- if github_release_has_linux_x64 %}
+          - ubuntu-latest
 {%- endif %}
-{%- endfor %}
 {%- for runner in github_release_smoke_runners if runner | lower | split("-") | first == "macos" %}
 {%- if loop.first %}
           - {{ runner | tojson }}
