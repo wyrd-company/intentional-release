@@ -1495,6 +1495,19 @@ const checkHooks = (
     refusals: existsSync(refusals) ? readFileSync(refusals, "utf8") : "",
   };
 };
+// Plan data that is not exactly one JSON object: jq reads an empty or
+// whitespace-only file as no value, and reads two values one after another.
+const plansFromCommits = [
+  ["", "an empty file"],
+  [" \n\t\n", "whitespace only"],
+  ['{"level":"tracked"}\n{"level":"tracked"}\n', "two values"],
+];
+const unreadablePlans = [
+  ...plansFromCommits,
+  ["null\n", "null"],
+  ["[]\n", "an array"],
+  ["{ not json", "not JSON"],
+];
 const docsHookAt = (on) => ({
   hooks: { docs: { release_unit: "app-docs", follows: [] } },
   wrappers: { docs: "./.github/workflows/publish-docs.yml" },
@@ -1704,8 +1717,33 @@ describe("the hook check before a release is tagged", () => {
     assert.equal(unreadablePlan.status, 1);
     assert.match(
       unreadablePlan.stdout,
-      /cannot read \.github\/intentional\/plan\.json as JSON/,
+      /cannot read \.github\/intentional\/plan\.json as one JSON object/,
     );
+  });
+
+  test("refuses plan data that is not exactly one JSON object", () => {
+    for (const [content, shape] of unreadablePlans) {
+      const directory = mkdtempSync(join(scratch, "hooks-plan-shape-"));
+      mkdirSync(join(directory, ".github/intentional"), { recursive: true });
+      mkdirSync(join(directory, ".github/workflows"));
+      writeFileSync(join(directory, ".github/intentional/plan.json"), content);
+      for (const phase of ["direct", "candidate", "landed"]) {
+        const check = run("bash", [
+          join(
+            template,
+            "template/.github/actions/intentional-release/cut/hooks.sh",
+          ),
+          directory,
+          phase,
+        ]);
+        assert.equal(check.status, 1, `${shape}, ${phase}`);
+        assert.match(
+          check.stdout,
+          /::error file=\.github\/intentional\/plan\.json::version\.yml cannot read \.github\/intentional\/plan\.json as one JSON object/,
+          `${shape}, ${phase}`,
+        );
+      }
+    }
   });
 
   test("says how each phase's refusal is fixed", () => {
@@ -1798,6 +1836,77 @@ describe("the cut with release hooks", () => {
     assert.equal(cut.status, 0, cut.stdout + cut.stderr);
     assert.deepEqual(repo.tagsAt("main"), ["1.1.0"]);
     assert.match(cut.stdout, /broken\.yml cannot be read as YAML/);
+  });
+
+  test("on the default branch route, lands nothing while the plan data is not one JSON object", () => {
+    for (const [content, shape] of plansFromCommits) {
+      const repo = repository({
+        hooks: [docsHook],
+        workflows: { "publish-docs.yml": callable },
+      });
+      repo.change("app", "minor", "Add a feature.");
+      repo.change(null, null, "chore: break the plan data", {
+        ".github/intentional/plan.json": content,
+      });
+      const main = repo.at("main");
+      const cut = repo.cut("direct");
+      assert.equal(cut.status, 1, `${shape}: ${cut.stdout}${cut.stderr}`);
+      assert.match(
+        cut.stdout,
+        /cannot read \.github\/intentional\/plan\.json as one JSON object/,
+        shape,
+      );
+      assert.equal(repo.at("main"), main, shape);
+      assert.deepEqual(repo.tagsAt("main"), [], shape);
+    }
+  });
+
+  test("on the release pull request route, names plan data that is not one JSON object on the release pull request, and tags nothing once it lands", () => {
+    for (const [content, shape] of plansFromCommits) {
+      const repo = repository({
+        requiresPullRequests: true,
+        hooks: [docsHook],
+        workflows: { "publish-docs.yml": callable },
+      });
+      repo.change("app", "minor", "Add a feature.");
+      repo.change(null, null, "chore: break the plan data", {
+        ".github/intentional/plan.json": content,
+      });
+      const candidate = repo.cut("pull-request");
+      assert.equal(candidate.status, 0, `${shape}: ${candidate.stderr}`);
+      assert.equal(candidate.outputs["hooks-refused"], "true", shape);
+      assert.match(
+        readFileSync(candidate.outputs["pull-request-body"], "utf8"),
+        /> - `\.github\/intentional\/plan\.json`: version\.yml cannot read \.github\/intentional\/plan\.json as one JSON object/,
+        shape,
+      );
+
+      const merge = repo.checkout();
+      ok("git", ["fetch", "--quiet", "origin", "release/next"], {
+        cwd: merge,
+      });
+      ok(
+        "git",
+        [
+          "merge",
+          "--quiet",
+          "--no-ff",
+          "FETCH_HEAD",
+          "-m",
+          "Merge release/next",
+        ],
+        { cwd: merge },
+      );
+      ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: merge });
+      const landed = repo.cut("pull-request");
+      assert.equal(landed.status, 1, `${shape}: ${landed.stdout}`);
+      assert.match(
+        landed.stdout,
+        /cannot read \.github\/intentional\/plan\.json as one JSON object/,
+        shape,
+      );
+      assert.deepEqual(repo.tagsAt("main"), [], shape);
+    }
   });
 
   test("on the release pull request route, names an unreadable hook workflow on the release pull request, and never leaves the warning empty", () => {

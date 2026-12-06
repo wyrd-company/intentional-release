@@ -80,12 +80,17 @@ refuse() {
 
 level="tracked"
 hooks="{}"
+# The plan data is exactly one JSON object. jq reads an empty or
+# whitespace-only file as no value at all, so it is read whole with --slurp.
 if [[ -f "$plan_data" ]]; then
-  if plan="$(jq --compact-output '{level: (.level // "tracked"), hooks: (.hooks // {})}' "$plan_data" 2>/dev/null)"; then
+  if plan="$(jq --compact-output --slurp '
+      if length == 1 and (.[0] | type) == "object"
+      then .[0] | {level: (.level // "tracked"), hooks: (.hooks // {})}
+      else error("not one JSON object") end' "$plan_data" 2>/dev/null)"; then
     level="$(jq --raw-output '.level' <<<"$plan")"
     hooks="$(jq --compact-output '.hooks' <<<"$plan")"
   else
-    refuse ".github/intentional/plan.json" "version.yml cannot read .github/intentional/plan.json as JSON, so it cannot check the release hooks. Apply the release chain template again."
+    refuse ".github/intentional/plan.json" "version.yml cannot read .github/intentional/plan.json as one JSON object, so it cannot check the release hooks. Apply the release chain template again."
   fi
 fi
 
