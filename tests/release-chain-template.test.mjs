@@ -409,6 +409,25 @@ describe("release chain template", () => {
     }
   });
 
+  test("refuses Action smoke input values that cannot be rendered as YAML strings", () => {
+    for (const codePoint of [
+      0x00, 0x1f, 0x7f, 0x85, 0x86, 0x9f, 0x2028, 0x2029, 0xfffe, 0xffff,
+    ]) {
+      const run = render(
+        withModel({
+          ...intentionalAnswers,
+          github_action_smoke_inputs: [
+            `command=a${String.fromCodePoint(codePoint)}b`,
+          ],
+        }),
+      );
+      const label = `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
+      assert.equal(run.exit, 4, label);
+      assert.ok(run.result.errors.github_action_smoke_inputs, label);
+      assert.deepEqual(filesIn(run.target), [], label);
+    }
+  });
+
   test("the release pull request route adds its setup", () => {
     const route = applied(
       withModel({ ...intentionalAnswers, requires_pull_requests: true }),
