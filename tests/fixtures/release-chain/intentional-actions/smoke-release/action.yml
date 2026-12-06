@@ -22,7 +22,12 @@ runs:
         FILES: ${{ inputs.files-directory }}
       run: |
         set -euo pipefail
-        install_dir="$(mktemp -d "$RUNNER_TEMP/intentional-smoke.XXXXXXXX")"
+        runner_files="$RUNNER_TEMP"
+        if [[ "${RUNNER_OS:-}" == Windows ]]; then
+          runner_files="$(cygpath -u "$runner_files")"
+          FILES="$(cygpath -u "$FILES")"
+        fi
+        install_dir="$(mktemp -d "$runner_files/intentional-smoke.XXXXXXXX")"
         case "$TARGET" in
           x86_64-unknown-linux-gnu) name=intentional-linux-x86_64 ;;
           aarch64-unknown-linux-gnu) name=intentional-linux-arm64 ;;

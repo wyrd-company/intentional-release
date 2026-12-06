@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-work="$(mktemp -d "$RUNNER_TEMP/npm.XXXXXXXX")"
+runner_files="$RUNNER_TEMP"
+if [[ "${RUNNER_OS:-}" == Windows ]]; then
+  runner_files="$(cygpath -u "$runner_files")"
+fi
+work="$(mktemp -d "$runner_files/npm.XXXXXXXX")"
 packages="$(jq -er '.targets.npm.consumer_path.packages[]' .github/intentional/plan.json)"
 # Evaluate npm configuration outside the adopting checkout.
 cd "$work"
-export npm_config_userconfig="$work/npmrc"
-export npm_config_globalconfig="$work/npm-globalrc"
-export npm_config_cache="$work/cache"
+npm_paths="$work"
+if [[ "${RUNNER_OS:-}" == Windows ]]; then
+  # npm is a native Node process even when this script runs under Git Bash.
+  npm_paths="$(cygpath -m "$work")"
+fi
+export npm_config_userconfig="$npm_paths/npmrc"
+export npm_config_globalconfig="$npm_paths/npm-globalrc"
+export npm_config_cache="$npm_paths/cache"
 registry=https://registry.npmjs.org
 if [[ -n "${VERDACCIO_VERSION:-}" ]]; then
   stand_in="$work/registry"
@@ -45,14 +54,14 @@ YAML
   token="$(curl --silent --show-error --fail --request PUT --header 'Content-Type: application/json' \
     --data '{"name":"smoke","password":"local-smoke-test","email":"smoke@example.invalid"}' \
     "$registry/-/user/org.couchdb.user:smoke" | jq -er '.token')"
-  printf '//127.0.0.1:4873/:_authToken=%s\n' "$token" >"$npm_config_userconfig"
+  printf '//127.0.0.1:4873/:_authToken=%s\n' "$token" >"$work/npmrc"
   while IFS= read -r package; do
     if [[ "$package" == @*/* ]]; then
-      printf '%s:registry=%s\n' "${package%%/*}" "$registry" >>"$npm_config_userconfig"
+      printf '%s:registry=%s\n' "${package%%/*}" "$registry" >>"$work/npmrc"
     fi
     file="${package#@}"
     file="${file/\//-}-$VERSION.tgz"
-    npm publish --registry "$registry" --ignore-scripts "$RUNNER_TEMP/staged/$file"
+    npm publish --registry "$registry" --tag smoke --ignore-scripts "$runner_files/staged/$file"
   done <<<"$packages"
 fi
 
@@ -66,7 +75,7 @@ while IFS= read -r package; do
   else
     file="${package#@}"
     file="${file/\//-}-$VERSION.tgz"
-    source="$RUNNER_TEMP/staged/$file"
+    source="$runner_files/staged/$file"
   fi
   npm install --prefix "$client" --registry "$registry" --no-audit --no-fund "$source"
   npm ls --prefix "$client" --all
