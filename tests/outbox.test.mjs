@@ -11,6 +11,10 @@ function fixture(t, send = () => {}) {
     {
       sql: {
         exec(query, ...bindings) {
+          if (bindings.length > 100)
+            throw new RangeError(
+              "Durable Object SQL allows at most 100 bindings",
+            );
           const rows = db.prepare(query).all(...bindings);
           return { toArray: () => rows };
         },
@@ -39,15 +43,24 @@ const second = command("second dispatch");
 const firstReminder = reminder("first follow-up", 60);
 const secondReminder = reminder("second follow-up", 120);
 
-test("the outbox sends undelayed messages first, preserving order in each group", async (t) => {
+test("the outbox sends one delay per batch, shortest first and in insertion order for ties", async (t) => {
   const { outbox, calls, pending } = fixture(t);
   const immediateReminder = reminder("read the hook now", 0);
-  outbox.add([first, firstReminder, second, secondReminder, immediateReminder]);
+  const nextShortReminder = reminder("next short follow-up", 60);
+  outbox.add([
+    first,
+    secondReminder,
+    firstReminder,
+    second,
+    nextShortReminder,
+    immediateReminder,
+  ]);
 
   assert.equal(await outbox.flush(), true);
   assert.deepEqual(calls, [
     [first, second, { body: immediateReminder.body }],
-    [firstReminder, secondReminder],
+    [firstReminder, nextShortReminder],
+    [secondReminder],
   ]);
   assert.deepEqual(pending(), []);
 });
@@ -60,10 +73,7 @@ test("the outbox retries only delayed rows after their batch fails", async (t) =
   outbox.add([first, firstReminder, second, secondReminder]);
 
   assert.equal(await outbox.flush(), false);
-  assert.deepEqual(calls, [
-    [first, second],
-    [firstReminder, secondReminder],
-  ]);
+  assert.deepEqual(calls, [[first, second], [firstReminder]]);
   assert.deepEqual(pending(), [firstReminder, secondReminder]);
 
   // A new dispatch still goes first when a previous reminder is in storage.
@@ -72,7 +82,8 @@ test("the outbox retries only delayed rows after their batch fails", async (t) =
   assert.equal(await outbox.flush(), true);
   assert.deepEqual(calls.slice(2), [
     [announce],
-    [firstReminder, secondReminder],
+    [firstReminder],
+    [secondReminder],
   ]);
   assert.deepEqual(pending(), []);
 });
@@ -90,7 +101,7 @@ test("the outbox keeps every row and stops sending if an immediate batch fails",
   assert.deepEqual(pending(), messages);
 });
 
-test("the outbox stays within the batch limit when both groups need multiple sends", async (t) => {
+test("full 100-message batches fit the Durable Object SQL binding limit", async (t) => {
   const { outbox, calls, pending } = fixture(t);
   const immediate = Array.from({ length: 101 }, (_, i) =>
     command(`command ${i}`),

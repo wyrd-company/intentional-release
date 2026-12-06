@@ -13,10 +13,10 @@ interface PendingMessage {
 /**
  * The messages a Durable Object has still to send to the `release-messages`
  * queue, kept in its SQLite storage. `add` writes them in the caller's
- * transaction, beside the state that made them. `flush` sends undelayed
- * messages before delayed ones, preserving order within each group, and
- * forgets each batch once the queue takes it. What cannot be sent stays
- * for a later flush.
+ * transaction, beside the state that made them. `flush` sends messages
+ * in batches with the same delay, shortest first, preserving insertion
+ * order within each delay. It forgets each batch once the queue takes it.
+ * What cannot be sent stays for a later flush.
  */
 export class Outbox {
   #storage: DurableObjectStorage;
@@ -46,18 +46,21 @@ export class Outbox {
       )
       .toArray();
 
-    // A delayed reminder in a batch can hold up an undelayed command.
-    const undelayed: PendingMessage[] = [];
-    const delayed: PendingMessage[] = [];
+    // A longer delay in a batch can hold up a message due sooner.
+    const byDelay = new Map<number, PendingMessage[]>();
     for (const { seq, message } of pending) {
-      const { body, delaySeconds } = JSON.parse(message) as Outbound;
-      if (delaySeconds) delayed.push({ seq, message: { body, delaySeconds } });
-      else undelayed.push({ seq, message: { body } });
+      const { body, delaySeconds = 0 } = JSON.parse(message) as Outbound;
+      const group = byDelay.get(delaySeconds) ?? [];
+      group.push({
+        seq,
+        message: delaySeconds ? { body, delaySeconds } : { body },
+      });
+      byDelay.set(delaySeconds, group);
     }
-    return (
-      (await this.#flushBatches(undelayed)) &&
-      (await this.#flushBatches(delayed))
-    );
+    for (const [, group] of [...byDelay].sort(([a], [b]) => a - b)) {
+      if (!(await this.#flushBatches(group))) return false;
+    }
+    return true;
   }
 
   async #flushBatches(pending: PendingMessage[]): Promise<boolean> {
@@ -69,7 +72,7 @@ export class Outbox {
         console.error(`release-messages: could not send: ${error}`);
         return false;
       }
-      // Sending the undelayed rows can leave older delayed rows behind.
+      // Sending shorter delays can leave older rows with longer delays behind.
       const seqs = batch.map(({ seq }) => seq);
       this.#storage.sql.exec(
         `DELETE FROM outbox WHERE seq IN (${seqs.map(() => "?").join(", ")})`,
