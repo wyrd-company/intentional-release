@@ -1034,6 +1034,7 @@ export class Saga {
     } else if (check.state === "mismatch" || check.state === "refused") {
       this.#setGate(turn, gate, "refused", { cause: check.cause });
     } else {
+      gate.cause = check.detail;
       gate.reminder = this.#remind(
         turn,
         { target },

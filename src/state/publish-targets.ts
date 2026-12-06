@@ -6,6 +6,13 @@ type GitHubReader = (endpoint: string) => Promise<Response>;
 const serving: PublishCheck = { state: "serving" };
 const waiting: PublishCheck = { state: "not-serving" };
 const userAgent = "intentional-release";
+// One deadline for the whole check, including every response body.
+const CHECK_TIMEOUT_MS = 10_000;
+
+const notServing = (detail: string): PublishCheck => ({
+  state: "not-serving",
+  detail,
+});
 
 const path = (value: string) =>
   value.split("/").map(encodeURIComponent).join("/");
@@ -250,68 +257,88 @@ async function checkNpm(
   return serving;
 }
 
+async function checkTarget(
+  target: CheckRequest,
+  request: typeof fetch,
+): Promise<PublishCheck> {
+  const github: GitHubReader = (endpoint) => fetchGitHub(request, endpoint);
+  const { kind, consumer_path: consumer } = target.plan;
+  switch (kind) {
+    case "github-release":
+    case "github-action-major-tag": {
+      // Resolve the public repository's current name by its stable ID.
+      const response = await github(`/repositories/${target.repositoryId}`);
+      if (!response.ok) return waiting;
+      const repository = await response.json<{
+        id?: number;
+        full_name?: string;
+      }>();
+      if (
+        repository.id !== target.repositoryId ||
+        typeof repository.full_name !== "string"
+      )
+        return waiting;
+      const repo = `/repos/${path(repository.full_name)}`;
+      return kind === "github-release"
+        ? checkGitHubRelease(target, github, repo)
+        : checkActionTag(target, github, repo);
+    }
+    case "homebrew":
+      return checkHomebrew(target, request);
+    case "crates-io":
+    case "npm": {
+      if (
+        typeof consumer.registry !== "string" ||
+        !Array.isArray(consumer.packages) ||
+        !consumer.packages.length
+      )
+        return waiting;
+      const registry = new URL(consumer.registry.replace(/\/*$/, "/"));
+      if (
+        registry.protocol !== "https:" ||
+        registry.username ||
+        registry.password
+      )
+        return waiting;
+      const check = kind === "crates-io" ? checkCrate : checkNpm;
+      let result = serving;
+      for (const name of consumer.packages) {
+        const observed =
+          typeof name === "string"
+            ? await check(target, request, registry, name)
+            : waiting;
+        if (observed.state === "mismatch" || observed.state === "refused")
+          return observed;
+        if (observed.state === "not-serving") result = observed;
+      }
+      return result;
+    }
+    default:
+      return {
+        state: "not-serving",
+        detail: `Checks for ${kind} are unavailable`,
+      };
+  }
+}
+
 export function createPublishTargets(
   request: typeof fetch = fetch,
 ): PublishTargets {
-  const github: GitHubReader = (endpoint) => fetchGitHub(request, endpoint);
   return {
     async check(target) {
-      const { kind, consumer_path: consumer } = target.plan;
-      switch (kind) {
-        case "github-release":
-        case "github-action-major-tag": {
-          // Resolve the public repository's current name by its stable ID.
-          const response = await github(`/repositories/${target.repositoryId}`);
-          if (!response.ok) return waiting;
-          const repository = await response.json<{
-            id?: number;
-            full_name?: string;
-          }>();
-          if (
-            repository.id !== target.repositoryId ||
-            typeof repository.full_name !== "string"
-          )
-            return waiting;
-          const repo = `/repos/${path(repository.full_name)}`;
-          return kind === "github-release"
-            ? checkGitHubRelease(target, github, repo)
-            : checkActionTag(target, github, repo);
-        }
-        case "homebrew":
-          return checkHomebrew(target, request);
-        case "crates-io":
-        case "npm": {
-          if (
-            typeof consumer.registry !== "string" ||
-            !Array.isArray(consumer.packages) ||
-            !consumer.packages.length
-          )
-            return waiting;
-          const registry = new URL(consumer.registry.replace(/\/*$/, "/"));
-          if (
-            registry.protocol !== "https:" ||
-            registry.username ||
-            registry.password
-          )
-            return waiting;
-          const check = kind === "crates-io" ? checkCrate : checkNpm;
-          let result = serving;
-          for (const name of consumer.packages) {
-            const observed =
-              typeof name === "string"
-                ? await check(target, request, registry, name)
-                : waiting;
-            if (observed.state === "mismatch" || observed.state === "refused")
-              return observed;
-            if (observed.state === "not-serving") result = observed;
-          }
-          return result;
-        }
-        default:
-          return {
-            state: "not-serving",
-            detail: `Checks for ${kind} are unavailable`,
-          };
+      const signal = AbortSignal.timeout(CHECK_TIMEOUT_MS);
+      try {
+        return await checkTarget(target, (url, init) =>
+          request(url, { ...init, signal }),
+        );
+      } catch (error) {
+        return notServing(
+          signal.aborted
+            ? `${target.plan.kind} publish check timed out after ${CHECK_TIMEOUT_MS} ms`
+            : error instanceof Error
+              ? error.message
+              : String(error),
+        );
       }
     },
   };

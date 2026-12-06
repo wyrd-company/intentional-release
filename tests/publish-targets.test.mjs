@@ -335,3 +335,80 @@ test("a crate's publish reminder waits, then refuses a mismatched checksum", asy
     false,
   );
 });
+
+test("a stalled registry body lets the saga finish its turn and answer its next request", {
+  timeout: 20_000,
+}, async () => {
+  const registry = "https://stalled.example";
+  const name = "tool-cli";
+  const w = new World({
+    tag,
+    targets: {
+      crates: {
+        kind: "crates-io",
+        consumer_path: { registry, packages: [name] },
+      },
+    },
+  });
+  await w.send(w.releaseStarted());
+  await w.deliver();
+  await w.complete("built", {
+    commit,
+    targets: {
+      crates: { files: [{ name: `${name}-${version}.crate`, sha256 }] },
+    },
+  });
+  await w.completeAll("smoked:crates", "published:crates");
+  const reminder = w.queue.find(
+    ({ body }) => body.type === "Reminder" && body.body.target === "crates",
+  ).body;
+  const seeded = await w.state();
+
+  const local = createTestHarness({
+    workers: [
+      {
+        config: {
+          name: "stalled-publish-probe",
+          main: "tests/fixtures/stalled-publish-worker.mjs",
+          compatibility_date: "2026-11-29",
+          durable_objects: {
+            bindings: [{ name: "RELEASE_SAGAS", class_name: "ReleaseSaga" }],
+          },
+          migrations: [{ tag: "v1", new_sqlite_classes: ["ReleaseSaga"] }],
+          queues: {
+            producers: [
+              { binding: "RELEASE_MESSAGES", queue: "stalled-test-messages" },
+            ],
+          },
+        },
+      },
+    ],
+  });
+  try {
+    await local.listen();
+    const worker = local.getWorker("stalled-publish-probe");
+    const { RELEASE_SAGAS } = await worker.getEnv();
+    const saga = RELEASE_SAGAS.getByName(w.releaseId);
+    await saga.status();
+    const storage = await worker.getDurableObjectStorage("RELEASE_SAGAS", {
+      name: w.releaseId,
+    });
+    await storage.exec(
+      "INSERT INTO saga (id, state) VALUES (1, ?)",
+      JSON.stringify(seeded),
+    );
+    await saga.receive(reminder);
+    const status = await saga.status();
+    const gate = status.gates.find(({ target }) => target === "crates");
+    assert.equal(gate.state, "waiting");
+    assert.match(gate.cause, /crates-io publish check timed out/);
+    const [saved] = await storage.exec("SELECT state FROM saga");
+    assert.equal(
+      JSON.parse(saved.state).gates["publish-verification:crates"].reminder
+        .delaySeconds,
+      120,
+    );
+  } finally {
+    await local.close();
+  }
+});
