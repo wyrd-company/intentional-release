@@ -1305,7 +1305,11 @@ fi
 });
 
 test("omits the floating tag, its steps, and the unused publish gate from a prerelease", () => {
-  const repo = repository({ targets: [actionTarget] });
+  const repo = repository({
+    targets: [actionTarget],
+    hooks: [`page publish-docs.yml app follows=${actionTarget}`],
+    workflows: { "publish-docs.yml": callable },
+  });
   repo.change("app", "minor", "Add a beta feature.");
   const bin = mkdtempSync(join(scratch, "channel-"));
   const intentional = ok("bash", ["-c", "command -v intentional"]);
@@ -1329,7 +1333,12 @@ esac
   const plan = releaseStarted(cut.outputs);
   assert.deepEqual(plan.targets, {});
   assert.equal(plan.gates.includes("publish-verification"), false);
-  assert.deepEqual(Object.keys(plan.workflows), ["built", "announced"]);
+  assert.deepEqual(Object.keys(plan.workflows), [
+    "built",
+    "ran:page",
+    "announced",
+  ]);
+  assert.deepEqual(plan.hooks, { page: { release_unit: "app", follows: [] } });
   const description = repo.describeRelease(cut.outputs.release);
   assert.equal(description.status, 0, description.stderr);
   assert.deepEqual(JSON.parse(description.outputs.targets), []);
@@ -1439,7 +1448,10 @@ describe("the cut on the release pull request route", () => {
     assert.equal(cut.status, 0, cut.stdout + cut.stderr);
     assert.equal(repo.at("main"), main);
     assert.equal(repo.at("intentional-release/next^"), main);
-    assert.equal(repo.subject("intentional-release/next"), "chore(release): app 1.1.0");
+    assert.equal(
+      repo.subject("intentional-release/next"),
+      "chore(release): app 1.1.0",
+    );
     assert.deepEqual(repo.tagsAt("intentional-release/next"), []);
     assert.equal(cut.outputs["pull-request"], "true");
     assert.equal(cut.outputs.base, main);
@@ -1473,9 +1485,13 @@ describe("the cut on the release pull request route", () => {
     assert.match(cut.stdout, /main has moved on/);
     assert.deepEqual(cut.outputs, {});
     assert.equal(
-      run("git", ["rev-parse", "--verify", "--quiet", "intentional-release/next"], {
-        cwd: repo.origin,
-      }).status,
+      run(
+        "git",
+        ["rev-parse", "--verify", "--quiet", "intentional-release/next"],
+        {
+          cwd: repo.origin,
+        },
+      ).status,
       1,
     );
   });
@@ -1508,10 +1524,19 @@ describe("the cut on the release pull request route", () => {
     repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
     // A person merges the release pull request with a merge commit.
     const merge = repo.checkout();
-    ok("git", ["fetch", "--quiet", "origin", "intentional-release/next"], { cwd: merge });
+    ok("git", ["fetch", "--quiet", "origin", "intentional-release/next"], {
+      cwd: merge,
+    });
     ok(
       "git",
-      ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", "Merge intentional-release/next"],
+      [
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "FETCH_HEAD",
+        "-m",
+        "Merge intentional-release/next",
+      ],
       {
         cwd: merge,
       },
@@ -1538,10 +1563,19 @@ describe("the cut on the release pull request route", () => {
     repo.change("app", "patch", "Fix the app.");
     assert.equal(repo.cut("pull-request").status, 0);
     const merge = repo.checkout();
-    ok("git", ["fetch", "--quiet", "origin", "intentional-release/next"], { cwd: merge });
+    ok("git", ["fetch", "--quiet", "origin", "intentional-release/next"], {
+      cwd: merge,
+    });
     ok(
       "git",
-      ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", "Merge intentional-release/next"],
+      [
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "FETCH_HEAD",
+        "-m",
+        "Merge intentional-release/next",
+      ],
       { cwd: merge },
     );
     ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: merge });
@@ -1567,7 +1601,9 @@ describe("the cut on the release pull request route", () => {
     assert.equal(repo.cut("pull-request").status, 0);
     repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
     const merge = repo.checkout();
-    ok("git", ["fetch", "--quiet", "origin", "intentional-release/next"], { cwd: merge });
+    ok("git", ["fetch", "--quiet", "origin", "intentional-release/next"], {
+      cwd: merge,
+    });
     ok("git", ["merge", "--quiet", "--squash", "FETCH_HEAD"], { cwd: merge });
     ok(
       "git",
@@ -1591,10 +1627,19 @@ describe("the cut on the release pull request route", () => {
     // merges before version.yml rebuilds it.
     repo.change("app", "minor", "Add a feature.");
     const merge = repo.checkout();
-    ok("git", ["fetch", "--quiet", "origin", "intentional-release/next"], { cwd: merge });
+    ok("git", ["fetch", "--quiet", "origin", "intentional-release/next"], {
+      cwd: merge,
+    });
     ok(
       "git",
-      ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", "Merge intentional-release/next"],
+      [
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "FETCH_HEAD",
+        "-m",
+        "Merge intentional-release/next",
+      ],
       {
         cwd: merge,
       },
@@ -1613,10 +1658,19 @@ describe("the cut on the release pull request route", () => {
     // A person merges the rebuilt release pull request, and the next cut
     // tags the commit that landed it with the folded version.
     const again = repo.checkout();
-    ok("git", ["fetch", "--quiet", "origin", "intentional-release/next"], { cwd: again });
+    ok("git", ["fetch", "--quiet", "origin", "intentional-release/next"], {
+      cwd: again,
+    });
     ok(
       "git",
-      ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", "Merge intentional-release/next"],
+      [
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "FETCH_HEAD",
+        "-m",
+        "Merge intentional-release/next",
+      ],
       { cwd: again },
     );
     ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: again });
@@ -2171,7 +2225,10 @@ describe("the cut with release hooks", () => {
     repo.change("app", "minor", "Add a feature.");
     const cut = repo.cut("pull-request");
     assert.equal(cut.status, 0, cut.stdout + cut.stderr);
-    assert.equal(repo.subject("intentional-release/next"), "chore(release): app 1.1.0");
+    assert.equal(
+      repo.subject("intentional-release/next"),
+      "chore(release): app 1.1.0",
+    );
     assert.equal(cut.outputs["hooks-refused"], "true");
     const body = readFileSync(cut.outputs["pull-request-body"], "utf8");
     assert.match(
