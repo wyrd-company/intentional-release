@@ -99,7 +99,9 @@ export type PublishCheck =
   | { state: "serving" }
   | { state: "not-serving"; detail?: string }
   /** The target serves the version with a checksum other than the staged file's. */
-  | { state: "mismatch"; cause: string };
+  | { state: "mismatch"; cause: string }
+  /** The consumer path cannot be followed under the target's registry rules. */
+  | { state: "refused"; cause: string };
 
 export interface PublishTargets {
   /** Checks the target through its consumer path. */

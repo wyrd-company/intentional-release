@@ -1,16 +1,10 @@
 // The ports the release saga uses in the Worker. The release index records
 // each release's check run, which the webhook Worker reads to find the
-// release a pressed button belongs to. GitHub (task 10), publish checks
-// (task 12) and the rest of the release index (task 9) are not built yet;
-// until they are, each stand-in below holds the release rather than act on a
-// guess.
+// release a pressed button belongs to. GitHub (task 10) and the rest of
+// the release index (task 9) are not built yet.
 
-import type {
-  GitHub,
-  PublishTargets,
-  ReleaseIndex,
-  SagaPorts,
-} from "../saga/ports.ts";
+import type { GitHub, ReleaseIndex, SagaPorts } from "../saga/ports.ts";
+import { createPublishTargets } from "./publish-targets.ts";
 import type { ReleaseIndex as ReleaseIndexObject } from "./release-index.ts";
 
 export interface SagaEnv {
@@ -32,13 +26,6 @@ const pendingGitHub: GitHub = {
   },
   async publishReleaseCheck() {
     throw new Error(notYet);
-  },
-};
-
-/** Sees no target serving the release, so publish verification waits. */
-const pendingPublishTargets: PublishTargets = {
-  async check() {
-    return { state: "not-serving", detail: "publish checks are not built yet" };
   },
 };
 
@@ -66,7 +53,7 @@ export const releaseIndexOf = (
 
 export const sagaPorts = (env: SagaEnv): SagaPorts => ({
   github: pendingGitHub,
-  publishTargets: pendingPublishTargets,
+  publishTargets: createPublishTargets(),
   releaseIndex: releaseIndexOf(env.RELEASE_INDEX),
   now: () => new Date(),
 });
