@@ -731,18 +731,17 @@ export class Saga {
       case "started":
         dispatch.outcome = "started";
         return;
-      case "refused": {
-        const run = this.#run(turn, step, runId);
-        run.rerunRefused = true;
-        attempts.withdraw(run);
+      case "refused":
+        attempts.withdraw(this.#run(turn, step, runId));
         if (step.retrying === "report-lost") {
-          // A new dispatch would build again.
+          // A new dispatch would build again. GitHub may refuse only for the
+          // moment, such as while another attempt runs, so the lost report
+          // stays retryable while GitHub re-runs the run (30 days).
           this.#fail(turn, step, { kind: "report-lost" });
         } else {
           this.#dispatch(turn, step, "DispatchStep");
         }
         return;
-      }
       case "rate-limited":
         this.#defer(turn, step, outcome.retryAfterSeconds);
         return;

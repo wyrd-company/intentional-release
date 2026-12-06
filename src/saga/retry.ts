@@ -20,7 +20,7 @@ export type RetryAction = "rerun" | "dispatch" | "leave";
 export const rerunEndsAt = (step: StepRecord): number | undefined => {
   if (step.run === undefined) return undefined;
   const run = step.runs.find((known) => known.id === step.run);
-  if (!run || run.rerunRefused) return undefined;
+  if (!run) return undefined;
   return Date.parse(run.since) + RERUN_WINDOW_MS;
 };
 

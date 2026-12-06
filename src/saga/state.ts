@@ -40,8 +40,6 @@ export interface RunRecord {
   since: string;
   /** Named by the response to one of the step's dispatches. */
   dispatched?: true;
-  /** GitHub refused to re-run it. */
-  rerunRefused?: true;
   /**
    * What the saga knows of each attempt of the run it has seen, by attempt
    * number. The latest is the run's floor. Written only by attempts.ts.

@@ -1653,3 +1653,33 @@ describe("review round 5: a report-only re-run of the build", () => {
     assert.equal((await w.step("built")).state, "succeeded");
   });
 });
+
+describe("review round 5: a refused re-run of a lost build report", () => {
+  test("leaves Retry available while GitHub can still re-run the report", async () => {
+    const w = await start(world(chain));
+    const runId = await w.dispatchedRun("built");
+    await w.saga.verify({ step: "built", runId, attempt: 1 });
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "success",
+      report: "failure",
+    });
+    await w.wait(60);
+    // GitHub refuses the first re-run, as it does while another attempt of
+    // the run is still running.
+    w.github.rerunAnswers.push({ outcome: "refused", message: "busy" });
+    await w.send(w.press("RetryRequested", "delivery-x1"));
+    await w.deliver();
+    const built = await w.step("built");
+    assert.deepEqual(built.cause, { kind: "report-lost" });
+    assert.deepEqual(w.github.lastCheck().status.actions, ["retry", "abandon"]);
+    // A later Retry re-runs the report job, and its report completes the build.
+    await w.send(w.press("RetryRequested", "delivery-x2"));
+    await w.deliver();
+    assert.deepEqual(w.github.reruns, [runId, runId]);
+    assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+    await w.send(w.succeeded("built", runId, 2));
+    assert.equal((await w.step("built")).state, "succeeded");
+  });
+});
