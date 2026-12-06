@@ -9,7 +9,7 @@ relationships:
     - approve-production
     - run-a-step-by-hand
     - intentional-github-app
-    - intentional-release-app
+    - intentional-release-authority
     - release-authority
     - dispatch
     - dispatch-verification
@@ -28,7 +28,7 @@ relationships:
     - called-workflow-runs-as-the-dispatched-tag
     - github-token-tags-need-a-matching-branch-tip
   mitigates:
-    - intentional-release-app-key-is-compromised
+    - intentional-release-authority-key-is-compromised
     - forged-webhook-reaches-the-service
     - button-pressed-without-write-access
 objective: >-
@@ -61,7 +61,7 @@ design-challenges:
   separate-the-dispatching-app-from-the-tagging-app: >-
     A `repository_dispatch` needs write access to a repository's contents,
     the permission that pushes tags. A `workflow_dispatch` needs only write
-    access to its Actions. The Intentional GitHub App dispatches with
+    access to its Actions. The Intentional Release GitHub App dispatches with
     `workflow_dispatch` and holds no access to contents, so the only App
     with write access to contents is the release authority the owner chose.
   one-sign-in-for-every-call: >-
@@ -77,8 +77,8 @@ design-challenges:
     GitHub's required reviewers decide who approves.
   scope-of-what-the-service-secures: >-
     The owner opts in, and can change any workflow or remove any check. The
-    service secures what it runs: its Workers, the Intentional GitHub App and
-    the Intentional Release App with their keys and webhook secret, the
+    service secures what it runs: its Workers, the Intentional Release GitHub App and
+    the Intentional Release Authority with their keys and webhook secret, the
     actions its templates use, the release state it holds, and the
     approvals it accepts. A check in a repository's workflow serves the
     owner's chosen accountability, and the owner can remove it.
@@ -94,7 +94,7 @@ proposed-design:
     from. GitHub's own permissions decide who may approve, retry or abandon
     a release.
   intentional-github-app: >-
-    The Intentional GitHub App holds the repository permissions Actions
+    On GitHub the App is named Intentional Release, with the slug `intentional-release` and the bot account `intentional-release[bot]`. The Intentional Release GitHub App holds the repository permissions Actions
     write, Checks write and Metadata read, and no other. With Actions write
     it starts a workflow with `workflow_dispatch`, re-runs a run's failed
     jobs, and reads the state of runs and their review history. With Checks
@@ -108,12 +108,12 @@ proposed-design:
     secrets rotation tool, signs the App's JSON Web Token in its Workers,
     and requests an installation token for one repository at a time.
   registration: >-
-    A person installs the Intentional GitHub App on a repository from
+    A person installs the Intentional Release GitHub App on a repository from
     GitHub. The installation is the registration: the service records the
     installation's id, the repository's numeric ID and its owner's numeric
     ID from GitHub's installation webhook, and removes the record when the
     App is uninstalled or the repository is removed from the installation.
-    It records the Intentional Release App's installations the same way,
+    It records the Intentional Release Authority's installations the same way,
     from that App's own installation webhooks. The service accepts events
     and webhooks only for repositories it holds a record for.
   inbound-events: >-
@@ -138,9 +138,9 @@ proposed-design:
     approved, so no other workflow can approve a release. Dispatch
     verification checks `workflow_ref` against the step's workflow file, as
     `dispatch-verification` describes, and the token endpoint checks
-    `workflow_ref` and `ref`, as `intentional-release-app` describes.
+    `workflow_ref` and `ref`, as `intentional-release-authority` describes.
   inbound-webhooks: >-
-    GitHub sends the Intentional GitHub App's webhooks to the webhook
+    GitHub sends the Intentional Release GitHub App's webhooks to the webhook
     Worker. The Worker verifies each delivery's `X-Hub-Signature-256` header
     against the App's webhook secret, refuses a delivery whose signature
     does not match, and uses the delivery id as the message's idempotency
@@ -171,8 +171,8 @@ proposed-design:
     In the normal cut, every commit the chain points a branch at has workflow files the tip of the default branch has had: a version commit keeps those of the default branch's tip it is built on, which is the tip that matches it, and a landed commit was the tip when it landed. The exception is an after-apply command that changes a file under `.github/workflows/`: GitHub then accepts the push only when the tip of another branch already has the version commit's workflow files, as `workflow-file-refusals` in `release-workflow-templates` describes, so the default branch need not have held them. The anchor branches and the candidate marker, as `anchor-branch` and `candidate-marker` in `release-workflow-templates` describe, therefore keep within the token's reach only workflow files that a branch tip already had, the default branch's tip in the normal cut, and a push by the workflow token starts no workflow.
   release-authority: >-
     At the Proven level and above the version workflow creates the version commit and tag with the credential of the release authority the interview names, and the publish workflow of a GitHub Action's major tag moves that tag with the same credential. On the release pull request route it also pushes the release branch and opens the release pull request, which needs Pull requests write. The release authority is the only App on the repository with Contents write.
-  intentional-release-app: >-
-    The Intentional Release App holds the repository permissions Contents write, Pull requests write and Metadata read, and no other. Pull requests write is used only on the release pull request route. The service holds its private key, as the risk `intentional-release-app-key-is-compromised` describes. The version workflow's job calls the service's token endpoint with its OIDC token, and names whether it needs Pull requests write, and the publish job of a GitHub Action's major tag calls it the same way. The service authenticates the token as for an event, and issues a token to those two jobs only. For the version workflow, the token's `workflow_ref` must name `.github/workflows/version.yml` of the token's repository, and its `ref` the repository's default branch, which the service reads from GitHub at each request. For the major tag's publish job, the token's `workflow_ref` must name the workflow file the release's plan gives that step, at the version tag of an open release of the token's repository, and the run must be the one that claimed the step at dispatch verification, which the service asks the release's saga. It finds the Intentional Release App's installation on the repository in its registrations, and returns an installation token restricted to that one repository and to Contents write, with Pull requests write added only when the version workflow asks for it. The token expires within an hour, as GitHub's installation tokens do, and the jobs use it only to push the version commit, the release branch and the tag, to open the release pull request, and to move the major tag.
+  intentional-release-authority: >-
+    The Intentional Release Authority holds the repository permissions Contents write, Pull requests write and Metadata read, and no other. Pull requests write is used only on the release pull request route. The service holds its private key, as the risk `intentional-release-authority-key-is-compromised` describes. The version workflow's job calls the service's token endpoint with its OIDC token, and names whether it needs Pull requests write, and the publish job of a GitHub Action's major tag calls it the same way. The service authenticates the token as for an event, and issues a token to those two jobs only. For the version workflow, the token's `workflow_ref` must name `.github/workflows/version.yml` of the token's repository, and its `ref` the repository's default branch, which the service reads from GitHub at each request. For the major tag's publish job, the token's `workflow_ref` must name the workflow file the release's plan gives that step, at the version tag of an open release of the token's repository, and the run must be the one that claimed the step at dispatch verification, which the service asks the release's saga. It finds the Intentional Release Authority's installation on the repository in its registrations, and returns an installation token restricted to that one repository and to Contents write, with Pull requests write added only when the version workflow asks for it. The token expires within an hour, as GitHub's installation tokens do, and the jobs use it only to push the version commit, the release branch and the tag, to open the release pull request, and to move the major tag.
   owner-provided-app: >-
     An owner who provides the release authority App chooses where its
     private key is held, and the template renders the matching step. With

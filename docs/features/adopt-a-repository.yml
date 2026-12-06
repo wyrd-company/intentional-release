@@ -30,7 +30,7 @@ background:
     Versioned, Tracked, Proven and Gated. `rendered-files`: The release
     workflows and records the template writes into the repository from the
     answers. `setup-list`: The setup the answers call for beyond committing the
-    rendered files. `registration`: Whether the Intentional GitHub App is
+    rendered files. `registration`: Whether the Intentional Release GitHub App is
     installed on the repository.
   steps:
     - given: >-
@@ -54,14 +54,14 @@ rules:
           - and: The rendered workflows carry the checks of the Tracked level.
   - rule: Installing registers
     description: >-
-      Installing the Intentional GitHub App on a repository registers it with
+      Installing the Intentional Release GitHub App on a repository registers it with
       Intentional Release. There is no separate registration.
     scenarios:
       registration-by-installation:
         steps:
           - given: The maintainer has committed the rendered files.
           - when: >-
-              The maintainer installs the Intentional GitHub App on the
+              The maintainer installs the Intentional Release GitHub App on the
               repository.
           - then: >-
               Intentional Release accepts the repository's release events, with
@@ -82,7 +82,7 @@ rules:
               The template writes one workflow for each release step into the
               repository.
           - and: >-
-              The setup list names the Intentional GitHub App and the
+              The setup list names the Intentional Release GitHub App and the
               credentials each publish target needs.
           - and: The setup list names no release authority App.
   - rule: Paths are answers
@@ -180,7 +180,7 @@ rules:
               The version workflow's summary warns that the workflow does not start for the chain's tags, and that a workflow meant to run for each release is a release hook.
   - rule: Release authority choice
     description: >-
-      At Proven and above the maintainer chooses the Intentional Release App or
+      At Proven and above the maintainer chooses the Intentional Release Authority or
       an App they provide, and for their own App where its key is held, in Azure
       Key Vault, in environment secrets, or in repository or organization
       secrets.

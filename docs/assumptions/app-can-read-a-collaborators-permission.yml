@@ -5,7 +5,7 @@ relationships:
 description: >-
   A GitHub App installation token can read a user's permission on a
   repository, through `GET /repos/{owner}/{repo}/collaborators/{username}/permission`,
-  with only the Metadata read permission, so the Intentional GitHub App
+  with only the Metadata read permission, so the Intentional Release GitHub App
   needs no broader permission to check that a person who pressed a button
   has write access.
 end-descendant-type: spike

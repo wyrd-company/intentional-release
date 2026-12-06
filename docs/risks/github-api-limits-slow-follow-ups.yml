@@ -6,7 +6,7 @@ relationships:
 slug: github-api-limits-slow-follow-ups
 title: GitHub's API rate limits delay dispatches and follow-ups
 description: >-
-  Intentional Release calls GitHub's API through the Intentional GitHub App
+  Intentional Release calls GitHub's API through the Intentional Release GitHub App
   to dispatch steps, to re-run them and to read the state of runs that have
   not reported. GitHub limits the requests an App installation makes per
   hour. When many releases are in flight on one installation, or reminders

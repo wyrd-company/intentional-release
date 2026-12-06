@@ -450,7 +450,7 @@ messages:
   after-apply: |-
     Commit the rendered files. Then set up, once:
 
-    - Install the Intentional GitHub App on this repository. Installing it registers the repository with Intentional Release.
+    - Install the Intentional Release GitHub App on this repository. Installing it registers the repository with Intentional Release.
     {%- if 'github-release' in targets %}
     - Add the action {{ github_release_recipe }}, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. release.yml runs it for each of {{ github_release_builds | map('split', ' ') | map('first') | join(', ') }}.
     {%- endif %}
