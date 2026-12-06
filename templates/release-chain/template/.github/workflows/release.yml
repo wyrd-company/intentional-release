@@ -189,7 +189,7 @@ jobs:
         if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'homebrew')
         uses: {{ homebrew_formula_recipe | tojson }}
         with:{% raw %}
-          release: ${{ inputs.release }}{% endraw %}
+          release: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
           version: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ homebrew_unit | tojson | replace('"', "'") }}{% raw %}] }}
           files-directory: ${{ env.STAGED }}/github-release
           output: ${{ env.STAGED }}/homebrew/{% endraw %}{{ homebrew_formula | split("/") | last }}
@@ -252,7 +252,7 @@ jobs:
         if: steps.verify.outputs.answer == 'run'
         uses: ./.github/actions/intentional-release/stage
         with:{% raw %}
-          release: ${{ inputs.release }}
+          release: ${{ steps.describe.outputs.staging-tag }}
           directory: ${{ env.STAGED }}
           notes: ${{ steps.describe.outputs.notes }}{% endraw %}
 

@@ -623,7 +623,10 @@ release-units:
 `;
 
 let repositories = 0;
-const repository = ({ requiresPullRequests = false } = {}) => {
+const repository = ({
+  githubReleaseUnit = "app",
+  requiresPullRequests = false,
+} = {}) => {
   repositories += 1;
   const root = mkdtempSync(join(scratch, `repository-${repositories}-`));
   const origin = join(root, "origin.git");
@@ -645,6 +648,7 @@ const repository = ({ requiresPullRequests = false } = {}) => {
     {
       targets: ["github-release", "npm"],
       github_release_builds: ["linux ubuntu-latest"],
+      github_release_unit: githubReleaseUnit,
       npm_from_release: true,
       ci_workflow: "CI",
       requires_pull_requests: requiresPullRequests,
@@ -1144,6 +1148,35 @@ describe("the release's description in release.yml", () => {
     );
   });
 
+  test("stages the draft under the GitHub Release target's tag when dispatch uses another tag", () => {
+    const repo = repository({ githubReleaseUnit: "app-docs" });
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "minor", "Document the fix.");
+    const cut = repo.cut("direct");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs.release, "1.0.1");
+
+    const directory = repo.checkout(cut.outputs.release);
+    const described = repo.describeRelease(cut.outputs.release, directory);
+    assert.equal(described.status, 0, described.stdout + described.stderr);
+    assert.equal(described.outputs["staging-tag"], "app-docs@0.1.1");
+    const stage = JSON.parse(
+      ok(
+        "yq",
+        [
+          "-o=json",
+          '.jobs.stage.steps[] | select(.id == "stage")',
+          ".github/workflows/release.yml",
+        ],
+        { cwd: directory },
+      ),
+    );
+    assert.equal(
+      stage.with.release,
+      `\${{ steps.describe.outputs.staging-tag }}`,
+    );
+  });
+
   test("a release that carries only app-docs carries no target", () => {
     const repo = repository();
     repo.change("app-docs", "patch", "Fix the docs.");
@@ -1151,6 +1184,7 @@ describe("the release's description in release.yml", () => {
     const described = repo.describeRelease("app-docs@0.1.1");
     assert.equal(described.status, 0, described.stdout + described.stderr);
     assert.deepEqual(JSON.parse(described.outputs.targets), []);
+    assert.equal(described.outputs["staging-tag"], "app-docs@0.1.1");
   });
 
   test("refuses a run that is not at the release's tag", () => {

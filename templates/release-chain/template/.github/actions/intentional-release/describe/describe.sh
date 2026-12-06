@@ -10,6 +10,7 @@
 # Writes these step outputs to $GITHUB_OUTPUT:
 #   units    the release units it carries, as JSON, in the order of their ids
 #   versions each release unit's version, as a JSON object keyed by its id
+#   staging-tag  the tag of the draft GitHub Release
 #   targets  the names of the publish targets it carries, as JSON
 #   notes    a file holding the release notes of its first unit
 
@@ -71,6 +72,13 @@ targets="$(jq --compact-output --argjson units "$units" \
   '($units | map(.id)) as $carried | [.targets | to_entries[] | select(.value.release_unit as $unit | $carried | index($unit)) | .key]' \
   "$plan_data")"
 
+# The draft becomes the public release at the GitHub Release target's tag.
+# With no GitHub Release target, the draft remains under the dispatch tag.
+staging_tag="$(jq --raw-output --arg release "$release" --argjson units "$units" '
+  .targets["github-release"].release_unit as $unit
+  | ([$units[] | select(.id == $unit) | .tag] | first) // $release
+' "$plan_data")"
+
 # The release notes: the section of the first unit's changelog headed by its
 # version.
 first_unit="$(jq --raw-output '.[0].id' <<<"$units")"
@@ -94,5 +102,6 @@ versions="$(jq --compact-output 'map({key: .id, value: .version}) | from_entries
 echo "$release carries $(jq --raw-output 'map("\(.id) \(.version)") | join(", ")' <<<"$units"), and the publish targets $(jq --raw-output 'if length == 0 then "none" else join(", ") end' <<<"$targets")."
 output units "$units"
 output versions "$versions"
+output staging-tag "$staging_tag"
 output targets "$targets"
 output notes "$work/release-notes.md"

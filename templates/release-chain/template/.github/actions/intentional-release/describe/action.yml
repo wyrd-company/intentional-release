@@ -12,6 +12,9 @@ outputs:
   versions:
     description: Each release unit's version, as a JSON object keyed by the unit's id.
     value: ${{ steps.describe.outputs.versions }}
+  staging-tag:
+    description: The GitHub Release target unit's tag when carried, or the release's version tag when no GitHub Release will be published.
+    value: ${{ steps.describe.outputs.staging-tag }}
   targets:
     description: The names of the publish targets the release carries, as JSON.
     value: ${{ steps.describe.outputs.targets }}
