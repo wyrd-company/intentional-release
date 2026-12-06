@@ -78,6 +78,7 @@ const intentionalPlan = {
 const intentionalFiles = [
   ".github/actions/intentional-release/cut/action.yml",
   ".github/actions/intentional-release/cut/cut.sh",
+  ".github/actions/intentional-release/cut/hooks.sh",
   ".github/actions/intentional-release/describe/action.yml",
   ".github/actions/intentional-release/describe/describe.sh",
   ".github/actions/intentional-release/download/smoke-crates.sh",

@@ -1,6 +1,11 @@
 name: Install Intentional
 description: >-
-  Installs the Intentional release this template pins, checked against the SHA-256 digest the template records for it, and puts it on PATH. Runs on Linux.
+  Installs the Intentional release this template pins, checked against the SHA-256 digest the template records for it, and puts it on PATH. With yq set to true, installs the pinned yq the same way. Runs on Linux.
+inputs:
+  yq:
+    description: true to install the pinned yq as well, which version.yml reads workflow files with when it checks the release hooks.
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
@@ -26,3 +31,26 @@ runs:
         tar --extract --gzip --file "$directory/$asset.tar.gz" --directory "$directory" --strip-components 1 "$asset/intentional"
         echo "$directory" >> "$GITHUB_PATH"
         "$directory/intentional" --version
+    - name: Install yq {{ yq.version }}
+      if: inputs.yq == 'true'
+      shell: bash
+      env:
+        YQ_VERSION: {{ yq.version | tojson }}
+        YQ_SHA256_X86_64: {{ yq.sha256["linux-x86_64"] | tojson }}
+        YQ_SHA256_ARM64: {{ yq.sha256["linux-arm64"] | tojson }}
+      run: |
+        set -euo pipefail
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) asset=yq_linux_amd64; digest="$YQ_SHA256_X86_64" ;;
+          Linux-aarch64 | Linux-arm64) asset=yq_linux_arm64; digest="$YQ_SHA256_ARM64" ;;
+          *) echo "::error::yq is installed on Linux x86_64 or arm64 runners only."; exit 1 ;;
+        esac
+        directory="$RUNNER_TEMP/yq-$YQ_VERSION"
+        mkdir -p "$directory"
+        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+          --retry 5 --retry-all-errors --output "$directory/yq" \
+          "https://github.com/mikefarah/yq/releases/download/v$YQ_VERSION/$asset"
+        echo "$digest  $directory/yq" | sha256sum --check --strict
+        chmod +x "$directory/yq"
+        echo "$directory" >> "$GITHUB_PATH"
+        "$directory/yq" --version

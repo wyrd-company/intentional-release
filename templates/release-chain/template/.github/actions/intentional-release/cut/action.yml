@@ -34,10 +34,15 @@ outputs:
   base:
     description: The default branch commit release/next is built on.
     value: ${{ steps.cut.outputs.base }}
+  hooks-refused:
+    description: true when a release hook of release/next's version commit is refused, which fails version.yml's run once the release pull request is updated.
+    value: ${{ steps.cut.outputs.hooks-refused }}
 runs:
   using: composite
   steps:
     - uses: ./.github/actions/intentional-release/install
+      with:
+        yq: "true"
     - name: Cut
       id: cut
       shell: bash

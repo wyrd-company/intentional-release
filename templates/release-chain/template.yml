@@ -49,6 +49,14 @@ data:
     setup-node: "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0"
     crates-io-auth: "3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6"
     rust-toolchain: "df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-15"
+  # The yq that version.yml reads workflow files with when it checks the
+  # release hooks before it tags, with the SHA-256 digest of each of its
+  # Linux binaries.
+  yq:
+    version: "4.54.3"
+    sha256:
+      linux-x86_64: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+      linux-arm64: 89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
   # The workflow files the template writes, which no release hook may name.
   chain_workflows:
     - version.yml

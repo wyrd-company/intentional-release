@@ -79,6 +79,13 @@ jobs:
           else
             gh pr create --head release/next --base "$BASE" --title "$TITLE" --body-file "$BODY_FILE"
           fi
+      # After the release pull request shows the problem, the run fails, so a
+      # refused release hook shows on the default branch too.
+      - name: Fail while a release hook is refused
+        if: steps.cut.outputs.hooks-refused == 'true'
+        run: |
+          echo "::error::A release hook of release/next is refused, and version.yml will not tag the release once it is merged. The release pull request's description says what to change."
+          exit 1
 {%- endif %}
 
   report:

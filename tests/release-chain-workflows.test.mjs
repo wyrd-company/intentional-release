@@ -261,6 +261,7 @@ describe("the rendered workflows", () => {
       "report/index.mjs",
       "stage/index.mjs",
       "cut/cut.sh",
+      "cut/hooks.sh",
       "describe/describe.sh",
     ]) {
       const source = join(
@@ -615,6 +616,75 @@ esac
       /INTENTIONAL_SHA256_X86_64: "b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2"/,
     );
     assert.match(install, /sha256sum --check --strict/);
+  });
+
+  test("install the pinned yq for the cut's hook check, checked against its digests", () => {
+    const rendered = renderIntentional();
+    const install = JSON.parse(
+      ok("yq", [
+        "-o=json",
+        ".runs.steps",
+        join(
+          rendered.target,
+          ".github/actions/intentional-release/install/action.yml",
+        ),
+      ]),
+    );
+    const step = install.find(({ name }) => name === "Install yq 4.54.3");
+    assert.ok(step, "the install action has a step that installs yq");
+    assert.equal(step.if, "inputs.yq == 'true'");
+    assert.deepEqual(step.env, {
+      YQ_VERSION: "4.54.3",
+      YQ_SHA256_X86_64:
+        "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973",
+      YQ_SHA256_ARM64:
+        "89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67",
+    });
+    assert.match(step.run, /sha256sum --check --strict/);
+    const cut = JSON.parse(
+      ok("yq", [
+        "-o=json",
+        ".runs.steps",
+        join(
+          rendered.target,
+          ".github/actions/intentional-release/cut/action.yml",
+        ),
+      ]),
+    );
+    assert.deepEqual(cut[0], {
+      uses: "./.github/actions/intentional-release/install",
+      with: { yq: "true" },
+    });
+  });
+
+  test("fail version.yml on the release pull request route, after the pull request is updated, while a release hook is refused", () => {
+    const stepsOf = (answers) =>
+      JSON.parse(
+        ok("yq", [
+          "-o=json",
+          ".jobs.cut.steps",
+          join(
+            renderIntentional(answers).target,
+            ".github/workflows/version.yml",
+          ),
+        ]),
+      );
+    const steps = stepsOf({
+      ...intentionalAnswers,
+      requires_pull_requests: true,
+    });
+    const names = steps.map(({ name, id }) => name ?? id);
+    const fail = names.indexOf("Fail while a release hook is refused");
+    assert.ok(fail > names.indexOf("Open or update the release pull request"));
+    assert.equal(fail, names.length - 1);
+    assert.equal(steps[fail].if, "steps.cut.outputs.hooks-refused == 'true'");
+    assert.equal(run("bash", ["-c", steps[fail].run]).status, 1);
+    // The default branch route refuses before it lands anything instead.
+    assert.ok(
+      !stepsOf(intentionalAnswers).some(
+        ({ name }) => name === "Fail while a release hook is refused",
+      ),
+    );
   });
 
   test("call Intentional Release at release.intentional.foo", () => {
@@ -1344,6 +1414,214 @@ const callable = docsWorkflow("  workflow_call:\n  workflow_dispatch:");
 const docsHook = "docs publish-docs.yml app-docs follows=github-release";
 const pageHook = "product-page publish-docs.yml app follows=github-release";
 
+// Runs hooks.sh on a directory holding the plan data and the workflows given,
+// and returns its exit status, errors, warnings and the job summary.
+let checks = 0;
+const checkHooks = (
+  { hooks = {}, wrappers = {}, workflows = {}, level = "tracked" },
+  phase = "landed",
+) => {
+  checks += 1;
+  const directory = mkdtempSync(join(scratch, `hooks-${checks}-`));
+  mkdirSync(join(directory, ".github/intentional"), { recursive: true });
+  mkdirSync(join(directory, ".github/workflows"));
+  writeFileSync(
+    join(directory, ".github/intentional/plan.json"),
+    JSON.stringify({ level, hooks }),
+  );
+  for (const [name, uses] of Object.entries(wrappers)) {
+    writeFileSync(
+      join(directory, `.github/workflows/run-${name}.yml`),
+      `name: Release hook ${name}\non: workflow_dispatch\njobs:\n  hook:\n    uses: ${uses}\n    secrets: inherit\n`,
+    );
+  }
+  for (const [file, content] of Object.entries(workflows)) {
+    writeFileSync(join(directory, ".github/workflows", file), content);
+  }
+  const summary = join(directory, "summary.md");
+  const refusals = join(directory, "refusals.md");
+  const result = run(
+    "bash",
+    [
+      join(
+        template,
+        "template/.github/actions/intentional-release/cut/hooks.sh",
+      ),
+      directory,
+      phase,
+    ],
+    { env: { GITHUB_STEP_SUMMARY: summary, HOOKS_REFUSALS: refusals } },
+  );
+  const lines = (prefix) =>
+    result.stdout.split("\n").filter((line) => line.startsWith(prefix));
+  return {
+    status: result.status,
+    errors: lines("::error "),
+    warnings: lines("::warning "),
+    summary: existsSync(summary) ? readFileSync(summary, "utf8") : "",
+    refusals: existsSync(refusals) ? readFileSync(refusals, "utf8") : "",
+  };
+};
+const docsHookAt = (on) => ({
+  hooks: { docs: { release_unit: "app-docs", follows: [] } },
+  wrappers: { docs: "./.github/workflows/publish-docs.yml" },
+  workflows: { "publish-docs.yml": docsWorkflow(on) },
+});
+
+describe("the hook check before a release is tagged", () => {
+  test("warns of each workflow that starts on a tag push, a tag's creation or a GitHub Release and is not a hook", () => {
+    const tagStarted = {
+      "bare-push.yml": "  push",
+      "event-list.yml": null,
+      "tags.yml": "  push:\n    tags: ['v*']",
+      "tags-ignore.yml": "  push:\n    tags-ignore: ['v*']",
+      "branches-and-tags-ignore.yml":
+        "  push:\n    branches: [main]\n    tags-ignore: ['v*']",
+      "paths-only.yml": "  push:\n    paths: ['docs/**']",
+      "create.yml": "  create:",
+    };
+    const workflows = Object.fromEntries(
+      Object.entries(tagStarted).map(([file, on]) => [
+        file,
+        on === null
+          ? docsWorkflow("  [push, pull_request]").replace("on:\n  [", "on: [")
+          : docsWorkflow(on),
+      ]),
+    );
+    workflows["release.yml"] = docsWorkflow(
+      "  release:\n    types: [published]",
+    );
+    workflows["branch-push.yml"] = docsWorkflow(
+      "  push:\n    branches: [main]",
+    );
+    workflows["pull-request.yml"] = docsWorkflow("  pull_request:");
+    workflows["dispatch.yml"] = docsWorkflow("  workflow_dispatch:");
+    const check = checkHooks({ workflows });
+    assert.equal(check.status, 0, check.errors.join("\n"));
+    assert.deepEqual(check.errors, []);
+    const warned = (pattern) =>
+      check.warnings
+        .filter((line) => pattern.test(line))
+        .map((line) => line.match(/file=\.github\/workflows\/([^:]+)::/)[1])
+        .sort();
+    assert.deepEqual(
+      warned(/starts on a tag push or a tag's creation/),
+      Object.keys(tagStarted).sort(),
+    );
+    assert.deepEqual(warned(/starts on a GitHub Release/), ["release.yml"]);
+    for (const line of check.warnings) {
+      assert.match(
+        line,
+        /A workflow meant to run for each release is a release hook/,
+      );
+    }
+    assert.match(
+      check.warnings.find((line) => line.includes("tags.yml")),
+      /At the Tracked level the chain's tags start no workflow/,
+    );
+    assert.match(
+      check.warnings.find((line) => line.includes("release.yml")),
+      /start no workflow at any level/,
+    );
+    assert.equal(
+      check.summary.split("\n").filter((line) => line.startsWith("- ")).length,
+      check.warnings.length,
+    );
+  });
+
+  test("says a tag-started workflow starts outside the release at the Proven level", () => {
+    const check = checkHooks({
+      level: "proven",
+      workflows: { "tags.yml": docsWorkflow("  push:\n    tags: ['v*']") },
+    });
+    assert.equal(check.status, 0);
+    assert.match(
+      check.warnings[0],
+      /At the Proven level the release authority's push of a tag starts it when its filter matches the tag, outside the release/,
+    );
+  });
+
+  test("passes a hook's workflow that is callable and starts on no tag or GitHub Release", () => {
+    const check = checkHooks(
+      docsHookAt(
+        "  workflow_call:\n    inputs:\n      ref:\n        type: string\n  workflow_dispatch:\n  push:\n    branches: [main]",
+      ),
+    );
+    assert.equal(check.status, 0, check.errors.join("\n"));
+    assert.deepEqual(check.errors, []);
+    assert.deepEqual(check.warnings, []);
+  });
+
+  test("refuses a hook's workflow that is not callable, needs an input, or starts on a tag or a GitHub Release", () => {
+    for (const [on, problem] of [
+      ["  workflow_dispatch:", /does not declare workflow_call/],
+      [
+        "  workflow_call:\n    inputs:\n      ref:\n        required: true\n        type: string",
+        /declares required workflow_call inputs: ref/,
+      ],
+      ["  workflow_call:\n  push:\n    tags: ['v*']", /starts on a tag push/],
+      ["  workflow_call:\n  push:", /starts on a tag push/],
+      ["  workflow_call:\n  create:", /starts on create/],
+      [
+        "  workflow_call:\n  release:\n    types: [published]",
+        /starts on a GitHub Release/,
+      ],
+    ]) {
+      const check = checkHooks(docsHookAt(on));
+      assert.equal(check.status, 1, on);
+      assert.ok(
+        check.errors.some((line) => problem.test(line)),
+        `${on}: ${check.errors.join("\n")}`,
+      );
+      assert.match(check.refusals, problem, on);
+      // A hook's own workflow is refused, not warned of.
+      assert.deepEqual(check.warnings, [], on);
+    }
+  });
+
+  test("refuses a hook whose run workflow or workflow is missing", () => {
+    const noWrapper = checkHooks({
+      hooks: { docs: { release_unit: "app-docs", follows: [] } },
+    });
+    assert.equal(noWrapper.status, 1);
+    assert.match(
+      noWrapper.errors[0],
+      /has no workflow \.github\/workflows\/run-docs\.yml/,
+    );
+    const noWorkflow = checkHooks({
+      hooks: { docs: { release_unit: "app-docs", follows: [] } },
+      wrappers: { docs: "./.github/workflows/publish-docs.yml" },
+    });
+    assert.equal(noWorkflow.status, 1);
+    assert.match(
+      noWorkflow.errors[0],
+      /runs \.github\/workflows\/publish-docs\.yml, which does not exist/,
+    );
+    const elsewhere = checkHooks({
+      hooks: { docs: { release_unit: "app-docs", follows: [] } },
+      wrappers: { docs: "example/docs/.github/workflows/publish.yml@main" },
+    });
+    assert.equal(elsewhere.status, 1);
+    assert.match(elsewhere.errors[0], /not a workflow of this repository/);
+  });
+
+  test("says how each phase's refusal is fixed", () => {
+    const broken = docsHookAt("  workflow_dispatch:");
+    assert.match(
+      checkHooks(broken, "direct").errors[0],
+      /Fix it on the default branch: the next cut applies the pending intents again/,
+    );
+    assert.match(
+      checkHooks(broken, "candidate").errors[0],
+      /Fix it before you merge the release pull request/,
+    );
+    assert.match(
+      checkHooks(broken, "landed").errors[0],
+      /land the fix with an intent for a release unit this release carries/,
+    );
+  });
+});
+
 describe("the cut with release hooks", () => {
   test("names in the plan only the hooks of the release units the release carries", () => {
     const repo = repository({
@@ -1379,6 +1657,115 @@ describe("the cut with release hooks", () => {
       docs: { release_unit: "app-docs", follows: ["github-release"] },
       "product-page": { release_unit: "app", follows: ["github-release"] },
     });
+  });
+
+  test("on the default branch route, lands nothing while a hook is refused, and tags once it is fixed", () => {
+    const repo = repository({
+      hooks: [docsHook],
+      workflows: {
+        "publish-docs.yml": docsWorkflow(
+          "  workflow_call:\n  push:\n    tags: ['app-docs@*']",
+        ),
+      },
+    });
+    repo.change("app", "minor", "Add a feature.");
+    const main = repo.at("main");
+    const refused = repo.cut("direct");
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stdout, /starts on a tag push/);
+    assert.equal(repo.at("main"), main);
+    assert.deepEqual(repo.tagsAt("main"), []);
+    assert.equal(refused.outputs.release, undefined);
+
+    repo.change(null, null, "ci: let run-docs.yml call the docs workflow", {
+      ".github/workflows/publish-docs.yml": callable,
+    });
+    const fixed = repo.cut("direct");
+    assert.equal(fixed.status, 0, fixed.stdout + fixed.stderr);
+    assert.deepEqual(repo.tagsAt("main"), ["1.1.0"]);
+    assert.equal(fixed.outputs.release, "1.1.0");
+  });
+
+  test("on the release pull request route, flags a refused hook on the release pull request without blocking it", () => {
+    const repo = repository({
+      requiresPullRequests: true,
+      hooks: [docsHook],
+      workflows: { "publish-docs.yml": docsWorkflow("  workflow_dispatch:") },
+    });
+    repo.change("app", "minor", "Add a feature.");
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(repo.subject("release/next"), "chore(release): app 1.1.0");
+    assert.equal(cut.outputs["hooks-refused"], "true");
+    const body = readFileSync(cut.outputs["pull-request-body"], "utf8");
+    assert.match(
+      body,
+      /^> \[!WARNING\]\n> version\.yml will not tag this release once it is merged/,
+    );
+    assert.match(body, /does not declare workflow_call/);
+    assert.match(body, /Merge this pull request when you want to release\./);
+
+    repo.change(null, null, "ci: let run-docs.yml call the docs workflow", {
+      ".github/workflows/publish-docs.yml": callable,
+    });
+    const fixed = repo.cut("pull-request");
+    assert.equal(fixed.status, 0, fixed.stdout + fixed.stderr);
+    assert.equal(fixed.outputs["hooks-refused"], "false");
+    assert.match(
+      readFileSync(fixed.outputs["pull-request-body"], "utf8"),
+      /^Merge this pull request when you want to release\./,
+    );
+  });
+
+  test("on the release pull request route, tags nothing while the landed commit's hook is refused, and recovers through the fold", () => {
+    const repo = repository({
+      requiresPullRequests: true,
+      hooks: [docsHook],
+      workflows: { "publish-docs.yml": callable },
+    });
+    repo.change("app", "minor", "Add a feature.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    // The hook's workflow breaks after release/next was rebuilt, and the
+    // release pull request merges before version.yml rebuilds it.
+    repo.change(null, null, "ci: start the docs on a tag push", {
+      ".github/workflows/publish-docs.yml": docsWorkflow(
+        "  workflow_call:\n  push:\n    tags: ['app-docs@*']",
+      ),
+    });
+    const merge = (message) => {
+      const directory = repo.checkout();
+      ok("git", ["fetch", "--quiet", "origin", "release/next"], {
+        cwd: directory,
+      });
+      ok("git", ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", message], {
+        cwd: directory,
+      });
+      ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: directory });
+    };
+    merge("Merge release/next");
+    const refused = repo.cut("pull-request");
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stdout, /starts on a tag push/);
+    assert.match(refused.stdout, /land the fix with an intent/);
+    assert.deepEqual(repo.tagsAt("main"), []);
+    // Every later run refuses the same landed commit.
+    assert.equal(repo.cut("pull-request").status, 1);
+
+    // The fix lands with an intent, the next run folds it into the release,
+    // and the release pull request merges again.
+    repo.change("app", "patch", "Run the docs workflow in each release.", {
+      ".github/workflows/publish-docs.yml": callable,
+    });
+    const fold = repo.cut("pull-request");
+    assert.equal(fold.status, 0, fold.stdout + fold.stderr);
+    assert.equal(fold.outputs["hooks-refused"], "false");
+    assert.equal(fold.outputs.title, "chore(release): app 1.1.0");
+    merge("Merge release/next again");
+    const landed = repo.at("main");
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs.release, "1.1.0");
+    assert.equal(repo.at("1.1.0^{commit}"), landed);
   });
 });
 

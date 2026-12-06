@@ -19,8 +19,15 @@
 #   title        the release pull request's title
 #   pull-request-body  a file holding the release pull request's description
 #   base         the default branch commit release/next is built on
+#   hooks-refused  true when hooks.sh refused a release hook of release/next
+#
+# Before it tags a commit, cut.sh checks the release hooks of that commit
+# with hooks.sh, and on the release pull request route it checks
+# release/next's version commit each time it rebuilds the branch.
 
 set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 route="${1:?route is required: direct or pull-request}"
 default_branch="${2:?the default branch is required}"
@@ -170,6 +177,8 @@ if ((pending > 0)); then
   git commit --quiet --message "$subject"
   case "$route" in
     direct)
+      # The release hooks of the version commit are checked before it lands.
+      bash "$here/hooks.sh" . direct
       # The version commit and its tags land together, or not at all.
       tag_and_push "$work/intentional-plan.json" . "HEAD:refs/heads/$default_branch"
       echo "Released: $subject"
@@ -179,6 +188,24 @@ if ((pending > 0)); then
         echo "Merge this pull request when you want to release. The next run of version.yml then tags the merged commit and starts the release. Until then, version.yml rebuilds this branch from $default_branch on each push."
         jq --raw-output '.release_units | sort_by(.id)[] | "\n### \(.id) \(.new_version)\n\n\(.release_notes | sub("^## [^\n]*\n+"; ""))"' "$work/intentional-plan.json"
       } >"$work/pull-request.md"
+      # release/next's version commit is the release pull request's
+      # candidate. A refused release hook still updates the branch, puts the
+      # problem at the top of the pull request and fails version.yml's run,
+      # but does not block the merge.
+      hooks_refused=false
+      : >"$work/hooks-refused.md"
+      if ! HOOKS_REFUSALS="$work/hooks-refused.md" bash "$here/hooks.sh" . candidate; then
+        hooks_refused=true
+        {
+          echo "> [!WARNING]"
+          echo "> version.yml will not tag this release once it is merged, because a release hook's workflow is refused. Fix it before you merge:"
+          echo ">"
+          sed 's/^/> /' "$work/hooks-refused.md"
+          echo
+          cat "$work/pull-request.md"
+        } >"$work/pull-request-checked.md"
+        mv "$work/pull-request-checked.md" "$work/pull-request.md"
+      fi
       # The default branch must still be the base, or the run for its newer
       # commit rebuilds release/next instead.
       git fetch --quiet origin "refs/heads/$default_branch"
@@ -207,6 +234,7 @@ if ((pending > 0)); then
       output title "$subject"
       output pull-request-body "$work/pull-request.md"
       output base "$(git rev-parse 'HEAD^1')"
+      output hooks-refused "$hooks_refused"
       ;;
   esac
   exit 0
@@ -241,5 +269,10 @@ fi
 echo "Tagging $(summary "$work/intentional-plan.json") at $commit, which landed it, planned from $planned_from."
 rm -rf "$work/landed"
 git worktree add --quiet --detach "$work/landed" "$commit"
+# The release hooks of the landed commit are checked before it is tagged.
+if ! bash "$here/hooks.sh" "$work/landed" landed; then
+  git worktree remove --force "$work/landed"
+  exit 1
+fi
 tag_and_push "$work/intentional-plan.json" "$work/landed"
 git worktree remove --force "$work/landed"
