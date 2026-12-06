@@ -519,7 +519,8 @@ export class Saga {
         (step.run === undefined || step.state === "failed")
       ) {
         if (!hook) step.run = run.runId;
-        else if (this.#adopts(state, step, envelope)) step.run = run.runId;
+        else if (this.#adopts(state, step, envelope, run.runId))
+          step.run = run.runId;
       }
     }
 
@@ -559,18 +560,20 @@ export class Saga {
   /**
    * Whether a release hook's report makes its run the step's run at the
    * Versioned level (`dispatching`): a run of the hook's own workflow at its
-   * release unit's tag, as dispatch verification would hold it.
+   * release unit's tag, as dispatch verification would hold it, that is not
+   * an earlier dispatch's run, which settles nothing (`hook-settlement`).
+   * That leaves the run the unconfirmed dispatch started and a run by hand.
    */
   #adopts(
     state: SagaState,
     step: StepRecord,
     envelope: StepSucceeded | StepFailed,
+    runId: number,
   ): boolean {
     const at = workflowAt(envelope.provenance.workflow_ref);
-    return (
-      at !== undefined &&
-      notTheStep(state, step, at.workflow, at.tag) === undefined
-    );
+    if (!at || notTheStep(state, step, at.workflow, at.tag) !== undefined)
+      return false;
+    return !step.runs.some((known) => known.id === runId && known.superseded);
   }
 
   #succeed(turn: Turn, step: StepRecord, result: Record<string, unknown>) {
@@ -730,7 +733,10 @@ export class Saga {
     } as const;
     if (type === "DispatchStep") {
       // A fresh dispatch clears the claim: the first run of the new dispatch
-      // to ask claims the step.
+      // to ask claims the step. A release hook's runs known until now are
+      // an earlier dispatch's.
+      if (isHookStep(step.name))
+        for (const known of step.runs) known.superseded = true;
       step.claim = undefined;
       step.run = undefined;
       step.retrying = undefined;

@@ -646,6 +646,40 @@ describe("dispatch-verification: a hook's run is held to its release unit's tag"
 });
 
 describe("review round 1: what a Versioned hook's report may adopt", () => {
+  test("a late report from an earlier dispatch's run neither adopts it nor brings Retry back", async () => {
+    const w = world({ ...lone, level: "versioned" });
+    await start(w);
+    await w.complete("built");
+    await w.complete("smoked:npm");
+    const first = await w.dispatchedRun("ran:docs");
+    report(w, first, "failure");
+    await w.wait(FIRST_REMINDER_SECONDS);
+    assert.equal((await w.step("ran:docs")).cause.kind, "job");
+
+    // Retry: GitHub refuses the whole re-run, and the new dispatch's answer
+    // is lost.
+    w.github.rerunAnswers.push({ outcome: "refused", message: "HTTP 403" });
+    w.github.dispatchAnswers.push({ outcome: "unknown", message: "no answer" });
+    await w.send(w.press("RetryRequested", "delivery-1"));
+    await w.deliver();
+    assert.equal(commands(w, "DispatchStep", "ran:docs").length, 2);
+    assert.equal((await w.step("ran:docs")).cause.kind, "dispatch-unconfirmed");
+
+    // The first run's report, delayed until now.
+    const receipt = await w.send(hookEvent(w, "StepFailed", "ran:docs", first));
+    assert.equal(receipt.outcome, "ignored");
+    await w.deliver();
+    const step = await w.step("ran:docs");
+    assert.equal(step.state, "failed");
+    assert.equal(step.cause.kind, "dispatch-unconfirmed");
+    assert.equal(step.run, undefined);
+    assert.deepEqual(
+      step.ignored.map(({ runId }) => runId),
+      [first],
+    );
+    assert.deepEqual((await w.status()).actions, ["abandon"]);
+  });
+
   test("a report from another workflow, or from the hook's workflow at another ref, adopts no run", async () => {
     for (const [name, from] of [
       ["another hook's workflow", { workflow: "run-product-page.yml" }],

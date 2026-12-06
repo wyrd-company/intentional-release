@@ -51,6 +51,12 @@ export interface RunRecord {
   /** Named by the response to one of the step's dispatches. */
   dispatched?: true;
   /**
+   * `ran:<hook>` only: known before the step's latest fresh dispatch, so it
+   * is an earlier dispatch's run, which settles nothing (`hook-settlement`)
+   * and which a report does not make the step's run (`dispatching`).
+   */
+  superseded?: true;
+  /**
    * What the saga knows of each attempt of the run it has seen, by attempt
    * number. The latest is the run's floor. Written only by attempts.ts.
    */
