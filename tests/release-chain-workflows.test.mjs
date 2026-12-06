@@ -131,12 +131,21 @@ const assertSagaJobNames = (rendered) => {
     "version.yml",
     "abandon.yml",
     plan.workflows.built,
+    ...Object.entries(plan.workflows)
+      .filter(([step]) => step === "announced" || step.startsWith("published:"))
+      .map(([, workflow]) => workflow),
   ]);
   const workflows = new Set([...required, ...Object.values(plan.workflows)]);
   for (const workflow of workflows) {
     const file = join(rendered.target, ".github/workflows", workflow);
-    // The plan already names steps whose workflows are still being added.
-    if (!required.has(workflow) && !existsSync(file)) continue;
+    if (!existsSync(file)) {
+      // The plan can name smoke steps before their workflow renders.
+      assert.ok(
+        !required.has(workflow),
+        `${workflow}: required workflow is missing`,
+      );
+      continue;
+    }
     const jobs = Object.values(
       JSON.parse(ok("yq", ["-o=json", ".jobs", file])),
     );
