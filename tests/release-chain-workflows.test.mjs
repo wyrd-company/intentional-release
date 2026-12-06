@@ -1018,7 +1018,7 @@ describe("the cut on the release pull request route", () => {
     releaseStarted(cut.outputs);
   });
 
-  test("folds a change that merged before the release pull request into it", () => {
+  test("folds a change that merged before the release pull request into it, and tags the merged fold", () => {
     const repo = repository({ requiresPullRequests: true });
     repo.change("app", "patch", "Fix the app.");
     assert.equal(repo.cut("pull-request").status, 0);
@@ -1044,6 +1044,43 @@ describe("the cut on the release pull request route", () => {
     const body = readFileSync(fold.outputs["pull-request-body"], "utf8");
     assert.match(body, /- Add a feature\./);
     assert.match(body, /- Fix the app\./);
+
+    // A person merges the rebuilt release pull request, and the next cut
+    // tags the commit that landed it with the folded version.
+    const again = repo.checkout();
+    ok("git", ["fetch", "--quiet", "origin", "release/next"], { cwd: again });
+    ok(
+      "git",
+      ["merge", "--quiet", "--no-ff", "FETCH_HEAD", "-m", "Merge release/next"],
+      { cwd: again },
+    );
+    ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: again });
+    const landed = repo.at("main");
+    const cut = repo.cut("pull-request");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs.release, "1.1.0");
+    assert.equal(repo.at("1.1.0^{commit}"), landed);
+    assert.equal(
+      run("git", ["rev-parse", "--verify", "--quiet", "refs/tags/1.0.1"], {
+        cwd: repo.origin,
+      }).status,
+      1,
+    );
+    const plan = releaseStarted(cut.outputs);
+    assert.deepEqual(plan.units, [
+      { id: "app", version: "1.1.0", tag: "1.1.0" },
+    ]);
+    const verified = JSON.parse(
+      run("intentional", ["verify", "1.1.0", "--json"], {
+        cwd: repo.checkout(),
+      }).stdout,
+    );
+    assert.equal(verified.verified, true, JSON.stringify(verified));
+    const described = repo.describeRelease("1.1.0");
+    assert.equal(described.status, 0, described.stdout + described.stderr);
+    const notes = readFileSync(described.outputs.notes, "utf8");
+    assert.match(notes, /- Add a feature\./);
+    assert.match(notes, /- Fix the app\./);
   });
 });
 
