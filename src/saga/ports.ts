@@ -1,6 +1,6 @@
 // The saga's ports: what it asks of GitHub, of a publish target and of the
 // repository's release index. The saga is tested against fakes of these;
-// the GitHub interface is implemented over the Intentional GitHub App
+// the GitHub interface is implemented over the Intentional Release GitHub App
 // (task 10), publish checks per target kind (task 12), and the release index
 // as its own Durable Object (task 9).
 

@@ -8,9 +8,9 @@ For local setup and service checks, see [Contributing](CONTRIBUTING.md).
 
 After [setting up the project](CONTRIBUTING.md#setting-up), run `task dev` to start all four Workers locally. Run `task build` to bundle them without deploying.
 
-The [Deploy workflow](.github/workflows/deploy.yml) deploys the service to [release.intentional.foo](https://release.intentional.foo) when a change lands on `epic/tracked-intentional`. It deploys the Worker that owns the Durable Objects first, then the queue consumer, then the ingress and webhook Workers.
+The [Deploy workflow](.github/workflows/deploy.yml) deploys the service to [release.intentional.foo](https://release.intentional.foo) when a change lands on `main`. It deploys the Worker that owns the Durable Objects first, then the queue consumer, then the ingress and webhook Workers.
 
-In the repository's GitHub settings, the `release-deploy` environment allows the `epic/tracked-intentional` branch and holds the `CLOUDFLARE_API_TOKEN` environment secret. At go-live, change the workflow's push trigger and the environment's allowed branch to `main`.
+In the repository's GitHub settings, the `release-deploy` environment allows the `main` branch and holds the `CLOUDFLARE_API_TOKEN` environment secret.
 
 ## Adopting the release chain template
 
