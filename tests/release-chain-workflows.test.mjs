@@ -407,34 +407,47 @@ esac
         ...intentionalAnswers,
         github_release_builds: builds.map((build) => `${build} ubuntu-latest`),
       });
-      const steps = JSON.parse(
-        ok(
-          "yq",
-          ["-o=json", ".jobs.prepare.steps", ".github/workflows/release.yml"],
-          {
-            cwd: rendered.target,
-          },
-        ),
+      const { build, prepare } = JSON.parse(
+        ok("yq", ["-o=json", ".jobs", ".github/workflows/release.yml"], {
+          cwd: rendered.target,
+        }),
       );
+      const upload = build.steps.find((step) =>
+        step.uses?.startsWith("actions/upload-artifact@"),
+      );
+      const artifacts = new Map(
+        build.strategy.matrix.include.map(({ name }) => [
+          upload.with.name.replace(/\$\{\{ matrix\.name \}\}/, name),
+          name,
+        ]),
+      );
+      assert.deepEqual([...artifacts.values()], builds);
+      const collectIndex = prepare.steps.findIndex(
+        ({ name }) =>
+          name === "Collect the GitHub Release's files and write SHA256SUMS",
+      );
+      assert.notEqual(collectIndex, -1);
+      const collect = prepare.steps[collectIndex];
       const temp = mkdtempSync(join(scratch, "collect-"));
       const staged = join(temp, "staged");
-      const artifacts = builds.map((build) => `release-files-${build}`);
-      const downloads = steps.filter((step) =>
-        step.uses?.startsWith("actions/download-artifact@"),
-      );
-      for (const { with: inputs } of downloads) {
+      for (const [index, step] of prepare.steps.entries()) {
+        if (!step.uses?.startsWith("actions/download-artifact@")) continue;
+        assert.ok(index < collectIndex, "downloads run before collection");
+        assert.equal(step.if, collect.if);
+        const inputs = step.with;
         const destination = inputs.path.replace(
           /^\$\{\{ runner\.temp \}\}/,
           temp,
         );
         if (inputs.pattern) assert.equal(inputs.pattern, "release-files-*");
-        const matches = inputs.pattern ? artifacts : [inputs.name];
+        const matches = inputs.pattern
+          ? [...artifacts.keys()].filter((name) =>
+              name.startsWith("release-files-"),
+            )
+          : [inputs.name];
         for (const artifact of matches) {
-          assert.ok(
-            artifacts.includes(artifact),
-            `artifact ${artifact} exists`,
-          );
-          const build = artifact.slice("release-files-".length);
+          const build = artifacts.get(artifact);
+          assert.ok(build, `artifact ${artifact} exists`);
           if (inputs.name)
             assert.equal(destination, join(temp, "builds", build));
           // The pinned action extracts a lone match directly into path.
@@ -445,10 +458,6 @@ esac
           writeFileSync(join(folder, `app-${build}.tar.gz`), build);
         }
       }
-      const collect = steps.find(
-        ({ name }) =>
-          name === "Collect the GitHub Release's files and write SHA256SUMS",
-      );
       ok(
         "bash",
         ["--noprofile", "--norc", "-eo", "pipefail", "-c", collect.run],
