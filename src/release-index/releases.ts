@@ -14,8 +14,9 @@
 // For each release it keeps what the release's saga last told it, which the
 // saga owns, and its own last `release-order` answer, which says whether the
 // release waits at that gate. From these it finds the open releases a new
-// release supersedes, answers `release-order`, and reminds a release that
-// waits at that gate when a release before it stops holding it.
+// release supersedes, when the new release can proceed, answers
+// `release-order`, and reminds a release that waits at that gate when a
+// release before it stops holding it.
 
 import type {
   ReleaseSuperseded,
@@ -171,10 +172,12 @@ export class RepositoryReleases {
 
   /**
    * Records what a release's saga tells the index. A release the index has
-   * not heard of before is added after the others, and supersedes the open
-   * releases before it whose units it all carries at newer versions. A
-   * release that stops holding the releases after it reminds each of them
-   * that waits at `release-order` and carries one of its units.
+   * not heard of before is added after the others. Unless its
+   * `release-order` is refused already, so that it can never proceed, it
+   * supersedes the open releases before it whose units it all carries at
+   * newer versions. A release that stops holding the releases after it
+   * reminds each of them that waits at `release-order` and carries one of
+   * its units.
    */
   async releaseChanged(summary: ReleaseSummary): Promise<void> {
     const releases = await this.#store.releases();
@@ -183,13 +186,15 @@ export class RepositoryReleases {
     );
     const now = this.#now();
     if (position < 0) {
+      const earlier = releases.map((release) => release.summary);
+      const proceeds = releaseOrder(summary, earlier).state !== "refused";
       await this.#store.save(
         { summary, waiting: false },
-        releases
-          .filter((older) => supersedes(summary, older.summary))
-          .map((older) => ({
-            body: supersession(older.summary, summary, now),
-          })),
+        proceeds
+          ? earlier
+              .filter((older) => supersedes(summary, older))
+              .map((older) => ({ body: supersession(older, summary, now) }))
+          : [],
       );
       return;
     }

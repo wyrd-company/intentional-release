@@ -342,6 +342,40 @@ describe("supersession", () => {
     }
   });
 
+  test("a release that can never be next supersedes nothing", async () => {
+    const repo = repository();
+    const b1 = release(repo, [unit("b", "1.0.0", "b@1.0.0")]);
+    const a2 = release(repo, [unit("a", "2.0.0", "a@2.0.0")]);
+    // Its report was delayed past A 2.0.0's, so it can never be next for A.
+    const delayed = release(repo, [
+      unit("a", "1.0.0", "a@1.0.0"),
+      unit("b", "2.0.0", "b@2.0.0"),
+    ]);
+    for (const w of [b1, a2, delayed]) await start(repo, w);
+    assert.equal(
+      (await b1.state()).state,
+      "open",
+      "B 1.0.0 is not superseded by a release that cannot proceed",
+    );
+    assert.deepEqual(repo.store.sent, []);
+
+    await delayed.complete("built");
+    await repo.deliver();
+    assert.deepEqual(await orderGate(delayed), {
+      gate: "release-order",
+      state: "refused",
+      cause: `${a2.releaseId} started first and carries a 2.0.0, newer than 1.0.0`,
+      waitsFor: a2.releaseId,
+    });
+
+    // B 1.0.0 can still ship.
+    await b1.complete("built");
+    await repo.deliver();
+    assert.equal((await orderGate(b1)).state, "open");
+    await promote(repo, b1);
+    assert.equal((await b1.state()).state, "completed");
+  });
+
   test("a release started twice supersedes once", async () => {
     const repo = repository();
     const older = release(repo, [unit("intentional", "0.6.0")]);
