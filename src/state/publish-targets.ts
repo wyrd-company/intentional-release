@@ -8,6 +8,8 @@ const waiting: PublishCheck = { state: "not-serving" };
 const userAgent = "intentional-release";
 // One deadline for the whole check, including every response body.
 const CHECK_TIMEOUT_MS = 10_000;
+const MAX_REGISTRY_METADATA_BYTES = 16 * 1024 * 1024;
+const MAX_NPM_TARBALL_BYTES = 64 * 1024 * 1024;
 
 const notServing = (detail: string): PublishCheck => ({
   state: "not-serving",
@@ -24,6 +26,31 @@ const mismatch = (cause: string): PublishCheck => ({
 
 function stagedDigest(request: CheckRequest, name: string): string | undefined {
   return request.staged?.files?.find((file) => file.name === name)?.sha256;
+}
+
+function limitedBody(
+  response: Response,
+  limit: number,
+  description: string,
+): ReadableStream<Uint8Array> {
+  const { body } = response;
+  if (!body) throw new Error(`${description} returned no body`);
+  const tooLarge = `${description} exceeded the ${limit}-byte response limit`;
+  if (Number(response.headers.get("content-length")) > limit) {
+    void body.cancel().catch(() => undefined);
+    throw new Error(tooLarge);
+  }
+
+  let size = 0;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength;
+        if (size > limit) throw new Error(tooLarge);
+        controller.enqueue(chunk);
+      },
+    }),
+  );
 }
 
 async function digestStream(
@@ -163,7 +190,12 @@ async function checkCrate(
     headers: { "user-agent": userAgent },
   });
   if (!response.ok) return waiting;
-  for (const line of (await response.text()).split("\n")) {
+  const body = limitedBody(
+    response,
+    MAX_REGISTRY_METADATA_BYTES,
+    "crates.io sparse index",
+  );
+  for (const line of (await new Response(body).text()).split("\n")) {
     if (!line.trim()) continue;
     const entry = JSON.parse(line);
     if (entry?.vers !== version || entry?.name !== name) continue;
@@ -205,7 +237,12 @@ async function checkNpm(
     redirect: "manual",
   });
   if (!metadata.ok) return waiting;
-  const packument = await metadata.json<{
+  const packumentBody = limitedBody(
+    metadata,
+    MAX_REGISTRY_METADATA_BYTES,
+    "npm packument",
+  );
+  const packument = await new Response(packumentBody).json<{
     name?: string;
     versions?: Record<
       string,
@@ -239,7 +276,8 @@ async function checkNpm(
     };
   if (!response.ok || !response.body) return waiting;
 
-  const [toSha512, toSha256] = response.body.tee();
+  const body = limitedBody(response, MAX_NPM_TARBALL_BYTES, "npm tarball");
+  const [toSha512, toSha256] = body.tee();
   const [sha512, sha256] = await Promise.all([
     digestStream(toSha512, "SHA-512"),
     digestStream(toSha256, "SHA-256"),

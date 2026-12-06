@@ -12,6 +12,7 @@ const api = "https://api.github.com";
 const commit = "c".repeat(40);
 const sha256 = "a".repeat(64);
 const otherSha256 = "b".repeat(64);
+const MiB = 1024 * 1024;
 const waiting = { state: "not-serving" };
 const serving = { state: "serving" };
 const digest = (text, algorithm = "sha256", encoding = "hex") =>
@@ -126,6 +127,17 @@ describe("crates.io", () => {
     }
   });
 
+  test("waits when the sparse index streams more than its size limit", async () => {
+    const { result } = await probe(input, {
+      [`${registry}/2/aa`]: { text: entry("aa") },
+      [`${registry}/to/ol/tool-cli`]: { chunks: { bytes: MiB, count: 17 } },
+    });
+    assert.deepEqual(result, {
+      state: "not-serving",
+      detail: `crates.io sparse index exceeded the ${16 * MiB}-byte response limit`,
+    });
+  });
+
   test("refuses a checksum mismatch in the exact release version", async () => {
     const { result } = await run({ cksum: otherSha256 });
     assert.deepEqual(result, {
@@ -147,13 +159,14 @@ describe("npm", () => {
     expected = digest(contents),
     versions = { [version]: { version, dist } },
     download = { text: contents },
+    metadata = { json: { name, versions } },
   } = {}) =>
     probe(
       target("npm", { registry, packages: [name] }, [
         { name: `org-tool-${version}.tgz`, sha256: expected },
       ]),
       {
-        [packument]: { json: { name, versions } },
+        [packument]: metadata,
         [dist.tarball]: download,
       },
     );
@@ -196,6 +209,43 @@ describe("npm", () => {
     assert.equal(result.state, "refused");
     assert.match(result.cause, /tarball returned a redirect \(HTTP 302\)/);
     assert.deepEqual(calls.at(-1), { url: tarball, redirect: "manual" });
+  });
+
+  test("bounds streamed packuments even with a small Content-Length", async () => {
+    const { result, calls } = await run({
+      metadata: {
+        chunks: { bytes: MiB, count: 17 },
+        headers: { "content-length": "20" },
+      },
+    });
+    assert.deepEqual(result, {
+      state: "not-serving",
+      detail: `npm packument exceeded the ${16 * MiB}-byte response limit`,
+    });
+    assert.deepEqual(calls, [{ url: packument, redirect: "manual" }]);
+  });
+
+  test("bounds streamed tarballs without a Content-Length", async () => {
+    const { result } = await run({
+      download: { chunks: { bytes: MiB, count: 65 } },
+    });
+    assert.deepEqual(result, {
+      state: "not-serving",
+      detail: `npm tarball exceeded the ${64 * MiB}-byte response limit`,
+    });
+  });
+
+  test("honors an oversized Content-Length before reading", async () => {
+    const { result } = await run({
+      metadata: {
+        text: "small",
+        headers: { "content-length": String(17 * MiB) },
+      },
+    });
+    assert.deepEqual(result, {
+      state: "not-serving",
+      detail: `npm packument exceeded the ${16 * MiB}-byte response limit`,
+    });
   });
 
   test("waits while the exact version is absent from the packument", async () => {
