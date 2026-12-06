@@ -130,6 +130,8 @@ const play = async (seed) => {
     const openBefore = (await w.state()).state === "open";
     const floorBefore = new Map(seen);
     github.lastServed = undefined;
+    /** GitHub would answer a read of a run truthfully during this delivery. */
+    const truthfulReads = github.staleRead === undefined && !github.lagRead;
     const receipt = await send(envelope);
     const githubDid = github.log.splice(0);
     for (const line of githubDid) trace.push(`  GitHub: ${line}`);
@@ -172,6 +174,21 @@ const play = async (seed) => {
       );
     if (after.state !== "dispatched" || after.dispatch?.type !== "RerunStep")
       retriedFrom.clear();
+    // Invariant 9: once GitHub has refused the saga's re-run because the
+    // run's latest attempt has no failed job, and GitHub would have shown the
+    // saga that attempt truthfully, the release check no longer offers Retry.
+    if (
+      refusedNow &&
+      truthfulReads &&
+      openBefore &&
+      after.state === "failed" &&
+      after.run !== undefined &&
+      github.refusedNoFailed.get(after.run) === github.latest(after.run)?.n &&
+      (await w.status()).actions.includes("retry")
+    )
+      fail(
+        `GitHub refused to re-run run ${after.run}: its attempt ${github.latest(after.run).n} has no failed job, but ${STEP} still offers Retry`,
+      );
     // Invariant 6: only Retry, or an attempt that verifies, brings a failed
     // step back; no report does.
     if (
@@ -357,11 +374,13 @@ const play = async (seed) => {
       status: "completed",
       working,
       report:
-        reportJob === "sent" || reportJob === "nothing to send"
+        reportJob === "sent"
           ? "success"
-          : reportJob === "cancelled after sending"
-            ? "cancelled"
-            : "failure",
+          : reportJob === "nothing to send"
+            ? "skipped"
+            : reportJob === "cancelled after sending"
+              ? "cancelled"
+              : "failure",
     });
     if (reports && reportJob !== "failed before sending")
       pending.push(report(runId, attempt));
@@ -422,9 +441,9 @@ const play = async (seed) => {
       "re-run the run in GitHub",
       async () => {
         const runId = await someRun();
-        // A person re-runs the run's failed jobs, or all of them; a build
-        // that would build again is covered by the examples.
-        const all = STEP !== "built" && random() < 0.5;
+        // A person re-runs the run's failed jobs, or all of them; a full
+        // re-run of a build whose report was lost is told to stop.
+        const all = random() < 0.5;
         if (github.startAttempt(runId, all))
           trace.push(
             `  a person re-runs ${all ? "all" : "the failed"} jobs of run ${runId}: attempt ${github.latest(runId).n}`,

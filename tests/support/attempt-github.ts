@@ -57,6 +57,8 @@ export class AttemptGitHub extends FakeGitHub {
   requested = new Map<number, number>();
   /** When set, the next read reports the latest attempt as still running. */
   lagRead = false;
+  /** Runs GitHub refused to re-run because their latest attempt had no failed job, with that attempt. */
+  refusedNoFailed = new Map<number, number>();
 
   /** Starts the attempts whose re-runs have come due. */
   tick() {
@@ -90,12 +92,18 @@ export class AttemptGitHub extends FakeGitHub {
     return answer;
   }
 
+  /** Whether the attempt has a job GitHub's re-run of failed jobs would re-run. */
+  hasFailedJob(attempt: Attempt): boolean {
+    const failed = (job: JobState) => job === "failure" || job === "cancelled";
+    return failed(attempt.working) || failed(attempt.report);
+  }
+
   /** Whether GitHub would re-run the run's failed jobs now. */
   canRerun(runId: number): boolean {
     const latest = this.truth.get(runId)?.at(-1);
     return (
       latest?.status === "completed" &&
-      (latest.working !== "success" || latest.report !== "success") &&
+      this.hasFailedJob(latest) &&
       !this.appearing.has(runId)
     );
   }
@@ -111,8 +119,7 @@ export class AttemptGitHub extends FakeGitHub {
     if (!attempts || !latest || latest.status !== "completed") return false;
     const due = this.appearing.get(runId);
     if (due !== undefined && due > this.now()) return false;
-    if (!all && latest.working === "success" && latest.report === "success")
-      return false;
+    if (!all && !this.hasFailedJob(latest)) return false;
     const carried = !all && latest.working === "success";
     attempts.push({
       n: latest.n + 1,
@@ -148,6 +155,15 @@ export class AttemptGitHub extends FakeGitHub {
     }
     this.tick();
     if (!this.canRerun(request.runId)) {
+      const latest = this.truth.get(request.runId)?.at(-1);
+      if (
+        latest?.status === "completed" &&
+        !this.appearing.has(request.runId)
+      ) {
+        this.refusedNoFailed.set(request.runId, latest.n);
+        did("refused: no failed jobs");
+        return { outcome: "refused", message: "no failed jobs to re-run" };
+      }
       did("refused: the run is not completed");
       return { outcome: "refused", message: "the run is not completed" };
     }
