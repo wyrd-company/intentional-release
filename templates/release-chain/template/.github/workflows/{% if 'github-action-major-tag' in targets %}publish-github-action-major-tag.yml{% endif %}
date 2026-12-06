@@ -1,0 +1,98 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+name: Publish GitHub Action major tag
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release's version tag. Run the workflow at that tag.
+        required: true
+        type: string
+      step:
+        description: The step to run, published:github-action-major-tag.
+        required: true
+        type: string
+        default: 'published:github-action-major-tag'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    name: Publish GitHub Action major tag
+    if: inputs.step == 'published:github-action-major-tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    outputs:{% raw %}
+      stopped: ${{ steps.verify.outputs.answer == 'stop' }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          fetch-depth: 0
+      - id: verify
+        uses: ./.github/actions/intentional-release/verify
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}{% endraw %}
+      - id: describe
+        if: steps.verify.outputs.answer == 'run'
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - name: Point the major tag at the release commit
+        if: steps.verify.outputs.answer == 'run'
+        env:{% raw %}
+          COMMIT: ${{ steps.describe.outputs.commit }}
+          UNITS: ${{ steps.describe.outputs.units }}{% endraw %}
+        run: |
+          refs="$(jq -L .github/actions/intentional-release -er --argjson units "$UNITS" '
+            include "release-targets";
+            release_targets($units)["github-action-major-tag"] as $target
+            | if $target == null then error("this release has no Action major tag")
+              else [$target.consumer_path.tag, ($units[] | select(.id == $target.release_unit) | .tag)] | @tsv
+              end
+          ' .github/intentional/plan.json)"
+          IFS=$'\t' read -r major_tag unit_tag <<<"$refs"
+          if [[ "$(git rev-parse --verify "refs/tags/$unit_tag^{commit}")" != "$COMMIT" ]]; then
+            echo "::error::Action unit tag $unit_tag does not point to the release commit $COMMIT."
+            exit 1
+          fi
+
+          ref="refs/tags/$major_tag"
+          existing="$(git ls-remote origin "$ref" "$ref^{}")"
+          current="$(awk -v ref="$ref" '$2 == ref { print $1 }' <<<"$existing")"
+          peeled="$(awk -v ref="$ref^{}" '$2 == ref { print $1 }' <<<"$existing")"
+          if [[ "${peeled:-$current}" == "$COMMIT" ]]; then
+            echo "The Action major tag $major_tag already points to $COMMIT."
+          elif [[ -z "$current" ]]; then
+            git push origin "$COMMIT:$ref"
+          else
+            git push --force-with-lease="$ref:$current" origin "$COMMIT:$ref"
+          fi
+
+  report:
+    name: Report
+    needs: publish
+    if: always() && inputs.step == 'published:github-action-major-tag' && needs.publish.outputs.stopped != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - uses: ./.github/actions/intentional-release/report
+        with:{% raw %}
+          type: ${{ needs.publish.result == 'success' && 'StepSucceeded' || 'StepFailed' }}
+          release: ${{ inputs.release }}
+          step: ${{ inputs.step }}
+          body: >-
+            ${{ needs.publish.result == 'success' && '{"result":{}}' ||
+              format('{{"result":{{"job_result":"{0}"}}}}', needs.publish.result) }}{% endraw %}

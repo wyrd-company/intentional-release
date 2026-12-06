@@ -1,7 +1,7 @@
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
 # One dispatch tests one target. Only the download job can read drafts with
 # a write token. Test jobs receive the files as a run artifact.
-{% macro smoke_files() %}
+{% macro smoke_files(download=true) %}
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
@@ -12,12 +12,14 @@
           step: ${{ inputs.step }}
       - name: Require a claim before counting this job
         if: steps.verify.outputs.answer != 'run'
-        run: exit 1
-      - uses: actions/download-artifact@{% endraw %}{{ actions["download-artifact"] }}
+        run: exit 1{% endraw %}
+{%- if download %}
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
         if: steps.verify.outputs.answer == 'run'
         with:
           name: staged-smoke-files{% raw %}
           path: ${{ runner.temp }}/staged{% endraw %}
+{%- endif %}
 {%- endmacro %}
 name: Release smoke tests
 
@@ -106,6 +108,9 @@ jobs:
 {%- endif %}
               ;;
 {%- endif %}
+{%- if 'github-action-major-tag' in targets %}
+            github-action-major-tag) archives={{ 'true' if github_action_from_release else 'false' }} ;;
+{%- endif %}
             *) echo "::error::Unsupported smoke target $target."; exit 1 ;;
           esac
           {
@@ -115,7 +120,7 @@ jobs:
             echo "archives=$archives"
           } >>"$GITHUB_OUTPUT"
       - name: Download files from the draft
-        if: steps.verify.outputs.answer == 'run'
+        if: steps.verify.outputs.answer == 'run' && (steps.select.outputs.archives == 'true' || steps.select.outputs.files != '[]')
         env:{% raw %}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.describe.outputs.staging-tag }}
@@ -129,7 +134,7 @@ jobs:
           mapfile -t files < <(jq -r '.[]' <<<"$FILES")
           bash .github/actions/intentional-release/publish/download.sh "${options[@]}" "$TAG" "$RUNNER_TEMP/staged" "${files[@]}"
       - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
-        if: steps.verify.outputs.answer == 'run'
+        if: steps.verify.outputs.answer == 'run' && (steps.select.outputs.archives == 'true' || steps.select.outputs.files != '[]')
         with:
           name: staged-smoke-files{% raw %}
           path: ${{ runner.temp }}/staged/{% endraw %}
@@ -263,6 +268,42 @@ jobs:
 {%- endif %}
         run: bash .github/actions/intentional-release/download/smoke-homebrew.sh
 {%- endif %}
+{%- if 'github-action-major-tag' in targets %}
+
+  action:
+    name: Test the tagged GitHub Action
+    needs: download
+    if: needs.download.outputs.target == 'github-action-major-tag'
+    runs-on: {{ (github_action_smoke_runner if github_action_from_release else 'ubuntu-latest') | tojson }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+{{ smoke_files() if github_action_from_release else smoke_files(false) }}
+{%- if github_action_from_release %}
+      - name: Install the staged build on PATH
+        if: steps.verify.outputs.answer == 'run'
+        uses: {{ github_release_smoke_recipe | tojson }}
+        with:
+{%- for build in github_release_builds if build | split(' ') | last == github_action_smoke_runner %}
+{%- if loop.first %}
+          target: {{ build | split(' ') | first | tojson }}
+{%- endif %}
+{%- endfor %}{% raw %}
+          version: ${{ needs.download.outputs.version }}
+          files-directory: ${{ runner.temp }}/staged/github-release{% endraw %}
+{%- endif %}
+      - name: Run the Action from the tagged commit
+        if: steps.verify.outputs.answer == 'run'
+        uses: ./
+{%- if github_action_smoke_inputs %}
+        with:
+{%- for input in github_action_smoke_inputs %}
+{%- set pair = input | split('=', 1) %}
+          {{ pair[0] | tojson }}: {{ pair[1] | tojson }}
+{%- endfor %}
+{%- endif %}
+{%- endif %}
 
   report:
     name: Report
@@ -279,6 +320,9 @@ jobs:
 {%- endif %}
 {%- if 'homebrew' in targets %}
       - homebrew
+{%- endif %}
+{%- if 'github-action-major-tag' in targets %}
+      - action
 {%- endif %}
     if: always() && needs.download.outputs.answer == 'run'
     runs-on: ubuntu-latest

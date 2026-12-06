@@ -33,6 +33,7 @@ jobs:
       id-token: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
+      commit: ${{ steps.describe.outputs.commit }}
       targets: ${{ steps.describe.outputs.targets }}{% endraw %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
@@ -325,11 +326,16 @@ jobs:
         env:{% raw %}
           RESULTS: ${{ toJSON(needs.*.result) }}
           STAGE: ${{ needs.stage.result }}
+          COMMIT: ${{ needs.describe.outputs.commit }}
           RESULT: ${{ needs.stage.outputs.result }}{% endraw %}
         run: |
           if [[ "$STAGE" == success ]]; then
+            if [[ ! "$COMMIT" =~ ^[a-f0-9]{40}$ ]]; then
+              echo "::error::The build did not identify its commit."
+              exit 1
+            fi
             echo "type=StepSucceeded" >>"$GITHUB_OUTPUT"
-            jq --compact-output --null-input --argjson result "$RESULT" '"body=\({result: $result} | tojson)"' --raw-output >>"$GITHUB_OUTPUT"
+            jq --compact-output --null-input --arg commit "$COMMIT" --argjson result "$RESULT" '"body=\({result: ($result + {commit: $commit})} | tojson)"' --raw-output >>"$GITHUB_OUTPUT"
           else
             # The first of failure, cancelled and skipped among the jobs.
             result="$(jq --raw-output '[.[] | select(. == "failure")] + [.[] | select(. == "cancelled")] + ["skipped"] | first' <<<"$RESULTS")"

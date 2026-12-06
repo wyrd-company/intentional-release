@@ -26,8 +26,9 @@ toha apply gh:wyrd-company/intentional-release#templates/release-chain .
 
 The interview asks:
 
-- where people get what the repository releases: GitHub Release binaries, crates.io, npm or a Homebrew tap, and for each target its release unit, its packages or its tap, and whether it downloads files from the GitHub Release, so it is published after the GitHub Release is public;
+- where people get what the repository releases: GitHub Release binaries, crates.io, npm, a Homebrew tap or a floating major version tag for the GitHub Action at the repository root, and for each target its release unit, its packages or its tap, and whether it downloads files from the GitHub Release, so it is published after the GitHub Release is public;
 - for the GitHub Release, each build of its files with the runner it runs on, and the action that builds them; for Homebrew, the action that writes the formula;
+- for the root Action, the inputs to use in its smoke test, with inputs that select the installed version left at their defaults;
 - whether to smoke test the npm packages through a stand-in registry;
 - whether each release is announced;
 - the repository's own workflows to run in each release as release hooks, one line each, as [Release hooks](#release-hooks) describes;
@@ -53,7 +54,7 @@ Once it has written the files, the template lists the setup your answers call fo
 
 At the Tracked level, each job that does a step's work first asks Intentional Release whether this run may do it. A run that Intentional Release tells to stop does nothing and reports nothing. So when you run a step by hand, the same gates hold it as hold a dispatched step.
 
-A release names only the publish targets and release hooks for the units it carries. For example, an Intentional release carrying only `intentional-docs` records the tagged commit and an empty set of staged files, then runs any hook and announcement configured for that release.
+A release names only the publish targets and release hooks for the units it carries. For example, an Intentional release carrying only `intentional-docs` records the tagged commit and an empty set of staged files, then runs any hook and announcement configured for that release. The Action's floating tag moves on stable releases of its unit, including major version zero.
 
 The build action is a composite action that release.yml runs in a checkout of the tagged commit. Name it as `./` or `./` and a folder of this repository, or as `owner/repository@ref` or `owner/repository/folder@ref` for one in another repository, where `ref` is any tag, branch or commit Git accepts as a ref name. Every character must also be one YAML carries as it is in a quoted value: no control characters, U+FFFE, U+FFFF, U+0085, U+2028 or U+2029. The formula action is named the same way. [`scripts/action-reference-pattern.mjs`](scripts/action-reference-pattern.mjs) builds the pattern the template checks these names with. It takes the inputs `target`, the build's name, and `output-directory`, the folder to write that build's files to. The formula action takes the inputs `release`, `version`, `files-directory`, the folder that holds the GitHub Release's files, and `output`, the file to write the formula to. [`tests/fixtures/release-chain/intentional-actions`](tests/fixtures/release-chain/intentional-actions) holds Intentional's own build and formula actions.
 

@@ -206,10 +206,20 @@ describe("the rendered workflows", () => {
   });
 
   test("pass actionlint and use the saga's job names for every set of the offered targets", () => {
-    const offered = ["github-release", "crates-io", "npm", "homebrew"];
+    const offered = [
+      "github-release",
+      "crates-io",
+      "npm",
+      "homebrew",
+      "github-action-major-tag",
+    ];
     for (let mask = 1; mask < 2 ** offered.length; mask += 1) {
       const targets = offered.filter((_, index) => mask & (2 ** index));
-      const rendered = renderIntentional({ ...intentionalAnswers, targets });
+      const rendered = renderIntentional({
+        ...intentionalAnswers,
+        targets,
+        github_action_from_release: targets.includes("github-release"),
+      });
       actionlint(rendered.target);
       assertSagaJobNames(rendered);
     }
@@ -235,7 +245,7 @@ describe("the rendered workflows", () => {
           : written;
         assert.match(
           reference,
-          /^(\.\/\S+|[\w.-]+\/[\w./-]+@[0-9a-f]{40})$/,
+          /^(\.\/\S*|[\w.-]+\/[\w./-]+@[0-9a-f]{40})$/,
           `${path}: ${reference}`,
         );
       }
@@ -257,6 +267,7 @@ describe("the rendered workflows", () => {
     const rendered = renderIntentional();
     for (const path of [
       "service.mjs",
+      "release-targets.jq",
       "verify/index.mjs",
       "report/index.mjs",
       "stage/index.mjs",
@@ -569,14 +580,25 @@ esac
         npm: { files: [{ name: "app-1.0.0.tgz", sha256: "a".repeat(64) }] },
       },
     };
+    const commit = "a".repeat(40);
     assert.deepEqual(
       event({
         RESULTS: JSON.stringify(["success", "success", "success"]),
         STAGE: "success",
+        COMMIT: commit,
         RESULT: JSON.stringify(result),
       }).body,
-      { result },
+      { result: { ...result, commit } },
     );
+    const missingCommit = run("bash", ["-e", "-c", script], {
+      env: {
+        STAGE: "success",
+        COMMIT: "",
+        RESULT: JSON.stringify(result),
+      },
+    });
+    assert.equal(missingCommit.status, 1);
+    assert.match(missingCommit.stdout, /The build did not identify its commit/);
     for (const [results, jobResult] of [
       [["success", "failure", "skipped"], "failure"],
       [["success", "cancelled", "skipped"], "cancelled"],
@@ -947,6 +969,8 @@ release-units:
 let repositories = 0;
 const repository = ({
   githubReleaseUnit = "app",
+  githubActionUnit,
+  targets = ["github-release", "npm"],
   requiresPullRequests = false,
   hooks = [],
   workflows = {},
@@ -970,7 +994,8 @@ const repository = ({
   ok("intentional", ["model"], { cwd: seed });
   applied(
     {
-      targets: ["github-release", "npm"],
+      targets,
+      github_action_unit: githubActionUnit,
       github_release_builds: ["linux ubuntu-latest"],
       github_release_unit: githubReleaseUnit,
       npm_from_release: true,
@@ -1118,6 +1143,126 @@ const releaseStarted = (outputs) => {
   );
   return plan;
 };
+
+const actionTarget = "github-action-major-tag";
+
+test("publishes the Action unit's floating tag at the release commit and refuses a different unit commit", () => {
+  const repo = repository({
+    githubActionUnit: "app-docs",
+    targets: [actionTarget],
+  });
+  repo.change("app", "patch", "Fix the app.");
+  repo.change("app-docs", "patch", "Fix the docs.");
+  const cut = repo.cut("direct");
+  assert.equal(cut.status, 0, cut.stderr);
+  assert.equal(cut.outputs.release, "1.0.1");
+  const plan = releaseStarted(cut.outputs);
+  assert.deepEqual(plan.targets[actionTarget], {
+    kind: actionTarget,
+    release_unit: "app-docs",
+    follows: [],
+    consumer_path: { tag: "app-docs@0" },
+  });
+  assert.equal(plan.workflows[`smoked:${actionTarget}`], "smoke.yml");
+  const publishWorkflow = plan.workflows[`published:${actionTarget}`];
+  assert.equal(publishWorkflow, "publish-github-action-major-tag.yml");
+
+  const directory = repo.checkout(cut.outputs.release);
+  const description = repo.describeRelease(cut.outputs.release, directory);
+  assert.equal(description.status, 0, description.stderr);
+  const commit = description.outputs.commit;
+  assert.equal(commit, repo.at("1.0.1^{commit}"));
+  repo.change(null, null, "Land a later default branch commit.", {
+    "README.md": "A later commit.\n",
+  });
+  const later = repo.at("main");
+  assert.notEqual(later, commit);
+  const script = stepScript(
+    readFileSync(join(directory, ".github/workflows", publishWorkflow), "utf8"),
+    "Point the major tag at the release commit",
+  );
+  const publish = () =>
+    run("bash", ["-e", "-c", script], {
+      cwd: directory,
+      env: { UNITS: description.outputs.units, COMMIT: commit },
+    });
+  const ref = "refs/tags/app-docs@0";
+  const create = publish();
+  assert.equal(create.status, 0, create.stderr);
+  assert.match(create.stderr, /\[new tag\]/);
+  assert.equal(repo.at(ref), commit);
+
+  // A tag on the right commit already counts, including an annotated tag.
+  ok(
+    "git",
+    [
+      "tag",
+      "--annotate",
+      "--force",
+      "app-docs@0",
+      "-m",
+      "Existing tag",
+      commit,
+    ],
+    { cwd: repo.origin },
+  );
+  const annotation = repo.at(ref);
+  const retry = publish();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.match(retry.stdout, /already points to/);
+  assert.equal(repo.at(ref), annotation);
+
+  ok("git", ["update-ref", ref, later], { cwd: repo.origin });
+  ok("git", ["tag", "--force", "app-docs@0.1.1", "HEAD^"], { cwd: directory });
+  const mismatch = publish();
+  assert.equal(mismatch.status, 1, mismatch.stderr);
+  assert.match(
+    mismatch.stdout,
+    /Action unit tag app-docs@0\.1\.1 does not point to the release commit/,
+  );
+  assert.equal(repo.at(ref), later);
+
+  ok(
+    "git",
+    ["fetch", "origin", "+refs/tags/app-docs@0.1.1:refs/tags/app-docs@0.1.1"],
+    { cwd: directory },
+  );
+  const move = publish();
+  assert.equal(move.status, 0, move.stderr);
+  assert.match(move.stderr, /\(forced update\)/);
+  assert.equal(repo.at(ref), commit);
+});
+
+test("omits the floating tag, its steps, and the unused publish gate from a prerelease", () => {
+  const repo = repository({ targets: [actionTarget] });
+  repo.change("app", "minor", "Add a beta feature.");
+  const bin = mkdtempSync(join(scratch, "channel-"));
+  const intentional = ok("bash", ["-c", "command -v intentional"]);
+  // The version workflow cuts stable releases. Exercise the same cut with
+  // Intentional's actual channel option, without adding a workflow input.
+  writeFileSync(
+    join(bin, "intentional"),
+    `#!/usr/bin/env bash
+case "$1" in
+  plan|apply|--directory) exec "$INTENTIONAL_BIN" "$@" --channel beta ;;
+  *) exec "$INTENTIONAL_BIN" "$@" ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const cut = repo.cut("direct", {
+    env: { PATH: `${bin}:${process.env.PATH}`, INTENTIONAL_BIN: intentional },
+  });
+  assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+  assert.match(cut.outputs.release, /^1\.1\.0-beta\./);
+  const plan = releaseStarted(cut.outputs);
+  assert.deepEqual(plan.targets, {});
+  assert.equal(plan.gates.includes("publish-verification"), false);
+  assert.deepEqual(Object.keys(plan.workflows), ["built", "announced"]);
+  const description = repo.describeRelease(cut.outputs.release);
+  assert.equal(description.status, 0, description.stderr);
+  assert.deepEqual(JSON.parse(description.outputs.targets), []);
+});
 
 describe("the cut on the default branch route", () => {
   test("lands the version commit and its tag together, and reports the release plan", () => {

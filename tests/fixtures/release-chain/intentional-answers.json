@@ -1,5 +1,11 @@
 {
-  "targets": ["github-release", "crates-io", "npm", "homebrew"],
+  "targets": [
+    "github-release",
+    "crates-io",
+    "npm",
+    "homebrew",
+    "github-action-major-tag"
+  ],
   "github_release_unit": "intentional",
   "github_release_builds": [
     "x86_64-unknown-linux-gnu ubuntu-latest",
@@ -21,6 +27,9 @@
   "homebrew_formula": "Formula/intentional.rb",
   "homebrew_formula_recipe": "./.github/actions/homebrew-formula",
   "homebrew_from_release": true,
+  "github_action_unit": "intentional",
+  "github_action_from_release": true,
+  "github_action_smoke_inputs": ["command=check"],
   "announce": true,
   "announce_recipe": "./.github/actions/announce-release",
   "ci_workflow": "CI",

@@ -10,6 +10,7 @@
 # Writes these step outputs to $GITHUB_OUTPUT:
 #   units    the release units it carries, as JSON, in the order of their ids
 #   versions each release unit's version, as a JSON object keyed by its id
+#   commit   the commit the release's version tag names
 #   staging-tag  the tag of the draft GitHub Release
 #   targets  the names of the publish targets it carries, as JSON
 #   notes    a file holding the release notes of the unit at the staging tag
@@ -68,8 +69,8 @@ if [[ "$first" != "$release" ]]; then
   exit 1
 fi
 
-targets="$(jq --compact-output --argjson units "$units" \
-  '($units | map(.id)) as $carried | [.targets | to_entries[] | select(.value.release_unit as $unit | $carried | index($unit)) | .key]' \
+targets="$(jq -L "$(dirname "${BASH_SOURCE[0]}")/.." --compact-output --argjson units "$units" \
+  'include "release-targets"; release_targets($units) | keys_unsorted' \
   "$plan_data")"
 
 # Use the GitHub Release target's unit for both the draft tag and its
@@ -101,6 +102,7 @@ versions="$(jq --compact-output 'map({key: .id, value: .version}) | from_entries
 echo "$release carries $(jq --raw-output 'map("\(.id) \(.version)") | join(", ")' <<<"$units"), and the publish targets $(jq --raw-output 'if length == 0 then "none" else join(", ") end' <<<"$targets")."
 output units "$units"
 output versions "$versions"
+output commit "$tagged"
 output staging-tag "$staging_tag"
 output targets "$targets"
 output notes "$work/release-notes.md"

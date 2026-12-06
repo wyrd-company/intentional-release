@@ -79,9 +79,10 @@ units_of() {
 # hook follows only targets the plan keeps, and publish-verification is a gate
 # only when a target is kept.
 release_plan() {
-  jq --compact-output --argjson units "$2" '
-    ($units | map(.id)) as $carried
-    | (.targets | with_entries(select(.value.release_unit as $unit | $carried | index($unit)))) as $kept
+  jq -L "$(dirname "${BASH_SOURCE[0]}")/.." --compact-output --argjson units "$2" '
+    include "release-targets";
+    release_targets($units) as $kept
+    | ($units | map(.id)) as $carried
     | ([.targets | keys[] | select(. as $name | $kept | has($name) | not)]) as $dropped
     | ((.hooks // {}) | with_entries(select(.value.release_unit as $unit | $carried | index($unit)))) as $hooks
     | ([(.hooks // {}) | keys[] | select(. as $name | $hooks | has($name) | not)]) as $dropped_hooks
