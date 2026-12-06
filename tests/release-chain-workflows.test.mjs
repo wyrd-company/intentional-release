@@ -1286,6 +1286,14 @@ describe("the release's description in release.yml", () => {
       announcement.env.NOTES,
       `\${{ steps.describe.outputs.notes }}`,
     );
+    assert.equal(
+      announcement.env.STAGING_TAG,
+      `\${{ steps.describe.outputs.staging-tag }}`,
+    );
+    assert.equal(
+      recipe.with["release-url"],
+      `\${{ steps.announcement.outputs.url }}`,
+    );
     assert.equal(recipe.with.notes, `\${{ steps.announcement.outputs.notes }}`);
     const output = join(repo.root, "announcement-output");
     ok("bash", ["-e", "-c", announcement.run], {
@@ -1299,6 +1307,8 @@ describe("the release's description in release.yml", () => {
         TARGETS: described.outputs.targets,
       },
     });
+    const url = readFileSync(output, "utf8").match(/^url=(.+)$/m)?.[1];
+    assert.equal(url, `${api}/test/app/releases/tag/app-docs%400.1.1`);
     assert.equal(outputsOf(output).notes, draft.body);
   });
 
