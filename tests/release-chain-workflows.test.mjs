@@ -1147,6 +1147,130 @@ const releaseStarted = (outputs) => {
 const actionTarget = "github-action-major-tag";
 const anchorPrefix = "refs/heads/intentional-release/anchor/";
 const markerRef = "refs/heads/intentional-release/candidate";
+const nextRef = "refs/heads/intentional-release/next";
+
+const hasRef = (repo, ref) =>
+  run("git", ["show-ref", "--verify", "--quiet", ref], { cwd: repo.origin })
+    .status === 0;
+
+const landCandidate = (repo) => {
+  const directory = repo.checkout();
+  ok(
+    "git",
+    [
+      "merge",
+      "--no-ff",
+      "-m",
+      "Land the release.",
+      "origin/intentional-release/next",
+    ],
+    { cwd: directory },
+  );
+  ok("git", ["push", "origin", "HEAD:main"], { cwd: directory });
+  return repo.at("main");
+};
+
+const raceCutPush = (repo, pushRef, changedRef, sha) => {
+  const bin = mkdtempSync(join(repo.root, "cut-race-"));
+  writeFileSync(
+    join(bin, "git"),
+    `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == push && " $* " == *"$PUSH_REF "* ]]; then
+  "$REAL_GIT" -C "$ORIGIN" update-ref "$CHANGED_REF" "$RACED_SHA"
+fi
+exec "$REAL_GIT" "$@"
+`,
+    { mode: 0o755 },
+  );
+  return {
+    PATH: `${bin}:${process.env.PATH}`,
+    REAL_GIT: ok("bash", ["-c", "command -v git"]),
+    ORIGIN: repo.origin,
+    PUSH_REF: pushRef,
+    CHANGED_REF: changedRef,
+    RACED_SHA: sha,
+  };
+};
+
+test("the landed tag cut keeps a matching anchor and removes the marker after pushing tags", () => {
+  const repo = repository({
+    targets: [actionTarget],
+    requiresPullRequests: true,
+  });
+  repo.change("app", "patch", "Fix the app.");
+  assert.equal(repo.cut("pull-request").status, 0);
+  const landed = landCandidate(repo);
+  const anchor = `${anchorPrefix}1.0.1`;
+  ok("git", ["update-ref", anchor, landed], { cwd: repo.origin });
+  const cut = repo.cut("pull-request");
+  assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+  assert.equal(repo.at("1.0.1^{commit}"), landed);
+  assert.equal(repo.at(anchor), landed);
+  assert.equal(hasRef(repo, markerRef), false);
+});
+
+test("the landed tag cut keeps a marker that changed since it was read", () => {
+  const repo = repository({
+    targets: [actionTarget],
+    requiresPullRequests: true,
+  });
+  repo.change("app", "patch", "Fix the app.");
+  assert.equal(repo.cut("pull-request").status, 0);
+  const landed = landCandidate(repo);
+  const changed = repo.at("main^1");
+  const cut = repo.cut("pull-request", {
+    env: raceCutPush(repo, "refs/tags/1.0.1", markerRef, changed),
+  });
+  assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+  assert.equal(repo.at("1.0.1^{commit}"), landed);
+  assert.equal(repo.at(markerRef), changed);
+  assert.match(
+    cut.stdout,
+    /::warning::Could not delete intentional-release\/candidate/,
+  );
+});
+
+test("the candidate rebuild moves the marker with the branch and refuses a stale marker lease", () => {
+  const repo = repository({ requiresPullRequests: true });
+  repo.change("app", "patch", "Fix the app.");
+  assert.equal(repo.cut("pull-request").status, 0);
+  const first = repo.at(markerRef);
+  repo.change(null, null, "Change a workflow.", {
+    ".github/workflows/one.yml": "name: One\n",
+  });
+  const rebuild = repo.cut("pull-request");
+  assert.equal(rebuild.status, 0, rebuild.stdout + rebuild.stderr);
+  const second = repo.at(nextRef);
+  assert.notEqual(second, first);
+  assert.equal(repo.at(markerRef), second);
+  repo.change(null, null, "Change another workflow.", {
+    ".github/workflows/two.yml": "name: Two\n",
+  });
+  const changed = repo.at("main");
+  const stale = repo.cut("pull-request", {
+    env: raceCutPush(repo, nextRef, markerRef, changed),
+  });
+  assert.equal(stale.status, 1, stale.stdout + stale.stderr);
+  assert.match(stale.stderr, /stale info/);
+  assert.equal(repo.at(markerRef), changed);
+  assert.equal(repo.at(nextRef), second);
+});
+
+test("an anchor created just before the atomic tag push prevents all release writes", () => {
+  const repo = repository({ targets: [actionTarget] });
+  repo.change("app", "patch", "Fix the app.");
+  const main = repo.at("main");
+  const anchor = `${anchorPrefix}1.0.1`;
+  const stale = repo.cut("direct", {
+    env: raceCutPush(repo, "refs/tags/1.0.1", anchor, main),
+  });
+  assert.equal(stale.status, 1, stale.stdout + stale.stderr);
+  assert.match(stale.stderr, /stale info/);
+  assert.equal(repo.at(anchor), main);
+  assert.equal(repo.at("main"), main);
+  assert.equal(hasRef(repo, "refs/tags/1.0.1"), false);
+});
 
 test("publishes the Action unit's floating tag at the release commit and refuses a different unit commit", async (t) => {
   const repo = repository({
