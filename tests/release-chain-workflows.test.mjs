@@ -1382,6 +1382,7 @@ test("selects a verified older anchor by the Action unit even when a different u
     both,
   );
   assert.equal(olderAnchors(directory, "0.1.1+current", [both]), "");
+  assert.equal(olderAnchors(directory, "9.0.0", [both, wrongUnit]), both);
 });
 
 test("omits the floating tag, its steps, and the unused publish gate from a prerelease", () => {
