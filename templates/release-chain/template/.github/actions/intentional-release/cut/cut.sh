@@ -67,21 +67,25 @@ units_of() {
 }
 
 # The release plan ReleaseStarted carries: the plan data in the file given,
-# with the release's units, and only the publish targets whose release unit
-# the release carries, with their steps. A target follows only targets the
-# plan keeps, and publish-verification is a gate only when a target is kept.
+# with the release's units, and only the publish targets and release hooks
+# whose release unit the release carries, with their steps. A target or a
+# hook follows only targets the plan keeps, and publish-verification is a gate
+# only when a target is kept.
 release_plan() {
   jq --compact-output --argjson units "$2" '
     ($units | map(.id)) as $carried
     | (.targets | with_entries(select(.value.release_unit as $unit | $carried | index($unit)))) as $kept
     | ([.targets | keys[] | select(. as $name | $kept | has($name) | not)]) as $dropped
+    | ((.hooks // {}) | with_entries(select(.value.release_unit as $unit | $carried | index($unit)))) as $hooks
+    | ([(.hooks // {}) | keys[] | select(. as $name | $hooks | has($name) | not)]) as $dropped_hooks
+    | (if .hooks == null then . else . + {hooks: ($hooks | map_values(.follows |= map(select(. as $followed | $kept | has($followed)))))} end)
     | . + {
         units: $units,
         targets: ($kept | map_values(.follows |= map(select(. as $followed | $kept | has($followed))))),
         gates: [.gates[] | select(. != "publish-verification" or ($kept | length > 0))],
         workflows: (.workflows | with_entries(select(
           .key as $step
-          | [$dropped[] | "smoked:\(.)", "published:\(.)"]
+          | [($dropped[] | "smoked:\(.)", "published:\(.)"), ($dropped_hooks[] | "ran:\(.)")]
           | index($step)
           | not)))
       }' "$1"

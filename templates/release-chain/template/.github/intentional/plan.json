@@ -10,6 +10,18 @@
     }
 {%- endfor %}
   },
+{%- if hooks %}
+  "hooks": {
+{%- for hook in hooks %}{% if not loop.first %},{% endif %}
+{%- set parts = hook | split(" ") | list %}
+{%- set follows = ((parts | select("startingwith", "follows=") | first) or "follows=")[8:] | split(",") | reject("eq", "") | list %}
+    {{ parts[0] | tojson }}: {
+      "release_unit": {{ parts[2] | tojson }},
+      "follows": {{ follows | tojson(indent=2) | indent(6) }}
+    }
+{%- endfor %}
+  },
+{%- endif %}
   "environments": {{ environments | tojson }},
   "gates": {{ gates | tojson(indent=2) | indent(2) }},
   "workflows": {
@@ -19,6 +31,9 @@
 {%- endfor %}
 {%- for target in plan_targets %},
     {{ ("published:" ~ target.name) | tojson }}: {{ ("publish-" ~ target.name ~ ".yml") | tojson }}
+{%- endfor %}
+{%- for hook in hooks %},
+    {{ ("ran:" ~ (hook | split(" ") | first)) | tojson }}: {{ ("run-" ~ (hook | split(" ") | first) ~ ".yml") | tojson }}
 {%- endfor %}
 {%- if announce %},
     "announced": "announce.yml"

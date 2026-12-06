@@ -49,6 +49,24 @@ data:
     setup-node: "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0"
     crates-io-auth: "3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6"
     rust-toolchain: "df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-15"
+  # The workflow files the template writes, which no release hook may name.
+  chain_workflows:
+    - version.yml
+    - release.yml
+    - abandon.yml
+    - smoke.yml
+    - announce.yml
+    - release-contents.yml
+    - publish-github-release.yml
+    - publish-crates-io.yml
+    - publish-npm.yml
+    - publish-homebrew.yml
+
+# One run-<hook>.yml for each release hook the interview names.
+files:
+  - each: hooks as hook
+    source: support/run-hook.yml
+    path: ".github/workflows/run-{{ hook | split(' ') | first }}.yml"
 
 interview:
   - message: >-
@@ -288,6 +306,39 @@ interview:
     validate:
       regex: *action-reference
 
+  - id: hooks
+    type: text
+    prompt: Name a workflow of this repository's own to run in each release as a release hook (empty to finish)
+    description: >-
+      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes below the Proven level. Name it here, and Intentional Release runs it as a step of each release instead, at the version tag of its release unit, once publishing may start. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, contents:read when you name none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read. The setup list then says what to change in each workflow.
+    loop:
+      min: 0
+    default: []
+    validate:
+      regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: permissions=(?:actions|attestations|checks|contents|deployments|discussions|id-token|issues|models|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)(?:,(?:actions|attestations|checks|contents|deployments|discussions|id-token|issues|models|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none))*)?$'
+      max: 512
+  - id: hook_names
+    computed: hooks | map('split', ' ') | map('first') | list
+  - id: hook_workflows
+    computed: hooks | map('split', ' ') | map(attribute=1) | list
+  - id: hook_units
+    computed: hooks | map('split', ' ') | map(attribute=2) | list
+  - id: hook_follows
+    computed: >-
+      hooks | join(' ') | split(' ') | select('startingwith', 'follows=') | map('replace', 'follows=', '') | join(',') | split(',') | reject('eq', '') | list
+  - flow: stop
+    label: A release hook is named more than once. Start the interview again and name each hook once.
+    when: hook_names | unique | list | length != hook_names | length
+  - flow: stop
+    label: A release hook names a release unit the release model does not have. Start the interview again and name a release unit of the release model.
+    when: hook_units | reject('in', release_units) | list | length > 0
+  - flow: stop
+    label: A release hook follows a publish target this repository does not release to. Start the interview again, and name only the targets you chose.
+    when: hook_follows | reject('in', targets) | list | length > 0
+  - flow: stop
+    label: A release hook names a workflow the template writes, or one named run-*.yml like the workflows it writes for hooks. Start the interview again and name the repository's own workflow.
+    when: hook_workflows | select('in', chain_workflows) | list | length > 0 or hook_workflows | select('startingwith', 'run-') | list | length > 0
+
   - id: ci_workflow
     type: text
     prompt: Which workflow builds and tests each push to the default branch?
@@ -400,6 +451,11 @@ messages:
     {%- if 'homebrew' in targets %}
     - Let publish-homebrew.yml push to {{ homebrew_tap }}: add a deploy key with write access to that repository, and save its private key in this repository as the Actions secret HOMEBREW_TAP_DEPLOY_KEY.
     {%- endif %}
+    {%- for hook in hooks %}
+    {%- set parts = hook | split(" ") | list %}
+    {%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | replace(",", ", ") %}
+    - Change .github/workflows/{{ parts[1] }} into the workflow of the release hook {{ parts[0] }}, which run-{{ parts[0] }}.yml calls at the version tag of {{ parts[2] }} in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-{{ parts[0] }}.yml grants it {{ permissions }} and passes it this repository's secrets.
+    {%- endfor %}
     {%- if announce %}
     - Add the action {{ announce_recipe }}. It takes release (the release's tag), release-url (the public GitHub Release URL, or empty when there is no GitHub Release target), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.
     {%- endif %}

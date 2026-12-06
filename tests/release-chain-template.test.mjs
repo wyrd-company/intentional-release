@@ -455,3 +455,129 @@ describe("release chain template", () => {
     assert.equal(run.read(".github/intentional/plan.json").level, level);
   });
 });
+
+// Intentional's docs workflow as two release hooks, as the release hooks
+// design's migration gives them.
+const intentionalHooks = [
+  "docs publish-docs.yml intentional-docs follows=github-release",
+  "product-page publish-docs.yml intentional follows=github-release permissions=contents:read,pages:write",
+];
+
+describe("release hooks in the interview", () => {
+  test("render each hook into the plan, with its ran step and its workflow", () => {
+    const run = applied(
+      withModel({ ...intentionalAnswers, hooks: intentionalHooks }),
+    );
+    const plan = run.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+    assert.deepEqual(plan.hooks, {
+      docs: { release_unit: "intentional-docs", follows: ["github-release"] },
+      "product-page": {
+        release_unit: "intentional",
+        follows: ["github-release"],
+      },
+    });
+    assert.equal(plan.workflows["ran:docs"], "run-docs.yml");
+    assert.equal(plan.workflows["ran:product-page"], "run-product-page.yml");
+    assert.deepEqual(
+      filesIn(run.target).filter((path) => path.includes("/run-")),
+      [
+        ".github/workflows/run-docs.yml",
+        ".github/workflows/run-product-page.yml",
+      ],
+    );
+  });
+
+  test("a hook that follows no target follows nothing", () => {
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        hooks: ["notes release-notes.yml intentional"],
+      }),
+    );
+    const plan = run.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+    assert.deepEqual(plan.hooks, {
+      notes: { release_unit: "intentional", follows: [] },
+    });
+  });
+
+  test("render no hooks and no run workflow when the answers name none", () => {
+    const run = applied(withModel(intentionalAnswers));
+    const plan = run.read(".github/intentional/plan.json");
+    assert.equal("hooks" in plan, false);
+    assert.equal(
+      Object.keys(plan.workflows).some((step) => step.startsWith("ran:")),
+      false,
+    );
+    assert.equal(
+      filesIn(run.target).some((path) => path.includes("/run-")),
+      false,
+    );
+  });
+
+  test("list each hook's changes in the setup", () => {
+    const run = applied(
+      withModel({ ...intentionalAnswers, hooks: intentionalHooks }),
+    );
+    const hooks = setupList(run.result).filter((line) =>
+      line.startsWith("- Change .github/workflows/"),
+    );
+    assert.deepEqual(hooks, [
+      "- Change .github/workflows/publish-docs.yml into the workflow of the release hook docs, which run-docs.yml calls at the version tag of intentional-docs in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-docs.yml grants it contents:read and passes it this repository's secrets.",
+      "- Change .github/workflows/publish-docs.yml into the workflow of the release hook product-page, which run-product-page.yml calls at the version tag of intentional in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-product-page.yml grants it contents:read, pages:write and passes it this repository's secrets.",
+    ]);
+  });
+
+  test("refuse a hook line it cannot read", () => {
+    for (const line of [
+      "docs publish-docs.yml",
+      "Docs publish-docs.yml intentional-docs",
+      "docs publish-docs intentional-docs",
+      "docs publish-docs.yml intentional-docs follows=",
+      "docs publish-docs.yml intentional-docs permissions=contents:admin",
+      "docs publish-docs.yml intentional-docs permissions=root:write",
+      "docs publish-docs.yml intentional-docs permissions=contents:read follows=github-release",
+    ]) {
+      const run = render(withModel({ ...intentionalAnswers, hooks: [line] }));
+      assert.notEqual(run.exit, 0, line);
+      assert.notEqual(run.result.status, "applied", line);
+      assert.equal(
+        filesIn(run.target).some((path) => path.includes("/run-")),
+        false,
+        line,
+      );
+    }
+  });
+
+  test("stop on a hook it cannot render", () => {
+    const stops = [
+      [
+        [
+          "docs publish-docs.yml intentional-docs",
+          "docs other.yml intentional",
+        ],
+        /named more than once/,
+      ],
+      [
+        ["docs publish-docs.yml no-such-unit"],
+        /release unit the release model/,
+      ],
+      [
+        ["docs publish-docs.yml intentional-docs follows=pypi"],
+        /publish target this repository does not release to/,
+      ],
+      [["docs version.yml intentional-docs"], /a workflow the template writes/],
+      [
+        ["docs run-other.yml intentional-docs"],
+        /a workflow the template writes/,
+      ],
+    ];
+    for (const [hooks, label] of stops) {
+      const run = render(withModel({ ...intentionalAnswers, hooks }));
+      assert.equal(run.result.status, "ended", JSON.stringify(hooks));
+      assert.match(JSON.stringify(run.result), label, JSON.stringify(hooks));
+      assert.deepEqual(filesIn(run.target), [], JSON.stringify(hooks));
+    }
+  });
+});

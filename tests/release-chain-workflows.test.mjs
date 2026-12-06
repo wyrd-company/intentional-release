@@ -80,9 +80,18 @@ describe("the tools the workflows are checked with", () => {
 
 // Renders Intentional's answers, with Intentional's own build and formula
 // actions beside them, as adopting the template in wyrd-company/intentional
-// would.
-const renderIntentional = (answers = intentionalAnswers) => {
-  const rendered = applied({ release_model: intentionalModel, ...answers });
+// would, and the stand-in workflow its release hooks call.
+const renderIntentional = (answers = intentionalAnswers, options) => {
+  const rendered = applied(
+    { release_model: intentionalModel, ...answers },
+    options,
+  );
+  if (answers.hooks?.length) {
+    cpSync(
+      fixturePath("hook-workflows/publish-docs.yml"),
+      join(rendered.target, ".github/workflows/publish-docs.yml"),
+    );
+  }
   for (const action of [
     "announce-release",
     "build-release",
@@ -156,6 +165,14 @@ const assertSagaJobNames = (rendered) => {
     namedJobUsing("report", RELEASE_JOB_NAMES.report);
     if (workflow === plan.workflows.built)
       namedJobUsing("stage", RELEASE_JOB_NAMES.stage);
+    if (/^run-.+\.yml$/.test(workflow)) {
+      // GitHub lists a hook's own jobs as "hook / <job>", which the saga
+      // reads, so the calling job keeps the id hook and no name.
+      const all = JSON.parse(ok("yq", ["-o=json", ".jobs", file]));
+      assert.ok(all.hook, `${workflow}: the calling job's id is hook`);
+      assert.equal(all.hook.name, undefined, `${workflow}: hook has no name`);
+      assert.match(all.hook.uses, /^\.\/\.github\/workflows\/[^/]+\.ya?ml$/);
+    }
   }
 };
 
@@ -639,6 +656,163 @@ esac
 // are shaped: app is published to the GitHub Release and npm, and app-docs
 // is released on its own tag and published nowhere. Its origin is a bare
 // repository beside it.
+const intentionalHooks = [
+  "docs publish-docs.yml intentional-docs follows=github-release",
+  "product-page publish-docs.yml intentional follows=github-release permissions=contents:read,pages:write",
+];
+
+const jobsOf = (rendered, workflow) =>
+  JSON.parse(
+    ok("yq", [
+      "-o=json",
+      ".jobs",
+      join(rendered.target, ".github/workflows", workflow),
+    ]),
+  );
+
+// A copy of the template that also offers the Versioned level, which this
+// version of the template does not, so the Versioned job graph of
+// run-<hook>.yml can be rendered.
+const versionedTemplate = () => {
+  const copy = mkdtempSync(join(scratch, "template-versioned-"));
+  cpSync(template, copy, { recursive: true });
+  const file = join(copy, "template.yml");
+  const text = readFileSync(file, "utf8");
+  assert.match(text, /rendered_levels: \[tracked\]/);
+  writeFileSync(
+    file,
+    text.replace(
+      "rendered_levels: [tracked]",
+      "rendered_levels: [versioned, tracked]",
+    ),
+  );
+  return copy;
+};
+
+describe("a release hook's workflow", () => {
+  test("passes actionlint and uses the saga's job names", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    });
+    actionlint(rendered.target);
+    assertSagaJobNames(rendered);
+  });
+
+  test("at the Tracked level, runs the hook only in the attempt whose own verification asked", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    });
+    const jobs = jobsOf(rendered, "run-product-page.yml");
+    assert.deepEqual(Object.keys(jobs), ["verify", "hook", "report"]);
+    // GitHub Actions expressions, which the job's outputs are.
+    const expression = (text) => `$\{{ ${text} }}`;
+    assert.deepEqual(jobs.verify.outputs, {
+      decision: expression("steps.verify.outputs.answer"),
+      attempt: expression("steps.attempt.outputs.attempt"),
+    });
+    assert.ok(
+      jobs.verify.steps.some(
+        (step) => step.uses === "./.github/actions/intentional-release/verify",
+      ),
+    );
+    assert.equal(
+      jobs.verify.steps.find((step) => step.id === "attempt").run,
+      'echo "attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"',
+    );
+    assert.equal(jobs.hook.needs, "verify");
+    assert.equal(
+      jobs.hook.if,
+      "needs.verify.outputs.decision == 'run' && needs.verify.outputs.attempt == github.run_attempt",
+    );
+    assert.equal(jobs.hook.uses, "./.github/workflows/publish-docs.yml");
+    assert.equal(jobs.hook.secrets, "inherit");
+    assert.deepEqual(jobs.hook.permissions, {
+      contents: "read",
+      pages: "write",
+    });
+    assert.deepEqual(jobs.report.needs, ["verify", "hook"]);
+    assert.equal(
+      jobs.report.if,
+      "always() && needs.verify.result == 'success' && needs.verify.outputs.decision == 'run'",
+    );
+    // A hook that names no permissions gets contents: read.
+    assert.deepEqual(jobsOf(rendered, "run-docs.yml").hook.permissions, {
+      contents: "read",
+    });
+  });
+
+  test("at the Versioned level, calls the hook without verification and reports its result", () => {
+    const rendered = renderIntentional(
+      { ...intentionalAnswers, hooks: intentionalHooks, level: "versioned" },
+      { templateCopy: versionedTemplate() },
+    );
+    const jobs = jobsOf(rendered, "run-docs.yml");
+    assert.deepEqual(Object.keys(jobs), ["hook", "report"]);
+    assert.equal(jobs.hook.needs, undefined);
+    assert.equal(jobs.hook.if, undefined);
+    assert.equal(jobs.hook.uses, "./.github/workflows/publish-docs.yml");
+    assert.equal(jobs.report.needs, "hook");
+    assert.equal(jobs.report.if, "always()");
+    actionlint(rendered.target);
+  });
+
+  test("reports StepSucceeded for a successful hook and StepFailed with any other result", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    });
+    const script = stepScript(
+      rendered.text(".github/workflows/run-docs.yml"),
+      "Choose the event",
+    );
+    for (const [hook, type, result] of [
+      ["success", "StepSucceeded", {}],
+      ["failure", "StepFailed", { job_result: "failure" }],
+      ["cancelled", "StepFailed", { job_result: "cancelled" }],
+      ["skipped", "StepFailed", { job_result: "skipped" }],
+    ]) {
+      const output = join(rendered.target, `event-${hook}`);
+      writeFileSync(output, "");
+      ok("bash", ["-c", script], {
+        env: { HOOK: hook, GITHUB_OUTPUT: output },
+      });
+      const lines = Object.fromEntries(
+        readFileSync(output, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => line.split(/=(.*)/s).slice(0, 2)),
+      );
+      assert.equal(lines.type, type, hook);
+      const body = JSON.parse(lines.body);
+      assert.deepEqual(body, { result }, hook);
+      validateEvent({ type, release: "0.6.0", step: "ran:docs", body });
+    }
+  });
+
+  test("refuses a dispatch for another step", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    });
+    const script = stepScript(
+      rendered.text(".github/workflows/run-docs.yml"),
+      "Check the step",
+    );
+    const env = { EXPECTED: "ran:docs" };
+    assert.equal(
+      run("bash", ["-c", script], { env: { ...env, STEP: "ran:docs" } }).status,
+      0,
+    );
+    const other = run("bash", ["-c", script], {
+      env: { ...env, STEP: "ran:product-page" },
+    });
+    assert.equal(other.status, 1);
+    assert.match(other.stdout, /runs the step ran:docs, not ran:product-page/);
+  });
+});
+
 const appModelConfig = `$schema: https://intentional.foo/schemas/config.yml
 contract: contract-2
 release-units:
@@ -671,6 +845,8 @@ let repositories = 0;
 const repository = ({
   githubReleaseUnit = "app",
   requiresPullRequests = false,
+  hooks = [],
+  workflows = {},
 } = {}) => {
   repositories += 1;
   const root = mkdtempSync(join(scratch, `repository-${repositories}-`));
@@ -698,9 +874,13 @@ const repository = ({
       ci_workflow: "CI",
       requires_pull_requests: requiresPullRequests,
       reaches_users: true,
+      hooks,
     },
     { target: seed },
   );
+  for (const [file, content] of Object.entries(workflows)) {
+    writeFileSync(join(seed, ".github/workflows", file), content);
+  }
   ok("git", ["add", "--all"], { cwd: seed });
   ok(
     "git",
@@ -1141,6 +1321,64 @@ describe("the cut on the release pull request route", () => {
     const notes = readFileSync(described.outputs.notes, "utf8");
     assert.match(notes, /- Add a feature\./);
     assert.match(notes, /- Fix the app\./);
+  });
+});
+
+// A repository's own docs workflow, as a release hook's workflow and with
+// each of the problems the hook check refuses.
+const docsWorkflow = (on) =>
+  `name: Publish docs
+on:
+${on}
+permissions: {}
+jobs:
+  publish:
+    name: Publish to the docs site
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - run: echo "Publishing the docs at $GITHUB_REF_NAME"
+`;
+const callable = docsWorkflow("  workflow_call:\n  workflow_dispatch:");
+const docsHook = "docs publish-docs.yml app-docs follows=github-release";
+const pageHook = "product-page publish-docs.yml app follows=github-release";
+
+describe("the cut with release hooks", () => {
+  test("names in the plan only the hooks of the release units the release carries", () => {
+    const repo = repository({
+      hooks: [docsHook, pageHook],
+      workflows: { "publish-docs.yml": callable },
+    });
+    repo.change("app-docs", "patch", "Fix the docs.");
+    const docsOnly = repo.cut("direct");
+    assert.equal(docsOnly.status, 0, docsOnly.stdout + docsOnly.stderr);
+    const plan = releaseStarted(docsOnly.outputs);
+    // The GitHub Release publishes app, so a docs-only release has none, and
+    // docs follows no target.
+    assert.deepEqual(plan.hooks, {
+      docs: { release_unit: "app-docs", follows: [] },
+    });
+    assert.equal(plan.workflows["ran:docs"], "run-docs.yml");
+    assert.equal(plan.workflows["ran:product-page"], undefined);
+
+    repo.change("app", "minor", "Add a feature.");
+    const appOnly = repo.cut("direct");
+    assert.equal(appOnly.status, 0, appOnly.stdout + appOnly.stderr);
+    assert.deepEqual(releaseStarted(appOnly.outputs).hooks, {
+      "product-page": { release_unit: "app", follows: ["github-release"] },
+    });
+
+    // A release of both units keeps docs behind the GitHub Release.
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "patch", "Fix the docs again.");
+    const both = repo.cut("direct");
+    assert.equal(both.status, 0, both.stdout + both.stderr);
+    const bothPlan = releaseStarted(both.outputs);
+    assert.deepEqual(bothPlan.hooks, {
+      docs: { release_unit: "app-docs", follows: ["github-release"] },
+      "product-page": { release_unit: "app", follows: ["github-release"] },
+    });
   });
 });
 

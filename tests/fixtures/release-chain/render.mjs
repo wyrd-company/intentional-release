@@ -68,10 +68,13 @@ const isolated = (root) => ({
 
 let runs = 0;
 
-// Applies the template with the scripted route, to a new, empty Git
-// repository or to the repository given, and returns Toha's result document
-// and what it wrote.
-export const render = (answers, { modelFile, target } = {}) => {
+// Applies the template, or the copy of it given, with the scripted route, to
+// a new, empty Git repository or to the repository given, and returns Toha's
+// result document and what it wrote.
+export const render = (
+  answers,
+  { modelFile, target, templateCopy = template } = {},
+) => {
   runs += 1;
   const root = join(scratch, `run-${runs}`);
   mkdirSync(join(root, "home"), { recursive: true });
@@ -90,9 +93,9 @@ export const render = (answers, { modelFile, target } = {}) => {
   }
   const toha = spawnSync(
     "toha",
-    ["apply", template, target, "--answers", "-"],
+    ["apply", templateCopy, target, "--answers", "-"],
     {
-      input: JSON.stringify({ template, answers }),
+      input: JSON.stringify({ template: templateCopy, answers }),
       env: isolated(root),
       encoding: "utf8",
     },
@@ -169,6 +172,17 @@ export const planProblems = (plan, releaseUnits) => {
   }
   for (const [name] of targets)
     steps.push(`smoked:${name}`, `published:${name}`);
+  for (const [name, hook] of Object.entries(plan.hooks ?? {})) {
+    if (!releaseUnits.includes(hook.release_unit)) {
+      problems.push(`hook ${name} names release unit ${hook.release_unit}`);
+    }
+    for (const followed of hook.follows) {
+      if (!(followed in plan.targets)) {
+        problems.push(`hook ${name} follows ${followed}, which is no target`);
+      }
+    }
+    steps.push(`ran:${name}`);
+  }
   if (plan.approval === "environment-reviewers") steps.push("approved");
   const named = Object.keys(plan.workflows).filter(
     (step) => step !== "announced",

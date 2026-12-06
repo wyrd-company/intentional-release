@@ -1,0 +1,27 @@
+# A stand-in for a repository's own workflow that a release hook runs: it
+# declares workflow_call, as the adoption guide's migration says, keeps a
+# workflow_dispatch of its own, and reads its tag from github.ref_name.
+name: Publish docs
+
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag or commit to publish
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish to the docs site
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Publish
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+        run: echo "Publishing the docs at $REF"
