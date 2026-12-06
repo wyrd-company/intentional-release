@@ -157,6 +157,8 @@ test("downloads the exact staged asset and refuses a missing asset or mismatchin
       "  'api --paginate repos/example/project/releases?per_page=100') printf '%s' \"$RELEASES\" ;;",
       "  'api --paginate repos/example/project/releases/2/assets?per_page=100') printf '%s' \"$ASSETS\" ;;",
       "  'api -H Accept: application/octet-stream repos/example/project/releases/assets/4') printf '%s' \"$BYTES\" ;;",
+      "  'api -H Accept: application/octet-stream repos/example/project/releases/assets/5') printf '%s' \"$SUMS\" ;;",
+      "  'api -H Accept: application/octet-stream repos/example/project/releases/assets/6') printf '%s' \"$ARCHIVE_BYTES\" ;;",
       "  *) exit 7 ;;",
       "esac",
     ].join("\n"),
@@ -191,6 +193,47 @@ test("downloads the exact staged asset and refuses a missing asset or mismatchin
   });
   assert.notEqual(badBytes.status, 0);
   assert.match(badBytes.stderr, /differs from the digest GitHub recorded/);
+
+  const archivesDirectory = join(work, "smoke");
+  const archiveBytes = "the staged binary archive";
+  const archive = "app-linux.tar.gz";
+  const checksum = createHash("sha256").update(archiveBytes).digest("hex");
+  const smoke = (draft, archiveContent) =>
+    run(
+      "bash",
+      [helper, "--draft", "--archives", releaseTag, archivesDirectory, name],
+      {
+        env: {
+          ...env,
+          RELEASES: JSON.stringify([
+            { id: 1, tag_name: "unrelated", draft: true },
+            { id: 2, tag_name: releaseTag, draft },
+          ]),
+          ASSETS: JSON.stringify([
+            ...JSON.parse(env.ASSETS),
+            { id: 5, name: "SHA256SUMS", state: "uploaded" },
+            { id: 6, name: archive, state: "uploaded" },
+          ]),
+          SUMS: `${checksum}  ${archive}\n`,
+          ARCHIVE_BYTES: archiveContent,
+        },
+      },
+    );
+
+  const publicRelease = smoke(false, archiveBytes);
+  assert.notEqual(publicRelease.status, 0);
+  assert.match(publicRelease.stderr, /expected exactly one draft release/);
+  const corruptArchive = smoke(true, "different archive");
+  assert.notEqual(corruptArchive.status, 0);
+  assert.match(corruptArchive.stderr, /differs from SHA256SUMS/);
+  assert.ok(!existsSync(join(archivesDirectory, "github-release", archive)));
+
+  passed(smoke(true, archiveBytes));
+  assert.equal(readFileSync(join(archivesDirectory, name), "utf8"), bytes);
+  assert.equal(
+    readFileSync(join(archivesDirectory, "github-release", archive), "utf8"),
+    archiveBytes,
+  );
 });
 
 test("uploads the npm tarball as staged, skips a matching version, and refuses a mismatch", () => {

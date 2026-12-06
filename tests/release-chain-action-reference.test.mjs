@@ -18,7 +18,7 @@ import {
   template,
 } from "./fixtures/release-chain/render.mjs";
 
-// The build, formula and announcement recipe answers share one pattern.
+// The build, smoke, formula and announcement recipes share one pattern.
 // A recipe is the owner's
 // own code, so a remote one is taken at any ref, as the operator ruled for
 // D4 on PR 17. These tests check that the refs the pattern takes are the
@@ -254,6 +254,7 @@ const renderIntentional = (answers) => {
     "announce-release",
     "build-release",
     "homebrew-formula",
+    "smoke-release",
   ]) {
     cpSync(
       fixturePath(`intentional-actions/${action}`),
@@ -270,6 +271,10 @@ const usesValues = (target) =>
     [
       "release.yml",
       '[(.jobs.build.steps[] | select(.name == "Build") | .uses), (.jobs.prepare.steps[] | select(.name == "Write the Homebrew formula") | .uses)]',
+    ],
+    [
+      "smoke.yml",
+      '[(.jobs.binaries.steps[] | select(.name == "Install and test the staged build") | .uses)]',
     ],
     [
       "announce.yml",
@@ -290,6 +295,7 @@ const actionlint = (target) => {
     "announce-release",
     "build-release",
     "homebrew-formula",
+    "smoke-release",
   ]) {
     cpSync(
       fixturePath(`intentional-actions/${action}`),
@@ -302,6 +308,7 @@ const actionlint = (target) => {
     [
       "-no-color",
       ".github/workflows/release.yml",
+      ".github/workflows/smoke.yml",
       ".github/workflows/announce.yml",
     ],
     {
@@ -320,13 +327,18 @@ const checkAnswer = (answer, { lint = false } = {}) => {
     release_model: intentionalModel,
     ...intentionalAnswers,
     github_release_recipe: answer,
+    github_release_smoke_recipe: answer,
     homebrew_formula_recipe: answer,
     announce_recipe: answer,
   });
   const shown = show(answer);
   if (taken) {
     assert.equal(run.exit, 0, `Toha takes ${shown}`);
-    assert.deepEqual(usesValues(run.target), [answer, answer, answer], shown);
+    assert.deepEqual(
+      usesValues(run.target),
+      [answer, answer, answer, answer],
+      shown,
+    );
     if (lint) {
       const result = actionlint(run.target);
       assert.equal(result.status, 0, `${shown}: ${result.stdout}`);
@@ -338,6 +350,7 @@ const checkAnswer = (answer, { lint = false } = {}) => {
         assert.ok(
           [
             "github_release_recipe",
+            "github_release_smoke_recipe",
             "homebrew_formula_recipe",
             "announce_recipe",
           ].includes(id),
@@ -418,7 +431,7 @@ describe("recipe action answers", () => {
     const anchored = text.match(/regex: &action-reference '([^']*)'\n/);
     assert.ok(anchored, "the build action's pattern is the anchor");
     assert.equal(anchored[1], actionReference);
-    assert.equal(text.match(/regex: \*action-reference\n/g)?.length, 2);
+    assert.equal(text.match(/regex: \*action-reference\n/g)?.length, 3);
   });
 
   test("take and refuse the answers the table lists, each reading back as itself", () => {
@@ -465,12 +478,14 @@ describe("recipe action answers", () => {
     const rendered = renderIntentional({
       ...intentionalAnswers,
       github_release_recipe: answer,
+      github_release_smoke_recipe: `${answer}-smoke`,
       homebrew_formula_recipe: `${answer}-formula`,
       announce_recipe: `${answer}-announce`,
     });
     assert.deepEqual(usesValues(rendered.target), [
       answer,
       `${answer}-formula`,
+      `${answer}-smoke`,
       `${answer}-announce`,
     ]);
     // The step goes on as before: its with: follows the uses: line.

@@ -80,6 +80,9 @@ const intentionalFiles = [
   ".github/actions/intentional-release/cut/cut.sh",
   ".github/actions/intentional-release/describe/action.yml",
   ".github/actions/intentional-release/describe/describe.sh",
+  ".github/actions/intentional-release/download/smoke-crates.sh",
+  ".github/actions/intentional-release/download/smoke-homebrew.sh",
+  ".github/actions/intentional-release/download/smoke-npm.sh",
   ".github/actions/intentional-release/install/action.yml",
   ".github/actions/intentional-release/publish/download.sh",
   ".github/actions/intentional-release/report/action.yml",
@@ -97,15 +100,18 @@ const intentionalFiles = [
   ".github/workflows/publish-homebrew.yml",
   ".github/workflows/publish-npm.yml",
   ".github/workflows/release.yml",
+  ".github/workflows/smoke.yml",
   ".github/workflows/version.yml",
 ];
 
 const intentionalSetup = [
   "- Install the Intentional GitHub App on this repository. Installing it registers the repository with Intentional Release.",
   "- Add the action ./.github/actions/build-release, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. release.yml runs it for each of x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-pc-windows-msvc.",
+  "- Add the action ./.github/actions/smoke-release, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.",
   "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, it writes to output a formula for version that installs the GitHub Release files in files-directory from release's GitHub Release.",
   "- On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: intentional-core, intentional-cli.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: @wyrd-company/intentional.",
+  "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. When it is unset, the installer uses its normal download path.",
   "- Let publish-homebrew.yml push to wyrd-company/homebrew-tools: add a deploy key with write access to that repository, and save its private key in this repository as the Actions secret HOMEBREW_TAP_DEPLOY_KEY.",
   "- Add the action ./.github/actions/announce-release. It takes release (the release's tag), release-url (the public GitHub Release URL, or empty when there is no GitHub Release target), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.",
 ];
@@ -243,6 +249,7 @@ describe("release chain template", () => {
       "crates_io_unit",
       "github_release_builds",
       "github_release_recipe",
+      "github_release_smoke_recipe",
       "github_release_unit",
       "homebrew_formula",
       "homebrew_formula_recipe",
@@ -364,10 +371,11 @@ describe("release chain template", () => {
       "- In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.";
     const stricterItem =
       "- In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.";
-    const [app, build, formula, ...credentials] = intentionalSetup;
+    const [app, build, smoke, formula, ...credentials] = intentionalSetup;
     assert.deepEqual(setupList(route.result), [
       app,
       build,
+      smoke,
       formula,
       actionsItem,
       ...credentials,
@@ -375,6 +383,7 @@ describe("release chain template", () => {
     assert.deepEqual(setupList(stricter.result), [
       app,
       build,
+      smoke,
       formula,
       actionsItem,
       stricterItem,

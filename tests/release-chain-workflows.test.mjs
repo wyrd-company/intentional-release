@@ -87,6 +87,7 @@ const renderIntentional = (answers = intentionalAnswers) => {
     "announce-release",
     "build-release",
     "homebrew-formula",
+    "smoke-release",
   ]) {
     cpSync(
       fixturePath(`intentional-actions/${action}`),
@@ -127,25 +128,15 @@ const actionlint = (directory) => {
 
 const assertSagaJobNames = (rendered) => {
   const plan = rendered.read(".github/intentional/plan.json");
-  const required = new Set([
+  const workflows = new Set([
     "version.yml",
     "abandon.yml",
-    plan.workflows.built,
-    ...Object.entries(plan.workflows)
-      .filter(([step]) => step === "announced" || step.startsWith("published:"))
-      .map(([, workflow]) => workflow),
+    "smoke.yml",
+    ...Object.values(plan.workflows),
   ]);
-  const workflows = new Set([...required, ...Object.values(plan.workflows)]);
   for (const workflow of workflows) {
     const file = join(rendered.target, ".github/workflows", workflow);
-    if (!existsSync(file)) {
-      // The plan can name smoke steps before their workflow renders.
-      assert.ok(
-        !required.has(workflow),
-        `${workflow}: required workflow is missing`,
-      );
-      continue;
-    }
+    assert.ok(existsSync(file), `${workflow}: required workflow is missing`);
     const jobs = Object.values(
       JSON.parse(ok("yq", ["-o=json", ".jobs", file])),
     );

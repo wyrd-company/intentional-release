@@ -70,7 +70,7 @@ jobs:
         include:
 {%- for build in github_release_builds %}
           - name: {{ build | split(" ") | first | tojson }}
-            runner: {{ build | split(" ") | last | tojson }}
+            runner: {{ (build | split(" "))[1] | tojson }}
 {%- endfor %}{% raw %}
     runs-on: ${{ matrix.runner }}{% endraw %}
     permissions:
