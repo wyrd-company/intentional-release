@@ -1051,33 +1051,153 @@ const versionedTemplate = () => {
   return copy;
 };
 
+// Every job of every workflow Intentional's answers render, with every
+// publish target, the announcement, two hooks and the release pull request
+// route's stricter path, as workflow file and job.
+const renderedJobs = () => {
+  const rendered = renderIntentional({
+    ...intentionalAnswers,
+    requires_pull_requests: true,
+    release_contents_check: true,
+    hooks: intentionalHooks,
+  });
+  const workflows = filesIn(rendered.target).filter((path) =>
+    /^\.github\/workflows\/[^/]+\.yml$/.test(path),
+  );
+  for (const workflow of [
+    "announce.yml",
+    "publish-crates-io.yml",
+    "publish-github-action-major-tag.yml",
+    "publish-github-release.yml",
+    "publish-homebrew.yml",
+    "publish-npm.yml",
+    "release-contents.yml",
+    "run-docs.yml",
+    "run-product-page.yml",
+  ])
+    assert.ok(workflows.includes(`.github/workflows/${workflow}`), workflow);
+  return workflows.flatMap((workflow) =>
+    Object.entries(
+      JSON.parse(
+        ok("yq", ["-o=json", ".jobs // {}", join(rendered.target, workflow)]),
+      ),
+    ).map(([id, job]) => ({
+      name: `${workflow.slice(".github/workflows/".length)} ${id}`,
+      job,
+    })),
+  );
+};
+
 describe("the secrets the rendered workflows pass", () => {
   test("are never secrets: inherit, and for a hook only the secrets it names", () => {
-    const rendered = renderIntentional({
-      ...intentionalAnswers,
-      hooks: intentionalHooks,
-    });
-    const workflows = filesIn(rendered.target).filter((path) =>
-      /^\.github\/workflows\/[^/]+\.yml$/.test(path),
-    );
-    // Every publish target, the announcement and both hooks are rendered.
-    assert.ok(workflows.includes(".github/workflows/announce.yml"));
-    assert.ok(workflows.includes(".github/workflows/run-docs.yml"));
-    assert.ok(workflows.includes(".github/workflows/run-product-page.yml"));
     const passed = {};
-    for (const workflow of workflows) {
-      const jobs = JSON.parse(
-        ok("yq", ["-o=json", ".jobs // {}", join(rendered.target, workflow)]),
-      );
-      for (const [id, job] of Object.entries(jobs)) {
-        assert.notEqual(job.secrets, "inherit", `${workflow} ${id}`);
-        if (job.secrets !== undefined)
-          passed[`${workflow} ${id}`] = Object.keys(job.secrets);
-      }
+    for (const { name, job } of renderedJobs()) {
+      assert.notEqual(job.secrets, "inherit", name);
+      if (job.secrets !== undefined) passed[name] = Object.keys(job.secrets);
     }
     assert.deepEqual(passed, {
-      ".github/workflows/run-product-page.yml hook": ["DOCS_PUBLISHER_KEY"],
+      "run-product-page.yml hook": ["DOCS_PUBLISHER_KEY"],
     });
+  });
+});
+
+// The actions a job holding id-token: write may use besides the template's
+// own: the pinned actions that run none of the repository's code.
+const tokenSafeActions = new Set([
+  "actions/checkout",
+  "actions/download-artifact",
+  "actions/setup-node",
+  "actions/upload-artifact",
+  "dtolnay/rust-toolchain",
+  "rust-lang/crates-io-auth-action",
+]);
+// The template's run steps that such a job may run, each read for what it
+// runs: the template's own scripts, gh, git and jq, and the pinned Cargo and
+// npm only where they run no package's code. Cargo publishes with
+// --no-verify, which builds nothing, and npm publishes a staged tarball and
+// installs its own client with --ignore-scripts.
+const tokenSafeRuns = new Set([
+  "Check the step",
+  "Choose the event",
+  "Commit and push the staged formula",
+  "Delete the reported cut record",
+  "Download files from the draft",
+  "Download the npm tarballs",
+  "Download the staged formula",
+  "Ensure the staging folder exists for target-free releases",
+  "Install the npm client for trusted publishing",
+  "Point the major tag at the release commit",
+  "Publish crates in dependency order",
+  "Publish the staged draft",
+  "Publish the staged tarballs with trusted publishing",
+  "Record the attempt that asked",
+  "Select the files for this smoke step",
+]);
+
+// The jobs holding id-token: write whose steps go beyond those: each runs
+// the repository's code, its build, formula, smoke or announce action, its
+// npm lifecycle scripts, or its staged files. Moving their dispatch
+// verification out waits on the decision wyrd-company/intentional-release#45
+// asks for; until then this list fails the test when a job joins it, and
+// when one leaves it without the list being updated.
+const pendingTokenJobs = [
+  "announce.yml announce",
+  "release.yml build",
+  "release.yml prepare",
+  "smoke.yml action",
+  "smoke.yml binaries",
+  "smoke.yml crates",
+  "smoke.yml homebrew",
+  "smoke.yml npm",
+];
+
+// The steps of a job that run code the template did not write or vet.
+const untrustedSteps = (job) =>
+  job.uses
+    ? [`calls ${job.uses}`]
+    : (job.steps ?? [])
+        .map((step) =>
+          step.uses
+            ? step.uses.startsWith("./.github/actions/intentional-release/") ||
+              tokenSafeActions.has(step.uses.replace(/@.*/, ""))
+              ? undefined
+              : `uses ${step.uses}`
+            : tokenSafeRuns.has(step.name)
+              ? undefined
+              : `runs ${step.name ?? step.id ?? step.run}`,
+        )
+        .filter((step) => step !== undefined);
+
+const tokenJobsRunningCode = (jobs) =>
+  jobs
+    .filter(({ job }) => job.permissions?.["id-token"] === "write")
+    .filter(({ job }) => untrustedSteps(job).length > 0)
+    .map(({ name }) => name)
+    .sort();
+
+describe("the OIDC tokens the rendered workflows can mint", () => {
+  test("stay out of every job that runs the repository's code, but those pending", () => {
+    assert.deepEqual(tokenJobsRunningCode(renderedJobs()), pendingTokenJobs);
+  });
+
+  test("would be found in a job that gains a step running the repository's code", () => {
+    const jobs = renderedJobs();
+    const report = jobs.find(({ name }) => name === "release.yml report");
+    assert.equal(report.job.permissions["id-token"], "write");
+    report.job.steps.push({ uses: "./.github/actions/build-release" });
+    const stage = jobs.find(({ name }) => name === "release.yml stage");
+    stage.job.steps.push({ name: "Install", run: "npm install" });
+    const hook = jobs.find(({ name }) => name === "run-docs.yml hook");
+    hook.job.permissions["id-token"] = "write";
+    assert.deepEqual(
+      tokenJobsRunningCode(jobs),
+      [
+        ...pendingTokenJobs,
+        "release.yml report",
+        "release.yml stage",
+        "run-docs.yml hook",
+      ].sort(),
+    );
   });
 });
 
