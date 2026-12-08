@@ -449,8 +449,16 @@ describe("release chain template", () => {
       "- In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.";
     const stricterItem =
       "- In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.";
-    const [retire, renovate, app, build, smoke, action, formula, ...credentials] =
-      intentionalSetup;
+    const [
+      retire,
+      renovate,
+      app,
+      build,
+      smoke,
+      action,
+      formula,
+      ...credentials
+    ] = intentionalSetup;
     assert.deepEqual(setupList(route.result), [
       retire,
       renovate,
