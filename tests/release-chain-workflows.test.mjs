@@ -1063,21 +1063,52 @@ const everyWorkflowAnswers = {
   release_contents_check: true,
   hooks: intentionalHooks,
 };
-let everyWorkflowRender;
+const everyWorkflowRenders = new Map();
 
-// A copy of that render, which the caller may change, with the pins the
-// template declares. It is rendered once.
-const renderedEveryWorkflow = () => {
-  everyWorkflowRender ??= renderIntentional(everyWorkflowAnswers);
+// A copy of that render, from the template or the copy of it given, which
+// the caller may change, with the template's data and the pins it declares.
+// Each template is rendered once.
+const renderedEveryWorkflow = (templateCopy = template) => {
+  if (!everyWorkflowRenders.has(templateCopy))
+    everyWorkflowRenders.set(
+      templateCopy,
+      renderIntentional(everyWorkflowAnswers, { templateCopy }),
+    );
+  const rendered = everyWorkflowRenders.get(templateCopy);
   const target = mkdtempSync(join(scratch, "every-workflow-"));
-  cpSync(everyWorkflowRender.target, target, { recursive: true });
-  const data = readYaml(join(template, "template.yml"), ".data");
-  return {
-    target,
-    templateFiles: everyWorkflowRender.templateFiles,
-    pins: pinsOf(data),
-  };
+  cpSync(rendered.target, target, { recursive: true });
+  const data = readYaml(join(templateCopy, "template.yml"), ".data");
+  return { target, templateFiles: rendered.templateFiles, pins: pinsOf(data) };
 };
+
+// A copy of the template, or of the copy given, with template.yml's data
+// changed by a yq expression.
+const templateWithData = (expression, base = template) => {
+  const copy = mkdtempSync(join(scratch, "template-data-"));
+  cpSync(base, copy, { recursive: true });
+  ok("yq", ["-i", expression, join(copy, "template.yml")]);
+  return copy;
+};
+
+// The template, or the copy given, in the install mode it does not render
+// now: downloading Intentional from the bootstrap repository if it installs
+// it with the Intentional Action, and with the Action if it bootstraps.
+const otherInstallModes = new Map();
+const otherInstallMode = (base = template) => {
+  if (!otherInstallModes.has(base))
+    otherInstallModes.set(base, otherInstallModeOf(base));
+  return otherInstallModes.get(base);
+};
+const otherInstallModeOf = (base) =>
+  templateWithData(
+    readYaml(
+      join(base, "template.yml"),
+      ".data.intentional.bootstrap_repository",
+    ) === null
+      ? '.data.intentional.bootstrap_repository = "wyrd-company/intentional"'
+      : "del(.data.intentional.bootstrap_repository)",
+    base,
+  );
 
 // The pins template.yml declares, which automation changes as new versions
 // are released: the commit of each Action, and each tool's version and
@@ -1113,6 +1144,24 @@ const pinsOf = (data) => {
     assert.match(String(value), shape, `template.yml pins ${name}`);
   return Object.fromEntries(pins.map(([name, value]) => [name, String(value)]));
 };
+
+// Text with each pin's value, where it stands as a word of its own, put in
+// place of its name, so code reviewed by digest keeps its digest when a pin
+// changes.
+const withoutPins = (text, pins) =>
+  Object.entries(pins)
+    .sort(([, a], [, b]) => b.length - a.length)
+    .reduce(
+      (result, [name, value]) =>
+        result.replace(
+          new RegExp(
+            `(?<![\\w.-])${value.replaceAll(".", "\\.")}(?![\\w.-])`,
+            "g",
+          ),
+          `<pin ${name}>`,
+        ),
+      text,
+    );
 
 const readYamlFile = (file) => JSON.parse(ok("yq", ["-o=json", ".", file]));
 const editYaml = (rendered, path, expression) =>
@@ -1264,6 +1313,16 @@ const tokenSafeActions = (pins) => ({
       "package-manager-cache": "false",
     },
   },
+  // The Intentional Action, with command: none, installs the pinned release,
+  // checked against its digest, and runs no command.
+  "wyrd-company/intentional-cli": {
+    commit: pins["intentional.action_sha"],
+    inputs: {
+      command: "none",
+      "intentional-version": pins["intentional.version"],
+      "archive-sha256": `\${{ runner.arch == 'ARM64' && '${pins["intentional.sha256.linux-arm64"]}' || '${pins["intentional.sha256.linux-x86_64"]}' }}`,
+    },
+  },
 });
 
 // What is wrong with a third-party action's use, if anything: an action not
@@ -1313,8 +1372,12 @@ const tokenSafeCode = new Map([
     "the stage action: reads the prepared files and uploads them to the draft with fetch",
   ],
   [
-    "fb2e6f1d9eaf4035a5583c336d595aacd5ec54b0af5670894a4a9aa3448fcc9d",
-    "the install action: downloads Intentional, and yq, with curl under connect, per-attempt and retry-window limits, and checks their pinned SHA-256 digests",
+    "966d78a8cccf0b6c7967fff4824d7c1aff82ae09c5686f386496d2f57a95c3a5",
+    "the install action, downloading Intentional from the bootstrap repository: curl under connect, per-attempt and retry-window limits for Intentional, and yq, each checked against its pinned SHA-256 digest",
+  ],
+  [
+    "dabc523869315823dac64c49b5f6da5f48886c9a895662d7f9a9cd47c8cedb13",
+    "the install action, installing Intentional with the Intentional Action: the Action with command: none, and yq as above",
   ],
   [
     "ff571945a331da9e9dd9589a6631381561a9b7467d070d13e13cf4ffab5afcde",
@@ -1369,7 +1432,7 @@ const tokenSafeCode = new Map([
     "publish-npm.yml download, Download the npm tarballs: jq and download.sh",
   ],
   [
-    "1ec857e31c2acb77f5ee4ed6db3fac93f7cd88d5a9bd657a620b0077eb650c98",
+    "b4cc6590c51be516162257c33aed5db7abff3cf838798c7b77e822a28de53fdb",
     "publish-npm.yml publish, Install the npm client: npm install --global --ignore-scripts of a pinned npm",
   ],
   [
@@ -1422,7 +1485,7 @@ const templateClosure = (rendered, seeds, actionFolder) => {
   const include = (path) => {
     if (!rendered.templateFiles.has(path) || files.has(path)) return;
     const text = readFileSync(join(rendered.target, path), "utf8");
-    files.set(path, text);
+    files.set(path, withoutPins(text, rendered.pins));
     visit(text, /\.m?js$/.test(path) ? posix.dirname(path) : undefined);
   };
   const visit = (text, moduleFolder) => {
@@ -1457,7 +1520,7 @@ const unreviewedSteps = (scan, steps, context) =>
     if (step.run !== undefined) {
       const digest = sha256(
         JSON.stringify({
-          run: step.run,
+          run: withoutPins(step.run, rendered.pins),
           shell: step.shell ?? context.shell ?? null,
           workingDirectory:
             step["working-directory"] ?? context.workingDirectory ?? null,
@@ -1542,12 +1605,23 @@ const tokenJobsRunningCode = (rendered) => {
   return { jobs: Object.keys(found).sort(), found, seen: scan.seen };
 };
 
-// The jobs tokenJobsRunningCode finds in a copy of the render after change.
-const tokenJobsAfter = (change) => {
-  const rendered = renderedEveryWorkflow();
+// The jobs tokenJobsRunningCode finds in a copy of the render, from the
+// template or the copy of it given, after change.
+const tokenJobsAfter = (change, templateCopy) => {
+  const rendered = renderedEveryWorkflow(templateCopy);
   change(rendered);
   return tokenJobsRunningCode(rendered).jobs;
 };
+// The jobs that hold id-token: write, run the template's describe action,
+// and are not pending.
+const describingJobs = [
+  "publish-github-action-major-tag.yml publish",
+  "publish-github-release.yml publish",
+  "publish-homebrew.yml download",
+  "publish-npm.yml download",
+  "release.yml describe",
+  "smoke.yml download",
+];
 const appendTo = (rendered, path, text) =>
   writeFileSync(
     join(rendered.target, path),
@@ -1555,18 +1629,25 @@ const appendTo = (rendered, path, text) =>
   );
 
 describe("the OIDC tokens the rendered workflows can mint", () => {
-  test("stay out of every job that runs code no one has reviewed, but those pending", () => {
-    const { jobs, found, seen } = tokenJobsRunningCode(renderedEveryWorkflow());
-    const unexpected = Object.fromEntries(
-      Object.entries(found).filter(([job]) => !pendingTokenJobs.includes(job)),
-    );
-    assert.deepEqual(
-      jobs,
-      pendingTokenJobs,
-      `jobs holding id-token: write that run unreviewed code: ${JSON.stringify(unexpected, null, 2)}`,
-    );
+  test("stay out of every job that runs code no one has reviewed, but those pending, in either install mode", () => {
+    const seen = { code: new Set(), actions: new Set() };
+    for (const templateCopy of [template, otherInstallMode()]) {
+      const scan = tokenJobsRunningCode(renderedEveryWorkflow(templateCopy));
+      const unexpected = Object.fromEntries(
+        Object.entries(scan.found).filter(
+          ([job]) => !pendingTokenJobs.includes(job),
+        ),
+      );
+      assert.deepEqual(
+        scan.jobs,
+        pendingTokenJobs,
+        `jobs holding id-token: write that run unreviewed code: ${JSON.stringify(unexpected, null, 2)}`,
+      );
+      for (const digest of scan.seen.code) seen.code.add(digest);
+      for (const action of scan.seen.actions) seen.actions.add(action);
+    }
     // Each reviewed digest and each action on the list is still run by some
-    // job.
+    // job in one mode or the other.
     assert.deepEqual(
       [...tokenSafeCode.keys()].filter((digest) => !seen.code.has(digest)),
       [],
@@ -1577,6 +1658,74 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
       ),
       [],
     );
+  });
+
+  test("stay out of the same jobs after the template's pins change, in either install mode", () => {
+    const repinned = templateWithData(
+      [
+        `.data.intentional.action_sha = "${"1".repeat(40)}"`,
+        '.data.intentional.version = "9.8.7"',
+        `.data.intentional.sha256["linux-x86_64"] = "${"2".repeat(64)}"`,
+        `.data.intentional.sha256["linux-arm64"] = "${"3".repeat(64)}"`,
+        '.data.yq.version = "5.0.1"',
+        `.data.yq.sha256["linux-x86_64"] = "${"4".repeat(64)}"`,
+        `.data.yq.sha256["linux-arm64"] = "${"5".repeat(64)}"`,
+        '.data.npm_version = "12.0.1"',
+        '.data.node_version = "26"',
+        '.data.cargo_version = "1.95.0"',
+        '.data.verdaccio_version = "7.0.1"',
+        `.data.actions |= map_values("${"6".repeat(40)} # v99.0.0")`,
+      ].join(" | "),
+    );
+    for (const templateCopy of [repinned, otherInstallMode(repinned)])
+      assert.deepEqual(
+        tokenJobsAfter(() => {}, templateCopy),
+        pendingTokenJobs,
+        templateCopy,
+      );
+    // The Intentional Action from another repository is not the one on the
+    // list, and the install action that calls it is not the one reviewed.
+    const elsewhere = templateWithData(
+      '.data.intentional.repository = "someone-else/intentional-cli" | del(.data.intentional.bootstrap_repository)',
+    );
+    assert.deepEqual(
+      tokenJobsAfter(() => {}, elsewhere),
+      [...pendingTokenJobs, ...describingJobs].sort(),
+    );
+  });
+
+  test("would be found where the Intentional Action runs other than to install the pinned release", () => {
+    const { pins } = renderedEveryWorkflow();
+    const approved = tokenSafeActions(pins)["wyrd-company/intentional-cli"];
+    const pinned = `wyrd-company/intentional-cli@${approved.commit}`;
+    const after = (step) =>
+      tokenJobsAfter((rendered) =>
+        editYaml(
+          rendered,
+          ".github/workflows/release.yml",
+          `.jobs.report.steps += [${JSON.stringify(step)}]`,
+        ),
+      );
+    // As the install action calls it.
+    assert.deepEqual(
+      after({ uses: pinned, with: approved.inputs }),
+      pendingTokenJobs,
+    );
+    for (const step of [
+      { uses: pinned, with: { ...approved.inputs, command: "check" } },
+      { uses: pinned, with: { ...approved.inputs, "working-directory": "." } },
+      { uses: pinned, with: { command: "none" } },
+      { uses: "wyrd-company/intentional-cli@main", with: approved.inputs },
+      {
+        uses: `wyrd-company/intentional-cli@${"7".repeat(40)}`,
+        with: approved.inputs,
+      },
+    ])
+      assert.deepEqual(
+        after(step),
+        [...pendingTokenJobs, "release.yml report"].sort(),
+        JSON.stringify(step),
+      );
   });
 
   test("would be found where a listed action is used at another reference or with other inputs", () => {
@@ -1709,15 +1858,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     // A script in the folder of a composite action.
     assert.deepEqual(
       after("describe/describe.sh", "npm ci\n"),
-      [
-        ...pendingTokenJobs,
-        "publish-github-action-major-tag.yml publish",
-        "publish-github-release.yml publish",
-        "publish-homebrew.yml download",
-        "publish-npm.yml download",
-        "release.yml describe",
-        "smoke.yml download",
-      ].sort(),
+      [...pendingTokenJobs, ...describingJobs].sort(),
     );
     // The module of a node action.
     assert.deepEqual(
