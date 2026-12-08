@@ -1283,10 +1283,6 @@ const tokenSafeCode = new Map([
     "publish-npm.yml publish, Publish the staged tarballs: openssl, curl, jq, and npm publish --ignore-scripts of each staged tarball",
   ],
   [
-    "7030ec1a7221de4c909f726ec8478cd827ae4e5c239601b7bc5bd69eb1279de2",
-    "publish-crates-io.yml publish, Publish crates: jq, curl, cargo metadata --no-deps and cargo publish --no-verify, which build nothing, though Cargo reads the repository's .cargo/config.toml",
-  ],
-  [
     "6fa768cd20843a6e7b8de65e834bdeb297e040d099303319952c43375ce89935",
     "publish-github-action-major-tag.yml publish, Point the major tag: branch-refs.sh, jq, git, and older-anchors.mjs, which runs intentional verify",
   ],
@@ -1302,12 +1298,15 @@ const tokenSafeCode = new Map([
 
 // The jobs holding id-token: write that run code beyond those: each runs
 // the repository's code, its build, formula, smoke or announce action, its
-// npm lifecycle scripts, or its staged files. Moving their dispatch
+// npm lifecycle scripts, its staged files, or Cargo in its checkout, which
+// runs any credential provider the checkout's Cargo configuration names,
+// even with --no-verify. Moving their dispatch
 // verification out waits on the decision wyrd-company/intentional-release#45
 // asks for; until then this list fails the test when a job joins it, and
 // when one leaves it without the list being updated.
 const pendingTokenJobs = [
   "announce.yml announce",
+  "publish-crates-io.yml publish",
   "release.yml build",
   "release.yml prepare",
   "smoke.yml action",
@@ -1563,7 +1562,6 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
       after("describe/describe.sh", "npm ci\n"),
       [
         ...pendingTokenJobs,
-        "publish-crates-io.yml publish",
         "publish-github-action-major-tag.yml publish",
         "publish-github-release.yml publish",
         "publish-homebrew.yml download",
