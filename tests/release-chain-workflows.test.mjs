@@ -1219,8 +1219,8 @@ const tokenSafeCode = new Map([
     "the stage action: reads the prepared files and uploads them to the draft with fetch",
   ],
   [
-    "b2ffc8ab59346adfe24ffceeb63da4d6e84d1c8249ec97c8c60a81e973f03427",
-    "the install action: downloads Intentional, and yq, with curl, and checks their pinned SHA-256 digests",
+    "fb2e6f1d9eaf4035a5583c336d595aacd5ec54b0af5670894a4a9aa3448fcc9d",
+    "the install action: downloads Intentional, and yq, with curl under connect, per-attempt and retry-window limits, and checks their pinned SHA-256 digests",
   ],
   [
     "ff571945a331da9e9dd9589a6631381561a9b7467d070d13e13cf4ffab5afcde",
