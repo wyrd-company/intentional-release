@@ -1073,7 +1073,7 @@ const renderedEveryWorkflow = () => {
   return { target, templateFiles: everyWorkflowRender.templateFiles };
 };
 
-const readYaml = (file) => JSON.parse(ok("yq", ["-o=json", ".", file]));
+const readYamlFile = (file) => JSON.parse(ok("yq", ["-o=json", ".", file]));
 const editYaml = (rendered, path, expression) =>
   ok("yq", ["-i", expression, join(rendered.target, path)]);
 
@@ -1083,7 +1083,7 @@ const workflowsIn = (rendered) =>
   filesIn(rendered.target)
     .filter((path) => path.startsWith(".github/workflows/"))
     .map((path) => {
-      const workflow = readYaml(join(rendered.target, path));
+      const workflow = readYamlFile(join(rendered.target, path));
       assert.equal(typeof workflow?.jobs, "object", `${path} has jobs`);
       return { file: path.slice(".github/workflows/".length), workflow };
     });
@@ -1402,7 +1402,7 @@ const unreviewedSteps = (rendered, steps, context, seen) =>
     seen.add(digest);
     // A composite action's run steps are in its files. The actions it uses
     // are each checked in turn.
-    const action = readYaml(join(rendered.target, file));
+    const action = readYamlFile(join(rendered.target, file));
     const inner = (action.runs?.steps ?? []).filter(
       (innerStep) => innerStep.uses !== undefined,
     );
