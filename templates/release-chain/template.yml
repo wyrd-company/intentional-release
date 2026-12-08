@@ -25,9 +25,13 @@ data:
   # Intentional Release's URL, which is also the audience of the OIDC token
   # each workflow signs in with.
   service_url: https://release.intentional.foo
-  # The Intentional the workflows install, with the SHA-256 digest of each of
-  # its Linux archives.
+  # The Intentional Action and the verified release it installs. Once the
+  # first release is published in the CLI repository, update the version and
+  # both digests together and remove bootstrap_repository.
   intentional:
+    repository: wyrd-company/intentional-cli
+    action_sha: cc0e67c37af8555a664c0a42566b8d4c30e7bef7
+    bootstrap_repository: wyrd-company/intentional
     version: "0.5.1"
     sha256:
       linux-x86_64: b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2

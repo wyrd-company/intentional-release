@@ -51,6 +51,19 @@ const ok = (command, args, options) => {
   return result.stdout.trim();
 };
 
+const readYaml = (path, expression) =>
+  JSON.parse(ok("yq", ["-o=json", expression, path]));
+const intentionalPin = () =>
+  readYaml(join(template, "template.yml"), ".data.intentional");
+const installSteps = (rendered) =>
+  readYaml(
+    join(
+      rendered.target,
+      ".github/actions/intentional-release/install/action.yml",
+    ),
+    ".runs.steps",
+  );
+
 // Git as a fresh runner has it: no user or system configuration.
 const gitHome = mkdtempSync(join(scratch, "git-home-"));
 const gitEnv = {
@@ -68,7 +81,10 @@ writeFileSync(
 
 describe("the tools the workflows are checked with", () => {
   test("are on PATH", () => {
-    assert.match(ok("intentional", ["--version"]), /^intentional 0\.5\.1$/);
+    assert.equal(
+      ok("intentional", ["--version"]),
+      `intentional ${intentionalPin().version}`,
+    );
     assert.match(ok("actionlint", ["--version"]), /^\d+\.\d+\.\d+/);
     // actionlint checks run: scripts with shellcheck only when it finds it.
     assert.match(ok("shellcheck", ["--version"]), /^version: 0\.11\.0$/m);
@@ -686,31 +702,78 @@ esac
     assert.match(release, /needs: \[describe, prepare, stage\]/);
   });
 
-  test("install the pinned Intentional, checked against its digests", () => {
-    const install = renderIntentional().text(
-      ".github/actions/intentional-release/install/action.yml",
+  test("verify the original release archives while the bootstrap pin is set", () => {
+    const original = {
+      bootstrap_repository: "wyrd-company/intentional",
+      version: "0.5.1",
+      sha256: {
+        "linux-x86_64":
+          "b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2",
+        "linux-arm64":
+          "e445b2d8a1dabe3b5172f4c9c914826c4b2c92ccabd3e8fc02f9d2a2dc978033",
+      },
+    };
+    const [install] = installSteps(
+      renderWithIntentionalPin({
+        ...intentionalPin(),
+        ...original,
+      }),
     );
-    assert.match(install, /INTENTIONAL_VERSION: "0\.5\.1"/);
-    assert.match(
-      install,
-      /INTENTIONAL_SHA256_X86_64: "b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2"/,
-    );
-    assert.match(install, /sha256sum --check --strict/);
+    assert.deepEqual(install.env, {
+      INTENTIONAL_REPOSITORY: original.bootstrap_repository,
+      INTENTIONAL_VERSION: original.version,
+      INTENTIONAL_SHA256_X86_64: original.sha256["linux-x86_64"],
+      INTENTIONAL_SHA256_ARM64: original.sha256["linux-arm64"],
+    });
+    assert.match(install.run, /\$INTENTIONAL_REPOSITORY\/releases\/download/);
+    assert.match(install.run, /sha256sum --check --strict/);
   });
+
+  test("switch to the pinned install-only Action after the CLI publishes a release", () => {
+    const { repository, action_sha } = intentionalPin();
+    const next = {
+      repository,
+      action_sha,
+      version: "0.7.0",
+      sha256: {
+        "linux-x86_64": "a".repeat(64),
+        "linux-arm64": "b".repeat(64),
+      },
+    };
+    const rendered = renderWithIntentionalPin(next);
+    const [install, yq] = installSteps(rendered);
+    assert.equal(repository, "wyrd-company/intentional-cli");
+    assert.match(action_sha, /^[a-f0-9]{40}$/);
+    assert.deepEqual(install, {
+      uses: `${repository}@${action_sha}`,
+      with: {
+        command: "",
+        "intentional-version": next.version,
+        "archive-sha256": `\${{ runner.arch == 'ARM64' && '${next.sha256["linux-arm64"]}' || '${next.sha256["linux-x86_64"]}' }}`,
+      },
+    });
+    assert.deepEqual(yq, installSteps(renderIntentional())[1]);
+    actionlint(rendered.target);
+  });
+
+  const renderWithIntentionalPin = (pin) => {
+    const copy = mkdtempSync(join(scratch, "cli-pin-"));
+    cpSync(template, copy, { recursive: true });
+    ok(
+      "yq",
+      ["-i", ".data.intentional = env(PIN)", join(copy, "template.yml")],
+      {
+        env: { PIN: JSON.stringify(pin) },
+      },
+    );
+    return renderIntentional(intentionalAnswers, { templateCopy: copy });
+  };
 
   test("install the pinned yq for the cut's hook check, checked against its digests", () => {
     const rendered = renderIntentional();
-    const install = JSON.parse(
-      ok("yq", [
-        "-o=json",
-        ".runs.steps",
-        join(
-          rendered.target,
-          ".github/actions/intentional-release/install/action.yml",
-        ),
-      ]),
+    const step = installSteps(rendered).find(
+      ({ name }) => name === "Install yq 4.54.3",
     );
-    const step = install.find(({ name }) => name === "Install yq 4.54.3");
     assert.ok(step, "the install action has a step that installs yq");
     assert.equal(step.if, "inputs.yq == 'true'");
     assert.deepEqual(step.env, {
