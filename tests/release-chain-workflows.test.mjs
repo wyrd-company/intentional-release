@@ -805,19 +805,57 @@ cp "$FIXTURE_ARCHIVE" "\${@: -2:1}"
     }
   });
 
-  test("bounds the retries of every download in the bootstrap installer", () => {
-    const text = readFileSync(
-      join(renderIntentional().target, installActionPath),
-      "utf8",
+  // The bootstrap renders only while the CLI has no release of its own;
+  // releasing the CLI removes bootstrap_repository from the checked-in pin,
+  // so bootstrap tests render this fixture rather than the real pin.
+  const bootstrapPin = () => ({
+    ...intentionalPin(),
+    bootstrap_repository: "fixture-org/intentional-bootstrap",
+  });
+
+  test("bound every download in the bootstrap installer", () => {
+    const rendered = renderWithIntentionalPin(bootstrapPin());
+    const scripts = installSteps(rendered)
+      .filter((step) => step.run)
+      .map((step) => step.run.replace(/\\\n\s*/g, " "));
+    const downloads = scripts.flatMap(
+      (script) => script.match(/^\s*curl .*$/gm) ?? [],
     );
-    const downloads = text.match(/curl [^\n]*\n[^\n]*/g) ?? [];
     assert.equal(
       downloads.length,
       2,
       "the bootstrap installer downloads Intentional and yq",
     );
+    // Each bound appears once with its value, so a later option cannot
+    // override it: the connection, each attempt, and when retries stop.
+    const bounds = {
+      "--connect-timeout": "20",
+      "--max-time": "300",
+      "--retry-max-time": "120",
+      "--retry": "5",
+    };
     for (const download of downloads) {
-      assert.match(download, /--connect-timeout 20 --retry-max-time 120/);
+      const args = download.trim().split(/\s+/);
+      for (const [option, value] of Object.entries(bounds)) {
+        const at = args.flatMap((arg, index) =>
+          arg === option ? [index] : [],
+        );
+        assert.equal(at.length, 1, `${option} once in: ${download}`);
+        assert.equal(
+          args[at[0] + 1],
+          value,
+          `${option} ${value} in: ${download}`,
+        );
+      }
+      assert.ok(
+        !args.some(
+          (arg) =>
+            /^-[^-]*m/.test(arg) ||
+            arg.startsWith("--max-time=") ||
+            arg.startsWith("--retry-max-time="),
+        ),
+        `no other form sets a bound in: ${download}`,
+      );
     }
   });
 
@@ -851,7 +889,7 @@ cp "$FIXTURE_ARCHIVE" "\${@: -2:1}"
       "the setup list asks to allow the pinned Action",
     );
     assert.ok(
-      !setupList(renderIntentional().result).some((line) =>
+      !setupList(renderWithIntentionalPin(bootstrapPin()).result).some((line) =>
         line.includes("allows only selected actions"),
       ),
       "the bootstrap installs no third-party Action",
