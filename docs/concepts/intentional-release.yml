@@ -87,5 +87,3 @@ exclusions:
   - Protecting a repository's release process from its own owner.
   - Changing a repository's accountability level as it matures, which is
     the owner's own practice.
-  - Offering the service to other organizations as a hosted service, until
-    the organization's own use gives a baseline of its cost and usage.
