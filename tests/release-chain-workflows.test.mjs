@@ -1071,6 +1071,8 @@ const renderedEveryWorkflow = () => {
 };
 
 const readYaml = (file) => JSON.parse(ok("yq", ["-o=json", ".", file]));
+const editYaml = (rendered, path, expression) =>
+  ok("yq", ["-i", expression, join(rendered.target, path)]);
 
 // Every workflow in the repository: every file under .github/workflows,
 // whatever its extension, since GitHub runs .yaml files as it does .yml.
@@ -1154,6 +1156,29 @@ describe("the secrets the rendered workflows pass", () => {
   });
 });
 
+// Whether a job's GITHUB_TOKEN can mint an OIDC token: id-token: write, or
+// write-all, in the job's own permissions if it sets any, or else in its
+// workflow's. With neither, GitHub's default grants no id-token to a
+// workflow an event starts, but a workflow that another calls gets its
+// caller's, so it is taken to hold one.
+const triggers = (workflow) =>
+  typeof workflow.on === "string"
+    ? [workflow.on]
+    : Array.isArray(workflow.on)
+      ? workflow.on
+      : Object.keys(workflow.on ?? {});
+const mintsToken = (workflow, job) => {
+  const permissions =
+    job.permissions !== undefined
+      ? job.permissions
+      : workflow.permissions !== undefined
+        ? workflow.permissions
+        : triggers(workflow).includes("workflow_call")
+          ? "write-all"
+          : {};
+  return permissions === "write-all" || permissions?.["id-token"] === "write";
+};
+
 // The actions a job holding id-token: write may use besides the template's
 // own: the pinned actions that run none of the repository's code.
 const tokenSafeActions = new Set([
@@ -1223,16 +1248,72 @@ const untrustedSteps = (job) =>
 
 const tokenJobsRunningCode = (jobs) =>
   jobs
-    .filter(({ job }) => job.permissions?.["id-token"] === "write")
+    .filter(({ workflow, job }) => mintsToken(workflow, job))
     .filter(({ job }) => untrustedSteps(job).length > 0)
     .map(({ name }) => name)
     .sort();
+
+// The jobs tokenJobsRunningCode finds in a copy of the render after change.
+const tokenJobsAfter = (change) => {
+  const rendered = renderedEveryWorkflow();
+  change(rendered);
+  return tokenJobsRunningCode(jobsIn(rendered));
+};
 
 describe("the OIDC tokens the rendered workflows can mint", () => {
   test("stay out of every job that runs the repository's code, but those pending", () => {
     assert.deepEqual(
       tokenJobsRunningCode(jobsIn(renderedEveryWorkflow())),
       pendingTokenJobs,
+    );
+  });
+
+  test("would be found in a job that gets id-token: write from its workflow", () => {
+    assert.deepEqual(
+      tokenJobsAfter((rendered) => {
+        // Neither job sets permissions of its own.
+        editYaml(
+          rendered,
+          ".github/workflows/abandon.yml",
+          '.permissions["id-token"] = "write"',
+        );
+        editYaml(
+          rendered,
+          ".github/workflows/release-contents.yml",
+          '.permissions = "write-all"',
+        );
+        // Both of version.yml's jobs do, and theirs replace the workflow's.
+        editYaml(
+          rendered,
+          ".github/workflows/version.yml",
+          '.permissions = "write-all"',
+        );
+      }),
+      [
+        ...pendingTokenJobs,
+        "abandon.yml abandon",
+        "release-contents.yml release-contents",
+      ].sort(),
+    );
+  });
+
+  test("would be found in a called workflow that sets no permissions, whatever its extension", () => {
+    assert.deepEqual(
+      tokenJobsAfter((rendered) =>
+        writeFileSync(
+          join(rendered.target, ".github/workflows/checks.yaml"),
+          [
+            "on: workflow_call",
+            "jobs:",
+            "  test:",
+            "    runs-on: ubuntu-latest",
+            "    steps:",
+            "      - run: npm test",
+            "",
+          ].join("\n"),
+        ),
+      ),
+      [...pendingTokenJobs, "checks.yaml test"].sort(),
     );
   });
 
