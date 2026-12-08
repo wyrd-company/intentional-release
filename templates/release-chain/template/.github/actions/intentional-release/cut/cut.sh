@@ -42,6 +42,8 @@ plan_data=".github/intentional/plan.json"
 model=".intentional/release-model.json"
 plan_file="$work/intentional-plan.json"
 attempt="${GITHUB_RUN_ATTEMPT:-1}"
+run_id="${GITHUB_RUN_ID:-}"
+cut_ref="refs/heads/intentional-release/cut/$run_id"
 
 case "$route" in
   direct | pull-request) ;;
@@ -116,6 +118,11 @@ report_release() {
   output event-body "$3"
 }
 
+cleanup_candidate() {
+  delete_release_branch git "$candidate_ref" "$1" \
+    "A person can delete it once no release pull request is open and the latest release on the default branch is tagged."
+}
+
 # Tags the release a plan names at the commit checked out in the directory
 # given, pushes its tags with the branch updates given, all or none, and
 # writes the step outputs that report it. The plan data comes from that
@@ -123,7 +130,7 @@ report_release() {
 tag_and_push() {
   local plan="$1" directory="$2" phase="$3"
   shift 3
-  local units event_body release tagged anchor found
+  local units event_body release tagged anchor found record empty_tree branches
   local tags=() push_options=(--atomic) push_refs=("$@")
   # Everything the report needs is worked out before anything is pushed.
   units="$(units_of "$plan")"
@@ -147,11 +154,19 @@ tag_and_push() {
       return 1
     fi
   fi
-  push_cut "$phase" "$tagged" "${anchor#refs/heads/}" "${push_options[@]}" origin "${push_refs[@]}" "${tags[@]}"
-  if [[ "$phase" == landed ]] && [[ "$route" == pull-request ]]; then
-    delete_release_branch git "$candidate_ref" "$marker_was" \
-      "A person can delete it once no release pull request is open and the latest release on the default branch is tagged."
+  branches="${anchor#refs/heads/}"
+  if [[ -n "$run_id" ]]; then
+    # Keep this record branch out of the release's history and leave its tree
+    # empty so it cannot serve as a branch tip with the release's workflows.
+    empty_tree="$(git mktree </dev/null)"
+    record="$(git commit-tree "$empty_tree" \
+      -m "Record release cut for workflow run $run_id" -m "$tagged $marker_was")"
+    push_options+=(--force-with-lease="$cut_ref:")
+    push_refs+=("$record:$cut_ref")
+    branches="${branches:+$branches and }${cut_ref#refs/heads/}"
   fi
+  push_cut "$phase" "$tagged" "$branches" "${push_options[@]}" origin "${push_refs[@]}" "${tags[@]}"
+  cleanup_candidate "$marker_was"
   report_release "$release" "$units" "$event_body"
 }
 
@@ -217,55 +232,60 @@ plan_from_parent() {
   git worktree remove --force "$work/planned-from"
 }
 
-# An atomic push can land before the runner learns its outcome. On a rerun,
-# require every planned annotated tag to point to the landed commit on
-# origin, then give the report job the plan from that commit.
-report_and_exit_if_tagged() {
-  local commit="$1" tag tags found units release event_body
+# A rerun looks up the commit recorded by its own atomic push. If the
+# push never landed, the rerun can still cut normally at the current tip.
+recover_cut() {
+  local tip="$1" record metadata commit marker tag tags found units release event_body
+  if [[ -z "$run_id" ]]; then
+    echo "No workflow run ID is available to recover a cut."
+    return 0
+  fi
+  record="$(remote_oid git "$cut_ref")"
+  if [[ -z "$record" ]]; then
+    echo "Run $run_id has no recorded cut on origin."
+    return 0
+  fi
+  git fetch --quiet origin "$cut_ref"
+  if [[ "$(git rev-parse FETCH_HEAD)" != "$record" ]]; then
+    echo "The recorded cut for run $run_id changed during recovery."
+    exit 0
+  fi
+  metadata="$(git show --no-patch --format=%b "$record")"
+  read -r commit marker <<<"$metadata"
+  if ! git merge-base --is-ancestor "$commit" "$tip"; then
+    echo "The recorded cut at $commit is no longer on $default_branch."
+    exit 0
+  fi
+  plan_from_parent "$commit"
   tags="$(jq --raw-output '.tags[].name' "$plan_file")"
-  [[ -n "$tags" ]] || return 0
+  if [[ -z "$tags" ]]; then
+    echo "The plan for the recorded cut at $commit has no tags."
+    exit 0
+  fi
   while IFS= read -r tag; do
     found="$(remote_oid git "refs/tags/$tag^{}")"
-    [[ "$found" == "$commit" ]] || return 0
+    if [[ "$found" != "$commit" ]]; then
+      echo "Tag $tag on origin does not point to the recorded cut at $commit (found ${found:-no annotated tag})."
+      exit 0
+    fi
   done <<<"$tags"
   git show "$commit:$plan_data" >"$work/landed-plan-data.json"
   units="$(units_of "$plan_file")"
   release="$(jq --raw-output '.[0].tag' <<<"$units")"
   event_body="$(release_event "$work/landed-plan-data.json" "$units")"
-  echo "Reporting the already-tagged release $release at $commit."
+  cleanup_candidate "$marker"
+  echo "Reporting the already-tagged release $release at $commit for run $run_id."
   report_release "$release" "$units" "$event_body"
   exit 0
 }
 
-recover_moved_cut() {
-  local head="$1" tip="$2" pending commit
-  git merge-base --is-ancestor "$head" "$tip" || return 0
-  pending="$(intentional status --json | jq '.intents | length')"
-  if ((pending == 0)); then
-    commit="$(version_commit)" || return 0
-    plan_from_parent "$commit"
-  elif [[ "$route" == direct ]]; then
-    # A direct cut with pending intents pushed its version commit as the
-    # immediate first-parent child of the CI commit.
-    commit="$(git rev-list --reverse --first-parent --ancestry-path "$head..$tip" | sed -n '1p')"
-    [[ -n "$commit" && "$(git rev-parse "$commit^1")" == "$head" &&
-      "$(version_commit "$commit")" == "$commit" ]] || return 0
-    intentional plan >"$plan_file"
-  else
-    return 0
-  fi
-  report_and_exit_if_tagged "$commit"
-}
-
-# A new cut runs only at the default branch's tip. A rerun for an older
-# commit can still report a cut whose tags have already landed.
 git fetch --quiet origin "refs/heads/$default_branch"
 head="$(git rev-parse HEAD)"
 tip="$(git rev-parse FETCH_HEAD)"
+if ((attempt > 1)); then
+  recover_cut "$tip"
+fi
 if [[ "$head" != "$tip" ]]; then
-  if ((attempt > 1)); then
-    recover_moved_cut "$head" "$tip"
-  fi
   echo "$default_branch has moved on from $head to $tip; the run for its newer commit cuts instead."
   exit 0
 fi
@@ -390,9 +410,6 @@ while IFS= read -r tag; do
   fi
 done < <(jq --raw-output '.tags[].name' "$plan_file")
 if ((missing == 0)); then
-  if ((attempt > 1)); then
-    report_and_exit_if_tagged "$commit"
-  fi
   echo "No intent is pending, and the last release, $(summary "$plan_file"), is tagged."
   exit 0
 fi

@@ -1096,6 +1096,7 @@ const repository = ({
         env: {
           GITHUB_OUTPUT: output,
           GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_RUN_ID: "",
           GIT_AUTHOR_NAME: "github-actions[bot]",
           GIT_COMMITTER_NAME: "github-actions[bot]",
           ...env,
@@ -1180,6 +1181,7 @@ const releaseStarted = (outputs) => {
 const actionTarget = "github-action-major-tag";
 const anchorPrefix = "refs/heads/intentional-release/anchor/";
 const markerRef = "refs/heads/intentional-release/candidate";
+const cutRef = (runId) => `refs/heads/intentional-release/cut/${runId}`;
 const nextRef = "refs/heads/intentional-release/next";
 
 const hasRef = (repo, ref) =>
@@ -1296,13 +1298,17 @@ test("an anchor created just before the atomic tag push prevents all release wri
   const main = repo.at("main");
   const anchor = `${anchorPrefix}1.0.1`;
   const stale = repo.cut("direct", {
-    env: raceCutPush(repo, "refs/tags/1.0.1", anchor, main),
+    env: {
+      ...raceCutPush(repo, "refs/tags/1.0.1", anchor, main),
+      GITHUB_RUN_ID: "4001",
+    },
   });
   assert.equal(stale.status, 1, stale.stdout + stale.stderr);
   assert.match(stale.stderr, /stale info/);
   assert.equal(repo.at(anchor), main);
   assert.equal(repo.at("main"), main);
   assert.equal(hasRef(repo, "refs/tags/1.0.1"), false);
+  assert.equal(hasRef(repo, cutRef("4001")), false);
 });
 
 test("publishes the Action unit's floating tag at the release commit and refuses a different unit commit", async (t) => {
@@ -1965,7 +1971,9 @@ describe("the cut on the default branch route", () => {
     repo.change("app", "patch", "Fix the app.");
     repo.change("app-docs", "minor", "Document the fix.");
     const ciCommit = repo.at("main");
-    const first = repo.cut("direct", { env: loseAtomicPushResponse(repo) });
+    const first = repo.cut("direct", {
+      env: { ...loseAtomicPushResponse(repo), GITHUB_RUN_ID: "4001" },
+    });
     assert.equal(first.status, 1, first.stdout + first.stderr);
     assert.match(first.stderr, /Connection lost after pushing the refs/);
     assert.deepEqual(first.outputs, {});
@@ -1973,12 +1981,24 @@ describe("the cut on the default branch route", () => {
     assert.equal(repo.at("main^1"), ciCommit);
     assert.deepEqual(repo.tagsAt("main"), ["1.0.1", "app-docs@0.1.1"]);
     assert.equal(repo.at(`${anchorPrefix}1.0.1`), landed);
+    const record = cutRef("4001");
+    assert.equal(
+      ok("git", ["show", "--no-patch", "--format=%b", record], {
+        cwd: repo.origin,
+      }),
+      landed,
+    );
+    assert.equal(ok("git", ["ls-tree", record], { cwd: repo.origin }), "");
 
     repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
     const tip = repo.at("main");
     const again = repo.cut("direct", {
       directory: repo.checkout(ciCommit),
-      env: { GITHUB_RUN_ATTEMPT: "2", AFTER_APPLY: "exit 99" },
+      env: {
+        GITHUB_RUN_ID: "4001",
+        GITHUB_RUN_ATTEMPT: "2",
+        AFTER_APPLY: "exit 99",
+      },
     });
     assert.equal(again.status, 0, again.stdout + again.stderr);
     assert.equal(again.outputs.release, "1.0.1");
@@ -2008,12 +2028,37 @@ describe("the cut on the default branch route", () => {
     assert.deepEqual(service.index.checkRuns, [9001]);
   });
 
+  test("a rerun that found a release already tagged reports nothing", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    const released = repo.cut("direct", { env: { GITHUB_RUN_ID: "4001" } });
+    assert.equal(released.outputs.release, "1.0.1");
+
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    const ciCommit = repo.at("main");
+    const first = repo.cut("direct", { env: { GITHUB_RUN_ID: "4002" } });
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.deepEqual(first.outputs, {});
+    assert.match(first.stdout, /the last release, app 1\.0\.1, is tagged/);
+
+    const again = repo.cut("direct", {
+      directory: repo.checkout(ciCommit),
+      env: { GITHUB_RUN_ID: "4002", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.match(again.stdout, /Run 4002 has no recorded cut/);
+    assert.equal(hasRef(repo, cutRef("4002")), false);
+  });
+
   test("a rerun requires every planned tag on origin to point to the landed commit", () => {
     const repo = repository();
     repo.change("app", "patch", "Fix the app.");
     repo.change("app-docs", "minor", "Document the fix.");
     const ciCommit = repo.at("main");
-    const first = repo.cut("direct", { env: loseAtomicPushResponse(repo) });
+    const first = repo.cut("direct", {
+      env: { ...loseAtomicPushResponse(repo), GITHUB_RUN_ID: "4001" },
+    });
     assert.equal(first.status, 1, first.stdout + first.stderr);
     const landed = repo.at("main");
     const checkout = repo.checkout(ciCommit);
@@ -2024,12 +2069,16 @@ describe("the cut on the default branch route", () => {
 
     const again = repo.cut("direct", {
       directory: checkout,
-      env: { GITHUB_RUN_ATTEMPT: "2" },
+      env: { GITHUB_RUN_ID: "4001", GITHUB_RUN_ATTEMPT: "2" },
     });
     assert.equal(again.status, 0, again.stdout + again.stderr);
     assert.deepEqual(again.outputs, {});
     assert.equal(repo.at("main"), landed);
     assert.equal(repo.at("app-docs@0.1.1^{commit}"), ciCommit);
+    assert.match(
+      again.stdout,
+      /Tag app-docs@0\.1\.1 on origin does not point to/,
+    );
   });
 
   test("a release that carries no unit a target publishes has no publish target", () => {
@@ -2097,12 +2146,63 @@ describe("the cut on the default branch route", () => {
 });
 
 describe("the cut on the release pull request route", () => {
+  for (const markerMoved of [false, true]) {
+    const cleanup = markerMoved
+      ? "keeps a newer candidate marker"
+      : "cleans up its candidate marker";
+    test(`recovers a landed pull request after main advances and ${cleanup}`, () => {
+      const repo = repository({
+        requiresPullRequests: true,
+        targets: [actionTarget],
+      });
+      repo.change("app", "patch", "Fix the app.");
+      assert.equal(repo.cut("pull-request").outputs["pull-request"], "true");
+      const candidate = repo.at(markerRef);
+      const landed = landCandidate(repo);
+      assert.notEqual(candidate, landed);
+
+      const first = repo.cut("pull-request", {
+        env: { ...loseAtomicPushResponse(repo), GITHUB_RUN_ID: "4001" },
+      });
+      assert.equal(first.status, 1, first.stdout + first.stderr);
+      assert.match(first.stderr, /Connection lost after pushing the refs/);
+      assert.deepEqual(first.outputs, {});
+      assert.deepEqual(repo.tagsAt(landed), ["1.0.1"]);
+      assert.equal(repo.at(markerRef), candidate);
+
+      repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+      if (markerMoved) {
+        repo.change("app", "patch", "Fix the app again.");
+        assert.equal(repo.cut("pull-request").outputs["pull-request"], "true");
+        assert.notEqual(repo.at(markerRef), candidate);
+      }
+      const tip = repo.at("main");
+      const marker = repo.at(markerRef);
+      const again = repo.cut("pull-request", {
+        directory: repo.checkout(landed),
+        env: { GITHUB_RUN_ID: "4001", GITHUB_RUN_ATTEMPT: "2" },
+      });
+      assert.equal(again.status, 0, again.stdout + again.stderr);
+      assert.equal(again.outputs.release, "1.0.1");
+      assert.equal(
+        releaseStarted(again.outputs).targets[actionTarget].kind,
+        actionTarget,
+      );
+      assert.equal(repo.at("main"), tip);
+      if (markerMoved) {
+        assert.equal(repo.at(markerRef), marker);
+      } else {
+        assert.equal(hasRef(repo, markerRef), false);
+      }
+    });
+  }
+
   test("a rerun of an already-open release reports the same plan and opens it only once", async () => {
     const repo = repository({ requiresPullRequests: true });
     repo.change("app", "patch", "Fix the app.");
     assert.equal(repo.cut("pull-request").status, 0);
     const landed = landCandidate(repo);
-    const first = repo.cut("pull-request");
+    const first = repo.cut("pull-request", { env: { GITHUB_RUN_ID: "4001" } });
     assert.equal(first.status, 0, first.stdout + first.stderr);
     assert.equal(first.outputs.release, "1.0.1");
 
@@ -2120,7 +2220,7 @@ describe("the cut on the release pull request route", () => {
 
     const again = repo.cut("pull-request", {
       directory: repo.checkout(landed),
-      env: { GITHUB_RUN_ATTEMPT: "2" },
+      env: { GITHUB_RUN_ID: "4001", GITHUB_RUN_ATTEMPT: "2" },
     });
     assert.equal(again.status, 0, again.stdout + again.stderr);
     assert.deepEqual(again.outputs, first.outputs);
