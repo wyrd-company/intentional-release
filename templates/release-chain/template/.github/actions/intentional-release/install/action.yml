@@ -27,7 +27,7 @@ runs:
         directory="$RUNNER_TEMP/intentional-$INTENTIONAL_VERSION"
         mkdir -p "$directory"
         curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-          --retry 5 --retry-all-errors --output "$directory/$asset.tar.gz" \
+          --retry 5 --retry-all-errors --connect-timeout 20 --retry-max-time 120 --output "$directory/$asset.tar.gz" \
           "https://github.com/$INTENTIONAL_REPOSITORY/releases/download/$INTENTIONAL_VERSION/$asset.tar.gz"
         echo "$digest  $directory/$asset.tar.gz" | sha256sum --check --strict
         tar --extract --gzip --file "$directory/$asset.tar.gz" --directory "$directory" --strip-components 1 "$asset/intentional"
@@ -57,7 +57,7 @@ runs:
         directory="$RUNNER_TEMP/yq-$YQ_VERSION"
         mkdir -p "$directory"
         curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-          --retry 5 --retry-all-errors --output "$directory/yq" \
+          --retry 5 --retry-all-errors --connect-timeout 20 --retry-max-time 120 --output "$directory/yq" \
           "https://github.com/mikefarah/yq/releases/download/v$YQ_VERSION/$asset"
         echo "$digest  $directory/yq" | sha256sum --check --strict
         chmod +x "$directory/yq"

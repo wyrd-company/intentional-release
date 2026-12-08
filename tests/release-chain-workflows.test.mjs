@@ -22,6 +22,7 @@ import {
   intentionalModel,
   planProblems,
   scratch,
+  setupList,
   template,
   validator,
 } from "./fixtures/release-chain/render.mjs";
@@ -804,6 +805,22 @@ cp "$FIXTURE_ARCHIVE" "\${@: -2:1}"
     }
   });
 
+  test("bounds the retries of every download in the bootstrap installer", () => {
+    const text = readFileSync(
+      join(renderIntentional().target, installActionPath),
+      "utf8",
+    );
+    const downloads = text.match(/curl [^\n]*\n[^\n]*/g) ?? [];
+    assert.equal(
+      downloads.length,
+      2,
+      "the bootstrap installer downloads Intentional and yq",
+    );
+    for (const download of downloads) {
+      assert.match(download, /--connect-timeout 20 --retry-max-time 120/);
+    }
+  });
+
   test("switch to the pinned install-only Action after the CLI publishes a release", () => {
     const { repository, action_sha } = intentionalPin();
     const next = {
@@ -828,6 +845,17 @@ cp "$FIXTURE_ARCHIVE" "\${@: -2:1}"
       },
     });
     assert.deepEqual(yq, installSteps(renderIntentional())[1]);
+    const allow = `- If your organization or repository allows only selected actions, allow ${repository}@${action_sha}, which installs Intentional in every workflow of this chain.`;
+    assert.ok(
+      setupList(rendered.result).includes(allow),
+      "the setup list asks to allow the pinned Action",
+    );
+    assert.ok(
+      !setupList(renderIntentional().result).some((line) =>
+        line.includes("allows only selected actions"),
+      ),
+      "the bootstrap installs no third-party Action",
+    );
     actionlint(rendered.target);
     ok(
       "task",
