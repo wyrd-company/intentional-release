@@ -119,15 +119,17 @@ const intentionalFiles = [
 ];
 
 const intentionalSetup = [
+  "- Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the README describes.",
+  "- If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.",
   "- Install the Intentional Release GitHub App on this repository. Installing it registers the repository with Intentional Release.",
   "- Add the action ./.github/actions/build-release, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. release.yml runs it for each of x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-pc-windows-msvc.",
   "- Add the action ./.github/actions/smoke-release, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.",
   "- Have ./.github/actions/smoke-release add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.",
-  "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, it writes to output a formula for version that installs the GitHub Release files in files-directory from release's GitHub Release.",
+  "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use release in archive download URLs and version for the formula version; write the formula to output using the files in files-directory.",
   "- Reserve intentional-release/ for the release chain. Its branches include intentional-release/next, intentional-release/candidate and the branches under intentional-release/anchor/. Let GitHub Actions create, force-push and delete branches matching intentional-release/**/* in your branch protection rules and rulesets. You can delete the candidate marker once no release pull request is open and the latest release on the default branch is tagged. You can delete an anchor once its release has ended and no major-tag publish run for it is queued or in progress in GitHub.",
   "- On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: intentional-core, intentional-cli.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: @wyrd-company/intentional.",
-  "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. When it is unset, the installer uses its normal download path.",
+  "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.",
   "- Let publish-homebrew.yml push to wyrd-company/homebrew-tools: add a deploy key with write access to that repository, and save its private key in this repository as the Actions secret HOMEBREW_TAP_DEPLOY_KEY.",
   "- Add the action ./.github/actions/announce-release. It takes release (the release's tag), release-url (the public GitHub Release URL, or empty when there is no GitHub Release target), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.",
 ];
@@ -447,9 +449,11 @@ describe("release chain template", () => {
       "- In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.";
     const stricterItem =
       "- In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.";
-    const [app, build, smoke, action, formula, ...credentials] =
+    const [retire, renovate, app, build, smoke, action, formula, ...credentials] =
       intentionalSetup;
     assert.deepEqual(setupList(route.result), [
+      retire,
+      renovate,
       app,
       build,
       smoke,
@@ -459,6 +463,8 @@ describe("release chain template", () => {
       ...credentials,
     ]);
     assert.deepEqual(setupList(stricter.result), [
+      retire,
+      renovate,
       app,
       build,
       smoke,
