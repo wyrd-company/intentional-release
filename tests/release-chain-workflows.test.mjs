@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -10,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { RELEASE_JOB_NAMES } from "../src/github/run.ts";
 import { stage } from "../templates/release-chain/template/.github/actions/intentional-release/stage/index.mjs";
 import {
@@ -55,14 +57,10 @@ const readYaml = (path, expression) =>
   JSON.parse(ok("yq", ["-o=json", expression, path]));
 const intentionalPin = () =>
   readYaml(join(template, "template.yml"), ".data.intentional");
+const installActionPath =
+  ".github/actions/intentional-release/install/action.yml";
 const installSteps = (rendered) =>
-  readYaml(
-    join(
-      rendered.target,
-      ".github/actions/intentional-release/install/action.yml",
-    ),
-    ".runs.steps",
-  );
+  readYaml(join(rendered.target, installActionPath), ".runs.steps");
 
 // Git as a fresh runner has it: no user or system configuration.
 const gitHome = mkdtempSync(join(scratch, "git-home-"));
@@ -702,16 +700,59 @@ esac
     assert.match(release, /needs: \[describe, prepare, stage\]/);
   });
 
-  test("verify the original release archives while the bootstrap pin is set", () => {
+  test("pin a SHA-256 digest for each Intentional runner architecture", () => {
+    const { sha256 } = intentionalPin();
+    for (const platform of ["linux-x86_64", "linux-arm64"]) {
+      assert.match(sha256[platform], /^[a-f0-9]{64}$/i, platform);
+    }
+  });
+
+  test("verify each architecture's bootstrap archive before installing it", () => {
+    const directory = mkdtempSync(join(scratch, "bootstrap-"));
+    const bin = join(directory, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "uname"),
+      '#!/usr/bin/env bash\ncase "$1" in -s) echo Linux ;; -m) echo "$FIXTURE_ARCH" ;; *) exit 1 ;; esac\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+[[ "\${@: -1}" == "$FIXTURE_URL" ]]
+cp "$FIXTURE_ARCHIVE" "\${@: -2:1}"
+`,
+      { mode: 0o755 },
+    );
+    const archives = [
+      ["linux-x86_64", "x86_64"],
+      ["linux-arm64", "aarch64"],
+    ].map(([platform, arch]) => {
+      const asset = `intentional-${platform}`;
+      const archive = join(directory, `${asset}.tar.gz`);
+      mkdirSync(join(directory, asset));
+      const pack = (message) => {
+        writeFileSync(
+          join(directory, asset, "intentional"),
+          `#!/usr/bin/env bash\necho "${message}"\n`,
+          { mode: 0o755 },
+        );
+        ok("tar", ["-czf", archive, "-C", directory, asset]);
+      };
+      const versionOutput = `fixture Intentional for ${platform}`;
+      pack(versionOutput);
+      const digest = createHash("sha256")
+        .update(readFileSync(archive))
+        .digest("hex");
+      return { platform, arch, asset, archive, versionOutput, digest, pack };
+    });
     const original = {
-      bootstrap_repository: "wyrd-company/intentional",
-      version: "0.5.1",
-      sha256: {
-        "linux-x86_64":
-          "b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2",
-        "linux-arm64":
-          "e445b2d8a1dabe3b5172f4c9c914826c4b2c92ccabd3e8fc02f9d2a2dc978033",
-      },
+      bootstrap_repository: "fixture-org/intentional-bootstrap",
+      version: "0.6.0",
+      sha256: Object.fromEntries(
+        archives.map(({ platform, digest }) => [platform, digest]),
+      ),
     };
     const [install] = installSteps(
       renderWithIntentionalPin({
@@ -725,8 +766,42 @@ esac
       INTENTIONAL_SHA256_X86_64: original.sha256["linux-x86_64"],
       INTENTIONAL_SHA256_ARM64: original.sha256["linux-arm64"],
     });
-    assert.match(install.run, /\$INTENTIONAL_REPOSITORY\/releases\/download/);
-    assert.match(install.run, /sha256sum --check --strict/);
+    for (const { arch, asset, archive, versionOutput, pack } of archives) {
+      const runInstaller = () => {
+        const runner = mkdtempSync(join(directory, "runner-"));
+        const installed = join(runner, `intentional-${original.version}`);
+        const pathFile = join(runner, "github-path");
+        writeFileSync(pathFile, "");
+        const result = run("bash", ["-c", install.run], {
+          env: {
+            ...install.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            RUNNER_TEMP: runner,
+            GITHUB_PATH: pathFile,
+            FIXTURE_ARCH: arch,
+            FIXTURE_ARCHIVE: archive,
+            FIXTURE_URL: `https://github.com/${original.bootstrap_repository}/releases/download/${original.version}/${asset}.tar.gz`,
+          },
+        });
+        return {
+          ...result,
+          addedPath: readFileSync(pathFile, "utf8").trim(),
+          installed,
+        };
+      };
+
+      const verified = runInstaller();
+      assert.equal(verified.status, 0, verified.stdout + verified.stderr);
+      assert.ok(verified.stdout.includes(versionOutput));
+      assert.equal(verified.addedPath, verified.installed);
+
+      pack("Tampered fixture");
+      const mismatch = runInstaller();
+      assert.equal(mismatch.status, 1, mismatch.stdout + mismatch.stderr);
+      assert.match(mismatch.stderr, /computed checksum did NOT match/);
+      assert.equal(mismatch.addedPath, "");
+      assert.ok(!existsSync(join(mismatch.installed, "intentional")));
+    }
   });
 
   test("switch to the pinned install-only Action after the CLI publishes a release", () => {
@@ -747,13 +822,21 @@ esac
     assert.deepEqual(install, {
       uses: `${repository}@${action_sha}`,
       with: {
-        command: "",
+        command: "none",
         "intentional-version": next.version,
         "archive-sha256": `\${{ runner.arch == 'ARM64' && '${next.sha256["linux-arm64"]}' || '${next.sha256["linux-x86_64"]}' }}`,
       },
     });
     assert.deepEqual(yq, installSteps(renderIntentional())[1]);
     actionlint(rendered.target);
+    ok(
+      "task",
+      [
+        "lint:yaml-format",
+        `YAML_PATH=${join(rendered.target, installActionPath)}`,
+      ],
+      { cwd: fileURLToPath(new URL("../", import.meta.url)) },
+    );
   });
 
   const renderWithIntentionalPin = (pin) => {

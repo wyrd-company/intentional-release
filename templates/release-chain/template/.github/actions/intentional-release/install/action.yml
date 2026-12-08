@@ -36,12 +36,9 @@ runs:
 {%- else %}
     - uses: {{ intentional.repository }}@{{ intentional.action_sha }}
       with:
-        command: ""
+        command: none
         intentional-version: {{ intentional.version | tojson }}
-        archive-sha256: >-
-          {{ "${{ " }}runner.arch == 'ARM64' &&
-          '{{ intentional.sha256["linux-arm64"] }}' ||
-          '{{ intentional.sha256["linux-x86_64"] }}' {{ "}}" }}
+        archive-sha256: {{ "${{ " }}runner.arch == 'ARM64' && '{{ intentional.sha256["linux-arm64"] }}' || '{{ intentional.sha256["linux-x86_64"] }}' {{ "}}" }}
 {%- endif %}
     - name: Install yq {{ yq.version }}
       if: inputs.yq == 'true'
