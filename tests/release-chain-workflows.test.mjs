@@ -1777,6 +1777,52 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     );
   });
 
+  test("would be refused where the template tests a pin in a condition", () => {
+    // A job the template renders only for one value of a pin is missing
+    // from the render with stand-in pins, so that render is not the real
+    // one with other pins, and the structure check says so.
+    const conditional = templateWithFile(
+      "template/.github/workflows/release.yml",
+      (text) =>
+        `${text.trimEnd()}\n{% if node_version == "24" %}\n  extra:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n    steps:\n      - run: npm test\n{% endif %}\n`,
+    );
+    assert.notDeepEqual(
+      structureOf(renderedEveryWorkflow(withStandInPins(conditional))),
+      structureOf(renderedEveryWorkflow(conditional)),
+    );
+  });
+
+  test("would be found running code from outside the template, even with a reviewed fingerprint", () => {
+    const rendered = renderedEveryWorkflow(withStandInPins());
+    editYaml(
+      rendered,
+      ".github/workflows/release.yml",
+      [
+        '.jobs.report.steps += [{"uses": "./.github/actions/build-release"}]',
+        '.jobs.report.container = "ghcr.io/example/build:1"',
+        '.jobs.report.services.cache.image = "ghcr.io/example/cache:1"',
+      ].join(" | "),
+    );
+    const job = tokenJobsRunningCode(rendered).found["release.yml report"];
+    const digest = job
+      .map((what) => what.match(/^the job \(([0-9a-f]{64})\)$/)?.[1])
+      .find(Boolean);
+    assert.ok(digest, JSON.stringify(job));
+    tokenSafeCode.set(digest, "release.yml report with outside code");
+    try {
+      assert.deepEqual(
+        tokenJobsRunningCode(rendered).found["release.yml report"],
+        [
+          "runs in a container",
+          "starts services",
+          "uses ./.github/actions/build-release",
+        ],
+      );
+    } finally {
+      tokenSafeCode.delete(digest);
+    }
+  });
+
   test("leave no value template.yml declares that is neither a pin nor named as not one", () => {
     const data = readYaml(join(template, "template.yml"), ".data");
     assert.deepEqual(unclassifiedData(data), []);
