@@ -9,7 +9,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { RELEASE_JOB_NAMES } from "../src/github/run.ts";
@@ -101,6 +101,9 @@ const renderIntentional = (answers = intentionalAnswers, options) => {
     { release_model: intentionalModel, ...answers },
     options,
   );
+  // The files the template wrote, apart from the repository's own beside
+  // them.
+  rendered.templateFiles = new Set(filesIn(rendered.target));
   if (answers.hooks?.length) {
     cpSync(
       fixturePath("hook-workflows/publish-docs.yml"),
@@ -1067,7 +1070,7 @@ const renderedEveryWorkflow = () => {
   everyWorkflowRender ??= renderIntentional(everyWorkflowAnswers);
   const target = mkdtempSync(join(scratch, "every-workflow-"));
   cpSync(everyWorkflowRender.target, target, { recursive: true });
-  return { target };
+  return { target, templateFiles: everyWorkflowRender.templateFiles };
 };
 
 const readYaml = (file) => JSON.parse(ok("yq", ["-o=json", ".", file]));
@@ -1179,8 +1182,8 @@ const mintsToken = (workflow, job) => {
   return permissions === "write-all" || permissions?.["id-token"] === "write";
 };
 
-// The actions a job holding id-token: write may use besides the template's
-// own: the pinned actions that run none of the repository's code.
+// The pinned actions a job holding id-token: write may use: each runs none
+// of the repository's code.
 const tokenSafeActions = new Set([
   "actions/checkout",
   "actions/download-artifact",
@@ -1189,30 +1192,115 @@ const tokenSafeActions = new Set([
   "dtolnay/rust-toolchain",
   "rust-lang/crates-io-auth-action",
 ]);
-// The template's run steps that such a job may run, each read for what it
-// runs: the template's own scripts, gh, git and jq, and the pinned Cargo and
-// npm only where they run no package's code. Cargo publishes with
-// --no-verify, which builds nothing, and npm publishes a staged tarball and
-// installs its own client with --ignore-scripts.
-const tokenSafeRuns = new Set([
-  "Check the step",
-  "Choose the event",
-  "Commit and push the staged formula",
-  "Delete the reported cut record",
-  "Download files from the draft",
-  "Download the npm tarballs",
-  "Download the staged formula",
-  "Ensure the staging folder exists for target-free releases",
-  "Install the npm client for trusted publishing",
-  "Point the major tag at the release commit",
-  "Publish crates in dependency order",
-  "Publish the staged draft",
-  "Publish the staged tarballs with trusted publishing",
-  "Record the attempt that asked",
-  "Select the files for this smoke step",
+
+// The code a job holding id-token: write may run besides those actions, by
+// the SHA-256 of what it runs. For a run step that is its script, shell,
+// working directory and the names of its environment variables, with each
+// of the template's files the script names. For one of the template's
+// actions it is the files in the action's folder, with each of the
+// template's files they name, and the names of the step's environment
+// variables. Each was read and runs none of the repository's code: the
+// template's scripts and actions, gh, git, jq, curl and coreutils, the
+// Intentional and yq the template installs at pinned digests, Cargo where
+// it builds nothing, and npm where it runs no package's scripts. A change
+// to any of it changes its digest, so the job fails the test below until
+// the new code is read and its digest added here.
+const tokenSafeCode = new Map([
+  [
+    "d8736427872fe2c10a8a2fab6a525f822fa425e7ab0095c865905ab5d0efe3ee",
+    "the verify action: asks Intentional Release with the run's OIDC token, and imports only Node's crypto, fs and timers",
+  ],
+  [
+    "0615c28908461e5f742bbbcb82161519b0f4f39cb13e9e49ba1377060c5cbab4",
+    "the report action: posts the step's event to Intentional Release, as verify does",
+  ],
+  [
+    "e8d469bed22a05b0c28eb31558ab96669785553eaf5c4cb345b710c21593f28a",
+    "the stage action: reads the prepared files and uploads them to the draft with fetch",
+  ],
+  [
+    "b2ffc8ab59346adfe24ffceeb63da4d6e84d1c8249ec97c8c60a81e973f03427",
+    "the install action: downloads Intentional, and yq, with curl, and checks their pinned SHA-256 digests",
+  ],
+  [
+    "ff571945a331da9e9dd9589a6631381561a9b7467d070d13e13cf4ffab5afcde",
+    "the describe action: describe.sh runs git, intentional verify, jq, sed, and awk over the changelog",
+  ],
+  [
+    "ae2dccf9c272d9e33a0211218636f109febf79a7dda4532fca857abe35a93cc9",
+    "release.yml describe, Check the step: compares STEP",
+  ],
+  [
+    "20c8e644723bd5c419bc06e9a9436097c231403056f3ffb7700d30d67103abda",
+    "run-<hook>.yml verify, Check the step: compares STEP",
+  ],
+  [
+    "da068e0f381715b0d880986502e225abd7033ff3418aa72560e03013d6f6497a",
+    "run-<hook>.yml verify, Record the attempt that asked: echo",
+  ],
+  [
+    "6275637ad5b521e6e20eb2b7af7a99bff4ebd8a1df44728986e176be5aa577ec",
+    "run-<hook>.yml report, Choose the event: echo",
+  ],
+  [
+    "1f65481b91065c7ad9897d92a64cef3969ca9b195e03e29871b34b214773fd95",
+    "release.yml report, Choose the event: jq and echo",
+  ],
+  [
+    "3148ee92b5f071a85691f779589e19668ff6a4d1ea95d82f90dbc65d4ee48903",
+    "smoke.yml report, Choose the event: jq and echo",
+  ],
+  [
+    "3e295181b44336b2964bd80878afe00b6485196dfc6f171db0b9ebcba6d715b4",
+    "release.yml stage, Ensure the staging folder exists: mkdir",
+  ],
+  [
+    "a0af197868bfb700ca4a4ae620dcd468d101cfe8786693d041b4a76fa7c0d55b",
+    "smoke.yml download, Select the files: jq over the plan data",
+  ],
+  [
+    "521497abbe5d5a71d1b4a60fb7c471ebb25769f60d6325c723a61865eca087f4",
+    "smoke.yml download, Download files from the draft: jq, and download.sh, which runs gh api, jq and sha256sum",
+  ],
+  [
+    "a703d8e5ded44e7ca3fb174ff76de1a665eb624e90af2409da154f2140414a6f",
+    "publish-homebrew.yml download, Download the staged formula: jq and download.sh",
+  ],
+  [
+    "490cc039d634fdbd5bf7e812eb473069b3b2cddebc2d92f48940483e4a1e81e5",
+    "publish-homebrew.yml publish, Commit and push the staged formula: realpath, install and git in the tap's checkout",
+  ],
+  [
+    "2a9424a1f314a7da8a5b7b5d7f81dfce55b3f4a8189594f921f7cfb707542726",
+    "publish-npm.yml download, Download the npm tarballs: jq and download.sh",
+  ],
+  [
+    "1ec857e31c2acb77f5ee4ed6db3fac93f7cd88d5a9bd657a620b0077eb650c98",
+    "publish-npm.yml publish, Install the npm client: npm install --global --ignore-scripts of a pinned npm",
+  ],
+  [
+    "e9c8d0544d617467bc3acb81d62b5167e8ae14cbae98f43f6ff2c450634ec742",
+    "publish-npm.yml publish, Publish the staged tarballs: openssl, curl, jq, and npm publish --ignore-scripts of each staged tarball",
+  ],
+  [
+    "7030ec1a7221de4c909f726ec8478cd827ae4e5c239601b7bc5bd69eb1279de2",
+    "publish-crates-io.yml publish, Publish crates: jq, curl, cargo metadata --no-deps and cargo publish --no-verify, which build nothing, though Cargo reads the repository's .cargo/config.toml",
+  ],
+  [
+    "6fa768cd20843a6e7b8de65e834bdeb297e040d099303319952c43375ce89935",
+    "publish-github-action-major-tag.yml publish, Point the major tag: branch-refs.sh, jq, git, and older-anchors.mjs, which runs intentional verify",
+  ],
+  [
+    "4254f54b10c6b81a7d4eab7dbd7dcf941838b12fd43a9eb0eb9aae8b7d8a24b9",
+    "publish-github-release.yml publish, Publish the staged draft: jq and gh release",
+  ],
+  [
+    "e07007d89fe9b954a0c9ec80f3c433c94c372ec96ff7c53756fe9c330800ba13",
+    "version.yml report, Delete the reported cut record: branch-refs.sh and git push",
+  ],
 ]);
 
-// The jobs holding id-token: write whose steps go beyond those: each runs
+// The jobs holding id-token: write that run code beyond those: each runs
 // the repository's code, its build, formula, smoke or announce action, its
 // npm lifecycle scripts, or its staged files. Moving their dispatch
 // verification out waits on the decision wyrd-company/intentional-release#45
@@ -1229,42 +1317,166 @@ const pendingTokenJobs = [
   "smoke.yml npm",
 ];
 
-// The steps of a job that run code the template did not write or vet.
-const untrustedSteps = (job) =>
-  job.uses
-    ? [`calls ${job.uses}`]
-    : (job.steps ?? [])
-        .map((step) =>
-          step.uses
-            ? step.uses.startsWith("./.github/actions/intentional-release/") ||
-              tokenSafeActions.has(step.uses.replace(/@.*/, ""))
-              ? undefined
-              : `uses ${step.uses}`
-            : tokenSafeRuns.has(step.name)
-              ? undefined
-              : `runs ${step.name ?? step.id ?? step.run}`,
-        )
-        .filter((step) => step !== undefined);
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
-const tokenJobsRunningCode = (jobs) =>
-  jobs
-    .filter(({ workflow, job }) => mintsToken(workflow, job))
-    .filter(({ job }) => untrustedSteps(job).length > 0)
-    .map(({ name }) => name)
-    .sort();
+// The template's files that the seeds name, and those they name in turn,
+// with their contents: a path under the template's actions, a file of a
+// composite action named from $GITHUB_ACTION_PATH, and a module's relative
+// import. A seed is a script's text, or one of the template's files, which
+// is included itself.
+const templateClosure = (rendered, seeds, actionFolder) => {
+  const files = new Map();
+  const include = (path) => {
+    if (!rendered.templateFiles.has(path) || files.has(path)) return;
+    const text = readFileSync(join(rendered.target, path), "utf8");
+    files.set(path, text);
+    visit(text, /\.m?js$/.test(path) ? posix.dirname(path) : undefined);
+  };
+  const visit = (text, moduleFolder) => {
+    const named = [
+      ...text.matchAll(/\.github\/actions\/intentional-release\/[\w./-]+/g),
+    ].map(([path]) => path.replace(/\.+$/, ""));
+    if (actionFolder !== undefined)
+      for (const [, path] of text.matchAll(
+        /(?:\$\{?GITHUB_ACTION_PATH\}?|\$\{\{\s*github\.action_path\s*\}\})\/([\w./-]+)/g,
+      ))
+        named.push(posix.join(actionFolder, path.replace(/\.+$/, "")));
+    if (moduleFolder !== undefined)
+      for (const [, path] of text.matchAll(
+        /\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g,
+      ))
+        named.push(posix.join(moduleFolder, path));
+    for (const path of named) include(posix.normalize(path));
+  };
+  for (const seed of seeds)
+    if (seed.path !== undefined) include(seed.path);
+    else visit(seed.text);
+  return Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b)));
+};
+
+// What steps run that is not reviewed code. The context holds the
+// environment, shell and working directory the job and workflow give them.
+const unreviewedSteps = (rendered, steps, context, seen) =>
+  steps.flatMap((step, index) => {
+    const label = step.name ?? step.id ?? step.uses ?? `step ${index + 1}`;
+    const env = Object.keys({ ...context.env, ...step.env }).sort();
+    if (step.run !== undefined) {
+      const digest = sha256(
+        JSON.stringify({
+          run: step.run,
+          shell: step.shell ?? context.shell ?? null,
+          workingDirectory:
+            step["working-directory"] ?? context.workingDirectory ?? null,
+          env,
+          files: templateClosure(rendered, [{ text: step.run }]),
+        }),
+      );
+      seen.add(digest);
+      return tokenSafeCode.has(digest) ? [] : [`runs "${label}" (${digest})`];
+    }
+    const uses = step.uses ?? "";
+    if (!uses.startsWith("./")) {
+      const action = uses.replace(/@.*/, "");
+      if (tokenSafeActions.has(action) && env.length === 0) return [];
+      return [`uses ${uses}${env.length > 0 ? ` with env ${env}` : ""}`];
+    }
+    // A local action: the template's own, whose files are reviewed, or the
+    // repository's.
+    const folder = posix.normalize(uses.slice(2)).replace(/\/$/, "");
+    const file = ["action.yml", "action.yaml"]
+      .map((name) => posix.join(folder, name))
+      .find((path) => rendered.templateFiles.has(path));
+    if (file === undefined) return [`uses ${uses}`];
+    const digest = sha256(
+      JSON.stringify({
+        env,
+        files: templateClosure(
+          rendered,
+          [...rendered.templateFiles]
+            .filter((path) => path.startsWith(`${folder}/`))
+            .map((path) => ({ path })),
+          folder,
+        ),
+      }),
+    );
+    seen.add(digest);
+    // A composite action's run steps are in its files. The actions it uses
+    // are each checked in turn.
+    const action = readYaml(join(rendered.target, file));
+    const inner = (action.runs?.steps ?? []).filter(
+      (innerStep) => innerStep.uses !== undefined,
+    );
+    return [
+      ...(tokenSafeCode.has(digest) ? [] : [`uses ${uses} (${digest})`]),
+      ...unreviewedSteps(rendered, inner, { env: {} }, seen),
+    ];
+  });
+
+// What a job runs that is not reviewed code: its steps, the workflow it
+// calls unless the template wrote it (its jobs are checked in their own
+// right), and a container or services it runs.
+const unreviewedInJob = (rendered, workflow, job, seen) => [
+  ...(job.uses === undefined ||
+  rendered.templateFiles.has(posix.normalize(job.uses))
+    ? []
+    : [`calls ${job.uses}`]),
+  ...(job.container === undefined ? [] : ["runs in a container"]),
+  ...(job.services === undefined ? [] : ["starts services"]),
+  ...unreviewedSteps(
+    rendered,
+    job.steps ?? [],
+    {
+      env: { ...workflow.env, ...job.env },
+      shell: job.defaults?.run?.shell ?? workflow.defaults?.run?.shell,
+      workingDirectory:
+        job.defaults?.run?.["working-directory"] ??
+        workflow.defaults?.run?.["working-directory"],
+    },
+    seen,
+  ),
+];
+
+// The jobs holding id-token: write that run code no one has reviewed, what
+// each runs that is not, and the digest of every script and action of the
+// template those jobs run.
+const tokenJobsRunningCode = (rendered) => {
+  const seen = new Set();
+  const found = {};
+  for (const { name, workflow, job } of jobsIn(rendered))
+    if (mintsToken(workflow, job)) {
+      const unreviewed = unreviewedInJob(rendered, workflow, job, seen);
+      if (unreviewed.length > 0) found[name] = unreviewed;
+    }
+  return { jobs: Object.keys(found).sort(), found, seen };
+};
 
 // The jobs tokenJobsRunningCode finds in a copy of the render after change.
 const tokenJobsAfter = (change) => {
   const rendered = renderedEveryWorkflow();
   change(rendered);
-  return tokenJobsRunningCode(jobsIn(rendered));
+  return tokenJobsRunningCode(rendered).jobs;
 };
+const appendTo = (rendered, path, text) =>
+  writeFileSync(
+    join(rendered.target, path),
+    readFileSync(join(rendered.target, path), "utf8") + text,
+  );
 
 describe("the OIDC tokens the rendered workflows can mint", () => {
-  test("stay out of every job that runs the repository's code, but those pending", () => {
+  test("stay out of every job that runs code no one has reviewed, but those pending", () => {
+    const { jobs, found, seen } = tokenJobsRunningCode(renderedEveryWorkflow());
+    const unexpected = Object.fromEntries(
+      Object.entries(found).filter(([job]) => !pendingTokenJobs.includes(job)),
+    );
     assert.deepEqual(
-      tokenJobsRunningCode(jobsIn(renderedEveryWorkflow())),
+      jobs,
       pendingTokenJobs,
+      `jobs holding id-token: write that run unreviewed code: ${JSON.stringify(unexpected, null, 2)}`,
+    );
+    // Each reviewed digest is still run by some job.
+    assert.deepEqual(
+      [...tokenSafeCode.keys()].filter((digest) => !seen.has(digest)),
+      [],
     );
   });
 
@@ -1317,22 +1529,131 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     );
   });
 
-  test("would be found in a job that gains a step running the repository's code", () => {
-    const jobs = jobsIn(renderedEveryWorkflow());
-    const report = jobs.find(({ name }) => name === "release.yml report");
-    assert.equal(report.job.permissions["id-token"], "write");
-    report.job.steps.push({ uses: "./.github/actions/build-release" });
-    const stage = jobs.find(({ name }) => name === "release.yml stage");
-    stage.job.steps.push({ name: "Install", run: "npm install" });
-    const hook = jobs.find(({ name }) => name === "run-docs.yml hook");
-    hook.job.permissions["id-token"] = "write";
+  test("would be found where a reviewed step runs another command under its name", () => {
     assert.deepEqual(
-      tokenJobsRunningCode(jobs),
+      tokenJobsAfter((rendered) =>
+        editYaml(
+          rendered,
+          ".github/workflows/release.yml",
+          '(.jobs.stage.steps[] | select(.name == "Ensure the staging folder exists for target-free releases")).run = "npm run build"',
+        ),
+      ),
+      [...pendingTokenJobs, "release.yml stage"].sort(),
+    );
+  });
+
+  test("would be found where a file of the template that a reviewed step runs changes", () => {
+    const actions = ".github/actions/intentional-release";
+    const after = (path, text) =>
+      tokenJobsAfter((rendered) =>
+        appendTo(rendered, `${actions}/${path}`, text),
+      );
+    // A script a run step names by its path.
+    assert.deepEqual(
+      after("publish/download.sh", "npm ci\n"),
       [
         ...pendingTokenJobs,
+        "publish-homebrew.yml download",
+        "publish-npm.yml download",
+        "smoke.yml download",
+      ].sort(),
+    );
+    // A script in the folder of a composite action.
+    assert.deepEqual(
+      after("describe/describe.sh", "npm ci\n"),
+      [
+        ...pendingTokenJobs,
+        "publish-crates-io.yml publish",
+        "publish-github-action-major-tag.yml publish",
+        "publish-github-release.yml publish",
+        "publish-homebrew.yml download",
+        "publish-npm.yml download",
+        "release.yml describe",
+        "smoke.yml download",
+      ].sort(),
+    );
+    // The module of a node action.
+    assert.deepEqual(
+      after("stage/index.mjs", 'import "node:child_process";\n'),
+      [...pendingTokenJobs, "release.yml stage"].sort(),
+    );
+    // A module the actions import.
+    const imported = after("service.mjs", 'import "node:child_process";\n');
+    for (const job of [
+      "release.yml report",
+      "release.yml stage",
+      "run-docs.yml verify",
+    ])
+      assert.ok(imported.includes(job), job);
+    // A file a composite action's script names from $GITHUB_ACTION_PATH.
+    const rendered = renderedEveryWorkflow();
+    assert.deepEqual(
+      Object.keys(
+        templateClosure(
+          rendered,
+          [{ text: 'source "$GITHUB_ACTION_PATH/../branch-refs.sh"' }],
+          `${actions}/describe`,
+        ),
+      ),
+      [`${actions}/branch-refs.sh`],
+    );
+  });
+
+  test("would be found where a step's shell or environment changes what it runs", () => {
+    assert.deepEqual(
+      tokenJobsAfter((rendered) => {
+        editYaml(
+          rendered,
+          ".github/workflows/release.yml",
+          '.jobs.stage.env.BASH_ENV = "./ci/environment.sh"',
+        );
+        editYaml(
+          rendered,
+          ".github/workflows/release.yml",
+          '(.jobs.report.steps[] | select(.name == "Choose the event")).shell = "node {0}"',
+        );
+      }),
+      [...pendingTokenJobs, "release.yml report", "release.yml stage"].sort(),
+    );
+  });
+
+  test("would be found in a job that gains a step, a grant, a container or services running the repository's code", () => {
+    assert.deepEqual(
+      tokenJobsAfter((rendered) => {
+        const release = ".github/workflows/release.yml";
+        editYaml(
+          rendered,
+          release,
+          '.jobs.report.steps += [{"uses": "./.github/actions/build-release"}]',
+        );
+        editYaml(
+          rendered,
+          release,
+          '.jobs.stage.steps += [{"name": "Install", "run": "npm install"}]',
+        );
+        editYaml(
+          rendered,
+          release,
+          '.jobs.describe.container = "ghcr.io/example/build:1"',
+        );
+        editYaml(
+          rendered,
+          ".github/workflows/version.yml",
+          '.jobs.report.services.cache.image = "ghcr.io/example/cache:1"',
+        );
+        editYaml(
+          rendered,
+          ".github/workflows/run-docs.yml",
+          '.jobs.hook.permissions["id-token"] = "write"',
+        );
+      }),
+      [
+        ...pendingTokenJobs,
+        "release.yml describe",
         "release.yml report",
         "release.yml stage",
         "run-docs.yml hook",
+        "version.yml report",
       ].sort(),
     );
   });
