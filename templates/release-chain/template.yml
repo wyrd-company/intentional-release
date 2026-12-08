@@ -30,7 +30,7 @@ data:
   # both digests together and remove bootstrap_repository.
   intentional:
     repository: wyrd-company/intentional-cli
-    action_sha: cea7b6d45187b163d3d80b671aae711eb5186080
+    action_sha: 34c60aef54bd1220ca8c754afabea18a25f3f68c
     bootstrap_repository: wyrd-company/intentional
     version: "0.5.1"
     sha256:
