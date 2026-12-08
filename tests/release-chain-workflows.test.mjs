@@ -1051,20 +1051,52 @@ const versionedTemplate = () => {
   return copy;
 };
 
-// Every job of every workflow Intentional's answers render, with every
-// publish target, the announcement, two hooks and the release pull request
-// route's stricter path, as workflow file and job.
-const renderedJobs = () => {
-  const rendered = renderIntentional({
-    ...intentionalAnswers,
-    requires_pull_requests: true,
-    release_contents_check: true,
-    hooks: intentionalHooks,
-  });
-  const workflows = filesIn(rendered.target).filter((path) =>
-    /^\.github\/workflows\/[^/]+\.yml$/.test(path),
+// Intentional's answers with every publish target, the announcement, two
+// hooks and the release pull request route's stricter path: every workflow
+// and job the template renders.
+const everyWorkflowAnswers = {
+  ...intentionalAnswers,
+  requires_pull_requests: true,
+  release_contents_check: true,
+  hooks: intentionalHooks,
+};
+let everyWorkflowRender;
+
+// A copy of that render, which the caller may change, rendered once.
+const renderedEveryWorkflow = () => {
+  everyWorkflowRender ??= renderIntentional(everyWorkflowAnswers);
+  const target = mkdtempSync(join(scratch, "every-workflow-"));
+  cpSync(everyWorkflowRender.target, target, { recursive: true });
+  return { target };
+};
+
+const readYaml = (file) => JSON.parse(ok("yq", ["-o=json", ".", file]));
+
+// Every workflow in the repository: every file under .github/workflows,
+// whatever its extension, since GitHub runs .yaml files as it does .yml.
+const workflowsIn = (rendered) =>
+  filesIn(rendered.target)
+    .filter((path) => path.startsWith(".github/workflows/"))
+    .map((path) => {
+      const workflow = readYaml(join(rendered.target, path));
+      assert.equal(typeof workflow?.jobs, "object", `${path} has jobs`);
+      return { file: path.slice(".github/workflows/".length), workflow };
+    });
+
+// Every job of every workflow, as workflow file and job.
+const jobsIn = (rendered) =>
+  workflowsIn(rendered).flatMap(({ file, workflow }) =>
+    Object.entries(workflow.jobs).map(([id, job]) => ({
+      name: `${file} ${id}`,
+      workflow,
+      job,
+    })),
   );
+
+test("every workflow the template renders is read", () => {
+  const files = workflowsIn(renderedEveryWorkflow()).map(({ file }) => file);
   for (const workflow of [
+    "abandon.yml",
     "announce.yml",
     "publish-crates-io.yml",
     "publish-github-action-major-tag.yml",
@@ -1072,32 +1104,53 @@ const renderedJobs = () => {
     "publish-homebrew.yml",
     "publish-npm.yml",
     "release-contents.yml",
+    "release.yml",
     "run-docs.yml",
     "run-product-page.yml",
+    "smoke.yml",
+    "version.yml",
   ])
-    assert.ok(workflows.includes(`.github/workflows/${workflow}`), workflow);
-  return workflows.flatMap((workflow) =>
-    Object.entries(
-      JSON.parse(
-        ok("yq", ["-o=json", ".jobs // {}", join(rendered.target, workflow)]),
-      ),
-    ).map(([id, job]) => ({
-      name: `${workflow.slice(".github/workflows/".length)} ${id}`,
-      job,
-    })),
-  );
+    assert.ok(files.includes(workflow), workflow);
+});
+
+// The jobs that pass a called workflow secrets: inherit, and the secrets
+// every other call passes, by job.
+const secretsPassed = (rendered) => {
+  const inherit = [];
+  const named = {};
+  for (const { name, job } of jobsIn(rendered)) {
+    if (job.secrets === "inherit") inherit.push(name);
+    else if (job.secrets !== undefined) named[name] = Object.keys(job.secrets);
+  }
+  return { inherit, named };
 };
 
 describe("the secrets the rendered workflows pass", () => {
   test("are never secrets: inherit, and for a hook only the secrets it names", () => {
-    const passed = {};
-    for (const { name, job } of renderedJobs()) {
-      assert.notEqual(job.secrets, "inherit", name);
-      if (job.secrets !== undefined) passed[name] = Object.keys(job.secrets);
-    }
-    assert.deepEqual(passed, {
-      "run-product-page.yml hook": ["DOCS_PUBLISHER_KEY"],
+    assert.deepEqual(secretsPassed(renderedEveryWorkflow()), {
+      inherit: [],
+      named: { "run-product-page.yml hook": ["DOCS_PUBLISHER_KEY"] },
     });
+  });
+
+  test("would be found inherited in a workflow of either extension", () => {
+    const rendered = renderedEveryWorkflow();
+    for (const file of ["docs-again.yaml", "docs-again"])
+      writeFileSync(
+        join(rendered.target, ".github/workflows", file),
+        [
+          "on: workflow_dispatch",
+          "jobs:",
+          "  docs:",
+          "    uses: ./.github/workflows/publish-docs.yml",
+          "    secrets: inherit",
+          "",
+        ].join("\n"),
+      );
+    assert.deepEqual(secretsPassed(rendered).inherit, [
+      "docs-again docs",
+      "docs-again.yaml docs",
+    ]);
   });
 });
 
@@ -1177,11 +1230,14 @@ const tokenJobsRunningCode = (jobs) =>
 
 describe("the OIDC tokens the rendered workflows can mint", () => {
   test("stay out of every job that runs the repository's code, but those pending", () => {
-    assert.deepEqual(tokenJobsRunningCode(renderedJobs()), pendingTokenJobs);
+    assert.deepEqual(
+      tokenJobsRunningCode(jobsIn(renderedEveryWorkflow())),
+      pendingTokenJobs,
+    );
   });
 
   test("would be found in a job that gains a step running the repository's code", () => {
-    const jobs = renderedJobs();
+    const jobs = jobsIn(renderedEveryWorkflow());
     const report = jobs.find(({ name }) => name === "release.yml report");
     assert.equal(report.job.permissions["id-token"], "write");
     report.job.steps.push({ uses: "./.github/actions/build-release" });
