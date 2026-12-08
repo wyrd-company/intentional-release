@@ -1306,13 +1306,16 @@ const reviewedTokenJobs = [
 // folder, over its path and content: what the jobs above can run, since
 // every action, script and workflow they use is one of these files. A
 // change to any of them fails the test below until the new content is read
-// and its digest updated here. The pins in template.yml are not among
-// these, so a re-pin changes none of them.
+// and its digest updated here. template.yml's is taken without its pins
+// and bootstrap repository, so a re-pin or the CLI's first release changes
+// none of them.
 const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "support/run-hook.yml":
     "eb240efb369baaa691e7b7a4904c83687874b932032500ec6127f78b560c014d",
+  "template.yml":
+    "658a3be410dade428bfe3f025b289c1f9ca2a68edff5b80d232754dccc3f2faf",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/cut/action.yml":
@@ -1404,25 +1407,46 @@ const pendingTokenJobs = [
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
-// The fingerprint of each file of the template, or of the copy given, by
-// its path in the template's folder. template.yml is checked apart: its
-// pins must have a pin's shape.
-const templateFingerprints = (copy = template) => {
-  pinsIn(readYaml(join(copy, "template.yml"), ".data"));
-  return Object.fromEntries(
-    filesIn(copy)
-      .filter((path) => path !== "template.yml")
-      .map((path) => [
-        path,
-        sha256(
-          JSON.stringify({
-            path,
-            content: readFileSync(join(copy, path), "utf8"),
-          }),
-        ),
-      ]),
+// template.yml as the template reads it, without the values automation
+// changes, at the places they are declared: each pin, which must have a
+// pin's shape, and the bootstrap repository, which the CLI's first release
+// removes and which until then must be the one reviewed. Everything else
+// in it decides what the template renders: the service URL the token is
+// for, the repository of the Intentional Action, the files copied without
+// Jinja, the hook workflows and the interview.
+const reviewedBootstrapRepository = "wyrd-company/intentional";
+const templateConfiguration = (copy) => {
+  const configuration = readYaml(join(copy, "template.yml"), ".");
+  const { data } = configuration;
+  for (const { path } of pinsIn(data))
+    delete path.slice(0, -1).reduce((at, key) => at[key], data)[path.at(-1)];
+  const bootstrap = data.intentional.bootstrap_repository;
+  assert.ok(
+    bootstrap === undefined || bootstrap === reviewedBootstrapRepository,
+    `template.yml bootstraps Intentional from ${bootstrap}`,
   );
+  delete data.intentional.bootstrap_repository;
+  return JSON.stringify(configuration);
 };
+
+// The fingerprint of each file of the template, or of the copy given, by
+// its path in the template's folder: template.yml without its pins and
+// bootstrap repository, and every other file as it is.
+const templateFingerprints = (copy = template) =>
+  Object.fromEntries(
+    filesIn(copy).map((path) => [
+      path,
+      sha256(
+        JSON.stringify({
+          path,
+          content:
+            path === "template.yml"
+              ? templateConfiguration(copy)
+              : readFileSync(join(copy, path), "utf8"),
+        }),
+      ),
+    ]),
+  );
 
 // The files of the template, or of the copy given, whose fingerprints are
 // not the reviewed ones, and the reviewed files that are gone.
@@ -1509,10 +1533,11 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
   });
 
   test("come only from files of the template whose fingerprints are reviewed", () => {
+    const unreviewed = unreviewedTemplate();
     assert.deepEqual(
-      unreviewedTemplate(),
+      unreviewed,
       [],
-      "A file of the template changed. Read the change: if a job above can now run the repository's code, move it to pendingTokenJobs. Then update its digest in reviewedTemplate.",
+      `Files of the template changed:\n${unreviewed.join("\n")}\nRead each change. If a job in reviewedTokenJobs can now run the repository's code, move it to pendingTokenJobs. Then update the file's digest in reviewedTemplate.`,
     );
   });
 
@@ -1650,6 +1675,32 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         ),
       ).jobs,
       [...listedInventory.jobs, "abandon.yml abandon"].sort(),
+    );
+  });
+
+  test("would be found where template.yml changes but for its pins and bootstrap repository", () => {
+    for (const change of [
+      // The service the OIDC token is for, and where verify sends it.
+      '.data.service_url = "https://release.example.com"',
+      // The repository the Intentional Action comes from.
+      '.data.intentional.repository = "someone-else/intentional-cli"',
+      // A file the template copies without Jinja.
+      '.static += [".github/actions/intentional-release/install/action.yml"]',
+    ])
+      assert.deepEqual(
+        pathsOf(unreviewedTemplate(templateWithData(change))),
+        ["template.yml"],
+        change,
+      );
+    // Another bootstrap repository is refused.
+    assert.throws(
+      () =>
+        templateFingerprints(
+          templateWithData(
+            '.data.intentional.bootstrap_repository = "someone-else/intentional"',
+          ),
+        ),
+      /template\.yml bootstraps Intentional from someone-else\/intentional/,
     );
   });
 
