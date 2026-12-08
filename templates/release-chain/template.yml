@@ -274,7 +274,7 @@ interview:
         type: text
         prompt: Which action writes the Homebrew formula?
         description: >-
-          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository@ref or owner/repository/folder@ref, where ref is any tag, branch or commit Git accepts as a ref name. It is your code, used at the ref you choose. release.yml runs it in a checkout of the tagged commit, after the builds, with the inputs release, version, files-directory, the folder that holds the GitHub Release's files, and output, the file to write the formula to. The formula is staged on the draft GitHub Release, smoke tested and pushed to the tap as it is.
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository@ref or owner/repository/folder@ref, where ref is any tag, branch or commit Git accepts as a ref name. It is your code, used at the ref you choose. release.yml runs it in a checkout of the tagged commit, after the builds, with the inputs release, the staging GitHub Release tag (for example package@1.2.3), version, the release unit's bare version (for example 1.2.3), files-directory, the folder that holds the GitHub Release's files, and output, the file to write the formula to. Use release in archive download URLs and version for the formula version. The formula is staged on the draft GitHub Release, smoke tested and pushed to the tap as it is.
         default: ./.github/actions/homebrew-formula
         required: true
         validate:
@@ -500,6 +500,8 @@ messages:
   after-apply: |-
     Commit the rendered files. Then set up, once:
 
+    - Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the README describes.
+    - If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.
     - Install the Intentional Release GitHub App on this repository. Installing it registers the repository with Intentional Release.
     {%- if 'github-release' in targets %}
     - Add the action {{ github_release_recipe }}, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. release.yml runs it for each of {{ github_release_builds | map('split', ' ') | map('first') | join(', ') }}.
@@ -511,7 +513,7 @@ messages:
     - Have {{ github_release_smoke_recipe }} add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.
     {%- endif %}
     {%- if 'homebrew' in targets %}
-    - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version, files-directory and output, it writes to output a formula for version that installs the GitHub Release files in files-directory from release's GitHub Release.
+    - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version, files-directory and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use release in archive download URLs and version for the formula version; write the formula to output using the files in files-directory.
     {%- endif %}
     {%- if requires_pull_requests %}
     - In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.
@@ -528,7 +530,7 @@ messages:
     {%- if 'npm' in targets %}
     - On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: {{ npm_packages | join(', ') }}.
     {%- if npm_from_release %}
-    - Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. When it is unset, the installer uses its normal download path.
+    - Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.
     {%- endif %}
     {%- endif %}
     {%- if 'homebrew' in targets %}
