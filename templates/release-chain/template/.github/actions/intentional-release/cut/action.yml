@@ -14,7 +14,7 @@ inputs:
     default: ""
 outputs:
   release:
-    description: The release's version tag, once its tags are pushed.
+    description: The release's version tag, once its tags are confirmed on origin.
     value: ${{ steps.cut.outputs.release }}
   units:
     description: The release units the release carries, as JSON.

@@ -23,6 +23,7 @@ import {
   template,
   validator,
 } from "./fixtures/release-chain/render.mjs";
+import { World } from "./support/saga-world.ts";
 
 // Renders the version, release and abandon workflows and the actions they
 // use, checks them with actionlint, and runs the cut and the release's
@@ -1094,6 +1095,7 @@ const repository = ({
         cwd: directory,
         env: {
           GITHUB_OUTPUT: output,
+          GITHUB_RUN_ATTEMPT: "1",
           GIT_AUTHOR_NAME: "github-actions[bot]",
           GIT_COMMITTER_NAME: "github-actions[bot]",
           ...env,
@@ -1743,6 +1745,27 @@ exit 1
   );
 };
 
+const loseAtomicPushResponse = (repo) => {
+  const bin = mkdtempSync(join(repo.root, "lost-push-response-"));
+  writeFileSync(
+    join(bin, "git"),
+    `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == push && "$2" == --atomic ]]; then
+  "$REAL_GIT" "$@"
+  echo 'Connection lost after pushing the refs.' >&2
+  exit 1
+fi
+exec "$REAL_GIT" "$@"
+`,
+    { mode: 0o755 },
+  );
+  return {
+    PATH: `${bin}:${process.env.PATH}`,
+    REAL_GIT: ok("bash", ["-c", "command -v git"]),
+  };
+};
+
 test("tag cut ruleset diagnostics name the ref reported by GitHub", () => {
   for (const ref of [
     "refs/heads/main",
@@ -1937,6 +1960,78 @@ describe("the cut on the default branch route", () => {
     assert.match(again.stdout, /the last release, app 1\.1\.0, is tagged/);
   });
 
+  test("opens a release on rerun after its direct atomic push lost the response", async () => {
+    const repo = repository({ targets: [actionTarget] });
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "minor", "Document the fix.");
+    const ciCommit = repo.at("main");
+    const first = repo.cut("direct", { env: loseAtomicPushResponse(repo) });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    assert.match(first.stderr, /Connection lost after pushing the refs/);
+    assert.deepEqual(first.outputs, {});
+    const landed = repo.at("main");
+    assert.equal(repo.at("main^1"), ciCommit);
+    assert.deepEqual(repo.tagsAt("main"), ["1.0.1", "app-docs@0.1.1"]);
+    assert.equal(repo.at(`${anchorPrefix}1.0.1`), landed);
+
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    const tip = repo.at("main");
+    const again = repo.cut("direct", {
+      directory: repo.checkout(ciCommit),
+      env: { GITHUB_RUN_ATTEMPT: "2", AFTER_APPLY: "exit 99" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(again.outputs.release, "1.0.1");
+    const plan = releaseStarted(again.outputs);
+    assert.deepEqual(
+      plan.units.map(({ tag }) => tag),
+      ["1.0.1", "app-docs@0.1.1"],
+    );
+    assert.equal(plan.targets[actionTarget].kind, actionTarget);
+    assert.equal(repo.at("main"), tip);
+    assert.equal(repo.at(`${anchorPrefix}1.0.1`), landed);
+
+    const service = new World({ tag: again.outputs.release });
+    const event = service.fromWorkflow(
+      "ReleaseStarted",
+      4001,
+      2,
+      "version.yml",
+      {
+        body: { plan },
+      },
+    );
+    assert.deepEqual(await service.send(event), { outcome: "applied" });
+    await service.deliver();
+    assert.equal((await service.state()).state, "open");
+    assert.deepEqual(service.github.stepsDispatched(), ["built"]);
+    assert.deepEqual(service.index.checkRuns, [9001]);
+  });
+
+  test("a rerun requires every planned tag on origin to point to the landed commit", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "minor", "Document the fix.");
+    const ciCommit = repo.at("main");
+    const first = repo.cut("direct", { env: loseAtomicPushResponse(repo) });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    const landed = repo.at("main");
+    const checkout = repo.checkout(ciCommit);
+    ok("git", ["tag", "-fa", "app-docs@0.1.1", "-m", "Moved tag", ciCommit], {
+      cwd: repo.origin,
+    });
+    assert.equal(repo.at("app-docs@0.1.1^{commit}"), ciCommit);
+
+    const again = repo.cut("direct", {
+      directory: checkout,
+      env: { GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.equal(repo.at("main"), landed);
+    assert.equal(repo.at("app-docs@0.1.1^{commit}"), ciCommit);
+  });
+
   test("a release that carries no unit a target publishes has no publish target", () => {
     const repo = repository();
     repo.change("app-docs", "patch", "Fix the docs.");
@@ -2002,6 +2097,43 @@ describe("the cut on the default branch route", () => {
 });
 
 describe("the cut on the release pull request route", () => {
+  test("a rerun of an already-open release reports the same plan and opens it only once", async () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    const landed = landCandidate(repo);
+    const first = repo.cut("pull-request");
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.equal(first.outputs.release, "1.0.1");
+
+    const service = new World({ tag: first.outputs.release });
+    const send = (cut, attempt) =>
+      service.send(
+        service.fromWorkflow("ReleaseStarted", 4001, attempt, "version.yml", {
+          body: { plan: releaseStarted(cut.outputs) },
+        }),
+      );
+    assert.deepEqual(await send(first, 1), { outcome: "applied" });
+    await service.deliver();
+    const opened = await service.state();
+    service.clock += 1_000;
+
+    const again = repo.cut("pull-request", {
+      directory: repo.checkout(landed),
+      env: { GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, first.outputs);
+    assert.deepEqual(await send(again, 2), {
+      outcome: "ignored",
+      reason: "the release has already started",
+    });
+    await service.deliver();
+    assert.deepEqual(await service.state(), opened);
+    assert.deepEqual(service.github.stepsDispatched(), ["built"]);
+    assert.deepEqual(service.index.checkRuns, [9001]);
+  });
+
   test("keeps intentional-release/next one version commit ahead of the default branch", () => {
     const repo = repository({ requiresPullRequests: true });
     repo.change("app", "minor", "Add a feature.");

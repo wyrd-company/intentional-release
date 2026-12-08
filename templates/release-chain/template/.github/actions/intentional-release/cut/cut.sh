@@ -12,7 +12,7 @@
 # and commits what it changes with the version commit.
 #
 # Writes these step outputs to $GITHUB_OUTPUT:
-#   release      the release's version tag, once its tags are pushed
+#   release      the release's version tag, once its tags are on origin
 #   units        the release units it carries, as JSON
 #   event-body   the body of ReleaseStarted, with the release plan
 #   pull-request true when intentional-release/next holds a release to merge
@@ -40,6 +40,8 @@ candidate_ref="$(candidate_branch_ref)"
 anchor_prefix="$(anchor_branch_prefix)"
 plan_data=".github/intentional/plan.json"
 model=".intentional/release-model.json"
+plan_file="$work/intentional-plan.json"
+attempt="${GITHUB_RUN_ATTEMPT:-1}"
 
 case "$route" in
   direct | pull-request) ;;
@@ -104,6 +106,16 @@ release_plan() {
       }' "$1"
 }
 
+release_event() {
+  release_plan "$1" "$2" | jq --compact-output '{plan: .}'
+}
+
+report_release() {
+  output release "$1"
+  output units "$2"
+  output event-body "$3"
+}
+
 # Tags the release a plan names at the commit checked out in the directory
 # given, pushes its tags with the branch updates given, all or none, and
 # writes the step outputs that report it. The plan data comes from that
@@ -111,13 +123,12 @@ release_plan() {
 tag_and_push() {
   local plan="$1" directory="$2" phase="$3"
   shift 3
-  local units release_plan_json event_body release tagged anchor found
+  local units event_body release tagged anchor found
   local tags=() push_options=(--atomic) push_refs=("$@")
   # Everything the report needs is worked out before anything is pushed.
   units="$(units_of "$plan")"
   release="$(jq --raw-output '.[0].tag' <<<"$units")"
-  release_plan_json="$(release_plan "$directory/$plan_data" "$units")"
-  event_body="$(jq --compact-output --null-input --argjson plan "$release_plan_json" '{plan: $plan}')"
+  event_body="$(release_event "$directory/$plan_data" "$units")"
   intentional --directory "$directory" tag --plan "$plan"
   while IFS= read -r tag; do
     tags+=("refs/tags/$tag")
@@ -125,7 +136,7 @@ tag_and_push() {
   tagged="$(git -C "$directory" rev-parse HEAD)"
   anchor=""
   if uses_workflow_token "$directory/$plan_data" &&
-    jq -e 'any(.targets[]; .kind == "github-action-major-tag")' <<<"$release_plan_json" >/dev/null; then
+    jq -e 'any(.plan.targets[]; .kind == "github-action-major-tag")' <<<"$event_body" >/dev/null; then
     anchor="$anchor_prefix$release"
     found="$(remote_oid git "$anchor")"
     if [[ -z "$found" ]]; then
@@ -141,9 +152,7 @@ tag_and_push() {
     delete_release_branch git "$candidate_ref" "$marker_was" \
       "A person can delete it once no release pull request is open and the latest release on the default branch is tagged."
   fi
-  output release "$release"
-  output units "$units"
-  output event-body "$event_body"
+  report_release "$release" "$units" "$event_body"
 }
 
 push_cut() {
@@ -197,15 +206,67 @@ version_commit() {
       echo "$commit"
       return 0
     fi
-  done < <(git log --first-parent --diff-filter=D --format=%H --max-count=50 HEAD -- "$intents")
+  done < <(git log --first-parent --diff-filter=D --format=%H --max-count=50 "${1:-HEAD}" -- "$intents")
   return 1
 }
 
-# A cut runs only at the tip of the default branch. When the branch has moved
-# on, the run for its newer commit cuts instead.
+plan_from_parent() {
+  rm -rf "$work/planned-from"
+  git worktree add --quiet --detach "$work/planned-from" "$1^1"
+  intentional --directory "$work/planned-from" plan >"$plan_file"
+  git worktree remove --force "$work/planned-from"
+}
+
+# An atomic push can land before the runner learns its outcome. On a rerun,
+# require every planned annotated tag to point to the landed commit on
+# origin, then give the report job the plan from that commit.
+report_and_exit_if_tagged() {
+  local commit="$1" tag tags found units release event_body
+  tags="$(jq --raw-output '.tags[].name' "$plan_file")"
+  [[ -n "$tags" ]] || return 0
+  while IFS= read -r tag; do
+    found="$(remote_oid git "refs/tags/$tag^{}")"
+    [[ "$found" == "$commit" ]] || return 0
+  done <<<"$tags"
+  git show "$commit:$plan_data" >"$work/landed-plan-data.json"
+  units="$(units_of "$plan_file")"
+  release="$(jq --raw-output '.[0].tag' <<<"$units")"
+  event_body="$(release_event "$work/landed-plan-data.json" "$units")"
+  echo "Reporting the already-tagged release $release at $commit."
+  report_release "$release" "$units" "$event_body"
+  exit 0
+}
+
+recover_moved_cut() {
+  local head="$1" tip="$2" pending commit
+  git merge-base --is-ancestor "$head" "$tip" || return 0
+  pending="$(intentional status --json | jq '.intents | length')"
+  if ((pending == 0)); then
+    commit="$(version_commit)" || return 0
+    plan_from_parent "$commit"
+  elif [[ "$route" == direct ]]; then
+    # A direct cut with pending intents pushed its version commit as the
+    # immediate first-parent child of the CI commit.
+    commit="$(git rev-list --reverse --first-parent --ancestry-path "$head..$tip" | sed -n '1p')"
+    [[ -n "$commit" && "$(git rev-parse "$commit^1")" == "$head" &&
+      "$(version_commit "$commit")" == "$commit" ]] || return 0
+    intentional plan >"$plan_file"
+  else
+    return 0
+  fi
+  report_and_exit_if_tagged "$commit"
+}
+
+# A new cut runs only at the default branch's tip. A rerun for an older
+# commit can still report a cut whose tags have already landed.
 git fetch --quiet origin "refs/heads/$default_branch"
-if [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
-  echo "$default_branch has moved on from $(git rev-parse HEAD) to $(git rev-parse FETCH_HEAD); the run for its newer commit cuts instead."
+head="$(git rev-parse HEAD)"
+tip="$(git rev-parse FETCH_HEAD)"
+if [[ "$head" != "$tip" ]]; then
+  if ((attempt > 1)); then
+    recover_moved_cut "$head" "$tip"
+  fi
+  echo "$default_branch has moved on from $head to $tip; the run for its newer commit cuts instead."
   exit 0
 fi
 
@@ -224,27 +285,27 @@ pending="$(intentional status --json | jq '.intents | length')"
 
 if ((pending > 0)); then
   echo "Applying $pending pending intents."
-  intentional plan >"$work/intentional-plan.json"
+  intentional plan >"$plan_file"
   intentional apply
   if [[ -n "${AFTER_APPLY:-}" ]]; then
     echo "Running: $AFTER_APPLY"
     bash -c "$AFTER_APPLY"
   fi
   git add --all
-  subject="chore(release): $(summary "$work/intentional-plan.json")"
+  subject="chore(release): $(summary "$plan_file")"
   git commit --quiet --message "$subject"
   case "$route" in
     direct)
       # The release hooks of the version commit are checked before it lands.
       bash "$here/hooks.sh" . direct
       # The version commit and its tags land together, or not at all.
-      tag_and_push "$work/intentional-plan.json" . direct "HEAD:refs/heads/$default_branch"
+      tag_and_push "$plan_file" . direct "HEAD:refs/heads/$default_branch"
       echo "Released: $subject"
       ;;
     pull-request)
       {
         echo "Merge this pull request when you want to release. The next run of version.yml then tags the merged commit and starts the release. Until then, version.yml rebuilds this branch from $default_branch on each push."
-        jq --raw-output '.release_units | sort_by(.id)[] | "\n### \(.id) \(.new_version)\n\n\(.release_notes | sub("^## [^\n]*\n+"; ""))"' "$work/intentional-plan.json"
+        jq --raw-output '.release_units | sort_by(.id)[] | "\n### \(.id) \(.new_version)\n\n\(.release_notes | sub("^## [^\n]*\n+"; ""))"' "$plan_file"
       } >"$work/pull-request.md"
       # intentional-release/next's version commit is the release pull request's
       # candidate. A refused release hook still updates the branch, puts the
@@ -316,12 +377,9 @@ if ! commit="$(version_commit)"; then
   exit 0
 fi
 planned_from="$(git rev-parse "$commit^1")"
-rm -rf "$work/planned-from"
-git worktree add --quiet --detach "$work/planned-from" "$planned_from"
-intentional --directory "$work/planned-from" plan >"$work/intentional-plan.json"
-git worktree remove --force "$work/planned-from"
+plan_from_parent "$commit"
 
-if jq --exit-status '.release_units | length == 0' "$work/intentional-plan.json" >/dev/null; then
+if jq --exit-status '.release_units | length == 0' "$plan_file" >/dev/null; then
   echo "No intent is pending and no release waits for its tags."
   exit 0
 fi
@@ -330,14 +388,17 @@ while IFS= read -r tag; do
   if ! git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
     missing=$((missing + 1))
   fi
-done < <(jq --raw-output '.tags[].name' "$work/intentional-plan.json")
+done < <(jq --raw-output '.tags[].name' "$plan_file")
 if ((missing == 0)); then
-  echo "No intent is pending, and the last release, $(summary "$work/intentional-plan.json"), is tagged."
+  if ((attempt > 1)); then
+    report_and_exit_if_tagged "$commit"
+  fi
+  echo "No intent is pending, and the last release, $(summary "$plan_file"), is tagged."
   exit 0
 fi
 # The tag goes on the commit that landed the release, not on a later commit
 # of the default branch.
-echo "Tagging $(summary "$work/intentional-plan.json") at $commit, which landed it, planned from $planned_from."
+echo "Tagging $(summary "$plan_file") at $commit, which landed it, planned from $planned_from."
 rm -rf "$work/landed"
 git worktree add --quiet --detach "$work/landed" "$commit"
 # The release hooks of the landed commit are checked before it is tagged.
@@ -345,5 +406,5 @@ if ! bash "$here/hooks.sh" "$work/landed" landed; then
   git worktree remove --force "$work/landed"
   exit 1
 fi
-tag_and_push "$work/intentional-plan.json" "$work/landed" landed
+tag_and_push "$plan_file" "$work/landed" landed
 git worktree remove --force "$work/landed"

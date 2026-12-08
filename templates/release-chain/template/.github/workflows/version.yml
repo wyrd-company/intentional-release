@@ -91,7 +91,7 @@ jobs:
   report:
     name: Report
     needs: cut
-    # Once the release's tags are pushed, whether or not the cut then failed.
+    # Once the cut confirms the release's tags on origin, including on rerun.
     if: always() && needs.cut.outputs.release != ''
     runs-on: ubuntu-latest
     permissions:
