@@ -1065,12 +1065,53 @@ const everyWorkflowAnswers = {
 };
 let everyWorkflowRender;
 
-// A copy of that render, which the caller may change, rendered once.
+// A copy of that render, which the caller may change, with the pins the
+// template declares. It is rendered once.
 const renderedEveryWorkflow = () => {
   everyWorkflowRender ??= renderIntentional(everyWorkflowAnswers);
   const target = mkdtempSync(join(scratch, "every-workflow-"));
   cpSync(everyWorkflowRender.target, target, { recursive: true });
-  return { target, templateFiles: everyWorkflowRender.templateFiles };
+  const data = readYaml(join(template, "template.yml"), ".data");
+  return {
+    target,
+    templateFiles: everyWorkflowRender.templateFiles,
+    pins: pinsOf(data),
+  };
+};
+
+// The pins template.yml declares, which automation changes as new versions
+// are released: the commit of each Action, and each tool's version and
+// digests. Each must have the shape of a pin, a full commit SHA, a SHA-256
+// digest or a plain version, so that a pin carries no code.
+const pinsOf = (data) => {
+  const commit = /^[0-9a-f]{40}$/;
+  const digest = /^[0-9a-f]{64}$/;
+  const version = /^\d+(\.\d+){0,2}$/;
+  const pins = [
+    ["intentional.action_sha", data.intentional.action_sha, commit],
+    ["intentional.version", data.intentional.version, version],
+    ["yq.version", data.yq.version, version],
+    ["cargo_version", data.cargo_version, version],
+    ["node_version", data.node_version, version],
+    ["npm_version", data.npm_version, version],
+    ["verdaccio_version", data.verdaccio_version, version],
+    ...["intentional", "yq"].flatMap((tool) =>
+      Object.entries(data[tool].sha256).map(([platform, value]) => [
+        `${tool}.sha256.${platform}`,
+        value,
+        digest,
+      ]),
+    ),
+    // Each Action's commit, before the comment naming its version.
+    ...Object.entries(data.actions).map(([action, value]) => [
+      `actions.${action}`,
+      String(value).replace(/\s+#.*$/, ""),
+      commit,
+    ]),
+  ];
+  for (const [name, value, shape] of pins)
+    assert.match(String(value), shape, `template.yml pins ${name}`);
+  return Object.fromEntries(pins.map(([name, value]) => [name, String(value)]));
 };
 
 const readYamlFile = (file) => JSON.parse(ok("yq", ["-o=json", ".", file]));
@@ -1182,16 +1223,69 @@ const mintsToken = (workflow, job) => {
   return permissions === "write-all" || permissions?.["id-token"] === "write";
 };
 
-// The pinned actions a job holding id-token: write may use: each runs none
-// of the repository's code.
-const tokenSafeActions = new Set([
-  "actions/checkout",
-  "actions/download-artifact",
-  "actions/setup-node",
-  "actions/upload-artifact",
-  "dtolnay/rust-toolchain",
-  "rust-lang/crates-io-auth-action",
-]);
+// The third-party actions a job holding id-token: write may use, each at
+// the full commit SHA template.yml pins it to, and only with the inputs
+// named, or with exactly the inputs given. None of them runs the
+// repository's code.
+const tokenSafeActions = (pins) => ({
+  "actions/checkout": {
+    commit: pins["actions.checkout"],
+    inputs: [
+      "fetch-depth",
+      "path",
+      "persist-credentials",
+      "ref",
+      "repository",
+      "sparse-checkout",
+      "ssh-key",
+    ],
+  },
+  "actions/download-artifact": {
+    commit: pins["actions.download-artifact"],
+    inputs: ["name", "path"],
+  },
+  "actions/upload-artifact": {
+    commit: pins["actions.upload-artifact"],
+    inputs: [
+      "compression-level",
+      "if-no-files-found",
+      "name",
+      "overwrite",
+      "path",
+      "retention-days",
+    ],
+  },
+  // With no package manager cache, it runs no package manager in the
+  // checkout.
+  "actions/setup-node": {
+    commit: pins["actions.setup-node"],
+    inputs: {
+      "node-version": pins.node_version,
+      "package-manager-cache": "false",
+    },
+  },
+});
+
+// What is wrong with a third-party action's use, if anything: an action not
+// on the list, another reference than its pinned commit, environment set
+// for it, or inputs it may not take.
+const actionProblem = (step, env, approved, seen) => {
+  const at = step.uses.lastIndexOf("@");
+  const action = at === -1 ? step.uses : step.uses.slice(0, at);
+  const vetted = approved[action];
+  if (vetted === undefined) return `uses ${step.uses}`;
+  seen.actions.add(action);
+  if (step.uses !== `${action}@${vetted.commit}`)
+    return `uses ${step.uses}, not ${action}@${vetted.commit}`;
+  if (env.length > 0) return `uses ${step.uses} with env ${env}`;
+  const given = step.with ?? {};
+  const wrong = Array.isArray(vetted.inputs)
+    ? Object.keys(given).filter((input) => !vetted.inputs.includes(input))
+    : [...new Set([...Object.keys(given), ...Object.keys(vetted.inputs)])]
+        .filter((input) => String(given[input]) !== vetted.inputs[input])
+        .sort();
+  return wrong.length > 0 ? `uses ${step.uses} with ${wrong}` : undefined;
+};
 
 // The code a job holding id-token: write may run besides those actions, by
 // the SHA-256 of what it runs. For a run step that is its script, shell,
@@ -1355,8 +1449,9 @@ const templateClosure = (rendered, seeds, actionFolder) => {
 
 // What steps run that is not reviewed code. The context holds the
 // environment, shell and working directory the job and workflow give them.
-const unreviewedSteps = (rendered, steps, context, seen) =>
+const unreviewedSteps = (scan, steps, context) =>
   steps.flatMap((step, index) => {
+    const { rendered, seen } = scan;
     const label = step.name ?? step.id ?? step.uses ?? `step ${index + 1}`;
     const env = Object.keys({ ...context.env, ...step.env }).sort();
     if (step.run !== undefined) {
@@ -1370,14 +1465,13 @@ const unreviewedSteps = (rendered, steps, context, seen) =>
           files: templateClosure(rendered, [{ text: step.run }]),
         }),
       );
-      seen.add(digest);
+      seen.code.add(digest);
       return tokenSafeCode.has(digest) ? [] : [`runs "${label}" (${digest})`];
     }
     const uses = step.uses ?? "";
     if (!uses.startsWith("./")) {
-      const action = uses.replace(/@.*/, "");
-      if (tokenSafeActions.has(action) && env.length === 0) return [];
-      return [`uses ${uses}${env.length > 0 ? ` with env ${env}` : ""}`];
+      const problem = actionProblem(step, env, scan.approved, seen);
+      return problem === undefined ? [] : [problem];
     }
     // A local action: the template's own, whose files are reviewed, or the
     // repository's.
@@ -1398,7 +1492,7 @@ const unreviewedSteps = (rendered, steps, context, seen) =>
         ),
       }),
     );
-    seen.add(digest);
+    seen.code.add(digest);
     // A composite action's run steps are in its files. The actions it uses
     // are each checked in turn.
     const action = readYamlFile(join(rendered.target, file));
@@ -1407,46 +1501,45 @@ const unreviewedSteps = (rendered, steps, context, seen) =>
     );
     return [
       ...(tokenSafeCode.has(digest) ? [] : [`uses ${uses} (${digest})`]),
-      ...unreviewedSteps(rendered, inner, { env: {} }, seen),
+      ...unreviewedSteps(scan, inner, { env: {} }),
     ];
   });
 
 // What a job runs that is not reviewed code: its steps, the workflow it
 // calls unless the template wrote it (its jobs are checked in their own
 // right), and a container or services it runs.
-const unreviewedInJob = (rendered, workflow, job, seen) => [
+const unreviewedInJob = (scan, workflow, job) => [
   ...(job.uses === undefined ||
-  rendered.templateFiles.has(posix.normalize(job.uses))
+  scan.rendered.templateFiles.has(posix.normalize(job.uses))
     ? []
     : [`calls ${job.uses}`]),
   ...(job.container === undefined ? [] : ["runs in a container"]),
   ...(job.services === undefined ? [] : ["starts services"]),
-  ...unreviewedSteps(
-    rendered,
-    job.steps ?? [],
-    {
-      env: { ...workflow.env, ...job.env },
-      shell: job.defaults?.run?.shell ?? workflow.defaults?.run?.shell,
-      workingDirectory:
-        job.defaults?.run?.["working-directory"] ??
-        workflow.defaults?.run?.["working-directory"],
-    },
-    seen,
-  ),
+  ...unreviewedSteps(scan, job.steps ?? [], {
+    env: { ...workflow.env, ...job.env },
+    shell: job.defaults?.run?.shell ?? workflow.defaults?.run?.shell,
+    workingDirectory:
+      job.defaults?.run?.["working-directory"] ??
+      workflow.defaults?.run?.["working-directory"],
+  }),
 ];
 
 // The jobs holding id-token: write that run code no one has reviewed, what
-// each runs that is not, and the digest of every script and action of the
-// template those jobs run.
+// each runs that is not, and what those jobs run: the digest of each script
+// and action of the template, and each third-party action on the list.
 const tokenJobsRunningCode = (rendered) => {
-  const seen = new Set();
+  const scan = {
+    rendered,
+    approved: tokenSafeActions(rendered.pins),
+    seen: { code: new Set(), actions: new Set() },
+  };
   const found = {};
   for (const { name, workflow, job } of jobsIn(rendered))
     if (mintsToken(workflow, job)) {
-      const unreviewed = unreviewedInJob(rendered, workflow, job, seen);
+      const unreviewed = unreviewedInJob(scan, workflow, job);
       if (unreviewed.length > 0) found[name] = unreviewed;
     }
-  return { jobs: Object.keys(found).sort(), found, seen };
+  return { jobs: Object.keys(found).sort(), found, seen: scan.seen };
 };
 
 // The jobs tokenJobsRunningCode finds in a copy of the render after change.
@@ -1472,10 +1565,66 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
       pendingTokenJobs,
       `jobs holding id-token: write that run unreviewed code: ${JSON.stringify(unexpected, null, 2)}`,
     );
-    // Each reviewed digest is still run by some job.
+    // Each reviewed digest and each action on the list is still run by some
+    // job.
     assert.deepEqual(
-      [...tokenSafeCode.keys()].filter((digest) => !seen.has(digest)),
+      [...tokenSafeCode.keys()].filter((digest) => !seen.code.has(digest)),
       [],
+    );
+    assert.deepEqual(
+      Object.keys(tokenSafeActions({})).filter(
+        (action) => !seen.actions.has(action),
+      ),
+      [],
+    );
+  });
+
+  test("would be found where a listed action is used at another reference or with other inputs", () => {
+    const release = ".github/workflows/release.yml";
+    const checkout =
+      '(.jobs.report.steps[] | select(.uses | test("^actions/checkout@")))';
+    for (const reference of ["v7", "v7.0.1", "main", "7".repeat(40)])
+      assert.deepEqual(
+        tokenJobsAfter((rendered) =>
+          editYaml(
+            rendered,
+            release,
+            `${checkout}.uses = "actions/checkout@${reference}"`,
+          ),
+        ),
+        [...pendingTokenJobs, "release.yml report"].sort(),
+        reference,
+      );
+    const setupNode =
+      '(.jobs.publish.steps[] | select(.uses | test("^actions/setup-node@")))';
+    for (const change of [
+      '.with.cache = "npm"',
+      ".with.package-manager-cache = true",
+      '.with.node-version = "22"',
+    ])
+      assert.deepEqual(
+        tokenJobsAfter((rendered) =>
+          editYaml(
+            rendered,
+            ".github/workflows/publish-npm.yml",
+            `${setupNode}${change}`,
+          ),
+        ),
+        [...pendingTokenJobs, "publish-npm.yml publish"].sort(),
+        change,
+      );
+    assert.deepEqual(
+      tokenJobsAfter((rendered) =>
+        editYaml(rendered, release, `${checkout}.with.submodules = true`),
+      ),
+      [...pendingTokenJobs, "release.yml report"].sort(),
+    );
+    // A pin that is not a full commit SHA is refused.
+    const data = readYaml(join(template, "template.yml"), ".data");
+    assert.throws(
+      () =>
+        pinsOf({ ...data, actions: { ...data.actions, checkout: "v7.0.1" } }),
+      /template\.yml pins actions\.checkout/,
     );
   });
 
