@@ -1094,8 +1094,13 @@ const templateWithData = (expression, base = template) => {
 // The pins template.yml declares, which automation changes as new versions
 // are released: the commit of each Action, and each tool's version and
 // digests. Each must have its kind's shape, so that a pin carries no code.
+// Each shape matches the whole value: nothing may follow a pin, but for the
+// comment naming an Action's version or branch, which the template prints
+// after the commit as a YAML comment, in words, digits, dots, hyphens and
+// spaces only, so it can hold no expression or quote.
 const pinShapes = {
   commit: /^[0-9a-f]{40}$/,
+  action: /^[0-9a-f]{40}( # [\w. -]+)?$/,
   digest: /^[0-9a-f]{64}$/,
   version: /^\d+(\.\d+){0,2}$/,
 };
@@ -1116,15 +1121,11 @@ const pinsIn = (data) =>
     ),
     ...Object.keys(data.actions).map((action) => [
       ["actions", action],
-      "commit",
+      "action",
     ]),
   ].map(([path, kind]) => {
     const name = path.join(".");
-    // An Action's commit comes before the comment naming its version.
-    const value = String(path.reduce((at, key) => at?.[key], data)).replace(
-      /\s+#.*$/,
-      "",
-    );
+    const value = String(path.reduce((at, key) => at?.[key], data));
     assert.match(value, pinShapes[kind], `template.yml pins ${name}`);
     return { name, path, kind, value };
   });
@@ -1663,7 +1664,11 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     );
     // The same grant, reviewed while the pin takes the other branch, is
     // taken by a re-pin, which changes the jobs that hold the token.
-    const latent = templateWithFile(abandon, grant);
+    const latent = templateWithFile(
+      abandon,
+      grant,
+      templateWithData('.data.node_version = "20"'),
+    );
     assert.deepEqual(
       tokenInventory(renderedEveryWorkflow(latent)),
       listedInventory,
@@ -1724,6 +1729,26 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         ),
       /template\.yml pins actions\.checkout/,
     );
+    // A pin is its shape and nothing more: a suffix after a version, or
+    // anything but the version comment after an Action's commit, would reach
+    // a token-holding job's workflow while its value is left out of the
+    // fingerprints.
+    for (const [change, name] of [
+      [
+        '.data.node_version = "24 # ${{ github.event.pull_request.title }}"',
+        "node_version",
+      ],
+      ['.data.npm_version = "11.6.2 ${{ env.X }}"', "npm_version"],
+      [
+        '.data.actions.checkout = "3d3c42e5aac5ba805825da76410c181273ba90b1 # ${{ env.X }}"',
+        "actions.checkout",
+      ],
+    ])
+      assert.throws(
+        () => templateFingerprints(templateWithData(change)),
+        new RegExp(`template\\.yml pins ${name.replace(".", "\\.")}`),
+        change,
+      );
   });
 
   test("would be found in a job that gets id-token: write from its workflow", () => {
