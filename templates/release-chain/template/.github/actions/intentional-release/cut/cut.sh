@@ -15,6 +15,7 @@
 #   release      the release's version tag, once its tags are on origin
 #   units        the release units it carries, as JSON
 #   event-body   the body of ReleaseStarted, with the release plan
+#   cut-record   the record commit to delete after ReleaseStarted is accepted
 #   pull-request true when intentional-release/next holds a release to merge
 #   title        the release pull request's title
 #   pull-request-body  a file holding the release pull request's description
@@ -43,7 +44,7 @@ model=".intentional/release-model.json"
 plan_file="$work/intentional-plan.json"
 attempt="${GITHUB_RUN_ATTEMPT:-1}"
 run_id="${GITHUB_RUN_ID:-}"
-cut_ref="refs/heads/intentional-release/cut/$run_id"
+cut_ref="$(cut_branch_ref "$run_id")"
 
 case "$route" in
   direct | pull-request) ;;
@@ -113,9 +114,12 @@ release_event() {
 }
 
 report_release() {
-  output release "$1"
   output units "$2"
   output event-body "$3"
+  if [[ -n "$4" ]]; then
+    output cut-record "$4"
+  fi
+  output release "$1"
 }
 
 cleanup_candidate() {
@@ -130,7 +134,7 @@ cleanup_candidate() {
 tag_and_push() {
   local plan="$1" directory="$2" phase="$3"
   shift 3
-  local units event_body release tagged anchor found record empty_tree branches
+  local units event_body release tagged anchor found empty_tree branches record=""
   local tags=() push_options=(--atomic) push_refs=("$@")
   # Everything the report needs is worked out before anything is pushed.
   units="$(units_of "$plan")"
@@ -167,7 +171,7 @@ tag_and_push() {
   fi
   push_cut "$phase" "$tagged" "$branches" "${push_options[@]}" origin "${push_refs[@]}" "${tags[@]}"
   cleanup_candidate "$marker_was"
-  report_release "$release" "$units" "$event_body"
+  report_release "$release" "$units" "$event_body" "$record"
 }
 
 push_cut() {
@@ -221,7 +225,7 @@ version_commit() {
       echo "$commit"
       return 0
     fi
-  done < <(git log --first-parent --diff-filter=D --format=%H --max-count=50 "${1:-HEAD}" -- "$intents")
+  done < <(git log --first-parent --diff-filter=D --format=%H --max-count=50 "$1" -- "$intents")
   return 1
 }
 
@@ -230,6 +234,26 @@ plan_from_parent() {
   git worktree add --quiet --detach "$work/planned-from" "$1^1"
   intentional --directory "$work/planned-from" plan >"$plan_file"
   git worktree remove --force "$work/planned-from"
+}
+
+pending_intents() {
+  intentional status --json | jq '.intents | length'
+}
+
+# With pending intents, only the direct route tags, and its version commit
+# is a child of the run's checkout. With no intents, both routes tag the
+# version commit found in that checkout's history.
+record_matches_checkout() {
+  local commit="$1" pending expected
+  pending="$(pending_intents)" || return 1
+  if ((pending > 0)); then
+    [[ "$route" == direct ]] || return 1
+    expected="$(git rev-parse --verify "$commit^1" 2>/dev/null)" || return 1
+    [[ "$expected" == "$head" ]]
+  else
+    expected="$(version_commit "$head")" || return 1
+    [[ "$commit" == "$expected" ]]
+  fi
 }
 
 # A rerun looks up the commit recorded by its own atomic push. If the
@@ -245,27 +269,30 @@ recover_cut() {
     echo "Run $run_id has no recorded cut on origin."
     return 0
   fi
-  git fetch --quiet origin "$cut_ref"
-  if [[ "$(git rev-parse FETCH_HEAD)" != "$record" ]]; then
-    echo "The recorded cut for run $run_id changed during recovery."
+  if ! git fetch --quiet origin "$cut_ref" || [[ "$(git rev-parse FETCH_HEAD)" != "$record" ]]; then
+    release_notice warning "Could not fetch the observed cut record for run $run_id. Check whether it changed during recovery."
     exit 0
   fi
   metadata="$(git show --no-patch --format=%b "$record")"
   read -r commit marker <<<"$metadata"
+  if ! record_matches_checkout "$commit"; then
+    release_notice warning "The recorded cut at ${commit:-an unspecified commit} does not match the release this run would tag from $head."
+    exit 0
+  fi
   if ! git merge-base --is-ancestor "$commit" "$tip"; then
-    echo "The recorded cut at $commit is no longer on $default_branch."
+    release_notice warning "The recorded cut at $commit is no longer on $default_branch."
     exit 0
   fi
   plan_from_parent "$commit"
   tags="$(jq --raw-output '.tags[].name' "$plan_file")"
   if [[ -z "$tags" ]]; then
-    echo "The plan for the recorded cut at $commit has no tags."
+    release_notice warning "The plan for the recorded cut at $commit has no tags."
     exit 0
   fi
   while IFS= read -r tag; do
     found="$(remote_oid git "refs/tags/$tag^{}")"
     if [[ "$found" != "$commit" ]]; then
-      echo "Tag $tag on origin does not point to the recorded cut at $commit (found ${found:-no annotated tag})."
+      release_notice warning "Tag $tag on origin does not point to the recorded cut at $commit (found ${found:-no annotated tag})."
       exit 0
     fi
   done <<<"$tags"
@@ -275,7 +302,7 @@ recover_cut() {
   event_body="$(release_event "$work/landed-plan-data.json" "$units")"
   cleanup_candidate "$marker"
   echo "Reporting the already-tagged release $release at $commit for run $run_id."
-  report_release "$release" "$units" "$event_body"
+  report_release "$release" "$units" "$event_body" "$record"
   exit 0
 }
 
@@ -301,7 +328,7 @@ if [[ "$route" == pull-request ]]; then
   fi
 fi
 
-pending="$(intentional status --json | jq '.intents | length')"
+pending="$(pending_intents)"
 
 if ((pending > 0)); then
   echo "Applying $pending pending intents."
@@ -392,7 +419,7 @@ if ((pending > 0)); then
   exit 0
 fi
 
-if ! commit="$(version_commit)"; then
+if ! commit="$(version_commit "$head")"; then
   echo "No intent is pending and no release waits for its tags."
   exit 0
 fi

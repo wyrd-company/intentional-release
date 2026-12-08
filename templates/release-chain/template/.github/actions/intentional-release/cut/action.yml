@@ -22,6 +22,9 @@ outputs:
   event-body:
     description: The body of ReleaseStarted, with the release plan, as JSON.
     value: ${{ steps.cut.outputs.event-body }}
+  cut-record:
+    description: The record commit to delete after ReleaseStarted is accepted.
+    value: ${{ steps.cut.outputs.cut-record }}
   pull-request:
     description: true when intentional-release/next holds a release to merge.
     value: ${{ steps.cut.outputs.pull-request }}

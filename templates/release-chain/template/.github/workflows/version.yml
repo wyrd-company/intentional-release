@@ -38,7 +38,8 @@ jobs:
 {%- endif %}
     outputs:{% raw %}
       release: ${{ steps.cut.outputs.release }}
-      event-body: ${{ steps.cut.outputs.event-body }}{% endraw %}
+      event-body: ${{ steps.cut.outputs.event-body }}
+      cut-record: ${{ steps.cut.outputs.cut-record }}{% endraw %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:{% raw %}
@@ -95,15 +96,22 @@ jobs:
     if: always() && needs.cut.outputs.release != ''
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
-          persist-credentials: false
           sparse-checkout: .github/actions/intentional-release
       - uses: ./.github/actions/intentional-release/report
         with:
           type: ReleaseStarted{% raw %}
           release: ${{ needs.cut.outputs.release }}
           body: ${{ needs.cut.outputs.event-body }}{% endraw %}
+      - name: Delete the reported cut record
+        if: success() && needs.cut.outputs.cut-record != ''
+        env:{% raw %}
+          CUT_RECORD: ${{ needs.cut.outputs.cut-record }}{% endraw %}
+        run: |
+          source .github/actions/intentional-release/branch-refs.sh
+          delete_release_branch git "$(cut_branch_ref "$GITHUB_RUN_ID")" "$CUT_RECORD" \
+            "A person can delete this record after confirming that the release opened and this run no longer needs it."

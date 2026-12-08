@@ -308,6 +308,32 @@ describe("the rendered workflows", () => {
     assert.match(route, /gh pr create --head intentional-release\/next/);
   });
 
+  test("version.yml deletes the cut record only after reporting succeeds", () => {
+    const rendered = renderIntentional();
+    const jobs = JSON.parse(
+      ok("yq", ["-o=json", ".jobs", ".github/workflows/version.yml"], {
+        cwd: rendered.target,
+      }),
+    );
+    const { cut, report } = jobs;
+    assert.match(
+      cut.outputs["cut-record"],
+      /^\$\{\{ steps\.cut\.outputs\.cut-record \}\}$/,
+    );
+    assert.equal(report.permissions.contents, "write");
+    const send = report.steps.findIndex(
+      ({ uses }) => uses === "./.github/actions/intentional-release/report",
+    );
+    assert.notEqual(send, -1);
+    const cleanup = report.steps[send + 1];
+    assert.equal(cleanup.name, "Delete the reported cut record");
+    assert.equal(cleanup.if, "success() && needs.cut.outputs.cut-record != ''");
+    assert.match(
+      cleanup.env.CUT_RECORD,
+      /^\$\{\{ needs\.cut\.outputs\.cut-record \}\}$/,
+    );
+  });
+
   test("version.yml opens or updates the release pull request only on an unmoved base", () => {
     const script = stepScript(
       renderIntentional({
@@ -1188,6 +1214,22 @@ const hasRef = (repo, ref) =>
   run("git", ["show-ref", "--verify", "--quiet", ref], { cwd: repo.origin })
     .status === 0;
 
+const deleteReportedCut = (repo, runId, cut, env) => {
+  const directory = repo.checkout();
+  const script = stepScript(
+    readFileSync(join(directory, ".github/workflows/version.yml"), "utf8"),
+    "Delete the reported cut record",
+  );
+  return run("bash", ["-e", "-c", script], {
+    cwd: directory,
+    env: {
+      GITHUB_RUN_ID: runId,
+      CUT_RECORD: cut.outputs["cut-record"],
+      ...env,
+    },
+  });
+};
+
 const landCandidate = (repo) => {
   const directory = repo.checkout();
   ok(
@@ -2026,6 +2068,113 @@ describe("the cut on the default branch route", () => {
     assert.equal((await service.state()).state, "open");
     assert.deepEqual(service.github.stepsDispatched(), ["built"]);
     assert.deepEqual(service.index.checkRuns, [9001]);
+
+    assert.equal(again.outputs["cut-record"], repo.at(record));
+    const cleanup = deleteReportedCut(repo, "4001", again);
+    assert.equal(cleanup.status, 0, cleanup.stdout + cleanup.stderr);
+    assert.equal(hasRef(repo, record), false);
+  });
+
+  test("a normal cut deletes its record after a successful report", () => {
+    const repo = repository({ targets: ["github-release"] });
+    repo.change("app", "patch", "Fix the app.");
+    const head = repo.at("main");
+    const cut = repo.cut("direct", { env: { GITHUB_RUN_ID: "4001" } });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs.release, "1.0.1");
+    const record = cutRef("4001");
+    assert.equal(repo.at(record), cut.outputs["cut-record"]);
+
+    const cleanup = deleteReportedCut(repo, "4001", cut);
+    assert.equal(cleanup.status, 0, cleanup.stdout + cleanup.stderr);
+    assert.equal(hasRef(repo, record), false);
+
+    const again = repo.cut("direct", {
+      directory: repo.checkout(head),
+      env: { GITHUB_RUN_ID: "4001", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+  });
+
+  test("report cleanup keeps a record that changed since the cut", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    const cut = repo.cut("direct", { env: { GITHUB_RUN_ID: "4001" } });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    const record = cutRef("4001");
+    const changed = repo.at("main");
+    const cleanup = deleteReportedCut(
+      repo,
+      "4001",
+      cut,
+      raceCutPush(repo, `:${record}`, record, changed),
+    );
+    assert.equal(cleanup.status, 0, cleanup.stdout + cleanup.stderr);
+    assert.equal(repo.at(record), changed);
+    assert.match(
+      cleanup.stdout,
+      /::warning::Could not delete intentional-release\/cut\/4001/,
+    );
+  });
+
+  test("a pre-existing record for another release cannot be recovered", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    const previous = repo.cut("direct", { env: { GITHUB_RUN_ID: "4001" } });
+    assert.equal(previous.status, 0, previous.stdout + previous.stderr);
+    assert.equal(previous.outputs.release, "1.0.1");
+    const record = cutRef("4002");
+    ok("git", ["update-ref", record, cutRef("4001")], { cwd: repo.origin });
+
+    repo.change("app", "patch", "Fix the app again.");
+    const head = repo.at("main");
+    const first = repo.cut("direct", { env: { GITHUB_RUN_ID: "4002" } });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    assert.match(first.stderr, /stale info/);
+    assert.deepEqual(first.outputs, {});
+    assert.equal(repo.at("main"), head);
+    assert.equal(hasRef(repo, "refs/tags/1.0.2"), false);
+
+    const again = repo.cut("direct", {
+      directory: repo.checkout(head),
+      env: { GITHUB_RUN_ID: "4002", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.match(again.stdout, /::warning::The recorded cut .* does not match/);
+    assert.equal(repo.at("main"), head);
+    assert.equal(hasRef(repo, "refs/tags/1.0.2"), false);
+  });
+
+  test("a rerun declines when its recorded commit left the default branch", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    const head = repo.at("main");
+    const first = repo.cut("direct", {
+      env: { ...loseAtomicPushResponse(repo), GITHUB_RUN_ID: "4001" },
+    });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    assert.match(first.stderr, /Connection lost after pushing the refs/);
+    assert.equal(repo.at("main^1"), head);
+    const landed = repo.at("1.0.1^{commit}");
+    ok("git", ["update-ref", "refs/heads/main", head, landed], {
+      cwd: repo.origin,
+    });
+
+    const again = repo.cut("direct", {
+      directory: repo.checkout(head),
+      env: { GITHUB_RUN_ID: "4001", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.match(
+      again.stdout,
+      /::warning::The recorded cut .* is no longer on main/,
+    );
+    assert.equal(repo.at("main"), head);
+    assert.equal(repo.at("1.0.1^{commit}"), landed);
+    assert.equal(hasRef(repo, cutRef("4001")), true);
   });
 
   test("a rerun that found a release already tagged reports nothing", () => {
@@ -2077,7 +2226,7 @@ describe("the cut on the default branch route", () => {
     assert.equal(repo.at("app-docs@0.1.1^{commit}"), ciCommit);
     assert.match(
       again.stdout,
-      /Tag app-docs@0\.1\.1 on origin does not point to/,
+      /::warning::Tag app-docs@0\.1\.1 on origin does not point to/,
     );
   });
 
@@ -2197,7 +2346,40 @@ describe("the cut on the release pull request route", () => {
     });
   }
 
-  test("a rerun of an already-open release reports the same plan and opens it only once", async () => {
+  test("a release pull request rerun declines a record for a different version commit", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").outputs["pull-request"], "true");
+    landCandidate(repo);
+    const previous = repo.cut("pull-request", {
+      env: { GITHUB_RUN_ID: "4001" },
+    });
+    assert.equal(previous.status, 0, previous.stdout + previous.stderr);
+    assert.equal(previous.outputs.release, "1.0.1");
+    ok("git", ["update-ref", cutRef("4002"), cutRef("4001")], {
+      cwd: repo.origin,
+    });
+
+    repo.change("app", "patch", "Fix the app again.");
+    assert.equal(repo.cut("pull-request").outputs["pull-request"], "true");
+    const landed = landCandidate(repo);
+    const first = repo.cut("pull-request", { env: { GITHUB_RUN_ID: "4002" } });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    assert.match(first.stderr, /stale info/);
+    assert.deepEqual(first.outputs, {});
+    assert.equal(hasRef(repo, "refs/tags/1.0.2"), false);
+
+    const again = repo.cut("pull-request", {
+      directory: repo.checkout(landed),
+      env: { GITHUB_RUN_ID: "4002", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.match(again.stdout, /::warning::The recorded cut .* does not match/);
+    assert.equal(hasRef(repo, "refs/tags/1.0.2"), false);
+  });
+
+  test("a rerun after report acceptance and before record cleanup opens the release only once", async () => {
     const repo = repository({ requiresPullRequests: true });
     repo.change("app", "patch", "Fix the app.");
     assert.equal(repo.cut("pull-request").status, 0);
@@ -2232,6 +2414,10 @@ describe("the cut on the release pull request route", () => {
     assert.deepEqual(await service.state(), opened);
     assert.deepEqual(service.github.stepsDispatched(), ["built"]);
     assert.deepEqual(service.index.checkRuns, [9001]);
+
+    const cleanup = deleteReportedCut(repo, "4001", again);
+    assert.equal(cleanup.status, 0, cleanup.stdout + cleanup.stderr);
+    assert.equal(hasRef(repo, cutRef("4001")), false);
   });
 
   test("keeps intentional-release/next one version commit ahead of the default branch", () => {

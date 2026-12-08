@@ -5,6 +5,10 @@ candidate_branch_ref() {
   printf '%s\n' refs/heads/intentional-release/candidate
 }
 
+cut_branch_ref() {
+  printf '%s\n' "refs/heads/intentional-release/cut/$1"
+}
+
 anchor_branch_prefix() {
   printf '%s\n' refs/heads/intentional-release/anchor/
 }
