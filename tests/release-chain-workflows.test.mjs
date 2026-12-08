@@ -1066,8 +1066,7 @@ const everyWorkflowAnswers = {
 const everyWorkflowRenders = new Map();
 
 // A copy of that render, from the template or the copy of it given, which
-// the caller may change, with the template's data and the pins it declares.
-// Each template is rendered once.
+// the caller may change. Each template is rendered once.
 const renderedEveryWorkflow = (templateCopy = template) => {
   if (!everyWorkflowRenders.has(templateCopy))
     everyWorkflowRenders.set(
@@ -1077,8 +1076,7 @@ const renderedEveryWorkflow = (templateCopy = template) => {
   const rendered = everyWorkflowRenders.get(templateCopy);
   const target = mkdtempSync(join(scratch, "every-workflow-"));
   cpSync(rendered.target, target, { recursive: true });
-  const data = readYaml(join(templateCopy, "template.yml"), ".data");
-  return { target, templateFiles: rendered.templateFiles, pins: pinsOf(data) };
+  return { target, templateFiles: rendered.templateFiles };
 };
 
 // A copy of the template, or of the copy given, with template.yml's data
@@ -1112,41 +1110,80 @@ const otherInstallModeOf = (base) =>
 
 // The pins template.yml declares, which automation changes as new versions
 // are released: the commit of each Action, and each tool's version and
-// digests. Each must have the shape of a pin, a full commit SHA, a SHA-256
-// digest or a plain version, so that a pin carries no code.
-const pinsOf = (data) => {
-  const commit = /^[0-9a-f]{40}$/;
-  const digest = /^[0-9a-f]{64}$/;
-  const version = /^\d+(\.\d+){0,2}$/;
-  const pins = [
-    ["intentional.action_sha", data.intentional.action_sha, commit],
-    ["intentional.version", data.intentional.version, version],
-    ["yq.version", data.yq.version, version],
-    ["cargo_version", data.cargo_version, version],
-    ["node_version", data.node_version, version],
-    ["npm_version", data.npm_version, version],
-    ["verdaccio_version", data.verdaccio_version, version],
+// digests. Each must have its kind's shape, so that a pin carries no code.
+const pinShapes = {
+  commit: /^[0-9a-f]{40}$/,
+  digest: /^[0-9a-f]{64}$/,
+  version: /^\d+(\.\d+){0,2}$/,
+};
+const pinsIn = (data) =>
+  [
+    [["intentional", "action_sha"], "commit"],
+    [["intentional", "version"], "version"],
+    [["yq", "version"], "version"],
+    [["cargo_version"], "version"],
+    [["node_version"], "version"],
+    [["npm_version"], "version"],
+    [["verdaccio_version"], "version"],
     ...["intentional", "yq"].flatMap((tool) =>
-      Object.entries(data[tool].sha256).map(([platform, value]) => [
-        `${tool}.sha256.${platform}`,
-        value,
-        digest,
+      Object.keys(data[tool].sha256).map((platform) => [
+        [tool, "sha256", platform],
+        "digest",
       ]),
     ),
-    // Each Action's commit, before the comment naming its version.
-    ...Object.entries(data.actions).map(([action, value]) => [
-      `actions.${action}`,
-      String(value).replace(/\s+#.*$/, ""),
-      commit,
+    ...Object.keys(data.actions).map((action) => [
+      ["actions", action],
+      "commit",
     ]),
-  ];
-  for (const [name, value, shape] of pins)
-    assert.match(String(value), shape, `template.yml pins ${name}`);
-  return Object.fromEntries(pins.map(([name, value]) => [name, String(value)]));
+  ].map(([path, kind]) => {
+    const name = path.join(".");
+    // An Action's commit comes before the comment naming its version.
+    const value = String(path.reduce((at, key) => at?.[key], data)).replace(
+      /\s+#.*$/,
+      "",
+    );
+    assert.match(value, pinShapes[kind], `template.yml pins ${name}`);
+    return { name, path, kind, value };
+  });
+
+// A stand-in for a pin: a value of its kind's shape made from its name, so
+// that each pin has its own.
+const standIn = ({ name, kind }) => {
+  const bytes = createHash("sha256").update(`pin ${name}`).digest();
+  if (kind === "commit") return bytes.toString("hex").slice(0, 40);
+  if (kind === "digest") return bytes.toString("hex");
+  return `${bytes[0]}.${bytes[1]}.${bytes[2]}`;
 };
 
-// The values template.yml declares that are not pins. A change to one is
-// a change to the code that renders it, so it changes that code's digest.
+// The template, or the copy given, with each pin template.yml declares set
+// to its stand-in. The template prints a pin wherever it uses one and tests
+// none in a condition, so its render differs from the real one only where
+// the pins are printed, and changing a pin changes nothing in it.
+const standInTemplates = new Map();
+const withStandInPins = (base = template) => {
+  if (!standInTemplates.has(base)) {
+    const pins = pinsIn(readYaml(join(base, "template.yml"), ".data"));
+    const values = pins.map(standIn);
+    assert.equal(new Set(values).size, values.length, "a stand-in per pin");
+    standInTemplates.set(
+      base,
+      templateWithData(
+        pins
+          .map(
+            ({ path }, index) =>
+              `.data${path.map((key) => `[${JSON.stringify(key)}]`).join("")} = ${JSON.stringify(values[index])}`,
+          )
+          .join(" | "),
+        base,
+      ),
+    );
+  }
+  return standInTemplates.get(base);
+};
+
+// The values template.yml declares that are not pins. The render with
+// stand-in pins keeps each as it is, so a change to one is a change to what
+// renders it.
 const notPins = new Set([
   "chain_workflows[]",
   "intentional.bootstrap_repository",
@@ -1167,29 +1204,11 @@ const unclassifiedData = (data) => {
             paths(item, path === "" ? key : `${path}.${key}`),
           )
         : [path];
-  const pins = pinsOf(data);
+  const pins = new Set(pinsIn(data).map(({ name }) => name));
   return [...new Set(paths(data, ""))]
-    .filter((path) => !(path in pins) && !notPins.has(path))
+    .filter((path) => !pins.has(path) && !notPins.has(path))
     .sort();
 };
-
-// Text with each pin's value, where it stands as a word of its own, put in
-// place of its name, so code reviewed by digest keeps its digest when a pin
-// changes.
-const withoutPins = (text, pins) =>
-  Object.entries(pins)
-    .sort(([, a], [, b]) => b.length - a.length)
-    .reduce(
-      (result, [name, value]) =>
-        result.replace(
-          new RegExp(
-            `(?<![\\w.-])${value.replaceAll(".", "\\.")}(?![\\w.-])`,
-            "g",
-          ),
-          `<pin ${name}>`,
-        ),
-      text,
-    );
 
 const readYamlFile = (file) => JSON.parse(ok("yq", ["-o=json", ".", file]));
 const editYaml = (rendered, path, expression) =>
@@ -1300,184 +1319,163 @@ const mintsToken = (workflow, job) => {
   return permissions === "write-all" || permissions?.["id-token"] === "write";
 };
 
-// The third-party actions a job holding id-token: write may use, each at
-// the full commit SHA template.yml pins it to, and only with the inputs
-// named, or with exactly the inputs given. None of them runs the
-// repository's code.
-const tokenSafeActions = (pins) => ({
-  "actions/checkout": {
-    commit: pins["actions.checkout"],
-    inputs: [
-      "fetch-depth",
-      "path",
-      "persist-credentials",
-      "ref",
-      "repository",
-      "sparse-checkout",
-      "ssh-key",
-    ],
-  },
-  "actions/download-artifact": {
-    commit: pins["actions.download-artifact"],
-    inputs: ["name", "path"],
-  },
-  "actions/upload-artifact": {
-    commit: pins["actions.upload-artifact"],
-    inputs: [
-      "compression-level",
-      "if-no-files-found",
-      "name",
-      "overwrite",
-      "path",
-      "retention-days",
-    ],
-  },
-  // With no package manager cache, it runs no package manager in the
-  // checkout.
-  "actions/setup-node": {
-    commit: pins["actions.setup-node"],
-    inputs: {
-      "node-version": pins.node_version,
-      "package-manager-cache": "false",
-    },
-  },
-  // The Intentional Action, with command: none, installs the pinned release,
-  // checked against its digest, and runs no command.
-  "wyrd-company/intentional-cli": {
-    commit: pins["intentional.action_sha"],
-    inputs: {
-      command: "none",
-      "intentional-version": pins["intentional.version"],
-      "archive-sha256": `\${{ runner.arch == 'ARM64' && '${pins["intentional.sha256.linux-arm64"]}' || '${pins["intentional.sha256.linux-x86_64"]}' }}`,
-    },
-  },
-});
-
-// What is wrong with a third-party action's use, if anything: an action not
-// on the list, another reference than its pinned commit, environment set
-// for it, or inputs it may not take.
-const actionProblem = (step, env, approved, seen) => {
-  const at = step.uses.lastIndexOf("@");
-  const action = at === -1 ? step.uses : step.uses.slice(0, at);
-  const vetted = approved[action];
-  if (vetted === undefined) return `uses ${step.uses}`;
-  seen.actions.add(action);
-  if (step.uses !== `${action}@${vetted.commit}`)
-    return `uses ${step.uses}, not ${action}@${vetted.commit}`;
-  if (env.length > 0) return `uses ${step.uses} with env ${env}`;
-  const given = step.with ?? {};
-  const wrong = Array.isArray(vetted.inputs)
-    ? Object.keys(given).filter((input) => !vetted.inputs.includes(input))
-    : [...new Set([...Object.keys(given), ...Object.keys(vetted.inputs)])]
-        .filter((input) => String(given[input]) !== vetted.inputs[input])
-        .sort();
-  return wrong.length > 0 ? `uses ${step.uses} with ${wrong}` : undefined;
-};
-
-// The code a job holding id-token: write may run besides those actions, by
-// the SHA-256 of what it runs. For a run step that is its script, shell,
-// working directory and the names of its environment variables, with each
-// of the template's files the script names. For one of the template's
-// actions it is the files in the action's folder, with each of the
-// template's files they name, and the names of the step's environment
-// variables. Each was read and runs none of the repository's code: the
-// template's scripts and actions, gh, git, jq, curl and coreutils, the
-// Intentional and yq the template installs at pinned digests, Cargo where
-// it builds nothing, and npm where it runs no package's scripts. A change
-// to any of it changes its digest, so the job fails the test below until
-// the new code is read and its digest added here.
+// The code a job holding id-token: write may run, by the SHA-256 of its
+// fingerprint, taken from the render with stand-in pins: each such job as a
+// whole, with every field of every step and its workflow's fields, and each
+// of the template's files it reaches, by its path and content. Each was
+// read and runs none of the repository's code. A change to a job or to a
+// file it reaches changes its digest, so the job fails the test below until
+// the new code is read and its digest added here. A pin's new value changes
+// none of them: what a newly pinned version does is reviewed where the pin
+// changes.
 const tokenSafeCode = new Map([
   [
-    "d8736427872fe2c10a8a2fab6a525f822fa425e7ab0095c865905ab5d0efe3ee",
-    "the verify action: asks Intentional Release with the run's OIDC token, and imports only Node's crypto, fs and timers",
+    "702b90175e1fca6f9cde7889d1ad48d8c431a741b13c9d5f731eef600b5b0b07",
+    "abandon.yml report: checkout of the template's actions, and the report action",
   ],
   [
-    "0615c28908461e5f742bbbcb82161519b0f4f39cb13e9e49ba1377060c5cbab4",
-    "the report action: posts the step's event to Intentional Release, as verify does",
+    "3fb8e3d341381cd83615aa8d0f483dde220384ffe2bbf4bbfc219b4c58c65be5",
+    "announce.yml report: checkout of the template's actions, and the report action with the announce job's result",
   ],
   [
-    "e8d469bed22a05b0c28eb31558ab96669785553eaf5c4cb345b710c21593f28a",
-    "the stage action: reads the prepared files and uploads them to the draft with fetch",
+    "4ad150f4bcecc9fae371d20f64439086b360408c7ab540e571815239070f25b9",
+    "publish-crates-io.yml report: checkout of the template's actions, and the report action with the publish job's result",
   ],
   [
-    "966d78a8cccf0b6c7967fff4824d7c1aff82ae09c5686f386496d2f57a95c3a5",
-    "the install action, downloading Intentional from the bootstrap repository: curl under connect, per-attempt and retry-window limits for Intentional, and yq, each checked against its pinned SHA-256 digest",
+    "3bd8c004f9fd22559b87335f96f48964dcf5573e0ca4981e14ad65044bb8a7f8",
+    "publish-github-action-major-tag.yml publish: checkout with history, verify, describe, and Point the major tag: branch-refs.sh, jq, git, and older-anchors.mjs",
   ],
   [
-    "dabc523869315823dac64c49b5f6da5f48886c9a895662d7f9a9cd47c8cedb13",
-    "the install action, installing Intentional with the Intentional Action: the Action with command: none, and yq as above",
+    "704053bcd561fdceb22a1525dea56d6ab838994ab780d74a37138b35d5c2d1b8",
+    "publish-github-action-major-tag.yml report: checkout of the template's actions, and the report action with the publish job's result",
   ],
   [
-    "ff571945a331da9e9dd9589a6631381561a9b7467d070d13e13cf4ffab5afcde",
-    "the describe action: describe.sh runs git, intentional verify, jq, sed, and awk over the changelog",
+    "eb04fd704ff3e78bb5d40b18e1f2f53fed7702cea185bde9f511767cd20af033",
+    "publish-github-release.yml publish: checkout, verify, describe, and Publish the staged draft: jq and gh release",
   ],
   [
-    "ae2dccf9c272d9e33a0211218636f109febf79a7dda4532fca857abe35a93cc9",
-    "release.yml describe, Check the step: compares STEP",
+    "ff3bf43484216fcd352713dd9135d2eb709376c9c2236121e5af3514de4a9e64",
+    "publish-github-release.yml report: checkout of the template's actions, and the report action with the publish job's result",
   ],
   [
-    "20c8e644723bd5c419bc06e9a9436097c231403056f3ffb7700d30d67103abda",
-    "run-<hook>.yml verify, Check the step: compares STEP",
+    "b6c53c5a21cd455fd3fd21c9b5c62492a04aa1a4e59a4ee7504794b340c14a05",
+    "publish-homebrew.yml download: checkout, verify, describe, Download the staged formula: jq and download.sh, and upload-artifact",
   ],
   [
-    "da068e0f381715b0d880986502e225abd7033ff3418aa72560e03013d6f6497a",
-    "run-<hook>.yml verify, Record the attempt that asked: echo",
+    "430c03038a47c90d690bd87327f7040fac1f8782779080b9c4155103b9e1ce52",
+    "publish-homebrew.yml publish: checkout, verify, download-artifact, checkout of the tap with its deploy key, and Commit and push the staged formula: realpath, install and git in the tap's checkout",
   ],
   [
-    "6275637ad5b521e6e20eb2b7af7a99bff4ebd8a1df44728986e176be5aa577ec",
-    "run-<hook>.yml report, Choose the event: echo",
+    "dde58a8e2d23ab68b80bd1ee25863e83314490a06cb9db0b257d7dd95a246fdb",
+    "publish-homebrew.yml report: checkout of the template's actions, and the report action with the publish job's result",
   ],
   [
-    "1f65481b91065c7ad9897d92a64cef3969ca9b195e03e29871b34b214773fd95",
-    "release.yml report, Choose the event: jq and echo",
+    "6f9e9f298afb1581d4f29a0e4b42f5e0fdd733d1d29ce6f67e6176ff5f5f18e0",
+    "publish-npm.yml download: checkout, verify, describe, Download the npm tarballs: jq and download.sh, and upload-artifact",
   ],
   [
-    "3148ee92b5f071a85691f779589e19668ff6a4d1ea95d82f90dbc65d4ee48903",
-    "smoke.yml report, Choose the event: jq and echo",
+    "230716bce7a9c16f1e0282dc6eeb3635c0e0ffb420aea3e8d7d4300c8ec7a365",
+    "publish-npm.yml publish: checkout, verify, setup-node at the pinned Node.js with no package manager cache, npm install --global --ignore-scripts of the pinned npm, download-artifact, and npm publish --ignore-scripts of each staged tarball, with openssl, curl and jq",
   ],
   [
-    "3e295181b44336b2964bd80878afe00b6485196dfc6f171db0b9ebcba6d715b4",
-    "release.yml stage, Ensure the staging folder exists: mkdir",
+    "ea4d83c37ebbd8c5f1661aeed35675bfc51b3e75b4d3b1827ae8dda1d6497ff8",
+    "publish-npm.yml report: checkout of the template's actions, and the report action with the publish job's result",
   ],
   [
-    "a0af197868bfb700ca4a4ae620dcd468d101cfe8786693d041b4a76fa7c0d55b",
-    "smoke.yml download, Select the files: jq over the plan data",
+    "e12fc86772ba1d19980db3b6c81173519817c46a3d3caf84f2118e3be9f49c8f",
+    "release.yml describe: checkout, Check the step, verify, and describe",
   ],
   [
-    "521497abbe5d5a71d1b4a60fb7c471ebb25769f60d6325c723a61865eca087f4",
-    "smoke.yml download, Download files from the draft: jq, and download.sh, which runs gh api, jq and sha256sum",
+    "ca646f781b48cb3ceda3125253e89b3d317080de7c77be078d4e26d3c8e38f9e",
+    "release.yml report: checkout, Choose the event: jq and echo, and the report action",
   ],
   [
-    "a703d8e5ded44e7ca3fb174ff76de1a665eb624e90af2409da154f2140414a6f",
-    "publish-homebrew.yml download, Download the staged formula: jq and download.sh",
+    "872a7e92854ef41a6c53adef2b16be9baa7bfb7961c66a35eb8c1b3f082e3ec4",
+    "release.yml stage: checkout, verify, download-artifact of the prepared files, mkdir, and the stage action",
   ],
   [
-    "490cc039d634fdbd5bf7e812eb473069b3b2cddebc2d92f48940483e4a1e81e5",
-    "publish-homebrew.yml publish, Commit and push the staged formula: realpath, install and git in the tap's checkout",
+    "10a96a83a6251da4259680ccd5c808102a178168fed2a9526b6d960e812648e4",
+    "run-docs.yml report: checkout, Choose the event: echo, and the report action",
   ],
   [
-    "2a9424a1f314a7da8a5b7b5d7f81dfce55b3f4a8189594f921f7cfb707542726",
-    "publish-npm.yml download, Download the npm tarballs: jq and download.sh",
+    "a16e3c3a55ad9e6ec89a1e849036ebe6587176882413ee7fecf6475303e21f32",
+    "run-docs.yml verify: checkout, Check the step, verify, and Record the attempt that asked: echo",
   ],
   [
-    "b4cc6590c51be516162257c33aed5db7abff3cf838798c7b77e822a28de53fdb",
-    "publish-npm.yml publish, Install the npm client: npm install --global --ignore-scripts of a pinned npm",
+    "47f08de5db9e8c97f7eb327406875abb79aff2ecdda1a088e5ba9f02f5f30f57",
+    "run-product-page.yml report: checkout, Choose the event: echo, and the report action",
   ],
   [
-    "e9c8d0544d617467bc3acb81d62b5167e8ae14cbae98f43f6ff2c450634ec742",
-    "publish-npm.yml publish, Publish the staged tarballs: openssl, curl, jq, and npm publish --ignore-scripts of each staged tarball",
+    "434231960728fd2458f476ebebe9b181f4535003eda524f2e074502826b343d0",
+    "run-product-page.yml verify: checkout, Check the step, verify, and Record the attempt that asked: echo",
   ],
   [
-    "6fa768cd20843a6e7b8de65e834bdeb297e040d099303319952c43375ce89935",
-    "publish-github-action-major-tag.yml publish, Point the major tag: branch-refs.sh, jq, git, and older-anchors.mjs, which runs intentional verify",
+    "e6b73480f7e61b11426a84e324e7bad57316f9471d8b7730f8ea0837e39a29d3",
+    "smoke.yml download: checkout, verify, describe, Select the files: jq, Download files from the draft: jq and download.sh, and upload-artifact",
   ],
   [
-    "4254f54b10c6b81a7d4eab7dbd7dcf941838b12fd43a9eb0eb9aae8b7d8a24b9",
-    "publish-github-release.yml publish, Publish the staged draft: jq and gh release",
+    "1304fba3432e155ccc1e3e78a53b1b0c526da59ca4891b0c4b949e35d184f533",
+    "smoke.yml report: checkout, verify, Choose the event: jq and echo, and the report action",
   ],
   [
-    "e07007d89fe9b954a0c9ec80f3c433c94c372ec96ff7c53756fe9c330800ba13",
-    "version.yml report, Delete the reported cut record: branch-refs.sh and git push",
+    "164e98a5500dd4835c255075cfbd09941d15b32445666c2be406d3c07a63274d",
+    "version.yml report: checkout, the report action, and Delete the reported cut record: branch-refs.sh and git push",
+  ],
+  [
+    "71ccae3d1b4319033820366490e2da5b26e6c6ef48292aac55d9b61faac1b4e2",
+    "branch-refs.sh: branch-refs.sh: shell functions over git, jq and awk",
+  ],
+  [
+    "b805fe1984c944ab2d536050a7f147e11db497772952bfd8b929c272fa58d9c4",
+    "describe/action.yml: the describe action: the install action, then describe.sh",
+  ],
+  [
+    "707ba998be61fa79583ea4209ca9f0d58be0399d573e05dadc1532f5633ea29b",
+    "describe/describe.sh: describe.sh: git, intentional verify, jq, sed, and awk over the changelog",
+  ],
+  [
+    "8b64fa88a6103244010d49253ccf1f4337596d33fcbb49a5a3f45037f266714f",
+    "install/action.yml: the install action, downloading Intentional from the bootstrap repository: curl under connect, per-attempt and retry-window limits for Intentional, and yq, each checked against its pinned SHA-256 digest",
+  ],
+  [
+    "18d19f7d94318fe1d0eecefb3f3a87abdff0ffccb0d2c1ca67c1db5cf77f405c",
+    "install/action.yml: the install action, installing Intentional with the Intentional Action at its pinned commit with command: none, the pinned version and each architecture's pinned digest, and yq as above",
+  ],
+  [
+    "29b191981b5fcd581bda304afc0fee7b962d8fe31371ee5cea0859bf5005cb3e",
+    "publish/download.sh: download.sh: gh api, jq and sha256sum over the draft's assets",
+  ],
+  [
+    "7a928b4a68989b6df1a40712d905074f2cc90cc9b86e3fb85fd576dc4062c4ad",
+    "publish/older-anchors.mjs: older-anchors.mjs: reads the anchor branches and runs intentional verify",
+  ],
+  [
+    "2809a629311a1b1bf3b57f377a9bc588b7ebe08ef3b5655b2fbc6b214238a53b",
+    "report/action.yml: the report action's definition: a node action whose service input defaults to the template's service URL",
+  ],
+  [
+    "07feed88406293a49f8e79f67d2990501c39237618919c9cbfdb2ee24fcae13b",
+    "report/index.mjs: the report action: posts the step's event to Intentional Release with the run's OIDC token",
+  ],
+  [
+    "03df9c8cd5cfb9a905089a2dfd04923508d2295e508e0085cbd02a2087b23dbe",
+    "service.mjs: the actions' shared module: reads inputs, writes outputs, and calls the service with fetch; imports only Node's crypto, fs and timers",
+  ],
+  [
+    "d2e146d60168ad88a004d9aa7dc32fbe12e3b220e854cd149164cb0d80a92cb2",
+    "stage/action.yml: the stage action's definition: a node action",
+  ],
+  [
+    "1a3cbaeaed05bfd8475f7d13c72219867104752f54e840a467f8957c05f6390a",
+    "stage/index.mjs: the stage action: reads the prepared files and uploads them to the draft with fetch",
+  ],
+  [
+    "95cfbabd14c7aaf2ac0dfd326396b357d3146c53119f5b475167b05a9c2d3d45",
+    "verify/action.yml: the verify action's definition: a node action whose service input defaults to the template's service URL",
+  ],
+  [
+    "07337b9aeb91ca214f7d5bb0f29ec8a4799d2172878a6d88d342a595cf20179c",
+    "verify/index.mjs: the verify action: asks Intentional Release whether to run, with the run's OIDC token for the service's audience",
   ],
 ]);
 
@@ -1503,18 +1501,19 @@ const pendingTokenJobs = [
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
-// The template's files that the seeds name, and those they name in turn,
-// with their contents: a path under the template's actions, a file of a
-// composite action named from $GITHUB_ACTION_PATH, and a module's relative
-// import. A seed is a script's text, or one of the template's files, which
-// is included itself.
+// The template's files that the seeds name, and those they name in turn: a
+// path under the template's actions, a file of a composite action named
+// from $GITHUB_ACTION_PATH, and a module's relative import. A seed is a
+// script's text, or one of the template's files, which is included itself.
 const templateClosure = (rendered, seeds, actionFolder) => {
-  const files = new Map();
+  const files = new Set();
   const include = (path) => {
     if (!rendered.templateFiles.has(path) || files.has(path)) return;
-    const text = readFileSync(join(rendered.target, path), "utf8");
-    files.set(path, withoutPins(text, rendered.pins));
-    visit(text, /\.m?js$/.test(path) ? posix.dirname(path) : undefined);
+    files.add(path);
+    visit(
+      readFileSync(join(rendered.target, path), "utf8"),
+      /\.m?js$/.test(path) ? posix.dirname(path) : undefined,
+    );
   };
   const visit = (text, moduleFolder) => {
     const named = [
@@ -1535,111 +1534,130 @@ const templateClosure = (rendered, seeds, actionFolder) => {
   for (const seed of seeds)
     if (seed.path !== undefined) include(seed.path);
     else visit(seed.text);
-  return Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b)));
+  return [...files].sort();
 };
 
-// What steps run that is not reviewed code. The context holds the
-// environment, shell and working directory the job and workflow give them.
-const unreviewedSteps = (scan, steps, context) =>
-  steps.flatMap((step, index) => {
-    const { rendered, seen } = scan;
-    const label = step.name ?? step.id ?? step.uses ?? `step ${index + 1}`;
-    const env = Object.keys({ ...context.env, ...step.env }).sort();
+// What steps reach: the files of each of the template's actions they use,
+// with what those actions use in turn, the template's files their scripts
+// name, and the files those name or import. And what they run from outside
+// the template: an action the template did not write, or a container
+// image. A third-party action is in the job's fingerprint, at its commit.
+const reach = (rendered, steps, reached) => {
+  for (const step of steps) {
     if (step.run !== undefined) {
-      const digest = sha256(
-        JSON.stringify({
-          run: withoutPins(step.run, rendered.pins),
-          shell: step.shell ?? context.shell ?? null,
-          workingDirectory:
-            step["working-directory"] ?? context.workingDirectory ?? null,
-          env,
-          files: templateClosure(rendered, [{ text: step.run }]),
-        }),
-      );
-      seen.code.add(digest);
-      return tokenSafeCode.has(digest) ? [] : [`runs "${label}" (${digest})`];
+      for (const path of templateClosure(rendered, [{ text: step.run }]))
+        reached.files.add(path);
+      continue;
     }
     const uses = step.uses ?? "";
-    if (!uses.startsWith("./")) {
-      const problem = actionProblem(step, env, scan.approved, seen);
-      return problem === undefined ? [] : [problem];
-    }
-    // A local action: the template's own, whose files are reviewed, or the
-    // repository's.
+    if (uses.startsWith("docker://")) reached.outside.push(`uses ${uses}`);
+    if (!uses.startsWith("./")) continue;
     const folder = posix.normalize(uses.slice(2)).replace(/\/$/, "");
     const file = ["action.yml", "action.yaml"]
       .map((name) => posix.join(folder, name))
       .find((path) => rendered.templateFiles.has(path));
-    if (file === undefined) return [`uses ${uses}`];
-    const digest = sha256(
-      JSON.stringify({
-        env,
-        files: templateClosure(
-          rendered,
-          [...rendered.templateFiles]
-            .filter((path) => path.startsWith(`${folder}/`))
-            .map((path) => ({ path })),
-          folder,
-        ),
-      }),
-    );
-    seen.code.add(digest);
-    // A composite action's run steps are in its files. The actions it uses
-    // are each checked in turn.
+    if (file === undefined) {
+      reached.outside.push(`uses ${uses}`);
+      continue;
+    }
+    const own = [...rendered.templateFiles]
+      .filter((path) => path.startsWith(`${folder}/`))
+      .map((path) => ({ path }));
+    for (const path of templateClosure(rendered, own, folder))
+      reached.files.add(path);
     const action = readYamlFile(join(rendered.target, file));
-    const inner = (action.runs?.steps ?? []).filter(
-      (innerStep) => innerStep.uses !== undefined,
+    reach(
+      rendered,
+      (action.runs?.steps ?? []).filter((inner) => inner.uses !== undefined),
+      reached,
     );
-    return [
-      ...(tokenSafeCode.has(digest) ? [] : [`uses ${uses} (${digest})`]),
-      ...unreviewedSteps(scan, inner, { env: {} }),
-    ];
-  });
+  }
+};
 
-// What a job runs that is not reviewed code: its steps, the workflow it
-// calls unless the template wrote it (its jobs are checked in their own
-// right), and a container or services it runs.
-const unreviewedInJob = (scan, workflow, job) => [
-  ...(job.uses === undefined ||
-  scan.rendered.templateFiles.has(posix.normalize(job.uses))
-    ? []
-    : [`calls ${job.uses}`]),
-  ...(job.container === undefined ? [] : ["runs in a container"]),
-  ...(job.services === undefined ? [] : ["starts services"]),
-  ...unreviewedSteps(scan, job.steps ?? [], {
-    env: { ...workflow.env, ...job.env },
-    shell: job.defaults?.run?.shell ?? workflow.defaults?.run?.shell,
-    workingDirectory:
-      job.defaults?.run?.["working-directory"] ??
-      workflow.defaults?.run?.["working-directory"],
-  }),
-];
+// What a job holding id-token: write runs that no one has reviewed: the job
+// itself, unless its fingerprint is reviewed, each of the template's files
+// it reaches, unless its fingerprint is, and anything it runs from outside
+// the template: a workflow, action, container or services the template did
+// not write.
+const unreviewedInJob = (rendered, workflow, job, seen) => {
+  const reached = { files: new Set(), outside: [] };
+  if (
+    job.uses !== undefined &&
+    !rendered.templateFiles.has(posix.normalize(job.uses))
+  )
+    reached.outside.push(`calls ${job.uses}`);
+  if (job.container !== undefined) reached.outside.push("runs in a container");
+  if (job.services !== undefined) reached.outside.push("starts services");
+  reach(rendered, job.steps ?? [], reached);
+  const { jobs, ...around } = workflow;
+  const fingerprints = [
+    ["the job", sha256(JSON.stringify({ workflow: around, job }))],
+    ...[...reached.files].sort().map((path) => [
+      path,
+      sha256(
+        JSON.stringify({
+          path,
+          content: readFileSync(join(rendered.target, path), "utf8"),
+        }),
+      ),
+    ]),
+  ];
+  for (const [, digest] of fingerprints) seen.add(digest);
+  return [
+    ...reached.outside,
+    ...fingerprints
+      .filter(([, digest]) => !tokenSafeCode.has(digest))
+      .map(([what, digest]) => `${what} (${digest})`),
+  ];
+};
 
 // The jobs holding id-token: write that run code no one has reviewed, what
-// each runs that is not, and what those jobs run: the digest of each script
-// and action of the template, and each third-party action on the list.
+// each runs that is not, and the digest of everything those jobs run.
 const tokenJobsRunningCode = (rendered) => {
-  const scan = {
-    rendered,
-    approved: tokenSafeActions(rendered.pins),
-    seen: { code: new Set(), actions: new Set() },
-  };
+  const seen = new Set();
   const found = {};
   for (const { name, workflow, job } of jobsIn(rendered))
     if (mintsToken(workflow, job)) {
-      const unreviewed = unreviewedInJob(scan, workflow, job);
+      const unreviewed = unreviewedInJob(rendered, workflow, job, seen);
       if (unreviewed.length > 0) found[name] = unreviewed;
     }
-  return { jobs: Object.keys(found).sort(), found, seen: scan.seen };
+  return { jobs: Object.keys(found).sort(), found, seen };
 };
 
-// The jobs tokenJobsRunningCode finds in a copy of the render, from the
-// template or the copy of it given, after change.
-const tokenJobsAfter = (change, templateCopy) => {
-  const rendered = renderedEveryWorkflow(templateCopy);
+// What the render with stand-in pins must share with the real one: the
+// files, and each job's permissions and the actions its steps use.
+const structureOf = (rendered) => ({
+  files: [...rendered.templateFiles].sort(),
+  jobs: jobsIn(rendered).map(({ name, job }) => ({
+    name,
+    permissions: job.permissions ?? null,
+    steps: (job.steps ?? []).map((step) =>
+      (step.uses ?? "run").replace(/@.*/, ""),
+    ),
+  })),
+});
+
+// The jobs tokenJobsRunningCode finds in a copy of the render with stand-in
+// pins, from the template or the copy of it given, after change.
+const tokenJobsAfter = (change, templateCopy = template) => {
+  const rendered = renderedEveryWorkflow(withStandInPins(templateCopy));
   change(rendered);
   return tokenJobsRunningCode(rendered).jobs;
 };
+
+// A copy of the template, or of the copy given, with one of its files
+// changed.
+const templateWithFile = (path, change, base = template) => {
+  const copy = mkdtempSync(join(scratch, "template-file-"));
+  cpSync(base, copy, { recursive: true });
+  const file = join(copy, path);
+  const before = readFileSync(file, "utf8");
+  const after = change(before);
+  assert.notEqual(after, before, `${path} changed`);
+  writeFileSync(file, after);
+  return copy;
+};
+
 // The jobs that hold id-token: write, run the template's describe action,
 // and are not pending.
 const describingJobs = [
@@ -1655,12 +1673,17 @@ const appendTo = (rendered, path, text) =>
     join(rendered.target, path),
     readFileSync(join(rendered.target, path), "utf8") + text,
   );
+const actions = ".github/actions/intentional-release";
 
 describe("the OIDC tokens the rendered workflows can mint", () => {
   test("stay out of every job that runs code no one has reviewed, but those pending, in either install mode", () => {
-    const seen = { code: new Set(), actions: new Set() };
+    const seen = new Set();
     for (const templateCopy of [template, otherInstallMode()]) {
-      const scan = tokenJobsRunningCode(renderedEveryWorkflow(templateCopy));
+      const real = renderedEveryWorkflow(templateCopy);
+      const standing = renderedEveryWorkflow(withStandInPins(templateCopy));
+      // The stand-in pins change nothing but the pins.
+      assert.deepEqual(structureOf(standing), structureOf(real));
+      const scan = tokenJobsRunningCode(standing);
       const unexpected = Object.fromEntries(
         Object.entries(scan.found).filter(
           ([job]) => !pendingTokenJobs.includes(job),
@@ -1671,25 +1694,18 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         pendingTokenJobs,
         `jobs holding id-token: write that run unreviewed code: ${JSON.stringify(unexpected, null, 2)}`,
       );
-      for (const digest of scan.seen.code) seen.code.add(digest);
-      for (const action of scan.seen.actions) seen.actions.add(action);
+      for (const digest of scan.seen) seen.add(digest);
     }
-    // Each reviewed digest and each action on the list is still run by some
-    // job in one mode or the other.
+    // Each reviewed digest is still run by some job in one mode or the
+    // other.
     assert.deepEqual(
-      [...tokenSafeCode.keys()].filter((digest) => !seen.code.has(digest)),
-      [],
-    );
-    assert.deepEqual(
-      Object.keys(tokenSafeActions({})).filter(
-        (action) => !seen.actions.has(action),
-      ),
+      [...tokenSafeCode.keys()].filter((digest) => !seen.has(digest)),
       [],
     );
   });
 
   test("stay out of the same jobs after the template's pins change, in either install mode", () => {
-    const repinned = templateWithData(
+    for (const repin of [
       [
         `.data.intentional.action_sha = "${"1".repeat(40)}"`,
         '.data.intentional.version = "9.8.7"',
@@ -1704,20 +1720,59 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         '.data.verdaccio_version = "7.0.1"',
         `.data.actions |= map_values("${"6".repeat(40)} # v99.0.0")`,
       ].join(" | "),
+      // A pin equal to a number the install action uses for itself, in
+      // --connect-timeout 20.
+      '.data.node_version = "20"',
+      // Two pins with the same value.
+      '.data.npm_version = "4.54.3" | .data.yq.version = "4.54.3"',
+    ]) {
+      const repinned = templateWithData(repin);
+      for (const templateCopy of [repinned, otherInstallMode(repinned)]) {
+        assert.deepEqual(
+          structureOf(renderedEveryWorkflow(withStandInPins(templateCopy))),
+          structureOf(renderedEveryWorkflow(templateCopy)),
+          repin,
+        );
+        assert.deepEqual(
+          tokenJobsAfter(() => {}, templateCopy),
+          pendingTokenJobs,
+          repin,
+        );
+      }
+    }
+    // The repository the Intentional Action comes from is not a pin.
+    assert.deepEqual(
+      tokenJobsAfter(
+        () => {},
+        templateWithData(
+          '.data.intentional.repository = "someone-else/intentional-cli" | del(.data.intentional.bootstrap_repository)',
+        ),
+      ),
+      [...pendingTokenJobs, ...describingJobs].sort(),
     );
-    for (const templateCopy of [repinned, otherInstallMode(repinned)])
-      assert.deepEqual(
-        tokenJobsAfter(() => {}, templateCopy),
-        pendingTokenJobs,
-        templateCopy,
-      );
-    // The Intentional Action from another repository is not the one on the
-    // list, and the install action that calls it is not the one reviewed.
-    const elsewhere = templateWithData(
-      '.data.intentional.repository = "someone-else/intentional-cli" | del(.data.intentional.bootstrap_repository)',
+  });
+
+  test("would be found where the template uses a pin elsewhere, or changes a value that equals one", () => {
+    const install = `template/${actions}/install/action.yml`;
+    // Another pin printed where the Intentional version was.
+    const swapped = templateWithFile(install, (text) =>
+      text.replace(
+        "INTENTIONAL_VERSION: {{ intentional.version | tojson }}",
+        "INTENTIONAL_VERSION: {{ yq.version | tojson }}",
+      ),
     );
     assert.deepEqual(
-      tokenJobsAfter(() => {}, elsewhere),
+      tokenJobsAfter(() => {}, swapped),
+      [...pendingTokenJobs, ...describingJobs].sort(),
+    );
+    // A literal the install action uses, while a pin has the same value.
+    const retimed = templateWithFile(
+      install,
+      (text) => text.replaceAll("--connect-timeout 20", "--connect-timeout 21"),
+      templateWithData('.data.node_version = "20"'),
+    );
+    assert.deepEqual(
+      tokenJobsAfter(() => {}, retimed),
       [...pendingTokenJobs, ...describingJobs].sort(),
     );
   });
@@ -1725,7 +1780,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
   test("leave no value template.yml declares that is neither a pin nor named as not one", () => {
     const data = readYaml(join(template, "template.yml"), ".data");
     assert.deepEqual(unclassifiedData(data), []);
-    // A new pin is not one until pinsOf names it, so its first re-pin
+    // A new pin is not one until pinsIn names it, so its first re-pin
     // cannot change a reviewed digest unnoticed.
     assert.deepEqual(
       unclassifiedData({
@@ -1735,64 +1790,64 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
       }),
       ["git_version", "intentional.minisign_key"],
     );
+    // A pin that is not a full commit SHA is refused.
+    assert.throws(
+      () =>
+        pinsIn({ ...data, actions: { ...data.actions, checkout: "v7.0.1" } }),
+      /template\.yml pins actions\.checkout/,
+    );
   });
 
-  test("would be found where the Intentional Action runs other than to install the pinned release", () => {
-    const { pins } = renderedEveryWorkflow();
-    const approved = tokenSafeActions(pins)["wyrd-company/intentional-cli"];
-    const pinned = `wyrd-company/intentional-cli@${approved.commit}`;
-    const after = (step) =>
-      tokenJobsAfter((rendered) =>
-        editYaml(
-          rendered,
-          ".github/workflows/release.yml",
-          `.jobs.report.steps += [${JSON.stringify(step)}]`,
-        ),
-      );
-    // As the install action calls it.
-    assert.deepEqual(
-      after({ uses: pinned, with: approved.inputs }),
-      pendingTokenJobs,
-    );
-    for (const step of [
-      { uses: pinned, with: { ...approved.inputs, command: "check" } },
-      { uses: pinned, with: { ...approved.inputs, "working-directory": "." } },
-      { uses: pinned, with: { command: "none" } },
-      { uses: "wyrd-company/intentional-cli@main", with: approved.inputs },
-      {
-        uses: `wyrd-company/intentional-cli@${"7".repeat(40)}`,
-        with: approved.inputs,
-      },
+  test("would be found where any field of a reviewed job, a step of it or its workflow changes", () => {
+    const release = ".github/workflows/release.yml";
+    for (const [expression, jobs] of [
+      // The verify action's service: the audience of the OIDC token, and
+      // where it is sent.
+      [
+        '(.jobs.describe.steps[] | select(.id == "verify")).with.service = "https://release.example.com"',
+        ["release.yml describe"],
+      ],
+      // Another input to the template's report action.
+      [
+        '(.jobs.report.steps[] | select(.uses == "./.github/actions/intentional-release/report")).with.type = "StepSucceeded"',
+        ["release.yml report"],
+      ],
+      // A reviewed run step's environment value.
+      [
+        '(.jobs.describe.steps[] | select(.name == "Check the step")).env.STEP = "built"',
+        ["release.yml describe"],
+      ],
+      // A third-party action's input, reference and environment.
+      [
+        '(.jobs.report.steps[] | select(.uses == "actions/checkout@*")).with.fetch-depth = 1',
+        ["release.yml report"],
+      ],
+      [
+        '(.jobs.report.steps[] | select(.uses == "actions/checkout@*")).uses = "actions/checkout@v7"',
+        ["release.yml report"],
+      ],
+      [
+        '(.jobs.report.steps[] | select(.uses == "actions/checkout@*")).env.NODE_OPTIONS = "--require ./x.js"',
+        ["release.yml report"],
+      ],
+      // The job's runner.
+      ['.jobs.stage.runs-on = "self-hosted"', ["release.yml stage"]],
+      // The workflow's environment, which every job gets.
+      [
+        '.env.NODE_OPTIONS = "--require ./x.js"',
+        ["release.yml describe", "release.yml report", "release.yml stage"],
+      ],
     ])
       assert.deepEqual(
-        after(step),
-        [...pendingTokenJobs, "release.yml report"].sort(),
-        JSON.stringify(step),
-      );
-  });
-
-  test("would be found where a listed action is used at another reference or with other inputs", () => {
-    const release = ".github/workflows/release.yml";
-    const checkout =
-      '(.jobs.report.steps[] | select(.uses | test("^actions/checkout@")))';
-    for (const reference of ["v7", "v7.0.1", "main", "7".repeat(40)])
-      assert.deepEqual(
-        tokenJobsAfter((rendered) =>
-          editYaml(
-            rendered,
-            release,
-            `${checkout}.uses = "actions/checkout@${reference}"`,
-          ),
-        ),
-        [...pendingTokenJobs, "release.yml report"].sort(),
-        reference,
+        tokenJobsAfter((rendered) => editYaml(rendered, release, expression)),
+        [...pendingTokenJobs, ...jobs].sort(),
+        expression,
       );
     const setupNode =
-      '(.jobs.publish.steps[] | select(.uses | test("^actions/setup-node@")))';
+      '(.jobs.publish.steps[] | select(.uses == "actions/setup-node@*"))';
     for (const change of [
       '.with.cache = "npm"',
       ".with.package-manager-cache = true",
-      '.with.node-version = "22"',
     ])
       assert.deepEqual(
         tokenJobsAfter((rendered) =>
@@ -1805,19 +1860,35 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         [...pendingTokenJobs, "publish-npm.yml publish"].sort(),
         change,
       );
-    assert.deepEqual(
-      tokenJobsAfter((rendered) =>
-        editYaml(rendered, release, `${checkout}.with.submodules = true`),
-      ),
-      [...pendingTokenJobs, "release.yml report"].sort(),
-    );
-    // A pin that is not a full commit SHA is refused.
-    const data = readYaml(join(template, "template.yml"), ".data");
-    assert.throws(
-      () =>
-        pinsOf({ ...data, actions: { ...data.actions, checkout: "v7.0.1" } }),
-      /template\.yml pins actions\.checkout/,
-    );
+  });
+
+  test("would be found where the install action calls the Intentional Action otherwise", () => {
+    const actionMode = readYaml(
+      join(template, "template.yml"),
+      ".data.intentional.bootstrap_repository",
+    )
+      ? otherInstallMode()
+      : template;
+    const call = `(.runs.steps[] | select(.uses == "wyrd-company/intentional-cli@*"))`;
+    for (const change of [
+      '.with.command = "check"',
+      '.with.working-directory = "."',
+      "del(.with.archive-sha256)",
+      '.uses = "wyrd-company/intentional-cli@main"',
+    ])
+      assert.deepEqual(
+        tokenJobsAfter(
+          (rendered) =>
+            editYaml(
+              rendered,
+              `${actions}/install/action.yml`,
+              `${call}${change.startsWith(".") ? change : ` |= ${change}`}`,
+            ),
+          actionMode,
+        ),
+        [...pendingTokenJobs, ...describingJobs].sort(),
+        change,
+      );
   });
 
   test("would be found in a job that gets id-token: write from its workflow", () => {
@@ -1845,6 +1916,9 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         ...pendingTokenJobs,
         "abandon.yml abandon",
         "release-contents.yml release-contents",
+        // Their fingerprints take their workflow's fields.
+        "abandon.yml report",
+        "version.yml report",
       ].sort(),
     );
   });
@@ -1882,8 +1956,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     );
   });
 
-  test("would be found where a file of the template that a reviewed step runs changes", () => {
-    const actions = ".github/actions/intentional-release";
+  test("would be found where a file of the template that a reviewed job runs changes", () => {
     const after = (path, text) =>
       tokenJobsAfter((rendered) =>
         appendTo(rendered, `${actions}/${path}`, text),
@@ -1917,14 +1990,11 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     ])
       assert.ok(imported.includes(job), job);
     // A file a composite action's script names from $GITHUB_ACTION_PATH.
-    const rendered = renderedEveryWorkflow();
     assert.deepEqual(
-      Object.keys(
-        templateClosure(
-          rendered,
-          [{ text: 'source "$GITHUB_ACTION_PATH/../branch-refs.sh"' }],
-          `${actions}/describe`,
-        ),
+      templateClosure(
+        renderedEveryWorkflow(),
+        [{ text: 'source "$GITHUB_ACTION_PATH/../branch-refs.sh"' }],
+        `${actions}/describe`,
       ),
       [`${actions}/branch-refs.sh`],
     );
