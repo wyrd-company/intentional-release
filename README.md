@@ -89,11 +89,11 @@ If an npm installer normally downloads files from a GitHub Release, have it read
 
 GitHub starts no workflow for a tag a workflow pushes with its `GITHUB_TOKEN`, or for a GitHub Release it publishes with it. Below the Proven level `version.yml` pushes the release's tags that way, and at every level the GitHub Release's publish workflow publishes it that way. So a workflow of your own that starts on a push of a version tag, or when a GitHub Release is published, such as one that publishes your documentation, does not start for the chain's releases. Make it a release hook instead: Intentional Release then runs it as a step of each release that carries its release unit, at that unit's version tag, once publishing may start and the publish targets it follows serve the release. Its step shows on the release check, a failure holds the release and the announcement, and Retry runs it again. The [release workflow templates design](docs/technical-designs/release-workflow-templates.yml) describes hooks in `release-hooks` and the sections after it.
 
-Name each hook in the interview on one line: its name, the workflow file under `.github/workflows/`, the release unit whose releases it runs in, then, optionally, `follows=` and the publish targets it waits for, and `permissions=` and the `GITHUB_TOKEN` permissions its workflow needs, `contents:read` when you name none. Name each target and each scope once; `id-token` takes `write` or `none`, and `models` `read` or `none`. The workflow can be any of yours but a workflow of the release chain or a `run-<hook>.yml` the template writes for a hook. For example, Intentional's docs workflow serves two release units, so it is the workflow of two hooks:
+Name each hook in the interview on one line: its name, the workflow file under `.github/workflows/`, the release unit whose releases it runs in, then, optionally, `follows=` and the publish targets it waits for, and `permissions=` and the `GITHUB_TOKEN` permissions its workflow needs, `contents:read` when you name none, and `secrets=` and the repository and organization secrets its workflow reads, none when you name none. Name each target, each scope and each secret once; `id-token` takes `write` or `none`, and `models` `read` or `none`. The workflow can be any of yours but a workflow of the release chain or a `run-<hook>.yml` the template writes for a hook. For example, Intentional's docs workflow serves two release units, and passes two secrets on to the docs publisher it calls, so it is the workflow of two hooks:
 
 ```text
-docs publish-docs.yml intentional-docs follows=github-release
-product-page publish-docs.yml intentional follows=github-release
+docs publish-docs.yml intentional-docs follows=github-release secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY
+product-page publish-docs.yml intentional follows=github-release secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY
 ```
 
 The template writes `run-<hook>.yml` for each hook, names each hook in the plan, and lists in its setup what to change in each hook's workflow. A hook waits for each target it follows that is in the release: in a release that carries only `intentional-docs`, there is no GitHub Release, and `docs` starts once publishing may start. A hook whose workflow needs a target that a release can leave out does its work without it in such a release.
@@ -104,7 +104,7 @@ Change each hook's workflow in five ways:
 2. Remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release: a `push` without a filter, one with `tags` or `tags-ignore`, or one with no `branches` filter, `create`, and `release`. A `push` that also serves branches keeps them with a `branches` filter. Its other triggers, such as a `workflow_dispatch` for a run by hand, stay.
 3. Make every check of the event accept the hook's run, whose `github.event_name` is `workflow_dispatch`. A check of `github.event_name == 'push'`, `github.event_name == 'release'` or `github.event.action == 'published'` would skip its job, and the hook's step would succeed with no work done. A check of `startsWith(github.ref, 'refs/tags/')` or of `github.ref_name` holds as it did.
 4. Read the hook's context instead of the original event's payload: the tag from `github.ref_name` and the commit from `github.sha`, and the GitHub Release by its tag, with `gh release view "$GITHUB_REF_NAME"`, in place of `github.event.release`, `github.event.release.tag_name`, `github.event.ref` or `github.event.workflow_run.head_branch`. A hook that reads the GitHub Release follows `github-release`, so the release is public when it runs.
-5. Keep reading secrets by name. `run-<hook>.yml` passes your repository and organization secrets with `secrets: inherit`, a job that names an environment reads that environment's secrets, and a reusable workflow your workflow calls in turn still receives only the secrets you pass it.
+5. Declare under `workflow_call`'s `secrets:` key each repository or organization secret it reads, and name the same secrets in the hook's `secrets=`. `run-<hook>.yml` passes your workflow those secrets by name and no others, so a secret it reads that the hook does not name is empty. GitHub documents a call that passes a secret the workflow does not declare as an error, and actionlint reports one. A job that names an environment still reads that environment's secrets, and a reusable workflow your workflow calls in turn still receives only the secrets you pass it.
 
 Intentional's `publish-docs.yml` changes like this:
 
@@ -117,6 +117,11 @@ Intentional's `publish-docs.yml` changes like this:
 -    tags:
 -      - "intentional-docs@*"
 +  workflow_call:
++    secrets:
++      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID:
++        required: true
++      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY:
++        required: true
    workflow_dispatch:
      inputs:
        ref:

@@ -1020,7 +1020,7 @@ cp "$FIXTURE_ARCHIVE" "\${@: -2:1}"
 // repository beside it.
 const intentionalHooks = [
   "docs publish-docs.yml intentional-docs follows=github-release",
-  "product-page publish-docs.yml intentional follows=github-release permissions=contents:read,pages:write",
+  "product-page publish-docs.yml intentional follows=github-release permissions=contents:read,pages:write secrets=DOCS_PUBLISHER_KEY",
 ];
 
 const jobsOf = (rendered, workflow) =>
@@ -1050,6 +1050,36 @@ const versionedTemplate = () => {
   );
   return copy;
 };
+
+describe("the secrets the rendered workflows pass", () => {
+  test("are never secrets: inherit, and for a hook only the secrets it names", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: intentionalHooks,
+    });
+    const workflows = filesIn(rendered.target).filter((path) =>
+      /^\.github\/workflows\/[^/]+\.yml$/.test(path),
+    );
+    // Every publish target, the announcement and both hooks are rendered.
+    assert.ok(workflows.includes(".github/workflows/announce.yml"));
+    assert.ok(workflows.includes(".github/workflows/run-docs.yml"));
+    assert.ok(workflows.includes(".github/workflows/run-product-page.yml"));
+    const passed = {};
+    for (const workflow of workflows) {
+      const jobs = JSON.parse(
+        ok("yq", ["-o=json", ".jobs // {}", join(rendered.target, workflow)]),
+      );
+      for (const [id, job] of Object.entries(jobs)) {
+        assert.notEqual(job.secrets, "inherit", `${workflow} ${id}`);
+        if (job.secrets !== undefined)
+          passed[`${workflow} ${id}`] = Object.keys(job.secrets);
+      }
+    }
+    assert.deepEqual(passed, {
+      ".github/workflows/run-product-page.yml hook": ["DOCS_PUBLISHER_KEY"],
+    });
+  });
+});
 
 describe("a release hook's workflow", () => {
   test("passes actionlint and uses the saga's job names", () => {
@@ -1089,7 +1119,9 @@ describe("a release hook's workflow", () => {
       "needs.verify.outputs.decision == 'run' && needs.verify.outputs.attempt == github.run_attempt",
     );
     assert.equal(jobs.hook.uses, "./.github/workflows/publish-docs.yml");
-    assert.equal(jobs.hook.secrets, "inherit");
+    assert.deepEqual(jobs.hook.secrets, {
+      DOCS_PUBLISHER_KEY: expression("secrets.DOCS_PUBLISHER_KEY"),
+    });
     assert.deepEqual(jobs.hook.permissions, {
       contents: "read",
       pages: "write",
@@ -1099,10 +1131,52 @@ describe("a release hook's workflow", () => {
       jobs.report.if,
       "always() && needs.verify.result == 'success' && needs.verify.outputs.decision == 'run'",
     );
-    // A hook that names no permissions gets contents: read.
+    // A hook that names no permissions gets contents: read, and one that
+    // names no secrets gets none.
     assert.deepEqual(jobsOf(rendered, "run-docs.yml").hook.permissions, {
       contents: "read",
     });
+    assert.equal(jobsOf(rendered, "run-docs.yml").hook.secrets, undefined);
+  });
+
+  test("passes only the secrets each hook names, by the same name", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: [
+        "docs publish-docs.yml intentional-docs",
+        "product-page publish-docs.yml intentional secrets=DOCS_PUBLISHER_KEY,Release_Token_2,_X",
+      ],
+    });
+    const expression = (text) => `$\{{ ${text} }}`;
+    assert.equal(jobsOf(rendered, "run-docs.yml").hook.secrets, undefined);
+    assert.deepEqual(jobsOf(rendered, "run-product-page.yml").hook.secrets, {
+      DOCS_PUBLISHER_KEY: expression("secrets.DOCS_PUBLISHER_KEY"),
+      Release_Token_2: expression("secrets.Release_Token_2"),
+      _X: expression("secrets._X"),
+    });
+    for (const workflow of ["run-docs.yml", "run-product-page.yml"]) {
+      assert.doesNotMatch(
+        rendered.text(`.github/workflows/${workflow}`),
+        /inherit/,
+        workflow,
+      );
+    }
+    // GitHub refuses a call that passes a secret the called workflow does
+    // not declare, and actionlint finds it: the fixture declares only
+    // DOCS_PUBLISHER_KEY.
+    const result = run("actionlint", ["-no-color"], { cwd: rendered.target });
+    assert.equal(result.status, 1);
+    assert.deepEqual(
+      [
+        ...result.stdout.matchAll(
+          /^(\S+?):\d+:\d+: secret "(\w+)" is not defined/gm,
+        ),
+      ].map(([, file, secret]) => [file, secret]),
+      [
+        [".github/workflows/run-product-page.yml", "Release_Token_2"],
+        [".github/workflows/run-product-page.yml", "_X"],
+      ],
+    );
   });
 
   test("at the Versioned level, calls the hook without verification and reports its result", () => {

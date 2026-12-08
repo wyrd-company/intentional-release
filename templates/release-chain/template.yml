@@ -372,12 +372,12 @@ interview:
     type: text
     prompt: Name a workflow of this repository's own to run in each release as a release hook (empty to finish)
     description: >-
-      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes below the Proven level. Name it here, and Intentional Release runs it as a step of each release instead, at the version tag of its release unit, once publishing may start. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, each scope once, contents:read when you name none. id-token takes write or none, and models read or none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read. The setup list then says what to change in each workflow.
+      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes below the Proven level. Name it here, and Intentional Release runs it as a step of each release instead, at the version tag of its release unit, once publishing may start. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, each scope once, contents:read when you name none. id-token takes write or none, and models read or none. Then, optionally, secrets= and the repository or organization secrets its workflow reads, separated by commas, each once. run-<hook>.yml passes it those secrets by name and no others, and none when you name none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read secrets=DOCS_DEPLOY_KEY. The setup list then says what to change in each workflow.
     loop:
       min: 0
     default: []
     validate:
-      regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?$'
+      regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
@@ -388,15 +388,22 @@ interview:
   - id: hook_follows
     computed: >-
       hooks | join(' ') | split(' ') | select('startingwith', 'follows=') | map('replace', 'follows=', '') | join(',') | split(',') | reject('eq', '') | list
-  # The targets each hook follows, and the permission scopes it names, one
-  # list for each hook. A line with no follows= or permissions= gives a list
-  # of its name alone.
+  - id: hook_secrets
+    computed: >-
+      hooks | join(' ') | split(' ') | select('startingwith', 'secrets=') | map('replace', 'secrets=', '') | join(',') | split(',') | reject('eq', '') | map('upper') | list
+  # The targets each hook follows, the permission scopes and the secrets it
+  # names, one list for each hook. A line with no follows=, permissions= or
+  # secrets= gives a list of its name alone.
   - id: hook_follows_lists
     computed: >-
       hooks | map('split', 'follows=') | map('last') | map('split', ' ') | map('first') | map('split', ',') | map('list') | list
   - id: hook_scope_lists
     computed: >-
       hooks | map('split', 'permissions=') | map('last') | map('split', ' ') | map('first') | map('replace', ':read', '') | map('replace', ':write', '') | map('replace', ':none', '') | map('split', ',') | map('list') | list
+  # GitHub reads secret names in any case.
+  - id: hook_secret_lists
+    computed: >-
+      hooks | map('split', 'secrets=') | map('last') | map('split', ' ') | map('first') | map('upper') | map('split', ',') | map('list') | list
   # The run-<hook>.yml workflow the template writes for each hook.
   - id: hook_wrappers
     computed: >-
@@ -416,6 +423,12 @@ interview:
   - flow: stop
     label: A release hook names a permission scope in permissions= more than once. Start the interview again and give each scope one level.
     when: (hook_scope_lists | map('length') | list) != (hook_scope_lists | map('unique') | map('list') | map('length') | list)
+  - flow: stop
+    label: A release hook names a secret in secrets= more than once, in any case. Start the interview again and name each secret once.
+    when: (hook_secret_lists | map('length') | list) != (hook_secret_lists | map('unique') | map('list') | map('length') | list)
+  - flow: stop
+    label: A release hook names a secret whose name starts with GITHUB_, which GitHub reserves. Start the interview again and name the repository or organization secrets its workflow reads.
+    when: hook_secrets | select('startingwith', 'GITHUB_') | list | length > 0
   - flow: stop
     label: A release hook names a workflow the template writes, either a workflow of the release chain or the run-<hook>.yml it writes for a hook. Start the interview again and name the repository's own workflow.
     when: hook_workflows | select('in', chain_workflows + hook_wrappers) | list | length > 0
@@ -546,7 +559,8 @@ messages:
     {%- for hook in hooks %}
     {%- set parts = hook | split(" ") | list %}
     {%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | replace(",", ", ") %}
-    - Change .github/workflows/{{ parts[1] }} into the workflow of the release hook {{ parts[0] }}, which run-{{ parts[0] }}.yml calls at the version tag of {{ parts[2] }} in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-{{ parts[0] }}.yml grants it {{ permissions }} and passes it this repository's secrets.
+    {%- set hook_secrets = ((parts | select("startingwith", "secrets=") | first) or "secrets=")[8:] | replace(",", ", ") %}
+    - Change .github/workflows/{{ parts[1] }} into the workflow of the release hook {{ parts[0] }}, which run-{{ parts[0] }}.yml calls at the version tag of {{ parts[2] }} in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-{{ parts[0] }}.yml grants it {{ permissions }} and {% if hook_secrets %}passes it only the secrets {{ hook_secrets }}: declare each of them under workflow_call's secrets: key, because GitHub documents a call that passes a secret the workflow does not declare as an error.{% else %}passes it no secret, so any secret it reads is empty until the hook names it in secrets=.{% endif %}
     {%- endfor %}
     {%- if announce %}
     - Add the action {{ announce_recipe }}. It takes release (the release's tag), release-url (the public GitHub Release URL, or empty when there is no GitHub Release target), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.

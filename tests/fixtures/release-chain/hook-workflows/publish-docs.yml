@@ -1,10 +1,15 @@
 # A stand-in for a repository's own workflow that a release hook runs: it
-# declares workflow_call, as the adoption guide's migration says, keeps a
-# workflow_dispatch of its own, and reads its tag from github.ref_name.
+# declares workflow_call and the secret it reads, as the adoption guide's
+# migration says, keeps a workflow_dispatch of its own, and reads its tag from
+# github.ref_name.
 name: Publish docs
 
 on:
   workflow_call:
+    secrets:
+      DOCS_PUBLISHER_KEY:
+        description: The docs site's deploy key, which a hook passes when it names it.
+        required: false
   workflow_dispatch:
     inputs:
       ref:
@@ -24,4 +29,5 @@ jobs:
       - name: Publish
         env:
           REF: ${{ inputs.ref || github.ref_name }}
+          DOCS_PUBLISHER_KEY: ${{ secrets.DOCS_PUBLISHER_KEY }}
         run: echo "Publishing the docs at $REF"

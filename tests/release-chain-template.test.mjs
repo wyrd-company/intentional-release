@@ -567,7 +567,7 @@ describe("release chain template", () => {
 // design's migration gives them.
 const intentionalHooks = [
   "docs publish-docs.yml intentional-docs follows=github-release",
-  "product-page publish-docs.yml intentional follows=github-release permissions=contents:read,pages:write",
+  "product-page publish-docs.yml intentional follows=github-release permissions=contents:read,pages:write secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY",
 ];
 
 describe("release hooks in the interview", () => {
@@ -631,8 +631,8 @@ describe("release hooks in the interview", () => {
       line.startsWith("- Change .github/workflows/"),
     );
     assert.deepEqual(hooks, [
-      "- Change .github/workflows/publish-docs.yml into the workflow of the release hook docs, which run-docs.yml calls at the version tag of intentional-docs in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-docs.yml grants it contents:read and passes it this repository's secrets.",
-      "- Change .github/workflows/publish-docs.yml into the workflow of the release hook product-page, which run-product-page.yml calls at the version tag of intentional in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-product-page.yml grants it contents:read, pages:write and passes it this repository's secrets.",
+      "- Change .github/workflows/publish-docs.yml into the workflow of the release hook docs, which run-docs.yml calls at the version tag of intentional-docs in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-docs.yml grants it contents:read and passes it no secret, so any secret it reads is empty until the hook names it in secrets=.",
+      "- Change .github/workflows/publish-docs.yml into the workflow of the release hook product-page, which run-product-page.yml calls at the version tag of intentional in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the README's release hook migration shows. run-product-page.yml grants it contents:read, pages:write and passes it only the secrets WYRD_TOOLS_DOCS_PUBLISHER_APP_ID, WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: declare each of them under workflow_call's secrets: key, because GitHub documents a call that passes a secret the workflow does not declare as an error.",
     ]);
   });
 
@@ -647,6 +647,12 @@ describe("release hooks in the interview", () => {
       "docs publish-docs.yml intentional-docs permissions=id-token:read",
       "docs publish-docs.yml intentional-docs permissions=models:write",
       "docs publish-docs.yml intentional-docs permissions=contents:read follows=github-release",
+      "docs publish-docs.yml intentional-docs secrets=",
+      "docs publish-docs.yml intentional-docs secrets=1KEY",
+      "docs publish-docs.yml intentional-docs secrets=DOCS-KEY",
+      "docs publish-docs.yml intentional-docs secrets=DOCS_KEY,",
+      "docs publish-docs.yml intentional-docs secrets=DOCS_KEY permissions=contents:read",
+      "docs publish-docs.yml intentional-docs secrets=DOCS_KEY follows=github-release",
     ]) {
       const run = render(withModel({ ...intentionalAnswers, hooks: [line] }));
       assert.notEqual(run.exit, 0, line);
@@ -706,6 +712,17 @@ describe("release hooks in the interview", () => {
           "docs publish-docs.yml intentional-docs permissions=contents:read,contents:write",
         ],
         /names a permission scope in permissions= more than once/,
+      ],
+      [
+        ["docs publish-docs.yml intentional-docs secrets=DOCS_KEY,docs_key"],
+        /names a secret in secrets= more than once/,
+      ],
+      [
+        [
+          "docs publish-docs.yml intentional-docs",
+          "page publish-docs.yml intentional secrets=DOCS_KEY,github_token",
+        ],
+        /a secret whose name starts with GITHUB_/,
       ],
     ];
     for (const [hooks, label] of stops) {
