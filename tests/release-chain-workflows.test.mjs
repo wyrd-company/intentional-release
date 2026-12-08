@@ -1145,6 +1145,34 @@ const pinsOf = (data) => {
   return Object.fromEntries(pins.map(([name, value]) => [name, String(value)]));
 };
 
+// The values template.yml declares that are not pins. A change to one is
+// a change to the code that renders it, so it changes that code's digest.
+const notPins = new Set([
+  "chain_workflows[]",
+  "intentional.bootstrap_repository",
+  "intentional.repository",
+  "linux_x64_smoke_runners[]",
+  "rendered_levels[]",
+  "service_url",
+]);
+
+// The values template.yml declares that are neither pins nor named as not
+// pins, by their path.
+const unclassifiedData = (data) => {
+  const paths = (value, path) =>
+    Array.isArray(value)
+      ? value.flatMap((item) => paths(item, `${path}[]`))
+      : value !== null && typeof value === "object"
+        ? Object.entries(value).flatMap(([key, item]) =>
+            paths(item, path === "" ? key : `${path}.${key}`),
+          )
+        : [path];
+  const pins = pinsOf(data);
+  return [...new Set(paths(data, ""))]
+    .filter((path) => !(path in pins) && !notPins.has(path))
+    .sort();
+};
+
 // Text with each pin's value, where it stands as a word of its own, put in
 // place of its name, so code reviewed by digest keeps its digest when a pin
 // changes.
@@ -1691,6 +1719,21 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     assert.deepEqual(
       tokenJobsAfter(() => {}, elsewhere),
       [...pendingTokenJobs, ...describingJobs].sort(),
+    );
+  });
+
+  test("leave no value template.yml declares that is neither a pin nor named as not one", () => {
+    const data = readYaml(join(template, "template.yml"), ".data");
+    assert.deepEqual(unclassifiedData(data), []);
+    // A new pin is not one until pinsOf names it, so its first re-pin
+    // cannot change a reviewed digest unnoticed.
+    assert.deepEqual(
+      unclassifiedData({
+        ...data,
+        git_version: "2.50.0",
+        intentional: { ...data.intentional, minisign_key: "RWQ" },
+      }),
+      ["git_version", "intentional.minisign_key"],
     );
   });
 
