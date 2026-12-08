@@ -118,6 +118,9 @@ const intentionalFiles = [
   ".github/workflows/version.yml",
 ];
 
+const releaseBranchSetup =
+  "- Reserve intentional-release/ for the release chain on either route. Let GitHub Actions create, force-push and delete branches matching intentional-release/**/* in your branch protection rules and rulesets. Every tagging cut pushes a branch under intentional-release/cut/ atomically with its tags, so a rule blocking that branch also refuses the tags. The report job deletes the branch after the service accepts the release. Leave an unreported cut record in place while its run can be rerun. The release pull request uses intentional-release/next and intentional-release/candidate. You can delete the candidate marker once no release pull request is open and the latest release on the default branch is tagged. You can delete a branch under intentional-release/anchor/ once its release has ended and no major-tag publish run for it is queued or in progress in GitHub.";
+
 const intentionalSetup = [
   "- Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the README describes.",
   "- If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.",
@@ -126,7 +129,7 @@ const intentionalSetup = [
   "- Add the action ./.github/actions/smoke-release, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.",
   "- Have ./.github/actions/smoke-release add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.",
   "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use release in archive download URLs and version for the formula version; write the formula to output using the files in files-directory.",
-  "- Reserve intentional-release/ for the release chain. Its branches include intentional-release/next, intentional-release/candidate and the branches under intentional-release/anchor/. Let GitHub Actions create, force-push and delete branches matching intentional-release/**/* in your branch protection rules and rulesets. You can delete the candidate marker once no release pull request is open and the latest release on the default branch is tagged. You can delete an anchor once its release has ended and no major-tag publish run for it is queued or in progress in GitHub.",
+  releaseBranchSetup,
   "- On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: intentional-core, intentional-cli.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: @wyrd-company/intentional.",
   "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.",
@@ -164,6 +167,17 @@ describe("release chain template", () => {
   test("lists the setup Intentional's answers call for", () => {
     const run = applied(withModel(intentionalAnswers));
     assert.deepEqual(setupList(run.result), intentionalSetup);
+  });
+
+  test("lists the branch permissions for a direct release without an Action target", () => {
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        targets: ["github-release"],
+        requires_pull_requests: false,
+      }),
+    );
+    assert.ok(setupList(run.result).includes(releaseBranchSetup));
   });
 
   test("reads the release model from the repository", () => {

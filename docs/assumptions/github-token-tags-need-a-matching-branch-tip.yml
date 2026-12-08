@@ -34,6 +34,6 @@ evidence:
   - >-
     After another workflow change on `main`, only the release's anchor matched the release commit. The existing major tag pointed to different workflow files. The publisher moved the major tag with `git push` and deleted the release's anchor and an older release's anchor with leases. https://github.com/wyrd-company/intentional-release-test/actions/runs/47672194168
   - >-
-    These runs exercise the branch writes that the chain uses. Open cases include whether the match is judged for the whole `.github/workflows/` directory or file by file, because the experiment changed one workflow file, and whether an installation token of another GitHub App follows the same rule.
+    These runs exercise the chain's matching-tip branch writes. `cut-record-verification` in `release-workflow-templates` defines the pending hosted check for a push that includes both the release tags and a branch pointing to an empty-tree cut record, and for deletion of that branch. Open cases also include whether the match is judged for the whole `.github/workflows/` directory or file by file, because the experiment changed one workflow file, and whether an installation token of another GitHub App follows the same rule.
   - >-
     Separate, untested and not relied on: whether a branch created in a push counts as a matching tip for a tag or branch in the same atomic push. No write of the chain needs it, because each has its matching tip before its push starts, so a run that passes the cases above does not show it.
