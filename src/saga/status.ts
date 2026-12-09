@@ -73,7 +73,9 @@ export const describeCause = (cause: FailureCause): string => {
     case "dispatch-refused":
       return `GitHub refused the dispatch: ${cause.message}`;
     case "dispatch-unconfirmed":
-      return `GitHub did not confirm the dispatch (${cause.message}); look for the step's run in GitHub, or run the step's workflow by hand for the release`;
+      return cause.retryable
+        ? cause.message
+        : `GitHub did not confirm the dispatch (${cause.message}); look for the step's run in GitHub, or run the step's workflow by hand for the release`;
   }
 };
 

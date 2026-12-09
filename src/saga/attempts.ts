@@ -46,8 +46,8 @@ const provisional = (known: AttemptKnown): boolean =>
   known.state === "failed" && known.cause.kind === "report-lost";
 
 /**
- * Records evidence about one attempt of the run: a verification, an event or
- * GitHub's report. Evidence about an attempt below the floor is stale and
+ * Records evidence about one attempt of the run from a signed event or
+ * GitHub's API. Evidence about an attempt below the floor is stale and
  * records nothing. An attempt's result, once known, is final: a later
  * report of it as running changes nothing. The exception is a provisional
  * lost report, which the attempt's own success replaces.

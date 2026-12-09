@@ -34,8 +34,8 @@ export type FailureCause =
   | { kind: "workflow-not-found"; message: string }
   /** GitHub refused the dispatch. */
   | { kind: "dispatch-refused"; message: string }
-  /** Versioned only: GitHub did not confirm that the dispatch started a run. */
-  | { kind: "dispatch-unconfirmed"; message: string };
+  /** GitHub returned no run ID. Tracked steps can retry safely. */
+  | { kind: "dispatch-unconfirmed"; message: string; retryable?: true };
 
 /** What the saga knows of one attempt of a run. */
 export type AttemptKnown =
@@ -77,6 +77,8 @@ export interface DispatchRecord {
    * `unknown`: whether a run started is unknown.
    */
   outcome: "queued" | "calling" | "started" | "deferred" | "unknown";
+  /** Unconfirmed dispatches before this command in the current retry series. */
+  unconfirmed?: number;
   /** When the saga recorded the dispatch. */
   at: string;
   /** When the saga started its call to GitHub. */
@@ -102,7 +104,7 @@ export interface StepRecord {
   dispatch?: DispatchRecord;
   /** Every run the saga knows of for the step. */
   runs: RunRecord[];
-  /** The run that claimed the step at dispatch verification. */
+  /** A run that was authorized by the legacy verification before upgrade. */
   claim?: number;
   /** The run whose result counts. */
   run?: number;

@@ -7,9 +7,9 @@ import type { StepRecord } from "./state.ts";
 export const RERUN_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
- * `rerun`: re-run the step's run, keeping its claim: its failed jobs, or
+ * `rerun`: re-run the step's run: its failed jobs, or
  * for `ran:<hook>` all its jobs (`failure-and-retry`).
- * `dispatch`: dispatch the step again, clearing its claim.
+ * `dispatch`: dispatch the step again.
  * `leave`: Retry cannot fix the step.
  */
 export type RetryAction = "rerun" | "dispatch" | "leave";
@@ -34,8 +34,7 @@ export const retryAction = (step: StepRecord, now: Date): RetryAction => {
   if (step.state !== "failed" || !step.cause) return "leave";
   switch (step.cause.kind) {
     case "dispatch-unconfirmed":
-      // Versioned: a run may have started; a person looks in GitHub.
-      return "leave";
+      return step.cause.retryable ? "dispatch" : "leave";
     case "report-lost":
       // A new dispatch would build again, and a report job GitHub shows
       // skipped or missing has nothing to re-run.

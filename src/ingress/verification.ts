@@ -1,4 +1,7 @@
-import { isVerificationRequest } from "../../.wrangler/release-message-validators.cjs";
+import {
+  isDispatchCheck,
+  isVerificationRequest,
+} from "../../.wrangler/release-message-validators.cjs";
 import { readJson } from "./body.ts";
 
 /** The body of `POST /v1/dispatch-verification`: what the run was started for. */
@@ -14,4 +17,18 @@ export async function readVerificationRequest(
   return isVerificationRequest(body)
     ? (body as VerificationRequest)
     : undefined;
+}
+
+/** The untrusted identifiers in a v2 dispatch verification query. */
+interface DispatchCheck extends VerificationRequest {
+  repository_id: number;
+  run_id: number;
+  workflow: string;
+}
+
+export async function readDispatchCheck(
+  request: Request,
+): Promise<DispatchCheck | undefined> {
+  const body = await readJson(request);
+  return isDispatchCheck(body) ? (body as DispatchCheck) : undefined;
 }

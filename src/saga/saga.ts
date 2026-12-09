@@ -56,6 +56,8 @@ import { type ReleaseStatus, releaseStatus } from "./status.ts";
 
 /** The first reminder's delay; each later one doubles it. */
 export const FIRST_REMINDER_SECONDS = 60;
+/** Initial dispatch plus two automatic retries after an unconfirmed reply. */
+const MAX_UNCONFIRMED_DISPATCHES = 3;
 /** The longest wait between follow-ups of a step's run. */
 export const MAX_FOLLOW_UP_SECONDS = 60 * 60;
 /** The longest delay the queue holds a message for: 24 hours. */
@@ -102,10 +104,8 @@ export type VerificationAnswer =
 
 /**
  * The release index has not registered the release yet, so the saga gives
- * no answer and lets nothing happen for it now. The caller asks again: the
- * queue delivers the message again, and a run's verification gets no answer
- * and calls again, as the message specification has it for any call the
- * service does not answer.
+ * no answer and lets nothing happen for it now. The queue delivers the
+ * message again.
  */
 export class ReleaseNotRegistered extends Error {
   constructor(releaseId: string) {
@@ -142,24 +142,22 @@ const failed = (cause: FailureCause): AttemptKnown => ({
   cause,
 });
 
-/**
- * What GitHub's report of an attempt says of it, as `reminders` and
- * `step-states` describe. `claimed` is whether the run's result counts:
- * always at the Versioned level, and at the Tracked level and above only for
- * the run that claimed the step.
- */
-const judgeRun = (
-  step: string,
-  runId: number,
-  report: RunReport,
-  claimed: boolean,
-): AttemptKnown => {
+/** The latest dispatched run; the marker distinguishes replies from old claims. */
+const recordedDispatchRun = (step: StepRecord): number | undefined => {
+  const runId = step.dispatch?.runId;
+  return step.runs.some((run) => run.id === runId && run.dispatched)
+    ? runId
+    : undefined;
+};
+
+/** A run authorized before verification became read-only can finish its work. */
+const activeRun = (step: StepRecord): number | undefined =>
+  step.claim ?? recordedDispatchRun(step);
+
+/** What GitHub reports of an attempt of the step's run. */
+const judgeRun = (step: string, report: RunReport): AttemptKnown => {
   if (report.status === "never-started")
     return failed({ kind: "never-started" });
-  if (!claimed)
-    return report.status === "completed"
-      ? failed({ kind: "not-claimed", runId })
-      : running;
   const working = report.working;
   if (working === "failure" || working === "cancelled")
     return failed({ kind: "job", jobResult: working });
@@ -205,20 +203,11 @@ const notTheStep = (
 /** GitHub's report of a step's run, and what it says of its latest attempt. */
 interface RunRead {
   report: Pick<RunReport, "status" | "attempt" | "createdAt">;
-  judge: (claimed: boolean) => AttemptKnown;
+  known: AttemptKnown;
 }
 
-/**
- * What GitHub's report of a release hook's run says of its latest attempt, as
- * `hook-settlement` describes: nothing until GitHub reports the attempt
- * completed with every job of it completed, and then what the attempt's own
- * jobs show. `claimed` is as for `judgeRun`.
- */
-const judgeHookRun = (
-  runId: number,
-  report: HookRunReport,
-  claimed: boolean,
-): AttemptKnown => {
+/** A hook settles from the completed jobs of its latest attempt. */
+const judgeHookRun = (report: HookRunReport): AttemptKnown => {
   if (report.status !== "completed") return running;
   switch (report.hook) {
     case "never-started":
@@ -226,7 +215,6 @@ const judgeHookRun = (
     case "pending":
       return running;
   }
-  if (!claimed) return failed({ kind: "not-claimed", runId });
   switch (report.hook) {
     case "success":
       return { state: "succeeded", result: {} };
@@ -301,107 +289,43 @@ export class Saga {
       : { outcome: "ignored", reason: ignored };
   }
 
-  /**
-   * Answers a run that asks whether it may do a step's work, and records its
-   * claim, as `dispatch-verification` in repository-trust.yml describes.
-   */
+  /** Checks the dispatch from storage without recording caller evidence. */
   async verify(request: {
     step: string;
     runId: number;
-    attempt: number;
+    workflow: string;
+    tag?: string;
   }): Promise<VerificationAnswer> {
     const state = await this.#store.load();
-    if (!state) return stop("the release has not started");
-    if (state.state !== "open") return stop(`the release is ${state.state}`);
+    if (state?.state !== "open" || !Object.hasOwn(state.steps, request.step))
+      return stop("the release step is unavailable");
     const step = state.steps[request.step];
-    if (!step) return stop(`the release has no step ${request.step}`);
-    const turn: Turn = {
-      state,
-      rules: planRules(state.plan),
-      now: this.#ports.now(),
-      outbox: [],
-    };
-    const rule = turn.rules.rules.get(step.name);
-    const closed = rule?.gates.find(
-      (gate) => state.gates[gate]?.state !== "open",
-    );
-    if (closed) return stop(`${step.name} waits at the gate ${closed}`);
-    // A build whose report was lost has staged its files; only its report
-    // job may run again, and that asks no verification. A run that verifies
-    // would build again.
+    if (
+      recordedDispatchRun(step) !== request.runId ||
+      activeRun(step) !== request.runId ||
+      step.workflow !== request.workflow ||
+      (request.tag !== undefined &&
+        request.tag !== dispatchTag(state.plan, step.name))
+    )
+      return stop("the run does not match the release step's dispatch");
+
+    const rule = planRules(state.plan).rules.get(step.name);
     if (step.cause?.kind === "report-lost" || step.retrying === "report-lost")
       return stop(
         `${step.name} has staged its files; only its report can be sent again`,
       );
-
-    // A run's attempts only move forward: an attempt older than one the
-    // saga has seen, or one GitHub has reported finished, may not run.
-    const known = step.runs.find((run) => run.id === request.runId);
-    if (known) {
-      const floor = attempts.floor(known);
-      if (request.attempt < floor)
-        return stop(
-          `attempt ${floor} of run ${request.runId} has been seen; attempt ${request.attempt} may not run`,
-        );
-      if (
-        (attempts.known(known, request.attempt)?.state ?? "running") !==
-        "running"
-      )
-        return stop(
-          `attempt ${request.attempt} of run ${request.runId} has finished`,
-        );
-    }
-
-    if (step.state === "expected")
-      return stop(`${step.name} has not been dispatched`);
-    if (step.state === "succeeded")
-      return stop(`${step.name} has already succeeded`);
+    if (step.state === "failed")
+      return stop(
+        "this step failed; use Retry on the Intentional Release check",
+      );
     if (
-      step.state === "dispatched" &&
-      step.claim !== undefined &&
-      step.claim !== request.runId
+      step.state !== "dispatched" ||
+      step.dispatch?.outcome === "queued" ||
+      step.dispatch?.outcome === "deferred" ||
+      rule?.gates.some((gate) => state.gates[gate]?.state !== "open")
     )
-      return stop(`another run of this release has claimed ${step.name}`);
-    // Every way on from here lets the run do the step's work, which waits,
-    // like everything else the saga lets happen, for the index to have the
-    // release: until then the run gets no answer and asks again.
-    if (!(await this.#register(state)))
-      throw new ReleaseNotRegistered(state.releaseId);
-    // The run claims the step: the first to ask for a dispatched step, or
-    // the first to ask for a failed step, as a retry. The claiming run keeps
-    // its claim.
-    this.#claim(step, request.runId);
-    // The attempt that asked is running: evidence like any other, which moves
-    // a failed step back to dispatched.
-    this.#evidence(turn, step, request.runId, request.attempt, running);
-    await this.#store.save(state, { outbox: turn.outbox });
-    await this.#effects(state);
+      return stop("the release step is unavailable");
     return { answer: "run" };
-  }
-
-  /**
-   * Why dispatch verification refuses a run of the step, if it does, from
-   * the release's plan: a run of a workflow file other than the one the plan
-   * gives the step, or at a tag other than the one the saga dispatches the
-   * step at, which is the release's version tag, or for `ran:<hook>` its
-   * release unit's (`dispatch-verification` in repository-trust.yml). `tag`
-   * is the tag the run is at, the release's when omitted. Nothing is refused
-   * before the release starts, or for a step the release does not have: the
-   * saga's answer to those is `stop`.
-   */
-  async refusal(request: {
-    step: string;
-    workflow: string;
-    tag?: string;
-  }): Promise<string | undefined> {
-    const state = await this.#store.load();
-    if (!state || !Object.hasOwn(state.steps, request.step)) return undefined;
-    return notTheStep(
-      state,
-      state.steps[request.step],
-      request.workflow,
-      request.tag ?? state.tag,
-    );
   }
 
   /** The release's status, from the saga's storage. */
@@ -509,9 +433,19 @@ export class Saga {
     if (state.state !== "open") {
       // An ended saga records only the result of a release run that was in
       // progress when the release ended.
-      if (step.releaseRun !== "in-progress" || step.run !== run.runId)
+      if (
+        step.releaseRun !== "in-progress" ||
+        (step.run ?? activeRun(step)) !== run.runId
+      )
         return record(`the release is ${state.state}`);
-    } else if (state.plan.level === "versioned") {
+      step.run = run.runId;
+    } else if (state.plan.level !== "versioned") {
+      if (run.runId !== activeRun(step))
+        return record(
+          `run ${run.runId} is not the dispatched run of ${step.name}`,
+        );
+      step.run = run.runId;
+    } else {
       // The step's run is the run the latest dispatch's response named, or,
       // with no run recorded or once the step failed, the first to report.
       if (
@@ -634,20 +568,7 @@ export class Saga {
     );
   }
 
-  /** The run claims the step and becomes its run, with what is known of it. */
-  #claim(step: StepRecord, runId: number) {
-    step.claim = runId;
-    step.run = runId;
-  }
-
-  /**
-   * Every piece of evidence about an attempt of one of the step's runs, a
-   * verification, an event or GitHub's report, comes through here. The run
-   * records it, unless it is about an attempt older than the latest one the
-   * saga has seen. When the run is the step's run and no re-run of it is
-   * awaited, the step then takes what the saga knows of the run's latest
-   * attempt.
-   */
+  /** Records evidence from a signed event or a GitHub run read. */
   #evidence(
     turn: Turn,
     step: StepRecord,
@@ -726,7 +647,12 @@ export class Saga {
    * Records a dispatch or re-run of the step and queues its command. The
    * command reaches this saga through the queue, which then calls GitHub.
    */
-  #dispatch(turn: Turn, step: StepRecord, type: "DispatchStep" | "RerunStep") {
+  #dispatch(
+    turn: Turn,
+    step: StepRecord,
+    type: "DispatchStep" | "RerunStep",
+    unconfirmed = 0,
+  ) {
     const { state, now } = turn;
     const retry = step.state === "failed";
     step.attempts += 1;
@@ -741,9 +667,8 @@ export class Saga {
       occurred_at: now.toISOString(),
     } as const;
     if (type === "DispatchStep") {
-      // A fresh dispatch clears the claim: the first run of the new dispatch
-      // to ask claims the step. A release hook's runs known until now are
-      // an earlier dispatch's.
+      // A fresh dispatch replaces the authorized run. Keep the old hooks'
+      // records so Versioned hook reports can distinguish them.
       if (isHookStep(step.name))
         for (const known of step.runs) known.superseded = true;
       step.claim = undefined;
@@ -754,6 +679,7 @@ export class Saga {
         type,
         outcome: "queued",
         at: now.toISOString(),
+        ...(unconfirmed > 0 && { unconfirmed }),
       };
       const command: DispatchStep = {
         ...base,
@@ -767,7 +693,7 @@ export class Saga {
       };
       turn.outbox.push({ body: command });
     } else {
-      // A re-run keeps the step's run and its claim.
+      // A re-run keeps the step's run.
       const runId = step.run ?? step.dispatch?.runId;
       if (runId === undefined) throw new Error(`${step.name} has no run`);
       if (retry) {
@@ -787,7 +713,13 @@ export class Saga {
     step.state = "dispatched";
     step.changedAt = now.toISOString();
     step.cause = undefined;
-    this.#followUp(turn, step);
+    this.#followUp(
+      turn,
+      step,
+      unconfirmed > 0
+        ? FIRST_REMINDER_SECONDS * 2 ** (unconfirmed - 1)
+        : undefined,
+    );
   }
 
   /** Calls GitHub for a command the saga sent itself. */
@@ -807,11 +739,10 @@ export class Saga {
       return "the command is no longer current";
 
     if (command.type === "DispatchStep" && step.claim !== undefined) {
-      // A run has claimed the step since the dispatch was queued: a run by
-      // hand, or a person's re-run. Another run would only be told to stop.
-      this.#supersede(step);
-      return "a run has claimed the step since the dispatch was queued";
+      this.#supersede(step, step.claim);
+      return "a run had already been authorized for the step";
     }
+
     if (
       command.type === "RerunStep" &&
       !attempts.awaiting(this.#run(turn, step, command.body.run_id))
@@ -870,10 +801,7 @@ export class Saga {
         dispatch.outcome = "started";
         dispatch.runId = outcome.runId;
         this.#run(turn, step, outcome.runId, { dispatched: true });
-        // At the Versioned level the step's run is the run the response to
-        // its latest dispatch named.
-        if (turn.state.plan.level === "versioned" && step.run === undefined)
-          step.run = outcome.runId;
+        step.run ??= outcome.runId;
         return;
       case "workflow-not-found":
         this.#fail(turn, step, {
@@ -936,11 +864,34 @@ export class Saga {
         return;
       case "refused": {
         const run = this.#run(turn, step, runId);
-        attempts.withdraw(run);
         if (step.retrying !== "report-lost") {
+          // A person may have re-run this run while the saga still saw its
+          // previous attempt. Check its latest attempt before replacing it.
+          if (turn.state.plan.level !== "versioned") {
+            try {
+              const { report, known } = await this.#readRun(
+                turn.state,
+                step,
+                runId,
+              );
+              if (
+                report.attempt > attempts.floor(run) ||
+                report.status === "pending"
+              ) {
+                dispatch.outcome = "unknown";
+                this.#evidence(turn, step, runId, report.attempt, known);
+                return;
+              }
+            } catch {
+              dispatch.outcome = "unknown";
+              return;
+            }
+          }
+          attempts.withdraw(run);
           this.#dispatch(turn, step, "DispatchStep");
           return;
         }
+        attempts.withdraw(run);
         // A new dispatch would build again, so the lost report stays the
         // step's failure. GitHub may refuse only for the moment, or because
         // its latest attempt has nothing to re-run: what GitHub reports of
@@ -960,7 +911,7 @@ export class Saga {
             step,
             runId,
             report.attempt,
-            judgeRun(step.name, runId, report, step.claim === runId),
+            judgeRun(step.name, report),
           );
         } catch {
           // No answer: the refusal may be temporary, and Retry stays.
@@ -980,12 +931,8 @@ export class Saga {
     }
   }
 
-  /**
-   * A fresh dispatch is no longer needed: a run claimed the step while it
-   * waited, or at the Versioned level a release hook's report named it, and
-   * the step follows that run.
-   */
-  #supersede(step: StepRecord, runId = step.claim) {
+  /** Follows a Versioned hook or legacy authorized run already doing the work. */
+  #supersede(step: StepRecord, runId: number) {
     if (!step.dispatch) return;
     step.dispatch.outcome = "started";
     step.dispatch.runId = runId;
@@ -1102,32 +1049,41 @@ export class Saga {
       }
       if (outcome === "deferred" && step.dispatch) {
         if (step.dispatch.type === "DispatchStep" && step.claim !== undefined) {
-          // A run claimed the step while the dispatch waited: follow it up.
-          this.#supersede(step);
+          this.#supersede(step, step.claim);
         } else {
-          // A re-run whose newer attempt has been seen meanwhile is not sent
-          // to GitHub when its command arrives.
-          this.#dispatch(turn, step, step.dispatch.type);
+          this.#dispatch(
+            turn,
+            step,
+            step.dispatch.type,
+            step.dispatch.unconfirmed,
+          );
           return undefined;
         }
       }
     }
 
-    const runId = step.run ?? step.dispatch?.runId;
+    const runId =
+      state.plan.level === "versioned"
+        ? (step.run ?? step.dispatch?.runId)
+        : activeRun(step);
     if (runId === undefined) {
-      // Whether the dispatch started a run is unknown.
-      if (state.plan.level === "versioned") {
+      const unconfirmed = (step.dispatch?.unconfirmed ?? 0) + 1;
+      const guarded = state.plan.level !== "versioned";
+      if (guarded && unconfirmed < MAX_UNCONFIRMED_DISPATCHES) {
+        this.#dispatch(turn, step, "DispatchStep", unconfirmed);
+      } else {
         this.#fail(turn, step, {
           kind: "dispatch-unconfirmed",
-          message: "the saga recorded no answer from GitHub",
+          message: guarded
+            ? `GitHub returned no run ID after ${unconfirmed} dispatch attempts`
+            : "the saga recorded no answer from GitHub",
+          ...(guarded && { retryable: true }),
         });
-      } else {
-        // Dispatch verification lets only one run do the work.
-        this.#dispatch(turn, step, "DispatchStep");
       }
       return undefined;
     }
 
+    step.run = runId;
     let read: RunRead;
     try {
       read = await this.#readRun(state, step, runId);
@@ -1137,22 +1093,14 @@ export class Saga {
     }
     const { report } = read;
     const run = this.#run(turn, step, runId, { createdAt: report.createdAt });
-    const claimed = state.plan.level === "versioned" || step.claim === runId;
     const outcome = this.#evidence(
       turn,
       step,
       runId,
       report.attempt,
-      read.judge(claimed),
+      read.known,
     );
-    if (outcome === "other-run") {
-      // The step has no run yet (Tracked and above, before a claim): the
-      // latest attempt of the dispatch's run fails it if GitHub reports it
-      // never started or completed without claiming the step.
-      const latest = attempts.latest(run);
-      if (latest?.known.state === "failed")
-        this.#fail(turn, step, latest.known.cause);
-    } else if (
+    if (
       outcome === "held" &&
       this.#rerunNeverArrived(turn, step, run, report)
     ) {
@@ -1182,7 +1130,7 @@ export class Saga {
       const report = await this.#ports.github.readHookRun(request);
       return {
         report,
-        judge: (claimed) => judgeHookRun(runId, report, claimed),
+        known: judgeHookRun(report),
       };
     }
     const report = await this.#ports.github.readRun({
@@ -1191,7 +1139,7 @@ export class Saga {
     });
     return {
       report,
-      judge: (claimed) => judgeRun(step.name, runId, report, claimed),
+      known: judgeRun(step.name, report),
     };
   }
 
@@ -1291,6 +1239,8 @@ export class Saga {
     let retried = 0;
     for (const name of turn.rules.steps) {
       const step = turn.state.steps[name];
+      if (turn.state.plan.level !== "versioned" && step.state === "failed")
+        step.run = recordedDispatchRun(step);
       const action = retryAction(step, turn.now);
       if (action === "leave") continue;
       this.#dispatch(
@@ -1471,7 +1421,6 @@ export class Saga {
    *   lead to; its release check; its later summaries to the index;
    * - a command or reminder it receives (`receive`), which calls out while
    *   it is handled;
-   * - what it authorizes (`verify`): a claim, and the answer `run`;
    * - the release-order question to the index (`#askReleaseOrder`).
    * Until the index has the release, these are held or unanswered, and the
    * next call, delivery or alarm tries again.
@@ -1572,7 +1521,7 @@ const rerunAwaited = (step: StepRecord): boolean => {
 const isReleaseRun = (step: StepRecord): boolean =>
   isReleaseRunStep(step.name) &&
   step.state === "dispatched" &&
-  step.run !== undefined &&
+  (step.run ?? activeRun(step)) !== undefined &&
   !(
     step.dispatch?.type === "RerunStep" &&
     rerunAwaited(step) &&

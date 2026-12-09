@@ -190,6 +190,14 @@ function capture({
         new Request(`${origin}/v1/events`, post(token, event, contentType)),
         env,
       ),
+    check: (request, contentType) =>
+      handler.fetch(
+        new Request(
+          `${origin}/v2/dispatch-verification`,
+          post(undefined, request, contentType),
+        ),
+        env,
+      ),
     ask: (token, request, contentType) =>
       handler.fetch(
         new Request(
@@ -630,7 +638,7 @@ async function assertAnswer(response, expected) {
   assert.deepEqual(answer, expected);
 }
 
-test("dispatch verification asks the release's saga for the token's run attempt", async () => {
+test("dispatch verification asks the release's saga for the token's run ID", async () => {
   for (const expected of [
     { answer: "run" },
     { answer: "stop", reason: "another run of this release has claimed it" },
@@ -657,8 +665,8 @@ test("dispatch verification asks the release's saga for the token's run attempt"
         saga: `${registration.repositoryId}/0.6.0`,
         step: "published:npm",
         runId: 734561295,
-        attempt: 2,
         workflow: "publish.yml",
+        tag: "0.6.0",
       },
     ]);
     assert.deepEqual(worker.messages, []);
@@ -711,21 +719,31 @@ test("dispatch verification reads a workflow at a tag that holds @", async () =>
   );
 });
 
-test("dispatch verification passes on the saga's refusal of another workflow", async () => {
-  const detail = "published:npm runs only from .github/workflows/publish.yml";
-  const worker = capture({
-    verify: async () => ({ refused: "workflow-not-allowed", detail }),
-  });
-  const response = await worker.ask(await atTag("ci.yml"), asking);
-  assert.equal(response.status, 403);
-  assert.deepEqual(await response.json(), {
-    error: "workflow-not-allowed",
-    detail,
-  });
-  assert.deepEqual(
-    worker.verifications.map(({ workflow }) => workflow),
-    ["ci.yml"],
+test("the tokenless check routes only identifiers and does no GitHub or registration lookup", async () => {
+  const worker = capture();
+  const check = {
+    ...asking,
+    repository_id: 1234,
+    run_id: 734561295,
+    workflow: "publish.yml",
+  };
+  await assertAnswer(await worker.check(check), { answer: "run" });
+  assert.equal((await worker.check({ ...check, run_attempt: 9 })).status, 400);
+  assert.equal(
+    (await worker.check({ ...check, run_id: 9007199254740992 })).status,
+    400,
   );
+  assert.deepEqual(worker.lookups, []);
+  assert.deepEqual(worker.outbound, []);
+  assert.deepEqual(worker.messages, []);
+  assert.deepEqual(worker.verifications, [
+    {
+      saga: "1234/0.6.0",
+      step: "published:npm",
+      runId: 734561295,
+      workflow: "publish.yml",
+    },
+  ]);
 });
 
 test("dispatch verification makes the same token checks as an event before asking the saga", async () => {
@@ -1039,9 +1057,15 @@ test("signed ingress and webhook requests reach the queue through workerd's GitH
   }
 });
 
-test("dispatch verification claims a step for one run through the ingress and the release's saga", {
+test("both verification routes read the same recorded run through the ingress and saga", {
   timeout: 90_000,
 }, async () => {
+  const registration = {
+    repositoryId: 812345678,
+    repositoryOwnerId: 190123456,
+    installationId: 51,
+  };
+  const releaseTag = "v0.7.0";
   const production = JSON.parse(
     readFileSync(new URL("../src/ingress/wrangler.json", import.meta.url)),
   );
@@ -1095,8 +1119,6 @@ test("dispatch verification claims a step for one run through the ingress and th
       repositoryIds: [registration.repositoryId],
     });
 
-    // GitHub's faked 404 leaves the build failed. A person's run by hand
-    // takes it from there at the release tag.
     const release = new World(
       {
         environments: [
@@ -1104,6 +1126,7 @@ test("dispatch verification claims a step for one run through the ingress and th
           { name: "production", kind: "production" },
         ],
         targets: { npm: { kind: "npm" } },
+        tag: releaseTag,
       },
       {
         repositoryId: registration.repositoryId,
@@ -1119,99 +1142,52 @@ test("dispatch verification claims a step for one run through the ingress and th
       return row && JSON.parse(row.state);
     };
     await until(
-      async () => (await saved())?.steps.built.state === "failed",
-      "the build's dispatch to be refused",
+      async () => (await saved())?.steps.built.run === 6001,
+      "GitHub's recorded dispatch reply",
     );
-
-    const run = (workflow, runId, attempt, tag = "0.6.0") =>
-      atTag(workflow, tag, {
+    const before = (await saved()).steps.built;
+    const claimant = 6001;
+    const run = (workflow, runId, attempt) =>
+      atTag(workflow, releaseTag, {
         run_id: String(runId),
         run_attempt: String(attempt),
+        repository_id: String(registration.repositoryId),
+        repository_owner_id: String(registration.repositoryOwnerId),
       });
-    const ask = async (token, step) => {
-      const response = await ingress.fetch(
-        "/v1/dispatch-verification",
-        post(token, { release: "0.6.0", step }),
-      );
-      return { status: response.status, body: await response.json() };
+    const check = async (path, token, body) => {
+      const response = await ingress.fetch(path, post(token, body));
+      assert.equal(response.status, 200);
+      return response.json();
     };
-    const answered = (body) => ({ status: 200, body });
-    const refused = (detail) => ({
-      status: 403,
-      body: { error: "workflow-not-allowed", detail },
-    });
+    for (const runId of [7002, claimant]) {
+      const v1 = await check(
+        "/v1/dispatch-verification",
+        await run("release.yml", runId, 2),
+        {
+          release: releaseTag,
+          step: "built",
+        },
+      );
+      const v2 = await check("/v2/dispatch-verification", undefined, {
+        repository_id: registration.repositoryId,
+        workflow: "release.yml",
+        run_id: runId,
+        release: releaseTag,
+        step: "built",
+      });
+      assert.deepEqual(v1, v2);
+      assert.equal(v2.answer, runId === claimant ? "run" : "stop");
+    }
+    assert.deepEqual((await saved()).steps.built, before);
 
-    // The first run to ask claims the failed build, and asking again, as a
-    // job does when an answer is lost, gets the same answer.
-    const claimant = 7001;
-    assert.deepEqual(
-      await ask(await run("release.yml", claimant, 1), "built"),
-      answered({ answer: "run" }),
-    );
-    assert.deepEqual(
-      await ask(await run("release.yml", claimant, 1), "built"),
-      answered({ answer: "run" }),
-    );
-    // A later run is told to stop.
-    assert.deepEqual(
-      await ask(await run("release.yml", 7002, 1), "built"),
-      answered({
-        answer: "stop",
-        reason: "another run of this release has claimed built",
-      }),
-    );
-    // A re-run of the claiming run is the same run and keeps its claim; its
-    // earlier attempt may then not run.
-    assert.deepEqual(
-      await ask(await run("release.yml", claimant, 2), "built"),
-      answered({ answer: "run" }),
-    );
-    assert.deepEqual(
-      await ask(await run("release.yml", claimant, 1), "built"),
-      answered({
-        answer: "stop",
-        reason: `attempt 2 of run ${claimant} has been seen; attempt 1 may not run`,
-      }),
-    );
-    // A run of another workflow of the repository, at the release's tag or
-    // not, is refused, as is the build's own workflow off the tag.
-    assert.deepEqual(
-      await ask(await run("publish.yml", 7003, 1), "built"),
-      refused("built runs only from .github/workflows/release.yml"),
-    );
-    assert.equal(
-      (await ask(await run("release.yml", 7003, 1, "0.5.0"), "built")).status,
-      403,
-    );
-    // A gate holds a run by hand as it holds a dispatch.
-    assert.deepEqual(
-      await ask(await run("deploy.yml", 7004, 1), "deployed:production"),
-      answered({
-        answer: "stop",
-        reason: "deployed:production waits at the gate all-smoked",
-      }),
-    );
-
-    let built = (await saved()).steps.built;
-    assert.equal(built.state, "dispatched");
-    assert.equal(built.claim, claimant);
-    assert.equal(built.run, claimant);
-    assert.deepEqual(Object.keys(built.runs[0].attempts), ["1", "2"]);
-    assert.deepEqual(
-      built.runs.map(({ id }) => id),
-      [claimant],
-      "a run told to stop or refused is not recorded with the step",
-    );
-
-    // The step counts only the claiming run's work: the stopped run's report
-    // is recorded without effect, and the claiming run's makes it succeed.
+    // Only the recorded run's result counts.
     const report = async (runId, attempt) => {
       const succeeded = release.succeeded("built", runId, attempt);
       const response = await ingress.fetch(
         "/v1/events",
         post(await run("release.yml", runId, attempt), {
           type: succeeded.type,
-          release: "0.6.0",
+          release: releaseTag,
           step: "built",
           body: succeeded.body,
         }),
@@ -1219,7 +1195,7 @@ test("dispatch verification claims a step for one run through the ingress and th
       assert.equal(response.status, 202);
     };
     await report(7002, 1);
-    built = await until(async () => {
+    let built = await until(async () => {
       const step = (await saved()).steps.built;
       return step.ignored.length > 0 ? step : undefined;
     }, "the stopped run's report to reach the saga");
@@ -1318,7 +1294,6 @@ test("dispatch verification asks the saga for a hook's run at its release unit's
       saga: `${registration.repositoryId}/0.6.0`,
       step: "ran:docs",
       runId: 734561296,
-      attempt: 2,
       workflow: "run-docs.yml",
       tag: "intentional-docs@0.1.6",
     },

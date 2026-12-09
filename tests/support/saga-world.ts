@@ -523,14 +523,22 @@ export class World {
     return runId;
   }
 
+  verify({ step, runId }: { step: string; runId: number }) {
+    return this.saga.verify({
+      step,
+      runId,
+      workflow: this.plan.workflows[step],
+    });
+  }
+
   /**
    * Plays the step's dispatched run to success: at the Tracked level and
-   * above it claims the step first, then it reports.
+   * above it checks its dispatch first, then it reports.
    */
   async complete(step: string, result?: Record<string, unknown>) {
     const runId = await this.dispatchedRun(step);
     if (this.level !== "versioned") {
-      const answer = await this.saga.verify({ step, runId, attempt: 1 });
+      const answer = await this.verify({ step, runId });
       if (answer.answer !== "run")
         throw new Error(`${step}: ${JSON.stringify(answer)}`);
     }

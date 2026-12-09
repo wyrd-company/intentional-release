@@ -954,7 +954,7 @@
     },
     "verification-request": {
       "title": "Dispatch verification request",
-      "description": "The body of POST /v1/dispatch-verification: the release and the step the asking run was started for, from its dispatch inputs.",
+      "description": "The body of the deprecated POST /v1/dispatch-verification adapter: the release and step from the dispatch inputs.",
       "type": "object",
       "required": ["release", "step"],
       "properties": {
@@ -966,9 +966,27 @@
         { "release": "0.5.2", "step": "ran:docs" }
       ]
     },
+    "dispatch-check": {
+      "title": "Tokenless dispatch verification request",
+      "description": "The identifiers in a POST /v2/dispatch-verification query.",
+      "type": "object",
+      "required": ["repository_id", "workflow", "run_id", "release", "step"],
+      "properties": {
+        "repository_id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "workflow": { "$ref": "#/$defs/workflow-file" },
+        "run_id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "release": { "$ref": "#/$defs/tag" },
+        "step": { "$ref": "#/$defs/step" }
+      },
+      "additionalProperties": false,
+      "examples": [
+        { "repository_id": 812345678, "workflow": "release.yml", "run_id": 734561295, "release": "0.6.0", "step": "built" },
+        { "repository_id": 812345678, "workflow": "run-docs.yml", "run_id": 734561296, "release": "0.5.2", "step": "ran:docs" }
+      ]
+    },
     "verification-answer": {
       "title": "Dispatch verification answer",
-      "description": "The service's answer to dispatch verification. run: the asking run holds the step's claim and does the step's work. stop: the working job ends before its work and succeeds with the output stopped, and reason says why, for the run's log.",
+      "description": "The service's answer to dispatch verification. run: the run matches the step's recorded dispatch and can do its work. stop: the working job ends before its work and succeeds with the output stopped, and reason says why, for the run's log.",
       "type": "object",
       "required": ["answer"],
       "properties": {
@@ -984,13 +1002,13 @@
         { "answer": "run" },
         {
           "answer": "stop",
-          "reason": "another run of this release has claimed published:npm"
+          "reason": "the run does not match the release step's dispatch"
         }
       ]
     },
     "refusal": {
       "title": "Refusal",
-      "description": "The body of a 4xx response from /v1/events or /v1/dispatch-verification.",
+      "description": "The body of a 4xx response from /v1/events or a dispatch verification endpoint.",
       "type": "object",
       "required": ["error", "detail"],
       "properties": {
