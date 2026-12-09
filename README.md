@@ -69,7 +69,7 @@ If you use Renovate, add this object to the `packageRules` array in your Renovat
 | `.github/workflows/abandon.yml` | Run by hand with a release's version tag to abandon that release. |
 | `.github/workflows/release-contents.yml` | The check `Release contents`, on the release pull request's stricter path. It fails when merging the release pull request would leave a pending intent. |
 | `.github/workflows/run-<hook>.yml` | One for each release hook. Intentional Release dispatches it at the version tag of the hook's release unit, and it calls your workflow from the tagged commit and reports the result. |
-| `.github/actions/intentional-release/` | The actions the workflows share. They report each workflow's event to Intentional Release and verify each dispatch with it, signed in with the run's OIDC token. They also install the pinned Intentional, cut a release, describe a release from its tags and stage its files. |
+| `.github/actions/intentional-release/` | The actions the workflows share. They check each dispatch against the service's recorded run ID and sign workflow reports with the run's OIDC token. They also install the pinned Intentional, cut a release, describe a release from its tags and stage its files. |
 
 At the Tracked level, each job that does a step's work first asks Intentional Release whether this run may do it. A run that Intentional Release tells to stop does nothing and reports nothing. So when you run a step by hand, the same gates hold it as hold a dispatched step.
 
@@ -173,6 +173,6 @@ For every other workflow that starts on a tag push, a tag's creation or a GitHub
 
 The hooks of one release run at the same time, and the hooks of releases of different units do too; releases of one unit stay in order. When two hooks reach one destination through one concurrency group, as Intentional's two hooks do through the docs publisher, set `queue: max` on that group: by default GitHub keeps one run waiting in a group and cancels it when another arrives, which fails that hook's step until Retry runs it again.
 
-To retry a hook in GitHub, re-run all of its run's jobs, as Retry on the release check does. At the Tracked level, a re-run of only its failed jobs does no work of the hook's, because the hook job runs only in the attempt whose own `verify` job asked Intentional Release. At the Versioned level there is no `verify` job, so a re-run that includes the hook job runs your workflow again.
+To retry a failed Tracked step, use **Retry** on the Intentional Release check. A job started directly from GitHub while the step is failed stops and points to that check. For a hook, Retry re-runs the whole workflow so the verify job asks again in the same attempt as the hook's work.
 
 To take a newer version of the template, run the same command with `--update`, which replays your recorded answers. Add `--reanswer` to change them.
