@@ -154,6 +154,7 @@ rules:
               The repository is at the Tracked level, a job of a release hook's workflow failed after the run's verification answered run, and the release check offers Retry.
           - when: The maintainer re-runs only the run's failed jobs in GitHub.
           - then: No job of the hook's workflow runs.
+          - and: The service disregards reports from the GitHub rerun.
           - and: The release check still shows the hook as failed and offers Retry.
           - and: When the maintainer presses Retry, every job of the hook's workflow runs again.
       followed-target-not-in-the-release:

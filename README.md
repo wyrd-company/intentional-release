@@ -12,6 +12,8 @@ The [Deploy workflow](.github/workflows/deploy.yml) deploys the service to [rele
 
 In the repository's GitHub settings, the `release-deploy` environment allows the `main` branch and holds the `CLOUDFLARE_API_TOKEN` environment secret.
 
+The state Worker uses `GITHUB_APP_ACTOR_ID` to correlate re-runs with the GitHub App that requested them. Configure the App bot's numeric GitHub user ID alongside `GITHUB_APP_ID` when deploying with a different App.
+
 ## Adopting the release chain template
 
 The [release chain template](templates/release-chain/template.yml) is a [Toha](https://wyrd.foo/docs/toha/) template. It interviews you about a repository that versions its releases with [Intentional](https://github.com/wyrd-company/intentional). From your answers it writes the plan Intentional Release follows for each release into `.github/intentional/plan.json`, and the workflows that cut, build and stage each release. The [release workflow templates design](docs/technical-designs/release-workflow-templates.yml) describes the chain they belong to.
@@ -69,9 +71,9 @@ If you use Renovate, add this object to the `packageRules` array in your Renovat
 | `.github/workflows/abandon.yml` | Run by hand with a release's version tag to abandon that release. |
 | `.github/workflows/release-contents.yml` | The check `Release contents`, on the release pull request's stricter path. It fails when merging the release pull request would leave a pending intent. |
 | `.github/workflows/run-<hook>.yml` | One for each release hook. Intentional Release dispatches it at the version tag of the hook's release unit, and it calls your workflow from the tagged commit and reports the result. |
-| `.github/actions/intentional-release/` | The actions the workflows share. They check each dispatch against the service's recorded run ID and sign workflow reports with the run's OIDC token. They also install the pinned Intentional, cut a release, describe a release from its tags and stage its files. |
+| `.github/actions/intentional-release/` | The actions the workflows share. They check each dispatch against the service's recorded run ID and attempt, and sign workflow reports with the run's OIDC token. They also install the pinned Intentional, cut a release, describe a release from its tags and stage its files. |
 
-At the Tracked level, each job that does a step's work first asks Intentional Release whether this run may do it. A run that Intentional Release tells to stop does nothing and reports nothing. So when you run a step by hand, the same gates hold it as hold a dispatched step.
+At the Tracked level, each working job checks its run ID and attempt with Intentional Release before doing work. A job whose attempt is refused stops and points to the release check. The service disregards any reports from that attempt.
 
 A release names only the publish targets and release hooks for the units it carries. For example, an Intentional release carrying only `intentional-docs` records the tagged commit and an empty set of staged files, then runs any hook and announcement configured for that release. The Action's floating tag moves on stable releases of its unit, including major version zero.
 
@@ -173,6 +175,6 @@ For every other workflow that starts on a tag push, a tag's creation or a GitHub
 
 The hooks of one release run at the same time, and the hooks of releases of different units do too; releases of one unit stay in order. When two hooks reach one destination through one concurrency group, as Intentional's two hooks do through the docs publisher, set `queue: max` on that group: by default GitHub keeps one run waiting in a group and cancels it when another arrives, which fails that hook's step until Retry runs it again.
 
-To retry a failed Tracked step, use **Retry** on the Intentional Release check. A job started directly from GitHub while the step is failed stops and points to that check. For a hook, Retry re-runs the whole workflow so the verify job asks again in the same attempt as the hook's work.
+To retry a failed Tracked step, use **Retry** on the Intentional Release check. A working job from a manual dispatch or a direct GitHub rerun stops and points to that check. For a hook, Retry re-runs the whole workflow so the verify job asks again in the same attempt as the hook's work.
 
 To take a newer version of the template, run the same command with `--update`, which replays your recorded answers. Add `--reanswer` to change them.
