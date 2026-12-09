@@ -12,10 +12,9 @@
 # inputs release, the release's version tag, and step. {{ workflow }} runs
 # from the tagged commit as a reusable workflow, with the permissions the hook
 # job grants and only the secrets it passes by name.
-{%- if level != "versioned" %} To retry it in GitHub,
-# re-run all of a run's jobs: a re-run of its failed jobs, or of one of the
-# hook's jobs, does no work of the hook's, because the hook job runs only in
-# the attempt whose own verify job asked Intentional Release.
+{%- if level != "versioned" %}
+# Use Retry on the Intentional Release check if the step fails. The hook job
+# runs only in an attempt whose own verify job asked Intentional Release.
 {%- else %} A re-run of its jobs
 # that includes the hook job runs the hook's workflow again, without asking
 # Intentional Release.
@@ -44,7 +43,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     outputs:{% raw %}
       decision: ${{ steps.verify.outputs.answer }}
       attempt: ${{ steps.attempt.outputs.attempt }}{% endraw %}

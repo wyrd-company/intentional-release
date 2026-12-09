@@ -47,7 +47,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # GitHub lists draft releases only to callers with push access.
-      id-token: write
     outputs:{% raw %}
       answer: ${{ steps.verify.outputs.answer }}
       target: ${{ steps.select.outputs.target }}
@@ -151,7 +150,6 @@ jobs:
     if: needs.download.outputs.target == 'github-release'
     permissions:
       contents: read
-      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -180,7 +178,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     steps:
 {{ smoke_files() }}
       - uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
@@ -202,7 +199,6 @@ jobs:
     if: needs.download.outputs.target == 'npm'
     permissions:
       contents: read
-      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -259,7 +255,6 @@ jobs:
     runs-on: ${{ matrix.runner }}{% endraw %}
     permissions:
       contents: read
-      id-token: write
     steps:
 {{ smoke_files() }}
       - name: Install and test the formula from a local tap
@@ -280,7 +275,6 @@ jobs:
     runs-on: {{ (github_action_smoke_runner if github_action_from_release else 'ubuntu-latest') | tojson }}
     permissions:
       contents: read
-      id-token: write
     steps:
 {{ smoke_files(download=github_action_from_release, full_history=true) }}
 {%- if github_action_from_release %}

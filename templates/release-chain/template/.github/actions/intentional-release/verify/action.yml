@@ -9,12 +9,12 @@ inputs:
     description: The step this run was started for, from the dispatch input step.
     required: true
   service:
-    description: Intentional Release's URL, which is also the audience of the run's OIDC token.
+    description: Intentional Release's URL.
     required: false
     default: {{ service_url | tojson }}
 outputs:
   answer:
-    description: run when this run holds the step's claim and does its work; stop when it must end without doing it.
+    description: run when this run matches the step's recorded dispatch and can do its work; stop when it must end without doing it.
 runs:
   using: node24
   main: index.mjs

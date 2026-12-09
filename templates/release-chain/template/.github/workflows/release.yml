@@ -30,7 +30,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
       commit: ${{ steps.describe.outputs.commit }}
@@ -76,7 +75,6 @@ jobs:
     runs-on: ${{ matrix.runner }}{% endraw %}
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -117,7 +115,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
       staging-tag: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
@@ -271,7 +268,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
       result: ${{ steps.stage.outputs.result }}{% endraw %}

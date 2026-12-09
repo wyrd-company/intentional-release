@@ -35,7 +35,11 @@ test("only the verified draft downloader holds a write token", () => {
   const isVerify = ({ uses }) => uses?.endsWith("/intentional-release/verify");
   for (const [name, job] of Object.entries(jobs)) {
     assert.equal(job.steps.findIndex(isVerify), 1, name);
-    assert.equal(job.permissions["id-token"], "write", name);
+    assert.equal(
+      job.permissions["id-token"],
+      name === "report" ? "write" : undefined,
+      name,
+    );
     assert.equal(job.steps[0].with["persist-credentials"], false, name);
     if (name !== "download") {
       assert.equal(job.permissions.contents, "read", name);

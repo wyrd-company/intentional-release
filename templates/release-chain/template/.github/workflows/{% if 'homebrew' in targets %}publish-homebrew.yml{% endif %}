@@ -29,7 +29,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
       tap: ${{ steps.files.outputs.tap }}
@@ -78,7 +77,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}{% endraw %}
     steps:

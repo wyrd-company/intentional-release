@@ -1,7 +1,5 @@
 // Shared by the intentional-release actions: reads action inputs, writes
-// step outputs, and calls Intentional Release signed in with the run's GitHub
-// Actions OIDC token, as docs/specifications/release-messages.yml in
-// wyrd-company/intentional-release defines.
+// step outputs, and calls Intentional Release.
 
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
@@ -80,8 +78,8 @@ const readBody = async (response) => {
   }
 };
 
-// Posts body as JSON to the service's path, with a new OIDC token for each
-// attempt, and returns the first answer: any response but a 429 or 5xx. A
+// Posts body as JSON, minting an OIDC token on each request that needs one.
+// Returns the first answer: any response but a 429 or 5xx. A
 // 429, a 5xx or no response is no answer, so the call is sent again, waiting
 // longer each time, until the deadline passes.
 export const call = async ({
@@ -89,6 +87,7 @@ export const call = async ({
   path,
   body,
   deadline,
+  authenticated = true,
   firstDelay = 2_000,
   maxDelay = 60_000,
   wait = sleep,
@@ -97,13 +96,12 @@ export const call = async ({
   for (let attempt = 1; ; attempt += 1) {
     let missing;
     try {
-      const token = await oidcToken(service);
+      const headers = { "Content-Type": "application/json" };
+      if (authenticated)
+        headers.Authorization = `Bearer ${await oidcToken(service)}`;
       const response = await fetch(`${service}${path}`, {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
+        headers,
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(30_000),
       });

@@ -1266,41 +1266,30 @@ const mintsToken = (workflow, job) => {
   return permissions === "write-all" || permissions?.["id-token"] === "write";
 };
 
-// What these tests guard. A job that holds id-token: write can mint the
-// run's OIDC token and post to Intentional Release as that run. The tests
-// make any change to what such a job can run show up in the pull request
-// that makes it, as a change to the lists of those jobs below or to the
-// reviewed fingerprint of a file of the template. They do not stop an
-// author who also updates the lists or the fingerprints: reviewing that
-// pull request does.
-
-// The jobs that hold id-token: write in the render of the checked-in
-// template and run only the template's code, which was reviewed when its
-// fingerprints below were last updated.
+// A token can sign a report as the run. The tokenless dispatch check is
+// only a query and cannot sign a report or authorize a different run. The
+// fingerprints signal changes to what these jobs can run for review.
 const reviewedTokenJobs = [
   "abandon.yml report",
   "announce.yml report",
   "publish-crates-io.yml report",
-  "publish-github-action-major-tag.yml publish",
   "publish-github-action-major-tag.yml report",
-  "publish-github-release.yml publish",
   "publish-github-release.yml report",
-  "publish-homebrew.yml download",
-  "publish-homebrew.yml publish",
   "publish-homebrew.yml report",
-  "publish-npm.yml download",
-  "publish-npm.yml publish",
   "publish-npm.yml report",
-  "release.yml describe",
   "release.yml report",
-  "release.yml stage",
   "run-docs.yml report",
-  "run-docs.yml verify",
   "run-product-page.yml report",
-  "run-product-page.yml verify",
-  "smoke.yml download",
   "smoke.yml report",
   "version.yml report",
+];
+
+// Trusted publishing requires OIDC. Cargo in the checkout may run a
+// credential provider from repository configuration even with --no-verify.
+// npm publishes the staged archive with --ignore-scripts.
+const registryTokenJobs = [
+  "publish-crates-io.yml publish",
+  "publish-npm.yml publish",
 ];
 
 // The SHA-256 of each file of the template, by its path in the template's
@@ -1314,7 +1303,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "support/run-hook.yml":
-    "eb240efb369baaa691e7b7a4904c83687874b932032500ec6127f78b560c014d",
+    "3e32ae36f2cfd9ced119de05cb28fe68ef956d394ddf15c1ab4ad8339257a433",
   "template.yml":
     "658a3be410dade428bfe3f025b289c1f9ca2a68edff5b80d232754dccc3f2faf",
   "template/.github/actions/intentional-release/branch-refs.sh":
@@ -1350,61 +1339,40 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/report/index.mjs":
     "bd40e8a6c953280402f86f769ceaa37f2ea30518d8860d57c767651d788ad9a9",
   "template/.github/actions/intentional-release/service.mjs":
-    "7715c906dcc4da58bf93632e221927846182a940f89aab3962b5431fec85cc46",
+    "5f5f7c798135918b118193686afc22bd74ed8cba006f8d8ea7949f7a3a0f30a0",
   "template/.github/actions/intentional-release/stage/action.yml":
     "468216983dbc8c686756646f3a7f5ff16c0fb5b7537378954dd753082274701f",
   "template/.github/actions/intentional-release/stage/index.mjs":
     "e941b158cebe59d6936fee16816405ada38775faa7ce5af912043407ad6d85e0",
   "template/.github/actions/intentional-release/verify/action.yml":
-    "8529d7dc3abd69c901872b3868846057ea161dcc2dde729cb6a6a663cfaa2cca",
+    "ba8dbe36da144297b1a7bb510394bc15b59b66709636ee46ea9f49396040db13",
   "template/.github/actions/intentional-release/verify/index.mjs":
-    "fcdbb22a737b36a918c4cad6d2cea8924f14552bfe2065c016c53a19092a73a1",
+    "9f5bc19d536ee2b1b88a0b66bfcf4d2f04909b7f99274948cd7cbe6eed2c443c",
   "template/.github/intentional/plan.json":
     "add7aefd3a48b76a68a4ce025cef90ca5a19ec300f287863f607bf150faad4c2",
   "template/.github/workflows/abandon.yml":
     "e158c0aed3bb2657ab8e27d1750ea481af02964f8f2f8552354cbacb7568e3eb",
   "template/.github/workflows/release.yml":
-    "ab3c5ee0056361b554ee4daa8378f984f840ac21dce4489fca53e2b1b0e6e17b",
+    "86533f98954f97aa0c78420014bce283c7c7818918c1b5758a251e3c4c557eb7",
   "template/.github/workflows/smoke.yml":
-    "f4947a9ac19a7edc6b3c7c75a44f880ae5f9f3b7fece3e1db5b4f14a6927fb08",
+    "cf7865523d7c891cf945ef258858227e02acc92ec7dc0fe7ff5da885e011a2de",
   "template/.github/workflows/version.yml":
     "8f81a260e2bd2ba8ac18ea34aa8525e2aa62cb0628e8cedb5928655628218517",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
     "48f3dff66889f2ceae932e3499911e99f3b9509e5e5684ad2b84b8c590b783f1",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
-    "7e7375809df914aec52da4a3a4d9dcba156da0248503fe48d6300d71561e05a2",
+    "da7d69d09def31bad5ec46a3f5169ab56c0301ed925eb6e8ed9f7ecc9d33bacd",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
-    "b88578fb7cecea203bc626acb518334862372c7730abfddb035fc9c5983c9c0c",
+    "7b5f70bd318b568815de8d0cebecbeae8e1c55dc0f741e8e9aa2884e62e5dc99",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "d93e6615886e0bcef418624e9ad46a65157c06b78fffb1f3dba424ec33ca5955",
+    "a48afb3cda8fb2928ccb7b65e09202ccdb99d41c4feeff6ea066e55318ee8a6e",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "9eba698b0d4f1d8d1edcd494c1057039799fb7626d6832eb8bcb0cb405fc4987",
+    "27aa653c521006e7e5bcf0c64c7f31645af58ec8da505f757f84d62a2a5357ad",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
-    "01d0cbf7009af0c11c163038bc4d5ecd87a8c83d6a4bcb058076bf85f190bd3d",
+    "80384b72c8348f8c0777f8e55b7c9c47ca48041295d2466d45281bd361c65ca2",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
 };
-
-// The jobs that hold id-token: write in the render of the checked-in
-// template and run the repository's code: its build, formula, smoke or
-// announce action, its
-// npm lifecycle scripts, its staged files, or Cargo in its checkout, which
-// runs any credential provider the checkout's Cargo configuration names,
-// even with --no-verify. Moving their dispatch
-// verification out waits on the decision wyrd-company/intentional-release#45
-// asks for; until then this list fails the test when a job joins it, and
-// when one leaves it without the list being updated.
-const pendingTokenJobs = [
-  "announce.yml announce",
-  "publish-crates-io.yml publish",
-  "release.yml build",
-  "release.yml prepare",
-  "smoke.yml action",
-  "smoke.yml binaries",
-  "smoke.yml crates",
-  "smoke.yml homebrew",
-  "smoke.yml npm",
-];
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
@@ -1485,8 +1453,7 @@ const outsideTemplate = (rendered, job) => [
   }),
 ];
 
-// The jobs that hold id-token: write in a render, and what each one not
-// pending runs from outside the template.
+// The jobs that hold id-token: write and what each runs from outside the template.
 const tokenInventory = (rendered) => {
   const jobs = jobsIn(rendered).filter(({ workflow, job }) =>
     mintsToken(workflow, job),
@@ -1495,14 +1462,13 @@ const tokenInventory = (rendered) => {
     jobs: jobs.map(({ name }) => name).sort(),
     outside: Object.fromEntries(
       jobs
-        .filter(({ name }) => !pendingTokenJobs.includes(name))
         .map(({ name, job }) => [name, outsideTemplate(rendered, job)])
         .filter(([, outside]) => outside.length > 0),
     ),
   };
 };
 const listedInventory = {
-  jobs: [...pendingTokenJobs, ...reviewedTokenJobs].sort(),
+  jobs: [...reviewedTokenJobs, ...registryTokenJobs].sort(),
   outside: {},
 };
 
@@ -1538,7 +1504,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     assert.deepEqual(
       unreviewed,
       [],
-      `Files of the template changed:\n${unreviewed.join("\n")}\nRead each change. If a job in reviewedTokenJobs can now run the repository's code, move it to pendingTokenJobs. Then update the file's digest in reviewedTemplate.`,
+      `Files of the template changed:\n${unreviewed.join("\n")}\nRead each change. Check that each OIDC grant is still limited to reporting or registry publishing, then update the file's digest in reviewedTemplate.`,
     );
   });
 
@@ -1811,7 +1777,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
             '.jobs.report.steps += [{"uses": "./.github/actions/build-release"}]',
             '.jobs.report.container = "ghcr.io/example/build:1"',
             '.jobs.report.services.cache.image = "ghcr.io/example/cache:1"',
-            '.jobs.stage.steps += [{"uses": "docker://ghcr.io/example/stage:1"}]',
+            '.jobs.report.steps += [{"uses": "docker://ghcr.io/example/stage:1"}]',
           ].join(" | "),
         );
         editYaml(
@@ -1827,8 +1793,8 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
             "runs in a container",
             "starts services",
             "uses ./.github/actions/build-release",
+            "uses docker://ghcr.io/example/stage:1",
           ],
-          "release.yml stage": ["uses docker://ghcr.io/example/stage:1"],
           "run-docs.yml hook": ["calls ./.github/workflows/publish-docs.yml"],
         },
       },
@@ -1956,14 +1922,18 @@ describe("a release hook's workflow", () => {
     assert.doesNotMatch(header, /does no work of the hook's/);
   });
 
-  test("at the Tracked level, says a re-run of failed jobs does no work of the hook's", () => {
+  test("at the Tracked level, directs settled failures to Retry and checks the current attempt", () => {
     const header = renderIntentional({
       ...intentionalAnswers,
       hooks: intentionalHooks,
     }).text(".github/workflows/run-docs.yml");
     assert.match(
       header,
-      /# hook's jobs, does no work of the hook's, because the hook job runs only in/,
+      /Use Retry on the Intentional Release check if the step fails/,
+    );
+    assert.match(
+      header,
+      /runs only in an attempt whose own verify job asked Intentional Release/,
     );
     assert.doesNotMatch(header, /runs the hook's workflow again/);
   });

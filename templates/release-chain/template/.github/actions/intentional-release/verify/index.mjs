@@ -19,10 +19,33 @@ await main(async () => {
   const service = serviceUrl(input("service", { required: true }));
   const release = input("release", { required: true });
   const step = input("step", { required: true });
+  const repositoryId = Number(process.env.GITHUB_REPOSITORY_ID);
+  const runId = Number(process.env.GITHUB_RUN_ID);
+  const workflow = /^[^/@]+\/[^/@]+\/\.github\/workflows\/([^@]+)@/.exec(
+    process.env.GITHUB_WORKFLOW_REF ?? "",
+  )?.[1];
+  if (
+    !Number.isSafeInteger(repositoryId) ||
+    repositoryId < 1 ||
+    !Number.isSafeInteger(runId) ||
+    runId < 1 ||
+    !workflow
+  ) {
+    throw new FinalError(
+      "GitHub Actions did not supply the repository, run and workflow identifiers.",
+    );
+  }
   const answer = await call({
     service,
-    path: "/v1/dispatch-verification",
-    body: { release, step },
+    path: "/v2/dispatch-verification",
+    body: {
+      repository_id: repositoryId,
+      workflow,
+      run_id: runId,
+      release,
+      step,
+    },
+    authenticated: false,
     deadline: Date.now() + 10 * 60_000,
   });
   const { status, body } = answer;
