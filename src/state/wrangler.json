@@ -8,7 +8,8 @@
   "preview_urls": false,
   "send_metrics": false,
   "vars": {
-    "GITHUB_APP_ID": "6078318"
+    "GITHUB_APP_ID": "6078318",
+    "GITHUB_APP_ACTOR_ID": "365347438"
   },
   "secrets_store_secrets": [
     {

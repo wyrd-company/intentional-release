@@ -13,7 +13,7 @@
         with:{% raw %}
           release: ${{ inputs.release }}
           step: ${{ inputs.step }}
-      - name: Require a claim before counting this job
+      - name: Require a verified attempt before counting this job
         if: steps.verify.outputs.answer != 'run'
         run: exit 1{% endraw %}
 {%- if download %}

@@ -617,10 +617,32 @@ describe("release-end: a hook's run holds release order until it settles", () =>
   });
 });
 
+test("the hook ignores a failed-job rerun report from an unauthorized attempt", async () => {
+  const w = await toProduction(world(lone));
+  const runId = await w.dispatchedRun("ran:docs");
+  await finish(w, "ran:docs", "failure");
+  const hookReads = w.github.hookReads.length;
+  const event = hookEvent(w, "StepFailed", "ran:docs", runId, 2);
+  assert.equal((await w.send(event)).outcome, "ignored");
+  await w.deliver();
+  assert.equal(w.github.hookReads.length, hookReads);
+  assert.equal((await w.step("ran:docs")).state, "failed");
+  assert.equal(
+    (await w.verify({ step: "ran:docs", runId, attempt: 2 })).answer,
+    "stop",
+  );
+  assert.deepEqual((await w.status()).actions, ["retry", "abandon"]);
+});
+
 test("hook verification uses the recorded run and checks the tag on the signed route", async () => {
   const w = await toProduction(world(lone));
   const runId = await w.dispatchedRun("ran:docs");
-  const check = { step: "ran:docs", runId, workflow: "run-docs.yml" };
+  const check = {
+    step: "ran:docs",
+    runId,
+    attempt: 1,
+    workflow: "run-docs.yml",
+  };
   const tag = w.plan.units.find(
     ({ id }) => id === w.plan.hooks.docs.release_unit,
   ).tag;

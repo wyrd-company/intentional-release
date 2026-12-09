@@ -665,6 +665,7 @@ test("dispatch verification asks the release's saga for the token's run ID", asy
         saga: `${registration.repositoryId}/0.6.0`,
         step: "published:npm",
         runId: 734561295,
+        attempt: 2,
         workflow: "publish.yml",
         tag: "0.6.0",
       },
@@ -719,21 +720,29 @@ test("dispatch verification reads a workflow at a tag that holds @", async () =>
   );
 });
 
-test("the tokenless check routes only identifiers and does no GitHub or registration lookup", async () => {
-  const worker = capture();
+test("the tokenless check caps the body and masks registration and saga refusals", async () => {
+  const worker = capture({
+    verify: async () => ({ answer: "stop", reason: "private" }),
+  });
   const check = {
     ...asking,
     repository_id: 1234,
     run_id: 734561295,
+    run_attempt: 2,
     workflow: "publish.yml",
   };
-  await assertAnswer(await worker.check(check), { answer: "run" });
-  assert.equal((await worker.check({ ...check, run_attempt: 9 })).status, 400);
-  assert.equal(
-    (await worker.check({ ...check, run_id: 9007199254740992 })).status,
-    400,
-  );
-  assert.deepEqual(worker.lookups, []);
+  const opaque = { answer: "stop" };
+  for (const response of [
+    await worker.check(check),
+    await worker.check({ ...check, repository_id: 999 }),
+    await worker.check({ ...check, run_attempt: 0 }),
+    await worker.check({ ...check, run_id: 9007199254740992 }),
+    await worker.check(" ".repeat(4096) + JSON.stringify(check)),
+  ]) {
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), opaque);
+  }
+  assert.deepEqual(worker.lookups, [1234, 999]);
   assert.deepEqual(worker.outbound, []);
   assert.deepEqual(worker.messages, []);
   assert.deepEqual(worker.verifications, [
@@ -741,6 +750,7 @@ test("the tokenless check routes only identifiers and does no GitHub or registra
       saga: "1234/0.6.0",
       step: "published:npm",
       runId: 734561295,
+      attempt: 2,
       workflow: "publish.yml",
     },
   ]);
@@ -1167,6 +1177,7 @@ test("both verification routes read the same recorded run through the ingress an
       repository_id: registration.repositoryId,
       workflow: "release.yml",
       run_id: claimant,
+      run_attempt: 1,
       release: unknownRelease,
       step: "built",
     });
@@ -1183,10 +1194,14 @@ test("both verification routes read the same recorded run through the ingress an
       ),
       [],
     );
-    for (const runId of [7002, claimant]) {
+    for (const [runId, attempt] of [
+      [7002, 1],
+      [claimant, 2],
+      [claimant, 1],
+    ]) {
       const v1 = await check(
         "/v1/dispatch-verification",
-        await run("release.yml", runId, 2),
+        await run("release.yml", runId, attempt),
         {
           release: releaseTag,
           step: "built",
@@ -1196,11 +1211,13 @@ test("both verification routes read the same recorded run through the ingress an
         repository_id: registration.repositoryId,
         workflow: "release.yml",
         run_id: runId,
+        run_attempt: attempt,
         release: releaseTag,
         step: "built",
       });
-      assert.deepEqual(v1, v2);
-      assert.equal(v2.answer, runId === claimant ? "run" : "stop");
+      const answer = runId === claimant && attempt === 1 ? "run" : "stop";
+      assert.equal(v1.answer, answer);
+      assert.deepEqual(v2, { answer });
     }
     assert.deepEqual((await saved()).steps.built, before);
 
@@ -1228,7 +1245,7 @@ test("both verification routes read the same recorded run through the ingress an
       built.ignored.map(({ runId }) => runId),
       [7002],
     );
-    await report(claimant, 2);
+    await report(claimant, 1);
     built = await until(async () => {
       const step = (await saved()).steps.built;
       return step.state === "succeeded" ? step : undefined;
@@ -1318,6 +1335,7 @@ test("dispatch verification asks the saga for a hook's run at its release unit's
       saga: `${registration.repositoryId}/0.6.0`,
       step: "ran:docs",
       runId: 734561296,
+      attempt: 2,
       workflow: "run-docs.yml",
       tag: "intentional-docs@0.1.6",
     },

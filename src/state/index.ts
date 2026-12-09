@@ -138,6 +138,7 @@ export class ReleaseSaga extends DurableObject<Env> {
   verify(request: {
     step: string;
     runId: number;
+    attempt: number;
     workflow: string;
     tag?: string;
   }): Promise<VerificationAnswer> {

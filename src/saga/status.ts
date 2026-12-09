@@ -110,7 +110,12 @@ export const releaseStatus = (
       state: step.state,
       attempts: step.attempts,
       ...(runId === undefined ? {} : { runId }),
-      ...(step.cause ? { cause: describeCause(step.cause) } : {}),
+      ...(step.rerunUnconfirmed
+        ? {
+            cause:
+              "GitHub did not confirm which attempt Retry started. You can press Retry again.",
+          }
+        : step.cause && { cause: describeCause(step.cause) }),
       changedAt: step.changedAt,
     };
   });

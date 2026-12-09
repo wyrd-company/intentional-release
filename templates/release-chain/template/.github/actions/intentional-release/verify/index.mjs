@@ -21,6 +21,7 @@ await main(async () => {
   const step = input("step", { required: true });
   const repositoryId = Number(process.env.GITHUB_REPOSITORY_ID);
   const runId = Number(process.env.GITHUB_RUN_ID);
+  const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
   const workflow = /^[^/@]+\/[^/@]+\/\.github\/workflows\/([^@]+)@/.exec(
     process.env.GITHUB_WORKFLOW_REF ?? "",
   )?.[1];
@@ -29,10 +30,12 @@ await main(async () => {
     repositoryId < 1 ||
     !Number.isSafeInteger(runId) ||
     runId < 1 ||
+    !Number.isSafeInteger(attempt) ||
+    attempt < 1 ||
     !workflow
   ) {
     throw new FinalError(
-      "GitHub Actions did not supply the repository, run and workflow identifiers.",
+      "GitHub Actions did not supply the repository, workflow, run and attempt identifiers.",
     );
   }
   const answer = await call({
@@ -42,6 +45,7 @@ await main(async () => {
       repository_id: repositoryId,
       workflow,
       run_id: runId,
+      run_attempt: attempt,
       release,
       step,
     },
@@ -54,13 +58,10 @@ await main(async () => {
     setOutput("answer", "run");
     return;
   }
-  if (
-    status === 200 &&
-    body?.answer === "stop" &&
-    typeof body.reason === "string" &&
-    body.reason !== ""
-  ) {
-    notice(`Stopped before ${step} for ${release}: ${body.reason}`);
+  if (status === 200 && body?.answer === "stop") {
+    notice(
+      `Stopped before ${step} for ${release}. See the Intentional Release check. If the step failed, use Retry there.`,
+    );
     setOutput("answer", "stop");
     return;
   }

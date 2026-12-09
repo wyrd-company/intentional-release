@@ -285,8 +285,14 @@ describe("step-states", () => {
       "stop",
     );
     assert.equal(
-      (await w.saga.verify({ step: "built", runId, workflow: "smoke.yml" }))
-        .answer,
+      (
+        await w.saga.verify({
+          step: "built",
+          runId,
+          attempt: 1,
+          workflow: "smoke.yml",
+        })
+      ).answer,
       "stop",
     );
     assert.equal(
@@ -309,7 +315,7 @@ describe("step-states", () => {
     assert.equal((await w.step("built")).state, "succeeded");
   });
 
-  test("an already authorized legacy run can finish without authorizing new work", async () => {
+  test("an already authorized legacy pair can finish while the other run and attempt stop", async () => {
     const w = await start(world(chain));
     const state = await w.state();
     const built = state.steps.built;
@@ -325,6 +331,10 @@ describe("step-states", () => {
     await w.store.save(state);
     assert.equal(
       (await w.verify({ step: "built", runId: legacy })).answer,
+      "run",
+    );
+    assert.equal(
+      (await w.verify({ step: "built", runId: legacy, attempt: 2 })).answer,
       "stop",
     );
     assert.equal(
@@ -1312,32 +1322,68 @@ describe("review round 1 regressions", () => {
   });
 });
 
-describe("review round 1: a re-run in GitHub", () => {
-  test("a delayed report from an earlier attempt does not overwrite an attempt seen on GitHub", async () => {
+describe("attempt authorization", () => {
+  test("a manual attempt cannot publish before the older attempt's failure arrives", async () => {
     const w = await throughSmokeTests(world(chain));
     const runId = await w.dispatchedRun("published:npm");
-    await w.verify({ step: "published:npm", runId });
-    w.github.runs.set(runId, {
-      status: "pending",
-      attempt: 2,
-      working: "pending",
-      report: "pending",
-    });
-    await w.wait(60);
     assert.equal(
-      (await w.send(w.failed("published:npm", runId, "failure", 1))).outcome,
+      (await w.verify({ step: "published:npm", runId, attempt: 2 })).answer,
+      "stop",
+    );
+    await w.send(w.failed("published:npm", runId, "failure", 1));
+    assert.equal((await w.step("published:npm")).state, "failed");
+    assert.equal(
+      (await w.send(w.succeeded("published:npm", runId, 2))).outcome,
       "ignored",
     );
-    assert.equal((await w.step("published:npm")).state, "dispatched");
-    w.github.runs.set(runId, {
-      status: "completed",
-      attempt: 2,
-      working: "success",
-      report: "failure",
-    });
-    await w.wait(120);
-    assert.equal((await w.step("published:npm")).state, "succeeded");
+    assert.equal((await w.step("published:npm")).state, "failed");
   });
+
+  for (const refused of [false, true]) {
+    test(`a stopped attempt cannot settle work when GitHub ${refused ? "refuses" : "accepts"} Retry`, async () => {
+      const { w, runId } = await failedPublish();
+      w.github.runs.set(runId, {
+        status: "completed",
+        attempt: 2,
+        working: "success",
+        report: "skipped",
+      });
+      assert.equal(
+        (await w.verify({ step: "published:npm", runId, attempt: 2 })).answer,
+        "stop",
+      );
+      if (refused)
+        w.github.rerunAnswers.push({
+          outcome: "refused",
+          message: "no failed jobs",
+        });
+      await w.send(
+        w.press("RetryRequested", `retry-after-stopped-attempt-${refused}`),
+      );
+      await w.deliver();
+      await w.wait(60);
+      assert.equal((await w.step("published:npm")).state, "dispatched");
+      assert.equal(
+        (await w.send(w.succeeded("published:npm", runId, 2))).outcome,
+        "ignored",
+      );
+      const expectedRun = await w.dispatchedRun("published:npm");
+      assert.equal(refused, expectedRun !== runId);
+      const expectedAttempt = refused ? 1 : 3;
+      assert.equal(
+        (
+          await w.verify({
+            step: "published:npm",
+            runId: expectedRun,
+            attempt: expectedAttempt,
+          })
+        ).answer,
+        "run",
+      );
+      await w.send(w.succeeded("published:npm", expectedRun, expectedAttempt));
+      assert.equal((await w.step("published:npm")).state, "succeeded");
+    });
+  }
 });
 
 /** A release whose claimed publish run's attempt 1 failed. */
@@ -1356,18 +1402,25 @@ const failedPublish = async () => {
 };
 
 describe("review round 1: a re-run GitHub never confirmed", () => {
-  test("the step fails again, and can be retried, when GitHub still shows the earlier attempt", async () => {
+  test("an unconfirmed rerun fails closed and preserves Retry", async () => {
     const { w, runId } = await failedPublish();
     w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
     await w.send(w.press("RetryRequested", "delivery-r1"));
     await w.deliver();
     assert.deepEqual(w.github.reruns, [runId]);
-    assert.equal((await w.step("published:npm")).state, "dispatched");
-    for (const seconds of [60, 120, 240, 480]) await w.wait(seconds);
+    assert.equal(
+      (await w.verify({ step: "published:npm", runId, attempt: 2 })).answer,
+      "stop",
+    );
     const step = await w.step("published:npm");
     assert.equal(step.state, "failed");
     assert.deepEqual(step.cause, { kind: "job", jobResult: "failure" });
     assert.deepEqual(w.github.lastCheck().status.actions, ["retry", "abandon"]);
+    assert.match(
+      (await w.status()).steps.find(({ step }) => step === "published:npm")
+        .cause,
+      /You can press Retry again/,
+    );
   });
 
   test("a lost build report stays recoverable by its report alone", async () => {
@@ -1423,7 +1476,7 @@ describe("review round 1: ending with a re-run still queued", () => {
     assert.ok(!(await scheduled(w)).includes("published:npm"));
   });
 
-  test("a re-run that may have reached GitHub keeps its follow-ups until GitHub shows it finished", async () => {
+  test("an authorized rerun holds release order until its own attempt finishes", async () => {
     const w = await throughSmokeTests(world(chain));
     await w.completeAll("deployed:production", "published:github-release");
     const runId = await w.dispatchedRun("published:npm");
@@ -1435,12 +1488,17 @@ describe("review round 1: ending with a re-run still queued", () => {
       report: "success",
     });
     await w.send(w.failed("published:npm", runId, "failure", 1));
-    w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
     await w.send(w.press("RetryRequested", "delivery-q3"));
     await w.deliver();
     await w.send(w.press("ReleaseAbandoned", "delivery-q4"));
     assert.equal(w.index.summaries.at(-1).releaseRunInProgress, true);
-    for (const seconds of [60, 120, 240, 480]) await w.wait(seconds);
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 2,
+      working: "failure",
+      report: "success",
+    });
+    await w.wait(60);
     assert.equal((await w.step("published:npm")).releaseRun, "finished");
     assert.equal(w.index.summaries.at(-1).releaseRunInProgress, false);
     assert.deepEqual(await scheduled(w), []);
@@ -1524,16 +1582,8 @@ describe("review round 1: a lost build report", () => {
 });
 
 describe("review round 2: a run's attempts only move forward", () => {
-  const takeCommand = (w, type) => {
-    const command = w.queue.find((m) => m.body.type === type);
-    assert.ok(command, `a ${type} is queued`);
-    w.queue.splice(w.queue.indexOf(command), 1);
-    return command.body;
-  };
-
   test("a stale poll cannot replace a newer attempt observed on GitHub during Retry", async () => {
     const { w, runId } = await failedPublish();
-    w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
     await w.send(w.press("RetryRequested", "delivery-s1"));
     await w.deliver();
     w.github.runs.set(runId, {
@@ -1561,27 +1611,6 @@ describe("review round 2: a run's attempts only move forward", () => {
     assert.equal((await w.step("published:npm")).state, "succeeded");
   });
 
-  test("the confirmation window starts when GitHub is called, not when the re-run was queued", async () => {
-    const { w } = await failedPublish();
-    w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
-    await w.send(w.press("RetryRequested", "delivery-s2"));
-    const command = takeCommand(w, "RerunStep");
-    for (const seconds of [60, 120, 240]) await w.wait(seconds);
-    w.clock += 181 * 1000;
-    await w.send(command);
-    await w.wait(299);
-    assert.equal((await w.step("published:npm")).state, "dispatched");
-    assert.deepEqual(w.github.lastCheck().status.actions, []);
-    await w.wait(960);
-    const step = await w.step("published:npm");
-    assert.equal(
-      step.state,
-      "failed",
-      "still bounded once the window has passed",
-    );
-    assert.deepEqual(step.cause, { kind: "job", jobResult: "failure" });
-  });
-
   for (const held of ["queued", "rate-limited"]) {
     test(`a Retry that is ${held} has yet to authorize work`, async () => {
       const { w, runId } = await failedPublish();
@@ -1602,77 +1631,25 @@ describe("review round 2: a run's attempts only move forward", () => {
   }
 });
 
-describe("review round 3: GitHub's reports of attempts", () => {
-  test("an attempt GitHub reported before verification still sets its floor", async () => {
-    const w = await throughSmokeTests(world(chain));
-    const runId = await w.dispatchedRun("published:npm");
-    // GitHub reports attempt 2 before the run asks for verification.
-    w.github.runs.set(runId, {
-      status: "pending",
-      attempt: 2,
-      working: "pending",
-      report: "pending",
-    });
-    await w.wait(60);
-    assert.deepEqual(await w.verify({ step: "published:npm", runId }), {
-      answer: "run",
-    });
-    // A stale read reports attempt 1, completed and failed.
-    w.github.runs.set(runId, {
-      status: "completed",
-      attempt: 1,
-      working: "failure",
-      report: "success",
-    });
-    await w.wait(120);
-    const step = await w.step("published:npm");
-    assert.equal(step.state, "dispatched");
-    assert.ok(step.reminder, "the follow-up that will see attempt 2 goes on");
-    // Attempt 2 succeeds and its report is lost.
-    w.github.runs.set(runId, {
-      status: "completed",
-      attempt: 2,
-      working: "success",
-      report: "failure",
-    });
-    await w.wait(240);
-    assert.equal((await w.step("published:npm")).state, "succeeded");
+test("a refused Retry holds an active attempt without authorizing it", async () => {
+  const { w, runId } = await failedPublish();
+  w.github.runs.set(runId, {
+    status: "pending",
+    attempt: 2,
+    working: "pending",
+    report: "pending",
   });
-
-  test("a re-run GitHub never confirmed is reconciled only against the latest attempt seen", async () => {
-    const { w, runId } = await failedPublish();
-    // Attempt 2 runs and is cancelled.
-    await w.verify({ step: "published:npm", runId });
-    await w.send(w.failed("published:npm", runId, "cancelled", 2));
-    assert.deepEqual((await w.step("published:npm")).cause, {
-      kind: "job",
-      jobResult: "cancelled",
-    });
-    // Retry's re-run for attempt 3 never reaches GitHub, and GitHub's reads
-    // go on reporting attempt 1.
-    w.github.rerunAnswers.push({ outcome: "unknown", message: "no response" });
-    await w.send(w.press("RetryRequested", "delivery-t1"));
-    await w.deliver();
-    for (const seconds of [60, 120, 240, 480, 960]) await w.wait(seconds);
-    let step = await w.step("published:npm");
-    assert.equal(
-      step.state,
-      "dispatched",
-      "an older attempt does not reconcile",
-    );
-    assert.ok(step.reminder);
-    // GitHub reports attempt 2 again: the re-run never happened.
-    w.github.runs.set(runId, {
-      status: "completed",
-      attempt: 2,
-      working: "cancelled",
-      report: "success",
-    });
-    await w.wait(1920);
-    step = await w.step("published:npm");
-    assert.equal(step.state, "failed");
-    assert.deepEqual(step.cause, { kind: "job", jobResult: "cancelled" });
-  });
+  w.github.rerunAnswers.push({ outcome: "refused", message: "busy" });
+  const dispatches = w.github.dispatches.length;
+  await w.send(w.press("RetryRequested", "retry-busy"));
+  await w.deliver();
+  assert.equal((await w.step("published:npm")).state, "failed");
+  assert.equal(
+    (await w.verify({ step: "published:npm", runId, attempt: 2 })).answer,
+    "stop",
+  );
+  assert.equal(w.github.dispatches.length, dispatches);
+  assert.deepEqual((await w.status()).actions, ["retry", "abandon"]);
 });
 
 describe("replacing an unconfirmed dispatch", () => {
@@ -1850,11 +1827,14 @@ describe("review round 6: a re-run GitHub refuses because nothing failed", () =>
     return { w, runId };
   };
 
-  test("after a stopped full re-run, the build offers Abandon only and Retry starts nothing", async () => {
+  test("an unauthorized stopped rerun cannot change the lost-report failure", async () => {
     const { w, runId } = await lostReport();
     // A maintainer re-runs all jobs: attempt 2's working job is told to
     // stop, and its report job is skipped.
-    assert.equal((await w.verify({ step: "built", runId })).answer, "stop");
+    assert.equal(
+      (await w.verify({ step: "built", runId, attempt: 2 })).answer,
+      "stop",
+    );
     w.github.runs.set(runId, {
       status: "completed",
       attempt: 2,
@@ -1870,17 +1850,17 @@ describe("review round 6: a re-run GitHub refuses because nothing failed", () =>
     await w.deliver();
     const built = await w.step("built");
     assert.equal(built.state, "failed");
-    assert.deepEqual(built.cause, { kind: "report-lost", rerunnable: false });
-    assert.deepEqual(w.github.lastCheck().status.actions, ["abandon"]);
-    // A second press starts nothing and makes no new check run.
-    const checks = w.github.checks.length;
-    assert.equal(
-      (await w.send(w.press("RetryRequested", "delivery-y2"))).outcome,
-      "ignored",
-    );
+    assert.deepEqual(built.cause, { kind: "report-lost" });
+    assert.deepEqual(w.github.lastCheck().status.actions, ["retry", "abandon"]);
+    // Another Retry can try to recover the report without rebuilding.
+    w.github.rerunAnswers.push({
+      outcome: "refused",
+      message: "no failed jobs",
+    });
+    await w.send(w.press("RetryRequested", "delivery-y2"));
     await w.deliver();
-    assert.deepEqual(w.github.reruns, [runId]);
-    assert.equal(w.github.checks.length, checks);
+    assert.deepEqual(w.github.reruns, [runId, runId]);
+    assert.equal((await w.step("built")).state, "failed");
     // Abandon still ends the release, and nothing was built again.
     await w.send(w.press("ReleaseAbandoned", "delivery-y3"));
     assert.equal((await w.state()).state, "abandoned");

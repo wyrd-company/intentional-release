@@ -42,6 +42,16 @@ interface WorkflowCall {
   waitingOn(step: string): void;
 }
 
+async function lookupRegistration(env: Env, repositoryId: number) {
+  if (!env.REPOSITORY_REGISTRATIONS)
+    throw new DependencyFailure("Repository registration binding is missing");
+  return env.REPOSITORY_REGISTRATIONS.getByName("github").getRegistration(
+    repositoryId,
+  );
+}
+
+const opaqueStop = () => Response.json({ answer: "stop" });
+
 export function createIngress(
   fetchGitHub: typeof fetch = (...args) => fetch(...args),
 ) {
@@ -112,7 +122,14 @@ export function createIngress(
     env: Env,
     repositoryId: number,
     release: string,
-    check: { step: string; runId: number; workflow: string; tag?: string },
+    check: {
+      step: string;
+      runId: number;
+      attempt: number;
+      workflow: string;
+      tag?: string;
+    },
+    opaque = false,
   ): Promise<Response> {
     if (!env.RELEASE_SAGAS) {
       throw new DependencyFailure("Release saga binding is missing");
@@ -120,7 +137,9 @@ export function createIngress(
     const answer = await env.RELEASE_SAGAS.getByName(
       `${repositoryId}/${release}`,
     ).verify(check);
-    return Response.json(answer);
+    return opaque
+      ? Response.json({ answer: answer.answer })
+      : Response.json(answer);
   }
 
   /** Signed adapter for workflows already tagged with the v1 client. */
@@ -136,10 +155,11 @@ export function createIngress(
       );
     }
     const runId = numericId(provenance.run_id);
-    if (runId === undefined) {
+    const attempt = numericId(provenance.run_attempt);
+    if (runId === undefined || attempt === undefined) {
       return refuse(
         "unauthenticated",
-        "The token's run_id must be a numeric ID",
+        "The token's run ID and attempt must be numeric",
       );
     }
     const at = workflowAt(provenance.workflow_ref);
@@ -153,6 +173,7 @@ export function createIngress(
     return dispatchAnswer(env, repositoryId, asked.release, {
       step: asked.step,
       runId,
+      attempt,
       ...at,
     });
   }
@@ -165,18 +186,23 @@ export function createIngress(
   ): Promise<Response> {
     waitingOn("verification request validation");
     const asked = await readDispatchCheck(request);
-    if (!asked) {
-      return refuse(
-        "invalid-message",
-        "Expected a v2 dispatch verification request",
-      );
-    }
+    if (!asked) return opaqueStop();
+    waitingOn("registration");
+    const registration = await lookupRegistration(env, asked.repository_id);
+    if (registration?.repositoryId !== asked.repository_id) return opaqueStop();
     waitingOn("release saga");
-    return dispatchAnswer(env, asked.repository_id, asked.release, {
-      step: asked.step,
-      runId: asked.run_id,
-      workflow: asked.workflow,
-    });
+    return dispatchAnswer(
+      env,
+      asked.repository_id,
+      asked.release,
+      {
+        step: asked.step,
+        runId: asked.run_id,
+        attempt: asked.run_attempt,
+        workflow: asked.workflow,
+      },
+      true,
+    );
   }
 
   const routes = new Map<string, (call: WorkflowCall) => Promise<Response>>([
@@ -212,15 +238,7 @@ export function createIngress(
 
         const { repositoryId, repositoryOwnerId } = identity;
         step = "registration";
-        if (!env.REPOSITORY_REGISTRATIONS) {
-          throw new DependencyFailure(
-            "Repository registration binding is missing",
-          );
-        }
-        const registration =
-          await env.REPOSITORY_REGISTRATIONS.getByName(
-            "github",
-          ).getRegistration(repositoryId);
+        const registration = await lookupRegistration(env, repositoryId);
         if (
           !registration ||
           registration.repositoryId !== repositoryId ||

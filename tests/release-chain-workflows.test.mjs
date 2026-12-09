@@ -1347,7 +1347,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/verify/action.yml":
     "ba8dbe36da144297b1a7bb510394bc15b59b66709636ee46ea9f49396040db13",
   "template/.github/actions/intentional-release/verify/index.mjs":
-    "9f5bc19d536ee2b1b88a0b66bfcf4d2f04909b7f99274948cd7cbe6eed2c443c",
+    "59fda6dc9fb85ad00b39096787a70e256b947bee343c491f1af0a24b0feb27d0",
   "template/.github/intentional/plan.json":
     "add7aefd3a48b76a68a4ce025cef90ca5a19ec300f287863f607bf150faad4c2",
   "template/.github/workflows/abandon.yml":
@@ -1355,7 +1355,7 @@ const reviewedTemplate = {
   "template/.github/workflows/release.yml":
     "86533f98954f97aa0c78420014bce283c7c7818918c1b5758a251e3c4c557eb7",
   "template/.github/workflows/smoke.yml":
-    "cf7865523d7c891cf945ef258858227e02acc92ec7dc0fe7ff5da885e011a2de",
+    "ac18557ca6563baeacfc3f60066d4d942bf7ecb27c867ce2395171f8cff948d2",
   "template/.github/workflows/version.yml":
     "8f81a260e2bd2ba8ac18ea34aa8525e2aa62cb0628e8cedb5928655628218517",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
@@ -1493,6 +1493,61 @@ const templateWithFile = (path, change, base = template) => {
   return copy;
 };
 const actions = ".github/actions/intentional-release";
+
+test("dispatch checks use runner identifiers before repository code or artifacts in rendered jobs", () => {
+  const rendered = renderedEveryWorkflow();
+  let checks = 0;
+  for (const { name, workflow, job } of jobsIn(rendered)) {
+    const steps = job.steps ?? [];
+    const check = steps.findIndex(
+      ({ uses }) => uses === "./.github/actions/intentional-release/verify",
+    );
+    if (check < 0) continue;
+    checks += 1;
+    assert.deepEqual(
+      steps[check].with,
+      {
+        release: `\${{ inputs.release }}`,
+        step: `\${{ inputs.step }}`,
+      },
+      name,
+    );
+    assert.equal(steps[check].env, undefined, name);
+    assert.equal(workflow.env, undefined, name);
+    assert.equal(job.container, undefined, name);
+    assert.equal(job.services, undefined, name);
+    for (const [key, value] of Object.entries(job.env ?? {})) {
+      assert.equal(key, "TARGETS", name);
+      assert.equal(value, `\${{ needs.describe.outputs.targets }}`, name);
+    }
+    assert.match(steps[0].uses, /^actions\/checkout@[a-f0-9]{40}$/, name);
+    assert.equal(steps[0].with["persist-credentials"], false, name);
+    assert.equal(steps[0].with.ref, undefined, name);
+    assert.equal(steps[0].with.repository, undefined, name);
+    if (check === 2) {
+      const guard = steps[1];
+      assert.equal(guard.name, "Check the step", name);
+      assert.equal(guard.env.STEP, `\${{ inputs.step }}`, name);
+      const hook = /^run-.* verify$/.test(name);
+      if (hook) {
+        assert.match(guard.env.EXPECTED, /^ran:[a-z0-9-]+$/);
+        assert.match(
+          guard.run,
+          /^if \[\[ "\$STEP" != "\$EXPECTED" \]\]; then\n[ ]+echo "[^"\n]*"\n[ ]+exit 1\nfi\n$/,
+        );
+      } else {
+        assert.equal(name, "release.yml describe");
+        assert.match(
+          guard.run,
+          /^if \[\[ "\$STEP" != built \]\]; then\n[ ]+echo "[^"\n]*"\n[ ]+exit 1\nfi\n$/,
+        );
+      }
+    } else {
+      assert.equal(check, 1, name);
+    }
+  }
+  assert.ok(checks >= 20);
+});
 
 describe("the OIDC tokens the rendered workflows can mint", () => {
   test("are held only by the jobs listed, and the reviewed ones run nothing from outside the template", () => {

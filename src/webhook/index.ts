@@ -2,6 +2,7 @@ import { logDependencyFailure } from "../failures.ts";
 import { createGitHubApp, type GitHubAppEnv } from "../github/app.ts";
 import { readSecret, type Secret } from "../github/secrets.ts";
 import { type EventQueue, enqueueEvent } from "../messages/envelope.ts";
+import { readLimitedBody } from "../request-body.ts";
 import type { ReleaseIndex } from "../state/release-index.ts";
 import type {
   RegistrationChange,
@@ -82,39 +83,6 @@ function registrationChange(
       repositoryIds: ids,
     };
   }
-}
-
-async function readWebhookBody(
-  request: Request,
-): Promise<ArrayBuffer | undefined> {
-  if (Number(request.headers.get("content-length")) > maxWebhookBytes) return;
-  if (!request.body) return new ArrayBuffer(0);
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.byteLength;
-      if (length > maxWebhookBytes) {
-        await reader.cancel();
-        return;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const body = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body.buffer;
 }
 
 async function verified(
@@ -229,7 +197,7 @@ export function createWebhookHandler(githubFetch?: typeof fetch) {
 
       let step = "signature";
       try {
-        const body = await readWebhookBody(request);
+        const body = await readLimitedBody(request, maxWebhookBytes);
         if (body === undefined) return reply(413);
         const secret = await readSecret(env.GITHUB_WEBHOOK_SECRET);
         if (!(await verified(digest, secret, body))) return reply(401);

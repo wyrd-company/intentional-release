@@ -13,6 +13,7 @@ const headSha = "a".repeat(40);
 const json = (body, status = 200) => Response.json(body, { status });
 
 let newCheckId = 8001;
+let attempt = 1;
 
 globalThis.fetch = async (url, init) => {
   const request = new Request(url, init);
@@ -79,15 +80,28 @@ globalThis.fetch = async (url, init) => {
       )
         return json({ workflow_run_id: 6001 });
     }
-    if (pathname === `${repo}/actions/runs/6001` && method === "GET")
+    if (
+      [
+        `${repo}/actions/runs/6001`,
+        `${repo}/actions/runs/6001/attempts/${attempt}`,
+      ].includes(pathname) &&
+      method === "GET"
+    )
       return json({
         id: 6001,
         status: "completed",
         conclusion: "failure",
-        run_attempt: 1,
+        run_attempt: attempt,
+        triggering_actor: { id: 365347438 },
         created_at: new Date().toISOString(),
       });
-    if (pathname === `${repo}/actions/runs/6001/jobs` && method === "GET")
+    if (
+      [
+        `${repo}/actions/runs/6001/jobs`,
+        `${repo}/actions/runs/6001/attempts/1/jobs`,
+      ].includes(pathname) &&
+      method === "GET"
+    )
       return json({
         jobs: [
           {
@@ -107,8 +121,10 @@ globalThis.fetch = async (url, init) => {
     if (
       pathname === `${repo}/actions/runs/6001/rerun-failed-jobs` &&
       method === "POST"
-    )
+    ) {
+      attempt += 1;
       return new Response(null, { status: 201 });
+    }
   }
 
   if (permission === "checks") {

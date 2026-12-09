@@ -129,12 +129,28 @@ export class FakeGitHub implements GitHub {
 
   async rerunFailedJobs(request: { runId: number }): Promise<RerunOutcome> {
     this.reruns.push(request.runId);
-    return this.rerunAnswers.shift() ?? { outcome: "started" };
+    return (
+      this.rerunAnswers.shift() ?? {
+        outcome: "started",
+        attempt:
+          (this.hookRuns.get(request.runId)?.attempt ??
+            this.runs.get(request.runId)?.attempt ??
+            1) + 1,
+      }
+    );
   }
 
   async rerunAllJobs(request: { runId: number }): Promise<RerunOutcome> {
     this.fullReruns.push(request.runId);
-    return this.rerunAnswers.shift() ?? { outcome: "started" };
+    return (
+      this.rerunAnswers.shift() ?? {
+        outcome: "started",
+        attempt:
+          (this.hookRuns.get(request.runId)?.attempt ??
+            this.runs.get(request.runId)?.attempt ??
+            1) + 1,
+      }
+    );
   }
 
   async readHookRun(request: { runId: number }): Promise<HookRunReport> {
@@ -523,10 +539,22 @@ export class World {
     return runId;
   }
 
-  verify({ step, runId }: { step: string; runId: number }) {
+  async verify({
+    step,
+    runId,
+    attempt,
+  }: {
+    step: string;
+    runId: number;
+    attempt?: number;
+  }) {
+    const record = (await this.state())?.steps[step]?.runs.find(
+      ({ id }) => id === runId,
+    );
     return this.saga.verify({
       step,
       runId,
+      attempt: attempt ?? record?.authorizedAttempts?.at(-1) ?? 1,
       workflow: this.plan.workflows[step],
     });
   }

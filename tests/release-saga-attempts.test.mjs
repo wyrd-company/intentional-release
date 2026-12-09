@@ -182,7 +182,10 @@ const play = async (seed) => {
       openBefore &&
       after.state === "failed" &&
       after.run !== undefined &&
-      github.refusedNoFailed.get(after.run) === github.latest(after.run)?.n &&
+      github.refusedNoFailed.get(after.run) ===
+        after.runs
+          .find(({ id }) => id === after.run)
+          ?.authorizedAttempts?.at(-1) &&
       (await w.status()).actions.includes("retry")
     )
       fail(
@@ -205,7 +208,10 @@ const play = async (seed) => {
       openBefore &&
       receipt.outcome !== "duplicate" &&
       before.run === evidence.runId &&
-      evidence.attempt >= sagaFloor(before, evidence.runId) &&
+      evidence.attempt ===
+        before.runs
+          .find(({ id }) => id === before.run)
+          ?.authorizedAttempts?.at(-1) &&
       (after.state !== "succeeded" ||
         (STEP === "built" &&
           JSON.stringify(after.result) !==
@@ -316,7 +322,7 @@ const play = async (seed) => {
   };
 
   const verify = async (runId, n) => {
-    const answer = await w.verify({ step: STEP, runId });
+    const answer = await w.verify({ step: STEP, runId, attempt: n });
     trace.push(`  verify run ${runId} attempt ${n}: ${answer.answer}`);
     if (answer.answer === "run") {
       verified.set(runId, (verified.get(runId) ?? new Set()).add(n));

@@ -77,12 +77,83 @@ function fixture(replies = {}, options = {}) {
   );
   return {
     calls,
-    github: createSagaGitHub(app, async (id) => {
-      assert.equal(id, identity.repositoryId);
-      return options.unregistered ? undefined : registration;
-    }),
+    github: createSagaGitHub(
+      app,
+      async (id) => {
+        assert.equal(id, identity.repositoryId);
+        return options.unregistered ? undefined : registration;
+      },
+      options.appActorId,
+      async (ms) => options.waits?.push(ms),
+    ),
   };
 }
+
+test("correlates Retry with exactly one attempt triggered by the configured App", async () => {
+  for (const [actors, expected] of [
+    [[{}, { id: 365347438 }], { outcome: "started", attempt: 4 }],
+    [[{ id: 999 }, {}], { outcome: "attempt-unconfirmed" }],
+    [
+      [{ id: 365347438 }, { id: 365347438 }],
+      { outcome: "attempt-unconfirmed" },
+    ],
+  ]) {
+    let reads = 0;
+    const waits = [];
+    const { github, calls } = fixture(
+      {
+        [runPath]: () => json({ id: 6001, run_attempt: ++reads > 2 ? 4 : 2 }),
+        [fullRerunPath]: empty(201),
+        ...Object.fromEntries(
+          actors.map((triggering_actor, offset) => [
+            `${runPath}/attempts/${offset + 3}`,
+            json({ id: 6001, run_attempt: offset + 3, triggering_actor }),
+          ]),
+        ),
+      },
+      { appActorId: 365347438, waits },
+    );
+    assert.deepEqual(
+      await github.rerunAllJobs({ ...identity, runId: 6001, correlate: true }),
+      expected,
+    );
+    assert.deepEqual(
+      calls.slice(2, 5).map(({ method, path }) => [method, path]),
+      [
+        ["GET", runPath],
+        ["POST", fullRerunPath],
+        ["GET", runPath],
+      ],
+    );
+    assert.equal(waits[0], 250);
+    assert.ok(waits.length <= 4);
+  }
+});
+
+test("an unreadable or absent post-POST attempt fails closed", async () => {
+  for (const unreadable of [false, true]) {
+    let reads = 0;
+    const waits = [];
+    const { github } = fixture(
+      {
+        [runPath]: () =>
+          json({ id: 6001, run_attempt: unreadable && ++reads > 1 ? 2 : 1 }),
+        [rerunPath]: empty(201),
+        [`${runPath}/attempts/2`]: empty(404),
+      },
+      { appActorId: 365347438, waits },
+    );
+    assert.deepEqual(
+      await github.rerunFailedJobs({
+        ...identity,
+        runId: 6001,
+        correlate: true,
+      }),
+      { outcome: "attempt-unconfirmed" },
+    );
+    if (!unreadable) assert.deepEqual(waits, [250, 750, 1500, 3000]);
+  }
+});
 
 test("dispatch records the returned run ID and sends the full tag ref through a scoped token", async () => {
   const { github, calls } = fixture({
@@ -636,6 +707,37 @@ test("follow-up uses the latest attempt and carries a working job that succeeded
       createdAt,
       working: "success",
       report: "failure",
+    },
+  );
+});
+
+test("a follow-up reads the authorized attempt and excludes jobs carried from unrecorded attempts", async () => {
+  const facts = { id: 6001, status: "completed", created_at: createdAt };
+  const { github } = fixture({
+    [runPath]: json({ ...facts, run_attempt: 4 }),
+    [`${runPath}/attempts/3`]: json({ ...facts, run_attempt: 3 }),
+    [`${jobsPath}1`]: json({
+      jobs: [
+        job("Publish", "failure", 1),
+        job("Publish", "success", 2),
+        job("Report", "skipped", 3),
+        job("Publish", "success", 4),
+      ],
+    }),
+  });
+  assert.deepEqual(
+    await github.readRun({
+      ...identity,
+      runId: 6001,
+      step: "published:npm",
+      attempts: [1, 3],
+    }),
+    {
+      attempt: 3,
+      createdAt,
+      status: "completed",
+      working: "failure",
+      report: "skipped",
     },
   );
 });

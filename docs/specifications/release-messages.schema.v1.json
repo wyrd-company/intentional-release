@@ -970,19 +970,29 @@
       "title": "Tokenless dispatch verification request",
       "description": "The identifiers in a POST /v2/dispatch-verification query.",
       "type": "object",
-      "required": ["repository_id", "workflow", "run_id", "release", "step"],
+      "required": ["repository_id", "workflow", "run_id", "run_attempt", "release", "step"],
       "properties": {
         "repository_id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "workflow": { "$ref": "#/$defs/workflow-file" },
         "run_id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "run_attempt": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "release": { "$ref": "#/$defs/tag" },
         "step": { "$ref": "#/$defs/step" }
       },
       "additionalProperties": false,
       "examples": [
-        { "repository_id": 812345678, "workflow": "release.yml", "run_id": 734561295, "release": "0.6.0", "step": "built" },
-        { "repository_id": 812345678, "workflow": "run-docs.yml", "run_id": 734561296, "release": "0.5.2", "step": "ran:docs" }
+        { "repository_id": 812345678, "workflow": "release.yml", "run_id": 734561295, "run_attempt": 1, "release": "0.6.0", "step": "built" },
+        { "repository_id": 812345678, "workflow": "run-docs.yml", "run_id": 734561296, "run_attempt": 2, "release": "0.5.2", "step": "ran:docs" }
       ]
+    },
+    "dispatch-answer": {
+      "title": "Tokenless dispatch verification answer",
+      "description": "The decision from POST /v2/dispatch-verification.",
+      "type": "object",
+      "required": ["answer"],
+      "properties": { "answer": { "enum": ["run", "stop"] } },
+      "additionalProperties": false,
+      "examples": [{ "answer": "run" }, { "answer": "stop" }]
     },
     "verification-answer": {
       "title": "Dispatch verification answer",

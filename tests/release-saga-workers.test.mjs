@@ -85,8 +85,11 @@ test("the consumer delivers each release message to the release's saga once", {
       ["smoked:npm", "smoke.yml"],
     ]) {
       assert.equal(
-        (await ask((saga) => saga.verify({ step, workflow, runId: 7001 })))
-          .answer,
+        (
+          await ask((saga) =>
+            saga.verify({ step, workflow, runId: 7001, attempt: 1 }),
+          )
+        ).answer,
         "stop",
       );
     }
@@ -310,6 +313,7 @@ test("the state Worker follows a dispatched run, retries its lost report and rec
         await saga.verify({
           step: "built",
           runId: 6001,
+          attempt: 1,
           workflow: "release.yml",
         }),
       ),
@@ -358,6 +362,7 @@ test("the state Worker follows a dispatched run, retries its lost report and rec
         await saga.verify({
           step: "built",
           runId: 6001,
+          attempt: 2,
           workflow: "release.yml",
         }),
       ),
@@ -419,6 +424,7 @@ test("the saga's Durable Object refuses hook runs absent from the dispatch recor
         await saga.verify({
           step: "ran:docs",
           runId: 7001,
+          attempt: 1,
           workflow: "run-docs.yml",
           ...(tag ? { tag } : {}),
         }),

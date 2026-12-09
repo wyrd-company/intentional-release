@@ -56,6 +56,8 @@ export interface RunRecord {
    * and which a report does not make the step's run (`dispatching`).
    */
   superseded?: true;
+  /** Attempts authorized by the service, in order. */
+  authorizedAttempts?: number[];
   /**
    * What the saga knows of each attempt of the run it has seen, by attempt
    * number. The latest is the run's floor. Written only by attempts.ts.
@@ -112,6 +114,8 @@ export interface StepRecord {
   cause?: FailureCause;
   /** The cause a re-run was sent to fix. */
   retrying?: FailureCause["kind"];
+  /** The service could not establish which attempt Retry started. */
+  rerunUnconfirmed?: true;
   /** Events from runs other than the step's run, recorded without effect. */
   ignored: { runId: number; type: string; at: string }[];
   /**

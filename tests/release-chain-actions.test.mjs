@@ -102,6 +102,7 @@ const runAction = (
     GITHUB_OUTPUT: output,
     GITHUB_REPOSITORY_ID: "812345678",
     GITHUB_RUN_ID: runId,
+    GITHUB_RUN_ATTEMPT: "2",
     GITHUB_WORKFLOW_REF:
       "example/release/.github/workflows/release.yml@refs/tags/0.6.0",
 
@@ -162,6 +163,7 @@ describe("dispatch verification action", () => {
     assert.deepEqual(call.body, {
       repository_id: 812345678,
       run_id: 734561295,
+      run_attempt: 2,
       workflow: "release.yml",
       release: "0.6.0",
       step: "built",
@@ -169,18 +171,18 @@ describe("dispatch verification action", () => {
     validateVerificationRequest(call.body);
   });
 
-  test("stops the run, with the reason in its log, when the service answers stop", async () => {
-    const reason =
-      "this step failed; use Retry on the Intentional Release check";
-    reset([[200, { answer: "stop", reason }]]);
+  test("points to the release check when the service returns an opaque stop", async () => {
+    reset([[200, { answer: "stop" }]]);
     const run = await runAction("verify", {
       release: "0.6.0",
       step: "built",
     });
     assert.equal(run.code, 0, run.stdout);
     assert.deepEqual(run.outputs, { answer: "stop" });
-    assert.match(run.stdout, /::notice::Stopped before built for 0\.6\.0: /);
-    assert.ok(run.stdout.includes(reason));
+    assert.match(
+      run.stdout,
+      /::notice::Stopped before built for 0\.6\.0\. See the Intentional Release check\. If the step failed, use Retry there\./,
+    );
   });
 
   test("fails the job on a refusal, which is final", async () => {
@@ -224,8 +226,8 @@ describe("dispatch verification action", () => {
     );
   });
 
-  test("fails a stop that gives no reason", async () => {
-    reset([[200, { answer: "stop" }]]);
+  test("fails an answer the action does not know", async () => {
+    reset([[200, { answer: "unknown" }]]);
     const run = await runAction("verify", {
       release: "0.6.0",
       step: "built",
@@ -244,7 +246,7 @@ describe("dispatch verification action", () => {
     assert.equal(run.code, 1);
     assert.match(
       run.stdout,
-      /did not supply the repository, run and workflow identifiers/,
+      /did not supply the repository, workflow, run and attempt identifiers/,
     );
     assert.equal(calls.length, 0);
   });

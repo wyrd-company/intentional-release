@@ -23,12 +23,13 @@ export async function readVerificationRequest(
 interface DispatchCheck extends VerificationRequest {
   repository_id: number;
   run_id: number;
+  run_attempt: number;
   workflow: string;
 }
 
 export async function readDispatchCheck(
   request: Request,
 ): Promise<DispatchCheck | undefined> {
-  const body = await readJson(request);
+  const body = await readJson(request, 4 * 1024);
   return isDispatchCheck(body) ? (body as DispatchCheck) : undefined;
 }
