@@ -751,6 +751,96 @@ test("reads the authorized attempt with a carried job listed again under its new
   );
 });
 
+test("report-only Retry offers Abandon when Report sent a working-job failure", async (t) => {
+  const cases = [
+    // A single stopped matrix leg in the tokenless workflow has no stopped
+    // output. Report still runs after the failed leg.
+    ["single build job rerun in the tokenless workflow", "success", "failure"],
+    // Re-run all jobs in a 0.6.2-tagged workflow. The signed client's 403
+    // fails Describe before it sets stopped, so Report still runs.
+    ["all jobs rerun in the 0.6.2 workflow", "failure", "skipped"],
+  ];
+  for (const [name, describeResult, buildResult] of cases) {
+    await t.test(name, async () => {
+      const runId = 6001;
+      let attempt = 1;
+      const { github } = fixture({
+        [runPath]: () =>
+          json({
+            id: runId,
+            run_attempt: attempt,
+            status: "completed",
+            created_at: createdAt,
+          }),
+        [`${attemptJobsPath(1)}1`]: json({
+          jobs: [
+            job("Verify the release", "success"),
+            job("Build Linux", "success"),
+            job("Stage", "success"),
+            job("Report", "failure"),
+          ],
+        }),
+        [`${attemptJobsPath(3)}1`]: json({
+          jobs: [
+            job("Verify the release", describeResult, 3),
+            job("Build Linux", buildResult, 3),
+            job("Stage", "skipped", 3),
+            job("Report", "success", 3),
+          ],
+        }),
+      });
+      const w = new World(
+        {
+          level: "tracked",
+          targets: { "github-release": { kind: "github-release" } },
+        },
+        identity,
+      );
+      w.github.nextRunId = runId;
+      w.github.readRun = github.readRun;
+      await w.send(w.releaseStarted());
+      await w.deliver();
+      assert.equal(
+        (await w.verify({ step: "built", runId, attempt: 1 })).answer,
+        "run",
+      );
+      await w.wait(FIRST_REMINDER_SECONDS);
+      assert.deepEqual((await w.step("built")).cause, { kind: "report-lost" });
+
+      attempt = 2;
+      assert.equal(
+        (await w.verify({ step: "built", runId, attempt })).answer,
+        "stop",
+      );
+      assert.equal(
+        (await w.send(w.failed("built", runId, "failure", attempt))).outcome,
+        "ignored",
+      );
+      w.github.rerunAnswers.push({ outcome: "started", attempt: 3 });
+      await w.send(w.press("RetryRequested", "report-only-retry"));
+      await w.deliver();
+      assert.deepEqual(w.github.reruns, [runId]);
+
+      attempt = 3;
+      const verification = await w.verify({ step: "built", runId, attempt });
+      assert.match(verification.reason, /has staged its files/);
+      assert.equal(
+        (await w.send(w.failed("built", runId, "failure", attempt))).outcome,
+        "ignored",
+      );
+      await w.wait(FIRST_REMINDER_SECONDS);
+      assert.deepEqual((await w.step("built")).cause, {
+        kind: "report-lost",
+        rerunnable: false,
+      });
+      const { status } = w.github.lastCheck();
+      assert.equal(status.conclusion, "failure");
+      assert.deepEqual(status.actions, ["abandon"]);
+      assert.deepEqual(w.github.stepsDispatched(), ["built"]);
+    });
+  }
+});
+
 test("a same-named failure or cancellation wins over success across job pages", async () => {
   for (const conclusion of ["failure", "cancelled"]) {
     const { github } = fixture({

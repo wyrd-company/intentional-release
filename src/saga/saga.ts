@@ -1236,9 +1236,12 @@ export class Saga {
     if (state.plan.level !== "versioned" && step.retrying === "report-lost") {
       // GitHub can select working jobs from a stopped manual attempt. Wait
       // for the report job and preserve the staged build in every outcome.
+      // A successful Report job with failed work sent StepFailed.
       if (
         report.status === "completed" &&
-        (report.report === "skipped" || report.report === "missing")
+        (report.report === "skipped" ||
+          report.report === "missing" ||
+          (report.report === "success" && report.working !== "success"))
       )
         return {
           report,
