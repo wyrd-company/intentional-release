@@ -171,17 +171,17 @@ describe("dispatch verification action", () => {
     validateVerificationRequest(call.body);
   });
 
-  test("points to the release check when the service returns an opaque stop", async () => {
+  test("fails a denied job and points to the release check", async () => {
     reset([[200, { answer: "stop" }]]);
     const run = await runAction("verify", {
       release: "0.6.0",
       step: "built",
     });
-    assert.equal(run.code, 0, run.stdout);
+    assert.equal(run.code, 1, run.stdout);
     assert.deepEqual(run.outputs, { answer: "stop" });
     assert.match(
       run.stdout,
-      /::notice::Stopped before built for 0\.6\.0\. See the Intentional Release check\. If the step failed, use Retry there\./,
+      /::error::Stopped before built for 0\.6\.0\. See the Intentional Release check\. If the step failed, use Retry there\./,
     );
   });
 

@@ -16,8 +16,6 @@ export type FailureCause =
   | { kind: "job"; jobResult: JobResult }
   /** GitHub reports the run as never started. */
   | { kind: "never-started" }
-  /** The run completed without claiming the step (Tracked and above). */
-  | { kind: "not-claimed"; runId: number }
   /**
    * `ran:<hook>` only: the run's latest attempt completed with no job of the
    * hook's workflow, so the hook did no work, whatever GitHub concluded.
@@ -56,8 +54,8 @@ export interface RunRecord {
    * and which a report does not make the step's run (`dispatching`).
    */
   superseded?: true;
-  /** Attempts authorized by the service, in order. */
-  authorizedAttempts?: number[];
+  /** The current attempt authorized by the service. */
+  authorizedAttempt?: number;
   /**
    * What the saga knows of each attempt of the run it has seen, by attempt
    * number. The latest is the run's floor. Written only by attempts.ts.

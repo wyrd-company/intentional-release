@@ -641,7 +641,7 @@ async function assertAnswer(response, expected) {
 test("dispatch verification asks the release's saga for the token's run ID", async () => {
   for (const expected of [
     { answer: "run" },
-    { answer: "stop", reason: "another run of this release has claimed it" },
+    { answer: "stop", reason: "the run does not match the recorded attempt" },
   ]) {
     const worker = capture({ verify: async () => expected });
     const token = await atTag("publish.yml", "0.6.0", {
@@ -650,15 +650,20 @@ test("dispatch verification asks the release's saga for the token's run ID", asy
     });
     // The body names only the release and the step; anything else it
     // claims about the run or the repository is ignored.
-    await assertAnswer(
-      await worker.ask(token, {
-        ...asking,
-        run_id: "1",
-        run_attempt: "9",
-        repository_id: 9999,
-      }),
-      expected,
-    );
+    const response = await worker.ask(token, {
+      ...asking,
+      run_id: "1",
+      run_attempt: "9",
+      repository_id: 9999,
+    });
+    if (expected.answer === "run") await assertAnswer(response, expected);
+    else {
+      assert.equal(response.status, 403);
+      const refusal = await response.json();
+      assert.equal(refusal.error, "workflow-not-allowed");
+      assert.ok(refusal.detail.startsWith(expected.reason));
+      assert.match(refusal.detail, /use Retry there/);
+    }
     assert.deepEqual(worker.lookups, [registration.repositoryId]);
     assert.deepEqual(worker.verifications, [
       {
@@ -1167,9 +1172,9 @@ test("both verification routes read the same recorded run through the ingress an
         repository_id: String(registration.repositoryId),
         repository_owner_id: String(registration.repositoryOwnerId),
       });
-    const check = async (path, token, body) => {
+    const check = async (path, token, body, status = 200) => {
       const response = await ingress.fetch(path, post(token, body));
-      assert.equal(response.status, 200);
+      assert.equal(response.status, status);
       return response.json();
     };
     const unknownRelease = "9.9.9";
@@ -1199,6 +1204,7 @@ test("both verification routes read the same recorded run through the ingress an
       [claimant, 2],
       [claimant, 1],
     ]) {
+      const answer = runId === claimant && attempt === 1 ? "run" : "stop";
       const v1 = await check(
         "/v1/dispatch-verification",
         await run("release.yml", runId, attempt),
@@ -1206,6 +1212,7 @@ test("both verification routes read the same recorded run through the ingress an
           release: releaseTag,
           step: "built",
         },
+        answer === "run" ? 200 : 403,
       );
       const v2 = await check("/v2/dispatch-verification", undefined, {
         repository_id: registration.repositoryId,
@@ -1215,8 +1222,8 @@ test("both verification routes read the same recorded run through the ingress an
         release: releaseTag,
         step: "built",
       });
-      const answer = runId === claimant && attempt === 1 ? "run" : "stop";
-      assert.equal(v1.answer, answer);
+      if (answer === "run") assert.deepEqual(v1, { answer });
+      else assert.equal(v1.error, "workflow-not-allowed");
       assert.deepEqual(v2, { answer });
     }
     assert.deepEqual((await saved()).steps.built, before);

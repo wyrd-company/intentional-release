@@ -1201,6 +1201,34 @@ describe("release-end", () => {
     assert.equal(status.conclusion, "neutral");
   });
 
+  test("an authorized attempt denied after Abandon cannot change the step's outcome", async () => {
+    const w = await start(world({ targets: { npm: { kind: "npm" } } }));
+    await w.completeAll("built", "smoked:npm");
+    const step = "published:npm";
+    const runId = await w.dispatchedRun(step);
+    await w.send(w.press("ReleaseAbandoned", "abandon-before-verification"));
+    assert.equal((await w.verify({ step, runId, attempt: 1 })).answer, "stop");
+
+    // A tagged client can still send a failure report after its 403.
+    assert.equal(
+      (await w.send(w.failed(step, runId, "failure", 1))).outcome,
+      "ignored",
+    );
+    assert.equal((await w.step(step)).releaseRun, "in-progress");
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 1,
+      working: "failure",
+      report: "skipped",
+    });
+    await w.wait(60);
+    const ended = await w.step(step);
+    assert.equal(ended.releaseRun, "finished");
+    assert.equal(ended.state, "dispatched");
+    assert.equal(ended.cause, undefined);
+    assert.equal((await w.state()).state, "abandoned");
+  });
+
   test("a release run in progress when the release ended keeps its follow-ups until it finishes", async () => {
     const w = await throughSmokeTests(world(chain));
     const deploy = await w.dispatchedRun("deployed:production");
@@ -1345,7 +1373,7 @@ describe("attempt authorization", () => {
       w.github.runs.set(runId, {
         status: "completed",
         attempt: 2,
-        working: "success",
+        working: "failure",
         report: "skipped",
       });
       assert.equal(
@@ -1355,7 +1383,7 @@ describe("attempt authorization", () => {
       if (refused)
         w.github.rerunAnswers.push({
           outcome: "refused",
-          message: "no failed jobs",
+          message: "rerun refused",
         });
       await w.send(
         w.press("RetryRequested", `retry-after-stopped-attempt-${refused}`),
@@ -1838,13 +1866,13 @@ describe("review round 6: a re-run GitHub refuses because nothing failed", () =>
     w.github.runs.set(runId, {
       status: "completed",
       attempt: 2,
-      working: "success",
+      working: "failure",
       report: "skipped",
     });
-    // GitHub refuses to re-run failed jobs: attempt 2 has none.
+    // GitHub initially refuses to re-run attempt 2.
     w.github.rerunAnswers.push({
       outcome: "refused",
-      message: "no failed jobs",
+      message: "rerun refused",
     });
     await w.send(w.press("RetryRequested", "delivery-y1"));
     await w.deliver();
@@ -1853,14 +1881,25 @@ describe("review round 6: a re-run GitHub refuses because nothing failed", () =>
     assert.deepEqual(built.cause, { kind: "report-lost" });
     assert.deepEqual(w.github.lastCheck().status.actions, ["retry", "abandon"]);
     // Another Retry can try to recover the report without rebuilding.
-    w.github.rerunAnswers.push({
-      outcome: "refused",
-      message: "no failed jobs",
-    });
     await w.send(w.press("RetryRequested", "delivery-y2"));
     await w.deliver();
     assert.deepEqual(w.github.reruns, [runId, runId]);
-    assert.equal((await w.step("built")).state, "failed");
+    assert.equal(
+      (await w.verify({ step: "built", runId, attempt: 3 })).answer,
+      "stop",
+    );
+    w.github.runs.set(runId, {
+      status: "completed",
+      attempt: 3,
+      working: "failure",
+      report: "skipped",
+    });
+    await w.wait(60);
+    assert.deepEqual((await w.step("built")).cause, {
+      kind: "report-lost",
+      rerunnable: false,
+    });
+    assert.deepEqual(w.github.lastCheck().status.actions, ["abandon"]);
     // Abandon still ends the release, and nothing was built again.
     await w.send(w.press("ReleaseAbandoned", "delivery-y3"));
     assert.equal((await w.state()).state, "abandoned");

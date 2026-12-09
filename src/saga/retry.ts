@@ -50,8 +50,7 @@ export const retryAction = (step: StepRecord, now: Date): RetryAction => {
         ? "rerun"
         : "dispatch";
     default:
-      // No run, a run that never started, or one that did not claim the
-      // step: there is no failed job to re-run.
+      // No run or a run that never started: there is no failed job to re-run.
       return "dispatch";
   }
 };

@@ -59,14 +59,14 @@ async function readJobs(
   repository: GitHubSagaRepository,
   path: string,
   attempt: number,
-  authorized?: readonly number[],
+  exactAttempt: boolean,
 ): Promise<Map<string, Job>> {
   const jobs = new Map<string, Job>();
-  // Re-running failed jobs can leave a successful working job in an older
-  // attempt. For each job, keep the latest result visible to this attempt.
-  const firstAuthorizedAttempt = attempt === 1 && authorized !== undefined;
-  const jobsPath = firstAuthorizedAttempt
-    ? `${path}/attempts/1/jobs?`
+  // GitHub lists carried jobs again under the new attempt. For Tracked runs,
+  // read that attempt's jobs directly. Versioned reads keep the latest job
+  // visible to their selected attempt.
+  const jobsPath = exactAttempt
+    ? `${path}/attempts/${attempt}/jobs?`
     : `${path}/jobs?filter=all&`;
   for (let page = 1; ; page++) {
     const response = await repository.request(
@@ -82,10 +82,15 @@ async function readJobs(
       }[];
     }>();
     for (const job of body.jobs) {
-      const jobAttempt = job.run_attempt ?? (attempt === 1 ? 1 : undefined);
-      if (!positiveInteger(jobAttempt) || typeof job.name !== "string")
+      const jobAttempt =
+        job.run_attempt ??
+        (exactAttempt || attempt === 1 ? attempt : undefined);
+      if (
+        !positiveInteger(jobAttempt) ||
+        (exactAttempt && jobAttempt !== attempt) ||
+        typeof job.name !== "string"
+      )
         throw new DependencyFailure("GitHub returned incomplete job data");
-      if (authorized && !authorized.includes(jobAttempt)) continue;
       const previous = jobs.get(job.name);
       if (jobAttempt > attempt || (previous && jobAttempt < previous.attempt))
         continue;
@@ -254,17 +259,17 @@ export async function readWorkflowRun(
   repository: GitHubSagaRepository,
   runId: number,
   step: string,
-  authorized?: number[],
+  expectedAttempt?: number,
 ): Promise<RunReport> {
   const path = `/actions/runs/${runId}`;
-  const run = await readExpectedRun(
+  const run = await readExpectedRun(repository, path, runId, expectedAttempt);
+  const { attempt } = run;
+  const jobs = await readJobs(
     repository,
     path,
-    runId,
-    authorized?.at(-1),
+    attempt,
+    expectedAttempt !== undefined,
   );
-  const { attempt } = run;
-  const jobs = await readJobs(repository, path, attempt, authorized);
   const facts = { attempt, createdAt: run.createdAt };
   if (
     run.status === "completed" &&

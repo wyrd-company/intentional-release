@@ -4,8 +4,8 @@
 # release, at the release's version tag. It verifies the release with
 # `intentional verify`, builds the tagged commit once, stages the files each
 # publish target ships on the release's draft GitHub Release, and reports
-# them, with their SHA-256 digests, as the result of built. A person can run
-# it by hand at the release's tag, with the same inputs, to retry it.
+# them, with their SHA-256 digests, as the result of built. To retry a failed
+# build, use Retry on the Intentional Release check.
 name: Release build
 
 on:

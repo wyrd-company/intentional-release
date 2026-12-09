@@ -137,9 +137,13 @@ export function createIngress(
     const answer = await env.RELEASE_SAGAS.getByName(
       `${repositoryId}/${release}`,
     ).verify(check);
-    return opaque
-      ? Response.json({ answer: answer.answer })
-      : Response.json(answer);
+    if (opaque) return Response.json({ answer: answer.answer });
+    if (answer.answer === "stop")
+      return refuse(
+        "workflow-not-allowed",
+        `${answer.reason}. See the Intentional Release check. If the step failed, use Retry there.`,
+      );
+    return Response.json(answer);
   }
 
   /** Signed adapter for workflows already tagged with the v1 client. */

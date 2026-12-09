@@ -554,7 +554,7 @@ export class World {
     return this.saga.verify({
       step,
       runId,
-      attempt: attempt ?? record?.authorizedAttempts?.at(-1) ?? 1,
+      attempt: attempt ?? record?.authorizedAttempt ?? 1,
       workflow: this.plan.workflows[step],
     });
   }

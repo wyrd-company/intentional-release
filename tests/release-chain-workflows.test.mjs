@@ -1305,7 +1305,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "3e32ae36f2cfd9ced119de05cb28fe68ef956d394ddf15c1ab4ad8339257a433",
   "template.yml":
-    "658a3be410dade428bfe3f025b289c1f9ca2a68edff5b80d232754dccc3f2faf",
+    "3ad64adb9de9d525816f32b3f9d2a24985bfff3056127a429d8285709aae4beb",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/cut/action.yml":
@@ -1347,15 +1347,15 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/verify/action.yml":
     "ba8dbe36da144297b1a7bb510394bc15b59b66709636ee46ea9f49396040db13",
   "template/.github/actions/intentional-release/verify/index.mjs":
-    "59fda6dc9fb85ad00b39096787a70e256b947bee343c491f1af0a24b0feb27d0",
+    "3be42efd9ef5e35c3e7133d2a4345f3544d41dc285cf768e34b36529991a3092",
   "template/.github/intentional/plan.json":
     "add7aefd3a48b76a68a4ce025cef90ca5a19ec300f287863f607bf150faad4c2",
   "template/.github/workflows/abandon.yml":
     "e158c0aed3bb2657ab8e27d1750ea481af02964f8f2f8552354cbacb7568e3eb",
   "template/.github/workflows/release.yml":
-    "86533f98954f97aa0c78420014bce283c7c7818918c1b5758a251e3c4c557eb7",
+    "6cfe5a3a7eebf163aa704b471f9c29d3969d27519ce5417f3d5c49ecda715717",
   "template/.github/workflows/smoke.yml":
-    "ac18557ca6563baeacfc3f60066d4d942bf7ecb27c867ce2395171f8cff948d2",
+    "2731dd071a2d5fb0329f90b523cf0bf03d465eb357ba9160e68f87406b0c6a1a",
   "template/.github/workflows/version.yml":
     "8f81a260e2bd2ba8ac18ea34aa8525e2aa62cb0628e8cedb5928655628218517",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
@@ -1512,6 +1512,24 @@ test("dispatch checks use runner identifiers before repository code or artifacts
       },
       name,
     );
+    assert.equal(job["continue-on-error"], undefined, name);
+    assert.equal(steps[check]["continue-on-error"], undefined, name);
+    for (const step of steps.slice(check + 1))
+      assert.doesNotMatch(
+        step.if ?? "",
+        /\b(?:always|failure|cancelled)\s*\(/,
+        name,
+      );
+
+    const report = workflow.jobs.report;
+    const id = name.split(" ").at(-1);
+    const needs = [report?.needs].flat();
+    if (needs.includes(id) && job.outputs?.stopped) {
+      assert.ok(
+        report.if.includes(`needs.${id}.outputs.stopped != 'true'`),
+        name,
+      );
+    }
     assert.equal(steps[check].env, undefined, name);
     assert.equal(workflow.env, undefined, name);
     assert.equal(job.container, undefined, name);

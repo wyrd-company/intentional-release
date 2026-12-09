@@ -260,12 +260,12 @@ export function createSagaGitHub(
       return readHookRun(await repository(identity, "actions"), runId, attempt);
     },
 
-    async readRun({ runId, step, attempts, ...identity }) {
+    async readRun({ runId, step, attempt, ...identity }) {
       return readWorkflowRun(
         await repository(identity, "actions"),
         runId,
         step,
-        attempts,
+        attempt,
       );
     },
 

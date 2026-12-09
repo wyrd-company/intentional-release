@@ -308,7 +308,9 @@ test("a self-contained Action needs no draft assets or smoke inputs", () => {
   });
   assert.equal(action.steps.at(-1).uses, "./");
   assert.equal(action.steps.at(-1).with, undefined);
-  assert.equal(action.steps.length, 4);
+  assert.equal(action.steps.length, 3);
+  assert.equal(action.steps[1].id, "verify");
+  assert.equal(action.steps.at(-1).if, "steps.verify.outputs.answer == 'run'");
   for (const entry of download.steps.slice(-2)) {
     assert.equal(
       entry.if,

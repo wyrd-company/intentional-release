@@ -183,9 +183,7 @@ const play = async (seed) => {
       after.state === "failed" &&
       after.run !== undefined &&
       github.refusedNoFailed.get(after.run) ===
-        after.runs
-          .find(({ id }) => id === after.run)
-          ?.authorizedAttempts?.at(-1) &&
+        after.runs.find(({ id }) => id === after.run)?.authorizedAttempt &&
       (await w.status()).actions.includes("retry")
     )
       fail(
@@ -209,9 +207,7 @@ const play = async (seed) => {
       receipt.outcome !== "duplicate" &&
       before.run === evidence.runId &&
       evidence.attempt ===
-        before.runs
-          .find(({ id }) => id === before.run)
-          ?.authorizedAttempts?.at(-1) &&
+        before.runs.find(({ id }) => id === before.run)?.authorizedAttempt &&
       (after.state !== "succeeded" ||
         (STEP === "built" &&
           JSON.stringify(after.result) !==
@@ -362,6 +358,8 @@ const play = async (seed) => {
           outcome.working ??
           pick(["success", "success", "failure", "cancelled"]);
         reports = true;
+      } else {
+        working = "failure";
       }
     }
     const reportJob = !reports
@@ -557,7 +555,8 @@ const play = async (seed) => {
   /**
    * Whether GitHub, as modeled, could still recover the build's report: an
    * attempt running or about to start, a report on its way, or a failed
-   * report job it would re-run.
+   * report job it would re-run. A working job that failed verification
+   * can still be re-run by GitHub, but cannot recover a staged build.
    */
   const recoveryLeft = (step) =>
     pending.length > 0 ||
@@ -567,7 +566,9 @@ const play = async (seed) => {
         github.latest(runId)?.status === "running" ||
         github.appearing.has(runId),
     ) ||
-    (step.run !== undefined && github.canRerun(step.run));
+    (step.run !== undefined &&
+      ["failure", "cancelled"].includes(github.latest(step.run)?.report) &&
+      github.canRerun(step.run));
   /**
    * The one hold the design leaves for a person: a build whose report was
    * lost, once GitHub can no longer recover it, waits to be abandoned, as a

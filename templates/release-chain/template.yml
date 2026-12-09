@@ -493,7 +493,7 @@ interview:
       'gated' if reaches_accounts else 'proven' if reaches_pipelines else 'tracked' if reaches_users else 'versioned'
 
   - message: >-
-      Your answers suggest the {{ suggested_level | title }} level. Tracked is the level this version of the template renders: every release runs through the chain, and each workflow the service starts asks the service before it does its work, so a run started by hand is held by the same checks as one the service started. Versioned, Proven and Gated are not offered yet.
+      Your answers suggest the {{ suggested_level | title }} level. Tracked is the level this version of the template renders: every release runs through the chain. A working job checks its run and attempt with the service. To retry a failed step, use Retry on the Intentional Release check. Versioned, Proven and Gated are not offered yet.
 
   - id: level
     type: select

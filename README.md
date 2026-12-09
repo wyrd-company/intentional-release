@@ -73,7 +73,7 @@ If you use Renovate, add this object to the `packageRules` array in your Renovat
 | `.github/workflows/run-<hook>.yml` | One for each release hook. Intentional Release dispatches it at the version tag of the hook's release unit, and it calls your workflow from the tagged commit and reports the result. |
 | `.github/actions/intentional-release/` | The actions the workflows share. They check each dispatch against the service's recorded run ID and attempt, and sign workflow reports with the run's OIDC token. They also install the pinned Intentional, cut a release, describe a release from its tags and stage its files. |
 
-At the Tracked level, each working job checks its run ID and attempt with Intentional Release before doing work. A job whose attempt is refused stops and points to the release check. The service disregards any reports from that attempt.
+At the Tracked level, each working job checks its run ID and attempt with Intentional Release before doing work. A job whose attempt is refused fails before doing work and points to the release check. The service disregards any reports from that attempt.
 
 A release names only the publish targets and release hooks for the units it carries. For example, an Intentional release carrying only `intentional-docs` records the tagged commit and an empty set of staged files, then runs any hook and announcement configured for that release. The Action's floating tag moves on stable releases of its unit, including major version zero.
 

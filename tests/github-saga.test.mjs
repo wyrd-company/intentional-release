@@ -711,17 +711,26 @@ test("follow-up uses the latest attempt and carries a working job that succeeded
   );
 });
 
-test("a follow-up reads the authorized attempt and excludes jobs carried from unrecorded attempts", async () => {
+test("reads the authorized attempt with a carried job listed again under its new ID", async () => {
   const facts = { id: 6001, status: "completed", created_at: createdAt };
+  // Shape observed in devcontainers run 47471331713: GitHub lists the
+  // carried job again with the new run_attempt and its original start time.
   const { github } = fixture({
-    [runPath]: json({ ...facts, run_attempt: 4 }),
-    [`${runPath}/attempts/3`]: json({ ...facts, run_attempt: 3 }),
-    [`${jobsPath}1`]: json({
+    [runPath]: json({ ...facts, run_attempt: 3 }),
+    [`${runPath}/attempts/2`]: json({
+      ...facts,
+      run_attempt: 2,
+      run_started_at: "2026-12-05T03:17:16Z",
+    }),
+    [`${runPath}/attempts/2/jobs?per_page=100&page=1`]: json({
       jobs: [
-        job("Publish", "failure", 1),
+        {
+          ...job("Download", "success", 2),
+          id: 145523831180,
+          started_at: "2026-12-05T03:06:20Z",
+        },
         job("Publish", "success", 2),
-        job("Report", "skipped", 3),
-        job("Publish", "success", 4),
+        job("Report", "success", 2),
       ],
     }),
   });
@@ -730,14 +739,14 @@ test("a follow-up reads the authorized attempt and excludes jobs carried from un
       ...identity,
       runId: 6001,
       step: "published:npm",
-      attempts: [1, 3],
+      attempt: 2,
     }),
     {
-      attempt: 3,
+      attempt: 2,
       createdAt,
       status: "completed",
-      working: "failure",
-      report: "skipped",
+      working: "success",
+      report: "success",
     },
   );
 });

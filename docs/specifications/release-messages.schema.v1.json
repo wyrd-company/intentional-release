@@ -996,7 +996,7 @@
     },
     "verification-answer": {
       "title": "Dispatch verification answer",
-      "description": "The service's answer to dispatch verification. run: the run matches the step's recorded dispatch and can do its work. stop: the working job ends before its work and succeeds with the output stopped, and reason says why, for the run's log.",
+      "description": "The service's answer to dispatch verification. run: the run matches the step's recorded dispatch and can do its work. stop: the legacy response older services used to refuse dispatch verification. The signed adapter uses a final HTTP refusal to fail the job.",
       "type": "object",
       "required": ["answer"],
       "properties": {

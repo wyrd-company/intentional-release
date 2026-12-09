@@ -154,14 +154,13 @@ const recordedDispatchRun = (step: StepRecord): number | undefined => {
 const activeRun = (step: StepRecord): number | undefined =>
   step.claim ?? recordedDispatchRun(step);
 
-/** The service's recorded attempts, including an in-flight legacy claim on upgrade. */
-const authorizedAttempts = (step: StepRecord): number[] | undefined => {
+/** The service's recorded attempt, or the attempt of an in-flight legacy claim. */
+const authorizedAttempt = (step: StepRecord): number | undefined => {
   const run = step.runs.find(({ id }) => id === activeRun(step));
   if (!run) return undefined;
   return (
-    run.authorizedAttempts ?? [
-      step.claim === run.id ? attempts.floor(run) || 1 : 1,
-    ]
+    run.authorizedAttempt ??
+    (step.claim === run.id ? attempts.floor(run) || 1 : 1)
   );
 };
 
@@ -194,9 +193,8 @@ const judgeRun = (step: string, report: RunReport): AttemptKnown => {
 };
 
 /**
- * Why a run of `workflow` at `tag` is not a run of the step, as dispatch
- * verification holds it (`dispatch-verification` in repository-trust.yml):
- * the step's workflow file, at the tag the saga dispatches the step at.
+ * Checks a Versioned hook report's workflow file and release unit tag
+ * before the saga adopts the run.
  */
 const notTheStep = (
   state: SagaState,
@@ -325,7 +323,7 @@ export class Saga {
       return stop(
         "this step failed; use Retry on the Intentional Release check",
       );
-    if (authorizedAttempts(step)?.at(-1) !== request.attempt)
+    if (authorizedAttempt(step) !== request.attempt)
       return stop(
         "this attempt was not authorized; use Retry on the Intentional Release check",
       );
@@ -446,15 +444,23 @@ export class Saga {
 
     if (
       state.plan.level !== "versioned" &&
-      (run.runId !== activeRun(step) ||
-        run.attempt !== authorizedAttempts(step)?.at(-1))
+      (run.runId !== activeRun(step) || run.attempt !== authorizedAttempt(step))
     )
       return record(
         `run ${run.runId} attempt ${run.attempt} was not authorized for ${step.name}`,
       );
 
+    if (
+      state.plan.level !== "versioned" &&
+      step.retrying === "report-lost" &&
+      envelope.type === "StepFailed"
+    )
+      return record("only the build's staged-files report can complete Retry");
+
     const hook = isHookStep(step.name);
     if (state.state !== "open") {
+      if (state.plan.level !== "versioned" && envelope.type === "StepFailed")
+        return record(`the release is ${state.state}`);
       // An ended saga records only the result of a release run that was in
       // progress when the release ended.
       if (
@@ -527,8 +533,8 @@ export class Saga {
   /**
    * Whether a release hook's report makes its run the step's run at the
    * Versioned level (`dispatching`): a run of the hook's own workflow at its
-   * release unit's tag, as dispatch verification would hold it, that is not
-   * an earlier dispatch's run, which settles nothing (`hook-settlement`).
+   * release unit's tag, excluding runs from earlier dispatches
+   * (`hook-settlement`).
    * That leaves the run the unconfirmed dispatch started and a run by hand.
    */
   #adopts(
@@ -829,7 +835,7 @@ export class Saga {
         dispatch.outcome = "started";
         dispatch.runId = outcome.runId;
         const run = this.#run(turn, step, outcome.runId, { dispatched: true });
-        if (turn.state.plan.level !== "versioned") run.authorizedAttempts = [1];
+        if (turn.state.plan.level !== "versioned") run.authorizedAttempt = 1;
         step.run ??= outcome.runId;
         return;
       }
@@ -891,10 +897,8 @@ export class Saga {
     switch (outcome.outcome) {
       case "started": {
         if (turn.state.plan.level !== "versioned") {
-          const authorized = authorizedAttempts(step);
-          const previous = authorized?.at(-1);
+          const previous = authorizedAttempt(step);
           if (
-            !authorized ||
             previous === undefined ||
             outcome.attempt === undefined ||
             outcome.attempt <= previous
@@ -902,10 +906,7 @@ export class Saga {
             this.#failUnconfirmedRerun(turn, step, runId);
             return;
           }
-          this.#run(turn, step, runId).authorizedAttempts = [
-            ...authorized,
-            outcome.attempt,
-          ];
+          this.#run(turn, step, runId).authorizedAttempt = outcome.attempt;
         }
         dispatch.outcome = "started";
         return;
@@ -955,7 +956,7 @@ export class Saga {
           );
           if (
             turn.state.plan.level === "versioned" ||
-            report.attempt === authorizedAttempts(step)?.at(-1)
+            report.attempt === authorizedAttempt(step)
           )
             this.#evidence(turn, step, runId, report.attempt, known);
         } catch {
@@ -1162,9 +1163,19 @@ export class Saga {
     }
     if (
       state.plan.level !== "versioned" &&
-      read.report.attempt !== authorizedAttempts(step)?.at(-1)
+      read.report.attempt !== authorizedAttempt(step)
     ) {
       this.#followUp(turn, step, previous);
+      return undefined;
+    }
+    if (
+      state.state !== "open" &&
+      state.plan.level !== "versioned" &&
+      read.known.state === "failed"
+    ) {
+      if (read.report.status === "pending")
+        this.#followUp(turn, step, previous);
+      else step.releaseRun = "finished";
       return undefined;
     }
     const { report } = read;
@@ -1198,10 +1209,10 @@ export class Saga {
     runId: number,
     latest = false,
   ): Promise<RunRead> {
-    const authorized =
+    const attempt =
       latest || state.plan.level === "versioned"
         ? undefined
-        : authorizedAttempts(step);
+        : authorizedAttempt(step);
     const request = {
       repositoryId: state.repositoryId,
       repositoryOwnerId: state.repositoryOwnerId,
@@ -1210,7 +1221,7 @@ export class Saga {
     if (isHookStep(step.name)) {
       const report = await this.#ports.github.readHookRun({
         ...request,
-        attempt: authorized?.at(-1),
+        attempt,
       });
       return {
         report,
@@ -1220,8 +1231,27 @@ export class Saga {
     const report = await this.#ports.github.readRun({
       ...request,
       step: step.name,
-      attempts: authorized,
+      attempt,
     });
+    if (state.plan.level !== "versioned" && step.retrying === "report-lost") {
+      // GitHub can select working jobs from a stopped manual attempt. Wait
+      // for the report job and preserve the staged build in every outcome.
+      if (
+        report.status === "completed" &&
+        (report.report === "skipped" || report.report === "missing")
+      )
+        return {
+          report,
+          known: failed({ kind: "report-lost", rerunnable: false }),
+        };
+      if (
+        report.status === "never-started" ||
+        report.report === "failure" ||
+        report.report === "cancelled"
+      )
+        return { report, known: failed({ kind: "report-lost" }) };
+      return { report, known: running };
+    }
     return {
       report,
       known: judgeRun(step.name, report),

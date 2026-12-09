@@ -12,10 +12,7 @@
         uses: ./.github/actions/intentional-release/verify
         with:{% raw %}
           release: ${{ inputs.release }}
-          step: ${{ inputs.step }}
-      - name: Require a verified attempt before counting this job
-        if: steps.verify.outputs.answer != 'run'
-        run: exit 1{% endraw %}
+          step: ${{ inputs.step }}{% endraw %}
 {%- if download %}
       - uses: actions/download-artifact@{{ actions["download-artifact"] }}
         if: steps.verify.outputs.answer == 'run'

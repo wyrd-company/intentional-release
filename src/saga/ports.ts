@@ -147,7 +147,7 @@ export interface GitHub {
     request: GitHubRepositoryRef & {
       runId: number;
       step: string;
-      attempts?: number[];
+      attempt?: number;
     },
   ): Promise<RunReport>;
   /** Reads a release hook's run from its latest attempt's own jobs. */

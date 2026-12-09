@@ -60,13 +60,11 @@ export const describeCause = (cause: FailureCause): string => {
       return `the working job ended ${cause.jobResult}`;
     case "never-started":
       return "GitHub did not start the run";
-    case "not-claimed":
-      return `run ${cause.runId} completed without claiming the step`;
     case "no-work":
       return "no job of the hook's workflow ran in the run's latest attempt";
     case "report-lost":
       return cause.rerunnable === false
-        ? "the build's report did not arrive, and GitHub has no failed job to re-run for it"
+        ? "the build's report did not arrive, and GitHub has no failed report job to re-run"
         : "the build's report did not arrive";
     case "workflow-not-found":
       return `GitHub found no such workflow on the default branch: ${cause.message}`;
@@ -77,6 +75,8 @@ export const describeCause = (cause: FailureCause): string => {
         ? cause.message
         : `GitHub did not confirm the dispatch (${cause.message}); look for the step's run in GitHub, or run the step's workflow by hand for the release`;
   }
+  // Older stored failures can outlive the code that produced them.
+  return "the step failed";
 };
 
 /** Whether the release holds for a person: a failed step or a refused gate. */

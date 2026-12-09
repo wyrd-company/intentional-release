@@ -1,7 +1,6 @@
 // Dispatch verification: asks Intentional Release whether this run may do
 // the step it was started for. The working job does the step's work only
-// when the answer is run. On stop it writes the reason to the log, does no
-// work and succeeds, with the output answer stop.
+// when the answer is run. A stop fails the job and points to the release check.
 
 import {
   call,
@@ -10,7 +9,6 @@ import {
   input,
   log,
   main,
-  notice,
   serviceUrl,
   setOutput,
 } from "../service.mjs";
@@ -59,11 +57,10 @@ await main(async () => {
     return;
   }
   if (status === 200 && body?.answer === "stop") {
-    notice(
+    setOutput("answer", "stop");
+    throw new FinalError(
       `Stopped before ${step} for ${release}. See the Intentional Release check. If the step failed, use Retry there.`,
     );
-    setOutput("answer", "stop");
-    return;
   }
   if (status === 200) {
     throw new FinalError(
