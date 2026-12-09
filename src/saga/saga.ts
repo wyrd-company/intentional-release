@@ -310,13 +310,13 @@ export class Saga {
       return stop("the run does not match the release step's dispatch");
 
     const rule = planRules(state.plan).rules.get(step.name);
-    if (step.cause?.kind === "report-lost" || step.retrying === "report-lost")
-      return stop(
-        `${step.name} has staged its files; only its report can be sent again`,
-      );
     if (step.state === "failed")
       return stop(
         "this step failed; use Retry on the Intentional Release check",
+      );
+    if (step.retrying === "report-lost")
+      return stop(
+        `${step.name} has staged its files; only its report can be sent again`,
       );
     if (
       step.state !== "dispatched" ||

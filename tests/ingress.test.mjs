@@ -1110,7 +1110,7 @@ test("both verification routes read the same recorded run through the ingress an
     await server.listen();
     const ingress = server.getWorker("ingress-verification-test");
     const state = server.getWorker("intentional-release-state");
-    const { REPOSITORY_REGISTRATIONS } = await ingress.getEnv();
+    const { REPOSITORY_REGISTRATIONS, RELEASE_SAGAS } = await ingress.getEnv();
     const { RELEASE_MESSAGES } = await state.getEnv();
     await REPOSITORY_REGISTRATIONS.getByName("github").apply("install-1", {
       action: "register",
@@ -1141,8 +1141,11 @@ test("both verification routes read the same recorded run through the ingress an
       const [row] = await storage.exec("SELECT state FROM saga");
       return row && JSON.parse(row.state);
     };
+    const saga = RELEASE_SAGAS.getByName(release.releaseId);
     await until(
-      async () => (await saved())?.steps.built.run === 6001,
+      async () =>
+        (await saga.status())?.steps.find(({ step }) => step === "built")
+          ?.runId === 6001,
       "GitHub's recorded dispatch reply",
     );
     const before = (await saved()).steps.built;
@@ -1159,6 +1162,27 @@ test("both verification routes read the same recorded run through the ingress an
       assert.equal(response.status, 200);
       return response.json();
     };
+    const unknownRelease = "9.9.9";
+    const stopped = await check("/v2/dispatch-verification", undefined, {
+      repository_id: registration.repositoryId,
+      workflow: "release.yml",
+      run_id: claimant,
+      release: unknownRelease,
+      step: "built",
+    });
+    assert.equal(stopped.answer, "stop");
+    const unusedStorage = await ingress.getDurableObjectStorage(
+      "RELEASE_SAGAS",
+      {
+        name: `${registration.repositoryId}/${unknownRelease}`,
+      },
+    );
+    assert.deepEqual(
+      await unusedStorage.exec(
+        "SELECT name FROM sqlite_schema WHERE name IN ('saga','applied','outbox')",
+      ),
+      [],
+    );
     for (const runId of [7002, claimant]) {
       const v1 = await check(
         "/v1/dispatch-verification",

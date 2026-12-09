@@ -30,18 +30,35 @@ export default {
  */
 class DurableSagaStore implements SagaStore {
   #storage: DurableObjectStorage;
-  #outbox: Outbox;
+  #queue: Queue<unknown>;
+  #outbox?: Outbox;
 
   constructor(storage: DurableObjectStorage, queue: Queue<unknown>) {
     this.#storage = storage;
-    storage.sql.exec(`
+    this.#queue = queue;
+  }
+
+  #prepare(): Outbox {
+    if (this.#outbox) return this.#outbox;
+    this.#storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS saga (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS applied (id TEXT PRIMARY KEY, at TEXT NOT NULL);
     `);
-    this.#outbox = new Outbox(storage, queue);
+    this.#outbox = new Outbox(this.#storage, this.#queue);
+    return this.#outbox;
   }
 
   async load(): Promise<SagaState | undefined> {
+    // An anonymous query may name a release that has never existed.
+    if (
+      !this.#outbox &&
+      this.#storage.sql
+        .exec(
+          "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'saga'",
+        )
+        .toArray().length === 0
+    )
+      return undefined;
     const [row] = this.#storage.sql
       .exec<{ state: string }>("SELECT state FROM saga WHERE id = 1")
       .toArray();
@@ -49,6 +66,7 @@ class DurableSagaStore implements SagaStore {
   }
 
   async isApplied(id: string): Promise<boolean> {
+    this.#prepare();
     return (
       this.#storage.sql.exec("SELECT 1 FROM applied WHERE id = ?", id).toArray()
         .length > 0
@@ -59,7 +77,7 @@ class DurableSagaStore implements SagaStore {
     state: SagaState,
     effects: { applied?: string; outbox?: Outbound[] } = {},
   ): Promise<void> {
-    const outbox = effects.outbox ?? [];
+    const outbox = this.#prepare();
     const sql = this.#storage.sql;
     this.#storage.transactionSync(() => {
       sql.exec(
@@ -72,13 +90,13 @@ class DurableSagaStore implements SagaStore {
           effects.applied,
           new Date().toISOString(),
         );
-      this.#outbox.add(outbox);
+      outbox.add(effects.outbox ?? []);
     });
   }
 
   /** Sends what the outbox holds; returns false if some could not be sent. */
   flush(): Promise<boolean> {
-    return this.#outbox.flush();
+    return this.#prepare().flush();
   }
 }
 

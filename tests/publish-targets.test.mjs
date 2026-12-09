@@ -512,10 +512,12 @@ test("a stalled registry body lets the saga finish its turn and answer its next 
     const worker = local.getWorker("stalled-publish-probe");
     const { RELEASE_SAGAS } = await worker.getEnv();
     const saga = RELEASE_SAGAS.getByName(w.releaseId);
-    await saga.status();
     const storage = await worker.getDurableObjectStorage("RELEASE_SAGAS", {
       name: w.releaseId,
     });
+    await storage.exec(
+      "CREATE TABLE saga (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL)",
+    );
     await storage.exec(
       "INSERT INTO saga (id, state) VALUES (1, ?)",
       JSON.stringify(seeded),
