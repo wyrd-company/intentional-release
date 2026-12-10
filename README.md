@@ -14,7 +14,7 @@ It is the release half of [Intentional](https://github.com/wyrd-company/intentio
 - The service waits until each publish target, such as crates.io, npm or the GitHub Release, serves the release before it starts the steps that follow it.
 - A check on the tagged commit shows each step's state, and its Retry button runs a failed step again without starting the release over.
 - Your own workflows, such as one that publishes your documentation, run as release hooks inside each release.
-- A step you run by hand is held by the same gates as one the service starts.
+- At the Tracked level, each job that does a step's work first checks with the service that it is the run the service started, so a run started by hand or re-run directly in GitHub stops before doing any work and points to Retry on the release check.
 
 ## Adopting the release chain template
 
@@ -26,7 +26,7 @@ You need Toha 0.5.1 or later, and the release model the Intentional CLI writes, 
 toha apply gh:wyrd-company/intentional-release#templates/release-chain .
 ```
 
-Commit what it writes and `.toha.json`, then do the setup it lists once, starting with installing the Intentional Release GitHub App on the repository. The [adoption guide](https://intentional.foo/docs/release/adopt/) walks through the interview and the setup.
+Commit what it writes and `.toha.json`, then do the setup it lists once, starting with installing the Intentional Release GitHub App on the repository. Retire your previous release and publication workflows, so they cannot publish alongside the chain, and make any that must still run with each release into release hooks. The [adoption guide](https://intentional.foo/docs/release/adopt/) walks through the interview and the setup.
 
 ### What the template writes
 
