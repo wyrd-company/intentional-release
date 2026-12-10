@@ -10,7 +10,7 @@ It is a component of [Intentional](https://github.com/wyrd-company/intentional),
 
 - Adopt it from an interview: the release chain template writes the release plan and the small workflows that cut, build and stage each release, and lists the setup your answers call for.
 - Each release is followed from its version tag to its end, and each next step starts when the steps before it have finished.
-- Each release is built once: its files are staged on a draft GitHub Release with their SHA-256 digests, and the same files are published.
+- Each release is built once: its files are staged on a draft GitHub Release with their SHA-256 digests, and the GitHub Release, npm and Homebrew publish those same files. crates.io is the exception, because `cargo publish` packages the crate again: once crates.io serves it, the service compares its checksum with the staged digest. On a mismatch the steps that wait on crates.io and the announcement are held, but the different crate is already public, so a person yanks it and abandons the release.
 - The service waits until each publish target, such as crates.io, npm or the GitHub Release, serves the release before it starts the steps that follow it.
 - A check on the tagged commit shows each step's state, and its Retry button runs a failed step again without starting the release over.
 - Your own workflows, such as one that publishes your documentation, run as release hooks inside each release.
