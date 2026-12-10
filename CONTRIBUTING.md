@@ -21,6 +21,8 @@ Install [Lefthook](https://lefthook.dev/installation/) and run `task hooks:insta
 
 Create a branch from the branch your pull request will target and use [Conventional Commits](https://www.conventionalcommits.org/). In the pull request, describe the change, link the issue it serves and include the checks you ran.
 
+A change users can see, such as a new template question, a changed workflow or a new behaviour of the service, also needs a pull request to the user documentation in [wyrd-company/intentional.foo](https://github.com/wyrd-company/intentional.foo), under `docs/user/`. Product-level documents, such as the Intentional Release concept, the jobs, the personas and the terms shared with the CLI, live in [wyrd-company/intentional](https://github.com/wyrd-company/intentional); change them there.
+
 ## Checking a change
 
 Run `task check` before pushing. It runs the same project checks as pull request CI.
