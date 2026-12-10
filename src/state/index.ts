@@ -22,14 +22,6 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 /**
- * Dispatch verification's answer to a run, or its refusal of a run whose
- * workflow may not do the step.
- */
-export type Verification =
-  | VerificationAnswer
-  | { refused: "workflow-not-allowed"; detail: string };
-
-/**
  * Keeps a saga's state, the keys of the messages it applied and the messages
  * it has still to send in the Durable Object's SQLite storage. A save writes
  * all three in one transaction; the saga sends the messages with `flush`
@@ -38,18 +30,35 @@ export type Verification =
  */
 class DurableSagaStore implements SagaStore {
   #storage: DurableObjectStorage;
-  #outbox: Outbox;
+  #queue: Queue<unknown>;
+  #outbox?: Outbox;
 
   constructor(storage: DurableObjectStorage, queue: Queue<unknown>) {
     this.#storage = storage;
-    storage.sql.exec(`
+    this.#queue = queue;
+  }
+
+  #prepare(): Outbox {
+    if (this.#outbox) return this.#outbox;
+    this.#storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS saga (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS applied (id TEXT PRIMARY KEY, at TEXT NOT NULL);
     `);
-    this.#outbox = new Outbox(storage, queue);
+    this.#outbox = new Outbox(this.#storage, this.#queue);
+    return this.#outbox;
   }
 
   async load(): Promise<SagaState | undefined> {
+    // An anonymous query may name a release that has never existed.
+    if (
+      !this.#outbox &&
+      this.#storage.sql
+        .exec(
+          "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'saga'",
+        )
+        .toArray().length === 0
+    )
+      return undefined;
     const [row] = this.#storage.sql
       .exec<{ state: string }>("SELECT state FROM saga WHERE id = 1")
       .toArray();
@@ -57,6 +66,7 @@ class DurableSagaStore implements SagaStore {
   }
 
   async isApplied(id: string): Promise<boolean> {
+    this.#prepare();
     return (
       this.#storage.sql.exec("SELECT 1 FROM applied WHERE id = ?", id).toArray()
         .length > 0
@@ -67,7 +77,7 @@ class DurableSagaStore implements SagaStore {
     state: SagaState,
     effects: { applied?: string; outbox?: Outbound[] } = {},
   ): Promise<void> {
-    const outbox = effects.outbox ?? [];
+    const outbox = this.#prepare();
     const sql = this.#storage.sql;
     this.#storage.transactionSync(() => {
       sql.exec(
@@ -80,13 +90,13 @@ class DurableSagaStore implements SagaStore {
           effects.applied,
           new Date().toISOString(),
         );
-      this.#outbox.add(outbox);
+      outbox.add(effects.outbox ?? []);
     });
   }
 
   /** Sends what the outbox holds; returns false if some could not be sent. */
   flush(): Promise<boolean> {
-    return this.#outbox.flush();
+    return this.#prepare().flush();
   }
 }
 
@@ -124,41 +134,15 @@ export class ReleaseSaga extends DurableObject<Env> {
     });
   }
 
-  /**
-   * Answers dispatch verification for a run's attempt (the OIDC token's
-   * `run_id` and `run_attempt`), recording its claim. A run of a workflow
-   * file other than the one the plan gives the step, or at a tag other than
-   * the one the saga dispatches the step at, is refused before the saga is
-   * asked, as `dispatch-verification` in repository-trust.yml describes; the
-   * check and the saga's answer share one turn.
-   */
+  /** Reads the recorded dispatch after any in-flight saga turn finishes. */
   verify(request: {
     step: string;
     runId: number;
     attempt: number;
-    /** The asking run's workflow file, from its token's `workflow_ref`. */
     workflow: string;
-    /**
-     * The tag the asking run is at, from its token's `workflow_ref`. The
-     * ingress names it for a release hook's step, which runs at its release
-     * unit's tag; for any other step it has held the run to the release's
-     * tag, and omits it.
-     */
     tag?: string;
-  }): Promise<Verification> {
-    return this.#serially(async (): Promise<Verification> => {
-      const { step, runId, attempt, workflow, tag } = request;
-      const detail = await this.#saga.refusal({
-        step,
-        workflow,
-        ...(tag === undefined ? {} : { tag }),
-      });
-      if (detail !== undefined)
-        return { refused: "workflow-not-allowed", detail };
-      const answer = await this.#saga.verify({ step, runId, attempt });
-      await this.#settle();
-      return answer;
-    });
+  }): Promise<VerificationAnswer> {
+    return this.#serially(() => this.#saga.verify(request));
   }
 
   /** The release's status, for whatever shows it. */

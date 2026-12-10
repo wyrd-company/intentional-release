@@ -45,7 +45,8 @@ export type DispatchOutcome =
 
 /** What GitHub answered to a request to re-run a run's failed jobs. */
 export type RerunOutcome =
-  | { outcome: "started" }
+  | { outcome: "started"; attempt?: number }
+  | { outcome: "attempt-unconfirmed" }
   /** GitHub will not re-run this run, such as one older than 30 days. */
   | { outcome: "refused"; message: string }
   | { outcome: "rate-limited"; retryAfterSeconds: number }
@@ -132,22 +133,26 @@ export interface GitHub {
   ): Promise<DispatchOutcome>;
   /** Re-runs the failed jobs of a run, which re-runs cancelled jobs too. */
   rerunFailedJobs(
-    request: GitHubRepositoryRef & { runId: number },
+    request: GitHubRepositoryRef & { runId: number; correlate?: true },
   ): Promise<RerunOutcome>;
   /**
    * Re-runs every job of a run, with `POST …/runs/{run_id}/rerun`: a release
    * hook's Retry, so its `verify` job asks again.
    */
   rerunAllJobs(
-    request: GitHubRepositoryRef & { runId: number },
+    request: GitHubRepositoryRef & { runId: number; correlate?: true },
   ): Promise<RerunOutcome>;
   /** Reads a run's state, job by job. */
   readRun(
-    request: GitHubRepositoryRef & { runId: number; step: string },
+    request: GitHubRepositoryRef & {
+      runId: number;
+      step: string;
+      attempt?: number;
+    },
   ): Promise<RunReport>;
   /** Reads a release hook's run from its latest attempt's own jobs. */
   readHookRun(
-    request: GitHubRepositoryRef & { runId: number },
+    request: GitHubRepositoryRef & { runId: number; attempt?: number },
   ): Promise<HookRunReport>;
   /**
    * Creates the release check on the tagged commit when `checkRunId` is not

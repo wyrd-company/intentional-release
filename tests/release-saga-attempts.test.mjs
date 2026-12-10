@@ -64,8 +64,7 @@ const play = async (seed) => {
   }
   assert.equal((await w.step(STEP)).state, "dispatched");
 
-  // What the driver knows the saga has accepted: attempts that verified, and
-  // the latest attempt of each run the saga applied evidence from.
+  // The driver tracks permitted attempts separately from the saga's trusted observations.
   const verified = new Map();
   const seen = new Map();
   const isVerified = (runId, n) => verified.get(runId)?.has(n) ?? false;
@@ -183,7 +182,8 @@ const play = async (seed) => {
       openBefore &&
       after.state === "failed" &&
       after.run !== undefined &&
-      github.refusedNoFailed.get(after.run) === github.latest(after.run)?.n &&
+      github.refusedNoFailed.get(after.run) ===
+        after.runs.find(({ id }) => id === after.run)?.authorizedAttempt &&
       (await w.status()).actions.includes("retry")
     )
       fail(
@@ -206,7 +206,8 @@ const play = async (seed) => {
       openBefore &&
       receipt.outcome !== "duplicate" &&
       before.run === evidence.runId &&
-      evidence.attempt >= sagaFloor(before, evidence.runId) &&
+      evidence.attempt ===
+        before.runs.find(({ id }) => id === before.run)?.authorizedAttempt &&
       (after.state !== "succeeded" ||
         (STEP === "built" &&
           JSON.stringify(after.result) !==
@@ -258,10 +259,10 @@ const play = async (seed) => {
         fail(`${label}: the floor of run ${run.id} fell to ${floor}`);
       floors.set(run.id, floor);
     }
-    // Invariant 3: once an attempt has verified, the step shows failed only
+    // Invariant 3: once an attempt has been observed, the step shows failed only
     // if that attempt or a newer one failed.
     if (step.state === "failed" && step.run !== undefined) {
-      const newest = Math.max(0, ...(verified.get(step.run) ?? []));
+      const newest = sagaFloor(step, step.run);
       const failedSince = (github.truth.get(step.run) ?? []).some(
         (attempt) =>
           attempt.n >= newest &&
@@ -271,7 +272,7 @@ const play = async (seed) => {
       );
       if (newest > 0 && !failedSince)
         fail(
-          `${label}: ${STEP} shows failed, but attempt ${newest} of run ${step.run} verified and no attempt since has failed`,
+          `${label}: ${STEP} shows failed, but attempt ${newest} of run ${step.run} was observed and no attempt since has failed`,
         );
     }
     // Invariant 4: a follow-up that could see the step succeed is never
@@ -287,6 +288,7 @@ const play = async (seed) => {
         latest?.status === "running" &&
         latest.working === "pending" &&
         isVerified(step.run, latest.n) &&
+        sagaFloor(step, step.run) >= latest.n &&
         (open || STEP.startsWith("published:")) &&
         (step.state !== "dispatched" ||
           !step.reminder ||
@@ -316,11 +318,10 @@ const play = async (seed) => {
   };
 
   const verify = async (runId, n) => {
-    const answer = await w.saga.verify({ step: STEP, runId, attempt: n });
+    const answer = await w.verify({ step: STEP, runId, attempt: n });
     trace.push(`  verify run ${runId} attempt ${n}: ${answer.answer}`);
     if (answer.answer === "run") {
       verified.set(runId, (verified.get(runId) ?? new Set()).add(n));
-      raise(runId, n);
     }
     return answer;
   };
@@ -357,6 +358,8 @@ const play = async (seed) => {
           outcome.working ??
           pick(["success", "success", "failure", "cancelled"]);
         reports = true;
+      } else {
+        working = "failure";
       }
     }
     const reportJob = !reports
@@ -409,10 +412,9 @@ const play = async (seed) => {
         const latest = github.latest(runId);
         if (!latest || latest.n < 2) return;
         const n = 1 + Math.floor(random() * (latest.n - 1));
-        const floor = seen.get(runId) ?? 0;
-        const answer = await verify(runId, n);
-        if (n < floor && answer.answer === "run")
-          fail(`attempt ${n}, older than attempt ${floor}, was told to run`);
+        const before = await w.state();
+        await verify(runId, n);
+        assert.deepEqual(await w.state(), before);
       },
     ],
     [
@@ -553,7 +555,8 @@ const play = async (seed) => {
   /**
    * Whether GitHub, as modeled, could still recover the build's report: an
    * attempt running or about to start, a report on its way, or a failed
-   * report job it would re-run.
+   * report job it would re-run. A working job that failed verification
+   * can still be re-run by GitHub, but cannot recover a staged build.
    */
   const recoveryLeft = (step) =>
     pending.length > 0 ||
@@ -563,7 +566,9 @@ const play = async (seed) => {
         github.latest(runId)?.status === "running" ||
         github.appearing.has(runId),
     ) ||
-    (step.run !== undefined && github.canRerun(step.run));
+    (step.run !== undefined &&
+      ["failure", "cancelled"].includes(github.latest(step.run)?.report) &&
+      github.canRerun(step.run));
   /**
    * The one hold the design leaves for a person: a build whose report was
    * lost, once GitHub can no longer recover it, waits to be abandoned, as a

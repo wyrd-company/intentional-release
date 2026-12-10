@@ -1,6 +1,6 @@
 // Reads a GitHub Actions run's identity from its OIDC token's `workflow_ref`,
-// for the ingress Worker's dispatch verification and for the saga, which
-// holds a run to the step's workflow at the tag it dispatches the step at
+// for the signed verification adapter and Versioned hook reports, which
+// hold a run to the step's workflow at the tag the saga dispatches it at
 // (`dispatch-verification` in docs/technical-designs/repository-trust.yml).
 // It loads no Worker code.
 

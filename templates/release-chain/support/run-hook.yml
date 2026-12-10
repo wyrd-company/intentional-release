@@ -2,19 +2,19 @@
 {%- set name = parts[0] %}
 {%- set workflow = parts[1] %}
 {%- set unit = parts[2] %}
-{%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | split(",") | list -%}
+{%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | split(",") | list %}
+{%- set hook_secrets = ((parts | select("startingwith", "secrets=") | first) or "secrets=")[8:] | split(",") | reject("eq", "") | list -%}
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
 #
 # The step ran:{{ name }}, a release hook. It runs this repository's own
 # workflow {{ workflow }} in each release that carries the release unit {{ unit }}.
 # Intentional Release dispatches it at that unit's version tag, with the
 # inputs release, the release's version tag, and step. {{ workflow }} runs
-# from the tagged commit as a reusable workflow, with this repository's
-# secrets and the permissions the hook job grants.
-{%- if level != "versioned" %} To retry it in GitHub,
-# re-run all of a run's jobs: a re-run of its failed jobs, or of one of the
-# hook's jobs, does no work of the hook's, because the hook job runs only in
-# the attempt whose own verify job asked Intentional Release.
+# from the tagged commit as a reusable workflow, with the permissions the hook
+# job grants and only the secrets it passes by name.
+{%- if level != "versioned" %}
+# Use Retry on the Intentional Release check if the step fails. The hook job
+# runs only in an attempt whose own verify job asked Intentional Release.
 {%- else %} A re-run of its jobs
 # that includes the hook job runs the hook's workflow again, without asking
 # Intentional Release.
@@ -43,7 +43,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     outputs:{% raw %}
       decision: ${{ steps.verify.outputs.answer }}
       attempt: ${{ steps.attempt.outputs.attempt }}{% endraw %}
@@ -84,7 +83,13 @@ jobs:
       {{ permission | split(":") | first }}: {{ permission | split(":") | last }}
 {%- endfor %}
     uses: ./.github/workflows/{{ workflow }}
-    secrets: inherit
+{%- if hook_secrets %}
+    # Only the secrets the hook names, each by its own name.
+    secrets:
+{%- for secret in hook_secrets %}
+      {{ secret }}: {% raw %}${{ secrets.{% endraw %}{{ secret }}{% raw %} }}{% endraw %}
+{%- endfor %}
+{%- endif %}
 
   report:
     name: Report

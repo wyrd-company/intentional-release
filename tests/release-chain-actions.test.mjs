@@ -23,7 +23,7 @@ const actions = new URL(
   import.meta.url,
 );
 const validateEvent = validator("event");
-const validateVerificationRequest = validator("verification-request");
+const validateVerificationRequest = validator("dispatch-check");
 const validateBuildResult = validator("build-result");
 
 // A server whose handler a test replaces, listening on a loopback port.
@@ -89,13 +89,23 @@ const outputsOf = (file) => {
 
 let runs = 0;
 // Runs an action's main script with its inputs, as the runner does.
-const runAction = (name, inputs, { oidc = true, serviceUrl } = {}) => {
+const runAction = (
+  name,
+  inputs,
+  { oidc = true, serviceUrl, runId = "734561295" } = {},
+) => {
   runs += 1;
   const output = join(scratch, `action-output-${runs}`);
   writeFileSync(output, "");
   const env = {
     PATH: process.env.PATH,
     GITHUB_OUTPUT: output,
+    GITHUB_REPOSITORY_ID: "812345678",
+    GITHUB_RUN_ID: runId,
+    GITHUB_RUN_ATTEMPT: "2",
+    GITHUB_WORKFLOW_REF:
+      "example/release/.github/workflows/release.yml@refs/tags/0.6.0",
+
     INPUT_SERVICE: serviceUrl ?? service.url,
     ...Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [
@@ -137,34 +147,42 @@ const reset = (next) => {
 describe("dispatch verification action", () => {
   test("lets the run do the step when the service answers run", async () => {
     reset([[200, { answer: "run" }]]);
-    const run = await runAction("verify", {
-      release: "0.6.0",
-      step: "built",
-    });
+    const run = await runAction(
+      "verify",
+      { release: "0.6.0", step: "built" },
+      { oidc: false },
+    );
     assert.equal(run.code, 0, run.stdout);
     assert.deepEqual(run.outputs, { answer: "run" });
     assert.equal(calls.length, 1);
     const [call] = calls;
     assert.equal(call.method, "POST");
-    assert.equal(call.path, "/v1/dispatch-verification");
+    assert.equal(call.path, "/v2/dispatch-verification");
     assert.equal(call.type, "application/json");
-    // The token names the service's URL as its audience.
-    assert.equal(call.authorization, `Bearer oidc-token-for ${service.url}`);
-    assert.deepEqual(call.body, { release: "0.6.0", step: "built" });
+    assert.equal(call.authorization, undefined);
+    assert.deepEqual(call.body, {
+      repository_id: 812345678,
+      run_id: 734561295,
+      run_attempt: 2,
+      workflow: "release.yml",
+      release: "0.6.0",
+      step: "built",
+    });
     validateVerificationRequest(call.body);
   });
 
-  test("stops the run, with the reason in its log, when the service answers stop", async () => {
-    const reason = "another run of this release has claimed built";
-    reset([[200, { answer: "stop", reason }]]);
+  test("fails a denied job and points to the release check", async () => {
+    reset([[200, { answer: "stop" }]]);
     const run = await runAction("verify", {
       release: "0.6.0",
       step: "built",
     });
-    assert.equal(run.code, 0, run.stdout);
+    assert.equal(run.code, 1, run.stdout);
     assert.deepEqual(run.outputs, { answer: "stop" });
-    assert.match(run.stdout, /::notice::Stopped before built for 0\.6\.0: /);
-    assert.ok(run.stdout.includes(reason));
+    assert.match(
+      run.stdout,
+      /::error::Stopped before built for 0\.6\.0\. See the Intentional Release check\. If the step failed, use Retry there\./,
+    );
   });
 
   test("fails the job on a refusal, which is final", async () => {
@@ -204,12 +222,12 @@ describe("dispatch verification action", () => {
     assert.equal(calls.length, 2);
     assert.match(
       run.stdout,
-      /did not answer \/v1\/dispatch-verification \(HTTP 503\)/,
+      /did not answer \/v2\/dispatch-verification \(HTTP 503\)/,
     );
   });
 
-  test("fails a stop that gives no reason", async () => {
-    reset([[200, { answer: "stop" }]]);
+  test("fails an answer the action does not know", async () => {
+    reset([[200, { answer: "unknown" }]]);
     const run = await runAction("verify", {
       release: "0.6.0",
       step: "built",
@@ -218,15 +236,18 @@ describe("dispatch verification action", () => {
     assert.deepEqual(run.outputs, {});
   });
 
-  test("fails a job that cannot get an OIDC token, before calling", async () => {
+  test("fails before contacting the service if the run ID is missing", async () => {
     reset([]);
     const run = await runAction(
       "verify",
       { release: "0.6.0", step: "built" },
-      { oidc: false },
+      { oidc: false, runId: "" },
     );
     assert.equal(run.code, 1);
-    assert.match(run.stdout, /permission id-token: write/);
+    assert.match(
+      run.stdout,
+      /did not supply the repository, workflow, run and attempt identifiers/,
+    );
     assert.equal(calls.length, 0);
   });
 

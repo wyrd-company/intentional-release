@@ -59,13 +59,18 @@ async function readJobs(
   repository: GitHubSagaRepository,
   path: string,
   attempt: number,
+  exactAttempt: boolean,
 ): Promise<Map<string, Job>> {
   const jobs = new Map<string, Job>();
-  // Re-running failed jobs can leave a successful working job in an older
-  // attempt. For each job, keep the latest result visible to this attempt.
+  // GitHub lists carried jobs again under the new attempt. For Tracked runs,
+  // read that attempt's jobs directly. Versioned reads keep the latest job
+  // visible to their selected attempt.
+  const jobsPath = exactAttempt
+    ? `${path}/attempts/${attempt}/jobs?`
+    : `${path}/jobs?filter=all&`;
   for (let page = 1; ; page++) {
     const response = await repository.request(
-      `${path}/jobs?filter=all&per_page=100&page=${page}`,
+      `${jobsPath}per_page=100&page=${page}`,
     );
     requireOk(response, "workflow jobs");
     const body = await response.json<{
@@ -77,8 +82,14 @@ async function readJobs(
       }[];
     }>();
     for (const job of body.jobs) {
-      const jobAttempt = job.run_attempt ?? (attempt === 1 ? 1 : undefined);
-      if (!positiveInteger(jobAttempt) || typeof job.name !== "string")
+      const jobAttempt =
+        job.run_attempt ??
+        (exactAttempt || attempt === 1 ? attempt : undefined);
+      if (
+        !positiveInteger(jobAttempt) ||
+        (exactAttempt && jobAttempt !== attempt) ||
+        typeof job.name !== "string"
+      )
         throw new DependencyFailure("GitHub returned incomplete job data");
       const previous = jobs.get(job.name);
       if (jobAttempt > attempt || (previous && jobAttempt < previous.attempt))
@@ -155,6 +166,27 @@ async function readRunFacts(
   };
 }
 
+/** Read the requested attempt even when a manual rerun is GitHub's latest. */
+async function readExpectedRun(
+  repository: GitHubSagaRepository,
+  path: string,
+  runId: number,
+  expected?: number,
+): Promise<RunFacts> {
+  const latest = await readRunFacts(repository, path, runId);
+  if (expected === undefined || latest.attempt === expected) return latest;
+  const selected = await readRunFacts(
+    repository,
+    `${path}/attempts/${expected}`,
+    runId,
+  );
+  if (selected.attempt !== expected)
+    throw new DependencyFailure(
+      "GitHub returned the wrong workflow run attempt",
+    );
+  return selected;
+}
+
 /** Every job GitHub lists for one attempt of a run, and only that attempt. */
 async function readAttemptJobs(
   repository: GitHubSagaRepository,
@@ -193,9 +225,10 @@ async function readAttemptJobs(
 export async function readHookRun(
   repository: GitHubSagaRepository,
   runId: number,
+  expectedAttempt?: number,
 ): Promise<HookRunReport> {
   const path = `/actions/runs/${runId}`;
-  const run = await readRunFacts(repository, path, runId);
+  const run = await readExpectedRun(repository, path, runId, expectedAttempt);
   const facts = { attempt: run.attempt, createdAt: run.createdAt };
   const pending = { ...facts, status: "pending", hook: "pending" } as const;
   if (run.status !== "completed") return pending;
@@ -226,11 +259,17 @@ export async function readWorkflowRun(
   repository: GitHubSagaRepository,
   runId: number,
   step: string,
+  expectedAttempt?: number,
 ): Promise<RunReport> {
   const path = `/actions/runs/${runId}`;
-  const run = await readRunFacts(repository, path, runId);
+  const run = await readExpectedRun(repository, path, runId, expectedAttempt);
   const { attempt } = run;
-  const jobs = await readJobs(repository, path, attempt);
+  const jobs = await readJobs(
+    repository,
+    path,
+    attempt,
+    expectedAttempt !== undefined,
+  );
   const facts = { attempt, createdAt: run.createdAt };
   if (
     run.status === "completed" &&

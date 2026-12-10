@@ -80,38 +80,20 @@ test("the consumer delivers each release message to the release's saga once", {
     const [saved] = await storage.exec("SELECT state FROM saga");
     assert.equal(JSON.parse(saved.state).steps.built.state, "failed");
     assert.deepEqual(await storage.exec("SELECT seq FROM outbox"), []);
-    assert.deepEqual(
-      plain(
-        await ask((saga) =>
-          saga.verify({
-            step: "smoked:npm",
-            runId: 7001,
-            attempt: 1,
-            workflow: "smoke.yml",
-          }),
-        ),
-      ),
-      { answer: "stop", reason: "smoked:npm has not been dispatched" },
-    );
-
-    // Dispatch verification holds a run to the workflow the plan gives its
-    // step: a run of another workflow is refused and claims nothing, even
-    // for the failed build, which the first run of release.yml to ask claims.
-    const claimOf = async () => {
-      const [row] = await storage.exec("SELECT state FROM saga");
-      return JSON.parse(row.state).steps.built.claim;
-    };
-    const build = (workflow) =>
-      ask((saga) =>
-        saga.verify({ step: "built", runId: 7002, attempt: 1, workflow }),
+    for (const [step, workflow] of [
+      ["built", "release.yml"],
+      ["smoked:npm", "smoke.yml"],
+    ]) {
+      assert.equal(
+        (
+          await ask((saga) =>
+            saga.verify({ step, workflow, runId: 7001, attempt: 1 }),
+          )
+        ).answer,
+        "stop",
       );
-    assert.deepEqual(plain(await build("publish.yml")), {
-      refused: "workflow-not-allowed",
-      detail: "built runs only from .github/workflows/release.yml",
-    });
-    assert.equal(await claimOf(), undefined);
-    assert.deepEqual(plain(await build("release.yml")), { answer: "run" });
-    assert.equal(await claimOf(), 7002);
+    }
+    assert.deepEqual(await storage.exec("SELECT state FROM saga"), [saved]);
   } catch (error) {
     server.debug();
     throw error;
@@ -404,7 +386,7 @@ test("the state Worker follows a dispatched run, retries its lost report and rec
   }
 });
 
-test("the saga's Durable Object holds a release hook's run to its release unit's tag", {
+test("the saga's Durable Object refuses hook runs absent from the dispatch record", {
   timeout: 90_000,
 }, async () => {
   const server = createTestHarness({
@@ -447,17 +429,8 @@ test("the saga's Durable Object holds a release hook's run to its release unit's
           ...(tag ? { tag } : {}),
         }),
       );
-    // At its unit's tag the run is not refused: the saga answers it, here
-    // with `stop`, because the hook waits behind its gates.
-    assert.deepEqual(await verify("intentional-docs@0.1.6"), {
-      answer: "stop",
-      reason: "ran:docs waits at the gate all-smoked",
-    });
-    for (const tag of ["0.5.2", undefined])
-      assert.deepEqual(await verify(tag), {
-        refused: "workflow-not-allowed",
-        detail: "ran:docs runs only at refs/tags/intentional-docs@0.1.6",
-      });
+    for (const tag of ["intentional-docs@0.1.6", "0.5.2", undefined])
+      assert.equal((await verify(tag)).answer, "stop");
   } finally {
     await server.close();
   }

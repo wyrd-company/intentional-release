@@ -201,10 +201,9 @@ describe("release-order", () => {
     await repo.deliver();
     const deploy = await older.dispatchedRun("deployed:production");
     assert.deepEqual(
-      await older.saga.verify({
+      await older.verify({
         step: "deployed:production",
         runId: deploy,
-        attempt: 1,
       }),
       { answer: "run" },
     );
@@ -336,18 +335,25 @@ describe("supersession", () => {
       repo.store.sent.map((message) => [message.type, message.release_id]),
       [["ReleaseSuperseded", older.releaseId]],
     );
-    // The older release's deployment had not claimed its step, so it does no
-    // work, and holds nothing.
+    // A confirmed dispatch still holds release order until GitHub shows it ended.
     assert.deepEqual(
-      await older.saga.verify({
+      await older.verify({
         step: "deployed:production",
         runId: deploy,
-        attempt: 1,
       }),
-      { answer: "stop", reason: "the release is superseded" },
+      { answer: "stop", reason: "the release step is unavailable" },
     );
 
     await newer.complete("built");
+    await repo.deliver();
+    assert.equal((await orderGate(newer)).state, "waiting");
+    older.github.runs.set(deploy, {
+      status: "completed",
+      attempt: 1,
+      working: "cancelled",
+      report: "skipped",
+    });
+    await older.wait(60);
     await repo.deliver();
     assert.equal((await orderGate(newer)).state, "open");
     await promote(repo, newer);
@@ -595,20 +601,16 @@ describe("a late older release", () => {
     // saga's first call to GitHub does not answer until the newer release
     // has registered.
     const resume = pauseChecks(older);
-    // The saga's Durable Object answers the run, then settles the saga.
-    const verifying = older.saga
-      .verify({ step: "built", runId: 7001, attempt: 1 })
-      .then(async (answer) => {
-        await older.saga.project();
-        return answer;
-      });
+    const verifying = older.verify({ step: "built", runId: 7001 });
+    const projecting = older.saga.project();
     await new Promise((resolve) => setImmediate(resolve));
     await newer.send(newer.releaseStarted(4002));
     await newer.deliver();
     resume();
+    await projecting;
     assert.deepEqual(await verifying, {
       answer: "stop",
-      reason: "built has not been dispatched",
+      reason: "the run does not match the release step's dispatch",
     });
     assert.deepEqual(
       (await repo.index.list()).map((summary) => summary.releaseId),
@@ -630,7 +632,7 @@ describe("a late older release", () => {
     const entries = {
       "the consumer delivers the start again": (w, started) => w.send(started),
       "a run started by hand verifies its dispatch": (w) =>
-        w.saga.verify({ step: "built", runId: 7001, attempt: 1 }),
+        w.verify({ step: "built", runId: 7001 }),
       "a run started by hand reports its step": (w) =>
         w.send(w.failed("built", 7001)),
       "abandon.yml run by hand reports the release abandoned": (w) =>

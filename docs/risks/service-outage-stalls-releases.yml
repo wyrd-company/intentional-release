@@ -27,10 +27,8 @@ response: >-
   repeating work that completed. A workflow's report job retries sending its
   event, and fails if the service does not accept it. A reminder reads from
   GitHub whether each step's working job succeeded, so a step whose event was
-  lost still counts as succeeded. Two events need a person to re-run the
-  failed report job in GitHub once the service is back: the build's event,
-  which carries its staged files, and `version.yml`'s Release Started, without
-  which no saga opens and nothing reminds anyone of the release. Open: how
-  long the report job retries, and how an owner releases while the service is
-  down.
+  lost still counts as succeeded. Once the service is back, use Retry on the
+  Intentional Release check to resend the build's event, which carries its staged
+  files. Re-run `version.yml`'s failed report job in GitHub to resend Release
+  Started. That event opens the saga and starts its reminders.
 status: open

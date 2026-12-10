@@ -27,11 +27,7 @@ background:
 rules:
   - rule: Fails on evidence
     description: >-
-      A step fails only on evidence: its workflow reports a failure, GitHub
-      reports its run as failed, cancelled or never started, a run at the
-      Tracked level and above completes without claiming the step, or, at the
-      Versioned level, GitHub does not confirm that the step's dispatch started
-      a run. Waiting does not fail a step.
+      A step fails when its authorized attempt reports a failure or GitHub shows failed work, cancellation or failure to start. The release check also shows a failure when the saga exhausts its dispatch attempts or cannot establish the attempt its Retry started.
     scenarios:
       slow-is-not-failed:
         steps:
@@ -57,17 +53,21 @@ rules:
               deployment, with the failure.
   - rule: Retry continues
     description: >-
-      Retrying a step re-runs the failed jobs of its workflow run, or every job of a release hook's run, for the same release, from the Retry button on the release check or from GitHub's own re-run. A step whose dispatch never started a run, whose run finished without claiming it, or whose run is older than the 30 days GitHub allows a re-run, is dispatched again, except a build whose report was lost, which would build again. At the Versioned level Retry leaves alone a step whose dispatch GitHub did not confirm, for a person to look for its run in GitHub. When a retried step succeeds, the release continues from it, and the steps that already succeeded do not run again.
+      The release check's Retry button re-runs the failed jobs for the same release, or every job of a release hook. It dispatches a new run when there is no confirmed run or GitHub can no longer re-run it. A lost build report is retried alone because the build already staged its files. At the Versioned level, an unconfirmed dispatch waits for investigation in GitHub. When a retried step succeeds, the release continues from it.
     scenarios:
-      retry-from-github:
+      retry-from-the-release-check:
         steps:
-          - given: >-
-              The staging smoke test failed because the environment was briefly
-              unavailable.
-          - when: The maintainer re-runs the failed smoke test run in GitHub.
+          - given: The staging smoke test failed.
+          - when: The maintainer presses Retry on the release check.
           - then: The smoke test runs again for the same release.
-          - and: >-
-              When it succeeds, the release continues with the steps after it.
+          - and: When it succeeds, the release continues with the steps after it.
+      direct-github-rerun:
+        steps:
+          - given: The repository is at the Tracked level.
+          - and: A staging smoke test failed.
+          - when: The maintainer re-runs the workflow directly in GitHub.
+          - then: The working job stops and directs them to the release check.
+          - and: The release remains held at the failed smoke test.
   - rule: A lost report is not a failure
     description: >-
       A step whose work succeeded but whose report to Intentional Release failed

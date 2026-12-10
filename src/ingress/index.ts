@@ -13,7 +13,7 @@ import {
   numericId,
   type WorkflowIdentity,
 } from "./oidc.ts";
-import { readVerificationRequest } from "./verification.ts";
+import { readDispatchCheck, readVerificationRequest } from "./verification.ts";
 
 interface Env extends GitHubAppEnv {
   RELEASE_EVENTS: EventQueue;
@@ -41,6 +41,16 @@ interface WorkflowCall {
   /** Names the dependency the call is waiting on, for the failure log. */
   waitingOn(step: string): void;
 }
+
+async function lookupRegistration(env: Env, repositoryId: number) {
+  if (!env.REPOSITORY_REGISTRATIONS)
+    throw new DependencyFailure("Repository registration binding is missing");
+  return env.REPOSITORY_REGISTRATIONS.getByName("github").getRegistration(
+    repositoryId,
+  );
+}
+
+const opaqueStop = () => Response.json({ answer: "stop" });
 
 export function createIngress(
   fetchGitHub: typeof fetch = (...args) => fetch(...args),
@@ -108,12 +118,35 @@ export function createIngress(
     return new Response(null, { status: 202 });
   }
 
-  /**
-   * `POST /v1/dispatch-verification`: answers a run that asks whether it may
-   * do a step's work, as `dispatch-verification` in repository-trust.yml
-   * describes. The release's saga answers for the asking attempt, the
-   * token's `run_id` and `run_attempt`, and records it with the run.
-   */
+  async function dispatchAnswer(
+    env: Env,
+    repositoryId: number,
+    release: string,
+    check: {
+      step: string;
+      runId: number;
+      attempt: number;
+      workflow: string;
+      tag?: string;
+    },
+    opaque = false,
+  ): Promise<Response> {
+    if (!env.RELEASE_SAGAS) {
+      throw new DependencyFailure("Release saga binding is missing");
+    }
+    const answer = await env.RELEASE_SAGAS.getByName(
+      `${repositoryId}/${release}`,
+    ).verify(check);
+    if (opaque) return Response.json({ answer: answer.answer });
+    if (answer.answer === "stop")
+      return refuse(
+        "workflow-not-allowed",
+        `${answer.reason}. See the Intentional Release check. If the step failed, use Retry there.`,
+      );
+    return Response.json(answer);
+  }
+
+  /** Signed adapter for workflows already tagged with the v1 client. */
   async function verifyDispatch(call: WorkflowCall): Promise<Response> {
     const { request, env, identity, waitingOn } = call;
     const { repositoryId, provenance } = identity;
@@ -122,7 +155,7 @@ export function createIngress(
     if (!asked) {
       return refuse(
         "invalid-message",
-        "Expected a JSON dispatch verification request conforming to the v1 specification",
+        "Expected a v1 dispatch verification request",
       );
     }
     const runId = numericId(provenance.run_id);
@@ -130,46 +163,49 @@ export function createIngress(
     if (runId === undefined || attempt === undefined) {
       return refuse(
         "unauthenticated",
-        "The token's run_id and run_attempt must be numeric IDs",
+        "The token's run ID and attempt must be numeric",
       );
     }
-    // A step runs at the release's tag, checked here, where no plan is
-    // needed, so the refusal holds whether or not the release has started.
-    // A release hook runs at its release unit's tag, which only the plan
-    // names: the saga's Durable Object checks that tag, as it checks the
-    // workflow file of every step against the plan.
     const at = workflowAt(provenance.workflow_ref);
-    const hook = asked.step.startsWith("ran:");
-    if (at === undefined || (!hook && at.tag !== asked.release)) {
+    if (!at || (!asked.step.startsWith("ran:") && at.tag !== asked.release)) {
       return refuse(
         "workflow-not-allowed",
-        hook
-          ? `Dispatch verification for ${asked.step} requires a workflow at a tag`
-          : `Dispatch verification for ${asked.release} requires a workflow at refs/tags/${asked.release}`,
+        "Dispatch verification requires the workflow at the expected tag",
       );
     }
-    const { workflow, tag } = at;
-
     waitingOn("release saga");
-    if (!env.RELEASE_SAGAS) {
-      throw new DependencyFailure("Release saga binding is missing");
-    }
-    const verification = await env.RELEASE_SAGAS.getByName(
-      `${repositoryId}/${asked.release}`,
-    ).verify({
+    return dispatchAnswer(env, repositoryId, asked.release, {
       step: asked.step,
       runId,
       attempt,
-      workflow,
-      ...(hook ? { tag } : {}),
+      ...at,
     });
-    if ("refused" in verification) {
-      return refuse(verification.refused, verification.detail);
-    }
-    return Response.json(
-      verification.answer === "run"
-        ? { answer: "run" }
-        : { answer: "stop", reason: verification.reason },
+  }
+
+  /** Public query. The request names a candidate and grants no authority. */
+  async function checkDispatch(
+    request: Request,
+    env: Env,
+    waitingOn: WorkflowCall["waitingOn"],
+  ): Promise<Response> {
+    waitingOn("verification request validation");
+    const asked = await readDispatchCheck(request);
+    if (!asked) return opaqueStop();
+    waitingOn("registration");
+    const registration = await lookupRegistration(env, asked.repository_id);
+    if (registration?.repositoryId !== asked.repository_id) return opaqueStop();
+    waitingOn("release saga");
+    return dispatchAnswer(
+      env,
+      asked.repository_id,
+      asked.release,
+      {
+        step: asked.step,
+        runId: asked.run_id,
+        attempt: asked.run_attempt,
+        workflow: asked.workflow,
+      },
+      true,
     );
   }
 
@@ -180,8 +216,10 @@ export function createIngress(
 
   return {
     async fetch(request, env) {
-      const route = routes.get(new URL(request.url).pathname);
-      if (!route) {
+      const path = new URL(request.url).pathname;
+      const route = routes.get(path);
+      const tokenless = path === "/v2/dispatch-verification";
+      if (!route && !tokenless) {
         return new Response(null, { status: 404 });
       }
       if (request.method !== "POST") {
@@ -189,7 +227,11 @@ export function createIngress(
       }
 
       let step = "signing keys or token verification";
+      const waitingOn = (next: string) => {
+        step = next;
+      };
       try {
+        if (!route) return await checkDispatch(request, env, waitingOn);
         const identity = await verifyOidc(request.headers.get("Authorization"));
         if (!identity) {
           return refuse(
@@ -200,15 +242,7 @@ export function createIngress(
 
         const { repositoryId, repositoryOwnerId } = identity;
         step = "registration";
-        if (!env.REPOSITORY_REGISTRATIONS) {
-          throw new DependencyFailure(
-            "Repository registration binding is missing",
-          );
-        }
-        const registration =
-          await env.REPOSITORY_REGISTRATIONS.getByName(
-            "github",
-          ).getRegistration(repositoryId);
+        const registration = await lookupRegistration(env, repositoryId);
         if (
           !registration ||
           registration.repositoryId !== repositoryId ||
@@ -225,9 +259,7 @@ export function createIngress(
           env,
           identity,
           registration,
-          waitingOn: (next) => {
-            step = next;
-          },
+          waitingOn,
         });
       } catch (error) {
         logDependencyFailure("Workflow ingress failed", step, error);

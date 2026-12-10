@@ -9,6 +9,7 @@ import type { ReleaseIndex as ReleaseIndexObject } from "./release-index.ts";
 import type { RepositoryRegistrations } from "./repository-registrations.ts";
 
 export interface SagaEnv extends GitHubAppEnv {
+  GITHUB_APP_ACTOR_ID?: string;
   RELEASE_INDEX: DurableObjectNamespace<ReleaseIndexObject>;
   REPOSITORY_REGISTRATIONS: DurableObjectNamespace<RepositoryRegistrations>;
 }
@@ -42,7 +43,11 @@ export const sagaPorts = (env: SagaEnv): SagaPorts => {
       repositoryId,
     );
   return {
-    github: createSagaGitHub(app, getRegistration),
+    github: createSagaGitHub(
+      app,
+      getRegistration,
+      Number(env.GITHUB_APP_ACTOR_ID),
+    ),
     publishTargets: createPublishTargets(async (repositoryId, signal) => {
       const registration = await getRegistration(repositoryId);
       if (registration) return app.getPublishRepository(registration, signal);

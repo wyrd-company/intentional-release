@@ -99,9 +99,9 @@ const verify = async (w, target) => {
   await w.wait(FIRST_REMINDER_SECONDS);
 };
 
-/** The run claims the hook's step at dispatch verification. */
-const claim = async (w, step, runId, attempt = 1) => {
-  assert.deepEqual(await w.saga.verify({ step, runId, attempt }), {
+/** The dispatched hook run passes verification. */
+const checkDispatch = async (w, step, runId) => {
+  assert.deepEqual(await w.verify({ step, runId }), {
     answer: "run",
   });
 };
@@ -150,7 +150,7 @@ const hookEvent = (w, type, step, runId, attempt = 1, from = {}) => {
  */
 const finish = async (w, step, hook) => {
   const runId = await w.dispatchedRun(step);
-  if (w.level !== "versioned") await claim(w, step, runId);
+  if (w.level !== "versioned") await checkDispatch(w, step, runId);
   report(w, runId, hook);
   await w.send(
     hookEvent(
@@ -187,10 +187,10 @@ describe("next-step-rule and gates: where a hook runs", () => {
       [],
       "release-order holds the hooks",
     );
-    assert.deepEqual(
-      await w.saga.verify({ step: "ran:docs", runId: 7001, attempt: 1 }),
-      { answer: "stop", reason: "ran:docs waits at the gate release-order" },
-    );
+    assert.deepEqual(await w.verify({ step: "ran:docs", runId: 7001 }), {
+      answer: "stop",
+      reason: "the run does not match the release step's dispatch",
+    });
 
     w.index.order = { state: "open" };
     await w.send(
@@ -315,7 +315,7 @@ describe("hook-settlement", () => {
       world({ hooks: { docs: {} }, announced: true }),
     );
     const runId = await w.dispatchedRun("ran:docs");
-    await claim(w, "ran:docs", runId);
+    await checkDispatch(w, "ran:docs", runId);
     await w.send(hookEvent(w, "StepSucceeded", "ran:docs", runId));
     // The report's immediate follow-up still sees the hook run in progress.
     await w.deliver();
@@ -338,7 +338,7 @@ describe("hook-settlement", () => {
   test("the hook's report settles nothing: it is recorded, and GitHub is read at once", async () => {
     const w = await toProduction(world(lone));
     const runId = await w.dispatchedRun("ran:docs");
-    await claim(w, "ran:docs", runId);
+    await checkDispatch(w, "ran:docs", runId);
     for (const type of ["StepSucceeded", "StepFailed"]) {
       const reads = w.github.hookReads.length;
       await w.send(hookEvent(w, type, "ran:docs", runId));
@@ -369,7 +369,7 @@ describe("hook-settlement", () => {
   test("while its latest attempt runs, a hook stays dispatched and holds release order, even after one of its jobs failed", async () => {
     const w = await toProduction(world(lone));
     const runId = await w.dispatchedRun("ran:docs");
-    await claim(w, "ran:docs", runId);
+    await checkDispatch(w, "ran:docs", runId);
     // The adapter reports a running attempt as pending whatever its jobs
     // show (tests/github-saga.test.mjs); the report job has not started.
     report(w, runId, "pending");
@@ -386,6 +386,7 @@ describe("hook-settlement", () => {
 
   test("a completed attempt whose hook jobs succeeded or were skipped succeeds the step", async () => {
     const w = await toProduction(world(lone));
+    await w.complete("published:npm");
     await finish(w, "ran:docs", "success");
     const step = await w.step("ran:docs");
     assert.equal(step.state, "succeeded");
@@ -441,7 +442,7 @@ describe("hook-settlement", () => {
     assert.equal((await w.step("ran:docs")).state, "dispatched");
   });
 
-  test("at the Tracked level a run that completed without claiming the step fails it, and Retry dispatches the hook again", async () => {
+  test("a confirmed hook with no work fails and Retry re-runs all its jobs", async () => {
     const w = await toProduction(world(lone));
     const runId = await w.dispatchedRun("ran:docs");
     // Its `verify` failed before it asked: nothing of the hook ran.
@@ -449,12 +450,12 @@ describe("hook-settlement", () => {
     await w.wait(FIRST_REMINDER_SECONDS);
     const step = await w.step("ran:docs");
     assert.equal(step.state, "failed");
-    assert.deepEqual(step.cause, { kind: "not-claimed", runId });
+    assert.deepEqual(step.cause, { kind: "no-work" });
 
     await w.send(w.press("RetryRequested", "delivery-1"));
     await w.deliver();
-    assert.equal(commands(w, "DispatchStep", "ran:docs").length, 2);
-    assert.deepEqual(w.github.fullReruns, []);
+    assert.equal(commands(w, "DispatchStep", "ran:docs").length, 1);
+    assert.deepEqual(w.github.fullReruns, [runId]);
   });
 
   test("once a newer dispatch exists, the earlier dispatch's run settles nothing", async () => {
@@ -481,7 +482,7 @@ describe("hook-settlement", () => {
 });
 
 describe("failure-and-retry: Retry re-runs a hook's whole run", () => {
-  test("Retry re-runs every job of the hook's run, never its failed jobs, and the run keeps its claim", async () => {
+  test("Retry re-runs every job of the hook's run, never its failed jobs, and the run keeps its run ID", async () => {
     const w = await toProduction(world(lone));
     await w.complete("published:npm");
     const runId = await finish(w, "ran:docs", "failure");
@@ -495,10 +496,10 @@ describe("failure-and-retry: Retry re-runs a hook's whole run", () => {
     assert.deepEqual(w.github.reruns, []);
     const step = await w.step("ran:docs");
     assert.equal(step.state, "dispatched");
-    assert.equal(step.claim, runId);
+    assert.equal(step.run, runId);
 
     // The re-run's `verify` asks in attempt 2, and the hook works there.
-    await claim(w, "ran:docs", runId, 2);
+    await checkDispatch(w, "ran:docs", runId);
     report(w, runId, "success", 2);
     await w.send(hookEvent(w, "StepSucceeded", "ran:docs", runId, 2));
     await w.deliver();
@@ -522,7 +523,6 @@ describe("failure-and-retry: Retry re-runs a hook's whole run", () => {
     await old.deliver();
     assert.deepEqual(old.github.fullReruns, []);
     assert.equal(commands(old, "DispatchStep", "ran:docs").length, 2);
-    assert.equal((await old.step("ran:docs")).claim, undefined);
 
     const refused = await toProduction(world(lone));
     const runId = await finish(refused, "ran:docs", "failure");
@@ -597,8 +597,9 @@ describe("dispatching at the Versioned level: a hook's run is adopted from its r
 describe("release-end: a hook's run holds release order until it settles", () => {
   test("a hook's run in progress when the release ended keeps its follow-ups until hook-settlement settles it", async () => {
     const w = await toProduction(world(lone));
+    await w.complete("published:npm");
     const runId = await w.dispatchedRun("ran:docs");
-    await claim(w, "ran:docs", runId);
+    await checkDispatch(w, "ran:docs", runId);
     await w.send(w.superseded("812345678/0.7.0"));
     assert.equal(w.index.summaries.at(-1).releaseRunInProgress, true);
 
@@ -616,58 +617,49 @@ describe("release-end: a hook's run holds release order until it settles", () =>
   });
 });
 
-describe("dispatch-verification: a hook's run is held to its release unit's tag", () => {
-  test("a hook's run is refused unless it runs the hook's workflow at its unit's tag; any other step's at the release's tag", async () => {
-    const w = await start(world(intentional));
-    const refusal = (step, workflow, tag) =>
-      w.saga.refusal({ step, workflow, ...(tag ? { tag } : {}) });
-    assert.equal(
-      await refusal("ran:docs", "run-docs.yml", "intentional-docs@0.1.6"),
-      undefined,
-    );
-    assert.equal(
-      await refusal("ran:product-page", "run-product-page.yml", "0.5.2"),
-      undefined,
-    );
-    assert.equal(
-      await refusal("ran:docs", "run-docs.yml", "0.5.2"),
-      "ran:docs runs only at refs/tags/intentional-docs@0.1.6",
-    );
-    assert.equal(
-      await refusal("ran:docs", "run-docs.yml"),
-      "ran:docs runs only at refs/tags/intentional-docs@0.1.6",
-      "a run whose tag is not named is at the release's tag",
-    );
-    assert.equal(
-      await refusal(
-        "ran:docs",
-        "run-product-page.yml",
-        "intentional-docs@0.1.6",
-      ),
-      "ran:docs runs only from .github/workflows/run-docs.yml",
-    );
-    assert.equal(
-      await refusal("published:npm", "publish.yml", "intentional-docs@0.1.6"),
-      "published:npm runs only at refs/tags/0.5.2",
-    );
-    assert.equal(await refusal("published:npm", "publish.yml"), undefined);
-  });
+test("the hook ignores a failed-job rerun report from an unauthorized attempt", async () => {
+  const w = await toProduction(world(lone));
+  const runId = await w.dispatchedRun("ran:docs");
+  await finish(w, "ran:docs", "failure");
+  const hookReads = w.github.hookReads.length;
+  const event = hookEvent(w, "StepFailed", "ran:docs", runId, 2);
+  assert.equal((await w.send(event)).outcome, "ignored");
+  await w.deliver();
+  assert.equal(w.github.hookReads.length, hookReads);
+  assert.equal((await w.step("ran:docs")).state, "failed");
+  assert.equal(
+    (await w.verify({ step: "ran:docs", runId, attempt: 2 })).answer,
+    "stop",
+  );
+  assert.deepEqual((await w.status()).actions, ["retry", "abandon"]);
+});
 
-  test("before the release starts no hook's run is refused: the saga tells it to stop", async () => {
-    const w = world(intentional);
-    assert.equal(
-      await w.saga.refusal({
-        step: "ran:docs",
-        workflow: "run-docs.yml",
-        tag: "0.5.2",
-      }),
-      undefined,
-    );
-    assert.deepEqual(
-      await w.saga.verify({ step: "ran:docs", runId: 7001, attempt: 1 }),
-      { answer: "stop", reason: "the release has not started" },
-    );
-  });
+test("hook verification uses the recorded run and checks the tag on the signed route", async () => {
+  const w = await toProduction(world(lone));
+  const runId = await w.dispatchedRun("ran:docs");
+  const check = {
+    step: "ran:docs",
+    runId,
+    attempt: 1,
+    workflow: "run-docs.yml",
+  };
+  const tag = w.plan.units.find(
+    ({ id }) => id === w.plan.hooks.docs.release_unit,
+  ).tag;
+  assert.deepEqual(await w.saga.verify(check), { answer: "run" });
+  assert.deepEqual(await w.saga.verify({ ...check, tag }), { answer: "run" });
+  assert.equal(
+    (await w.saga.verify({ ...check, tag: "unrelated@0.6.0" })).answer,
+    "stop",
+  );
+  assert.equal(
+    (await w.saga.verify({ ...check, workflow: "run-other.yml" })).answer,
+    "stop",
+  );
+  assert.equal(
+    (await w.saga.verify({ ...check, runId: runId + 1 })).answer,
+    "stop",
+  );
 });
 
 describe("review round 1: what a Versioned hook's report may adopt", () => {

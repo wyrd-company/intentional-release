@@ -60,21 +60,23 @@ export const describeCause = (cause: FailureCause): string => {
       return `the working job ended ${cause.jobResult}`;
     case "never-started":
       return "GitHub did not start the run";
-    case "not-claimed":
-      return `run ${cause.runId} completed without claiming the step`;
     case "no-work":
       return "no job of the hook's workflow ran in the run's latest attempt";
     case "report-lost":
       return cause.rerunnable === false
-        ? "the build's report did not arrive, and GitHub has no failed job to re-run for it"
+        ? "the build's report did not arrive, and GitHub has no failed report job to re-run"
         : "the build's report did not arrive";
     case "workflow-not-found":
       return `GitHub found no such workflow on the default branch: ${cause.message}`;
     case "dispatch-refused":
       return `GitHub refused the dispatch: ${cause.message}`;
     case "dispatch-unconfirmed":
-      return `GitHub did not confirm the dispatch (${cause.message}); look for the step's run in GitHub, or run the step's workflow by hand for the release`;
+      return cause.retryable
+        ? cause.message
+        : `GitHub did not confirm the dispatch (${cause.message}); look for the step's run in GitHub, or run the step's workflow by hand for the release`;
   }
+  // Older stored failures can outlive the code that produced them.
+  return "the step failed";
 };
 
 /** Whether the release holds for a person: a failed step or a refused gate. */
@@ -108,7 +110,12 @@ export const releaseStatus = (
       state: step.state,
       attempts: step.attempts,
       ...(runId === undefined ? {} : { runId }),
-      ...(step.cause ? { cause: describeCause(step.cause) } : {}),
+      ...(step.rerunUnconfirmed
+        ? {
+            cause:
+              "GitHub did not confirm which attempt Retry started. You can press Retry again.",
+          }
+        : step.cause && { cause: describeCause(step.cause) }),
       changedAt: step.changedAt,
     };
   });

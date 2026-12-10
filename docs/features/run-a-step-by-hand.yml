@@ -23,44 +23,24 @@ background:
     - given: The repository has adopted the release workflows.
     - and: A release exists with its version tag.
 rules:
-  - rule: Run names a release
-    description: A run by hand names the release it is for.
+  - rule: Tracked steps use the service's recorded attempt
+    description: >-
+      At the Tracked level and above, a working job asks Intentional Release whether it matches the step's recorded run and attempt. A run started by hand stops before work and directs the maintainer to the release check. To continue a failed step, the maintainer uses Retry on that check.
     scenarios:
       troubleshoot-a-step:
         steps:
           - given: The repository is at the Tracked level.
           - and: The release's smoke test failed.
-          - when: >-
-              The maintainer starts the smoke test workflow by hand, naming the
-              release.
-          - then: Intentional Release confirms the step may run, and it runs.
-          - and: When it succeeds, the release continues from the smoke test.
-  - rule: Same question as a dispatch
-    description: >-
-      At the Tracked level and above, a run by hand asks Intentional Release
-      whether the step may run for the release, as a run Intentional Release
-      starts does, so gates apply to it the same way.
-    scenarios:
-      gate-applies-to-a-run-by-hand:
-        steps:
-          - given: The repository is at the Gated level.
-          - and: >-
-              The release's build is staged and waits for production approval.
-          - when: >-
-              The maintainer starts the production deployment workflow by hand,
-              naming the release.
-          - then: Intentional Release reports that the step may not run yet.
-          - and: The workflow stops without deploying.
-          - and: The stopped run reports nothing to the release.
-          - and: The release still waits for production approval.
+          - when: The maintainer starts the smoke test workflow by hand for that release.
+          - then: The working job stops before the smoke test.
+          - and: The log directs the maintainer to Retry on the release check.
       run-by-hand-after-approval:
         steps:
           - given: The repository is at the Gated level.
           - and: Production was approved, and the production deployment failed.
-          - when: >-
-              The maintainer starts the production deployment workflow by hand,
-              naming the release.
-          - then: Intentional Release confirms the step may run, and it deploys.
+          - when: The maintainer starts the deployment workflow by hand for that release.
+          - then: The working job stops before deployment.
+          - and: The release remains held at the failed deployment.
   - rule: Versioned just runs
     description: >-
       At the Versioned level a run by hand runs without asking Intentional
@@ -95,6 +75,5 @@ rules:
               result.
   - rule: Run reports
     description: >-
-      A run by hand reports its result to the release like any other run of the
-      step.
+      At the Versioned level a run by hand reports its result to the release like any other run of the step.
     scenarios: {}

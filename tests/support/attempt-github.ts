@@ -182,11 +182,14 @@ export class AttemptGitHub extends FakeGitHub {
         : `started attempt ${attempt}, answer lost`,
     );
     return script === "started"
-      ? { outcome: "started" }
+      ? { outcome: "started", attempt }
       : { outcome: "unknown", message: "no answer" };
   }
 
-  async readRun(request: { runId: number }): Promise<RunReport> {
+  async readRun(request: {
+    runId: number;
+    attempt?: number;
+  }): Promise<RunReport> {
     this.reads.push(request.runId);
     this.tick();
     const attempts = this.truth.get(request.runId);
@@ -195,6 +198,7 @@ export class AttemptGitHub extends FakeGitHub {
     const served =
       (this.staleRead !== undefined &&
         attempts.find((attempt) => attempt.n === this.staleRead)) ||
+      attempts.find(({ n }) => n === request.attempt) ||
       latest;
     this.staleRead = undefined;
     this.lastServed = { runId: request.runId, attempt: served.n };

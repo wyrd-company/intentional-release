@@ -36,16 +36,30 @@ jobs:
           tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/toha" ./toha
           echo "$RUNNER_TEMP/toha" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/toha/toha" --version
+      - name: Render the release chain installer
+        shell: bash
+        run: |
+          template="$(pwd -P)/templates/release-chain"
+          fixture=tests/fixtures/release-chain
+          rendered="$(mktemp -d "$RUNNER_TEMP/release-chain.XXXXXXXX")"
+          git init --quiet "$rendered"
+          jq -n --arg template "$template" \
+            --slurpfile answers "$fixture/intentional-answers.json" \
+            --slurpfile model "$fixture/intentional-release-model.json" \
+            '{template: $template, answers: ($answers[0] + {release_model: $model[0]})}' |
+            toha apply "$template" "$rendered" --answers -
+          install=.github/actions/intentional-release/install
+          mkdir -p "$install"
+          cp "$rendered/$install/action.yml" "$install/action.yml"
+      - uses: ./.github/actions/intentional-release/install
+        with:
+          yq: "true"
       - name: Install the tools the release chain workflow tests run
         env:
-          INTENTIONAL_VERSION: "0.5.1"
-          INTENTIONAL_SHA256: b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2
           ACTIONLINT_VERSION: "1.7.12"
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
           SHELLCHECK_VERSION: "0.11.0"
           SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
-          YQ_VERSION: "4.54.3"
-          YQ_SHA256: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
         run: |
           tools="$RUNNER_TEMP/release-chain-tools"
           mkdir -p "$tools"
@@ -53,10 +67,6 @@ jobs:
             curl --fail --silent --show-error --location --output "$1" "$2"
             echo "$3  $1" | sha256sum --check --strict
           }
-          download "$tools/intentional.tar.gz" \
-            "https://github.com/wyrd-company/intentional/releases/download/$INTENTIONAL_VERSION/intentional-linux-x86_64.tar.gz" \
-            "$INTENTIONAL_SHA256"
-          tar --extract --gzip --file "$tools/intentional.tar.gz" --directory "$tools" --strip-components 1 intentional-linux-x86_64/intentional
           download "$tools/actionlint.tar.gz" \
             "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
             "$ACTIONLINT_SHA256"
@@ -65,15 +75,9 @@ jobs:
             "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz" \
             "$SHELLCHECK_SHA256"
           tar --extract --xz --file "$tools/shellcheck.tar.xz" --directory "$tools" --strip-components 1 "shellcheck-v$SHELLCHECK_VERSION/shellcheck"
-          download "$tools/yq" \
-            "https://github.com/mikefarah/yq/releases/download/v$YQ_VERSION/yq_linux_amd64" \
-            "$YQ_SHA256"
-          chmod +x "$tools/yq"
           echo "$tools" >> "$GITHUB_PATH"
-          "$tools/intentional" --version
           "$tools/actionlint" --version
           "$tools/shellcheck" --version
-          "$tools/yq" --version
       - run: corepack enable
       - run: task setup
       - run: task check

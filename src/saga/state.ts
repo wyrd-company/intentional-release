@@ -16,8 +16,6 @@ export type FailureCause =
   | { kind: "job"; jobResult: JobResult }
   /** GitHub reports the run as never started. */
   | { kind: "never-started" }
-  /** The run completed without claiming the step (Tracked and above). */
-  | { kind: "not-claimed"; runId: number }
   /**
    * `ran:<hook>` only: the run's latest attempt completed with no job of the
    * hook's workflow, so the hook did no work, whatever GitHub concluded.
@@ -34,8 +32,8 @@ export type FailureCause =
   | { kind: "workflow-not-found"; message: string }
   /** GitHub refused the dispatch. */
   | { kind: "dispatch-refused"; message: string }
-  /** Versioned only: GitHub did not confirm that the dispatch started a run. */
-  | { kind: "dispatch-unconfirmed"; message: string };
+  /** GitHub returned no run ID. Tracked steps can retry safely. */
+  | { kind: "dispatch-unconfirmed"; message: string; retryable?: true };
 
 /** What the saga knows of one attempt of a run. */
 export type AttemptKnown =
@@ -56,6 +54,8 @@ export interface RunRecord {
    * and which a report does not make the step's run (`dispatching`).
    */
   superseded?: true;
+  /** The current attempt authorized by the service. */
+  authorizedAttempt?: number;
   /**
    * What the saga knows of each attempt of the run it has seen, by attempt
    * number. The latest is the run's floor. Written only by attempts.ts.
@@ -77,6 +77,8 @@ export interface DispatchRecord {
    * `unknown`: whether a run started is unknown.
    */
   outcome: "queued" | "calling" | "started" | "deferred" | "unknown";
+  /** Unconfirmed dispatches before this command in the current retry series. */
+  unconfirmed?: number;
   /** When the saga recorded the dispatch. */
   at: string;
   /** When the saga started its call to GitHub. */
@@ -102,7 +104,7 @@ export interface StepRecord {
   dispatch?: DispatchRecord;
   /** Every run the saga knows of for the step. */
   runs: RunRecord[];
-  /** The run that claimed the step at dispatch verification. */
+  /** A run that was authorized by the legacy verification before upgrade. */
   claim?: number;
   /** The run whose result counts. */
   run?: number;
@@ -110,6 +112,8 @@ export interface StepRecord {
   cause?: FailureCause;
   /** The cause a re-run was sent to fix. */
   retrying?: FailureCause["kind"];
+  /** The service could not establish which attempt Retry started. */
+  rerunUnconfirmed?: true;
   /** Events from runs other than the step's run, recorded without effect. */
   ignored: { runId: number; type: string; at: string }[];
   /**

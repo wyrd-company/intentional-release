@@ -211,6 +211,8 @@ describe("release messages schema", () => {
       "plan",
       "plan-data",
       "verification-request",
+      "dispatch-check",
+      "dispatch-answer",
       "refusal",
     ]) {
       assert.ok(examples(definition).length > 0, `${definition} has examples`);

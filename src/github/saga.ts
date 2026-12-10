@@ -1,5 +1,5 @@
 import { DependencyFailure, logDependencyFailure } from "../failures.ts";
-import type { GitHub } from "../saga/ports.ts";
+import type { GitHub, RerunOutcome } from "../saga/ports.ts";
 import type { Registration } from "../state/repository-registrations.ts";
 import {
   type createGitHubApp,
@@ -8,10 +8,42 @@ import {
   type GitHubSagaRepository,
 } from "./app.ts";
 import { publishReleaseCheck } from "./release-check.ts";
-import { positiveInteger } from "./responses.ts";
+import { positiveInteger, requireOk } from "./responses.ts";
 import { readHookRun, readWorkflowRun } from "./run.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
+const ATTEMPT_LOOKUP_DELAYS_MS = [0, 250, 750, 1_500, 3_000];
+const MAX_ATTEMPTS_TO_INSPECT = 6;
+
+type RerunRequest = Parameters<GitHub["rerunFailedJobs"]>[0];
+
+async function readAttempt(
+  github: GitHubSagaRepository,
+  runId: number,
+  signal: AbortSignal,
+  attempt?: number,
+) {
+  const path = `/actions/runs/${runId}`;
+  const response = await github.request(
+    attempt === undefined ? path : `${path}/attempts/${attempt}`,
+    { signal },
+  );
+  requireOk(response, "workflow attempt");
+  const data = await response.json<{
+    id?: unknown;
+    run_attempt?: unknown;
+    triggering_actor?: { id?: unknown };
+  }>();
+  if (
+    data?.id !== runId ||
+    !positiveInteger(data.run_attempt) ||
+    (attempt !== undefined && data.run_attempt !== attempt)
+  )
+    throw new DependencyFailure(
+      "GitHub returned invalid workflow attempt data",
+    );
+  return { number: data.run_attempt, actor: data.triggering_actor?.id };
+}
 const noRegistration =
   "No matching GitHub App registration for the release repository";
 class UnregisteredRepository extends DependencyFailure {}
@@ -51,6 +83,9 @@ async function mutationRefusal(response: Response) {
 export function createSagaGitHub(
   app: ReturnType<typeof createGitHubApp>,
   getRegistration: (repositoryId: number) => Promise<Registration | undefined>,
+  appActorId?: number,
+  wait = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms)),
 ): GitHub {
   async function repository(
     {
@@ -105,6 +140,70 @@ export function createSagaGitHub(
     }
   }
 
+  async function rerun(
+    { runId, correlate, ...identity }: RerunRequest,
+    operation: "rerun" | "rerun-failed-jobs",
+  ) {
+    return mutate(
+      identity,
+      async (github, initialSignal): Promise<RerunOutcome> => {
+        let baseline: number | undefined;
+        if (correlate) {
+          if (!positiveInteger(appActorId))
+            return { outcome: "attempt-unconfirmed" };
+          try {
+            baseline = (await readAttempt(github, runId, initialSignal)).number;
+          } catch {
+            return { outcome: "attempt-unconfirmed" };
+          }
+        }
+        const reply = await github.request(
+          `/actions/runs/${runId}/${operation}`,
+          {
+            method: "POST",
+            signal:
+              baseline === undefined
+                ? initialSignal
+                : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          },
+        );
+        if (reply.status !== 201) return mutationRefusal(reply);
+        if (baseline === undefined) return { outcome: "started" };
+
+        // A 201 does not name the new attempt. Read the individual attempts
+        // after the baseline and accept a unique match to the service's App.
+        const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+        let inspected = baseline;
+        let matched: number | undefined;
+        try {
+          for (const delay of ATTEMPT_LOOKUP_DELAYS_MS) {
+            if (delay > 0) await wait(delay);
+            const latest = (await readAttempt(github, runId, signal)).number;
+            if (latest - baseline > MAX_ATTEMPTS_TO_INSPECT)
+              return { outcome: "attempt-unconfirmed" };
+            for (; inspected < latest; inspected += 1) {
+              const candidate = await readAttempt(
+                github,
+                runId,
+                signal,
+                inspected + 1,
+              );
+              if (candidate.actor !== appActorId) continue;
+              if (matched !== undefined)
+                return { outcome: "attempt-unconfirmed" };
+              matched = candidate.number;
+            }
+          }
+          return matched === undefined
+            ? { outcome: "attempt-unconfirmed" }
+            : { outcome: "started", attempt: matched };
+        } catch {
+          return { outcome: "attempt-unconfirmed" };
+        }
+      },
+    );
+  }
+
   return {
     dispatchWorkflow({ workflow, ref, inputs, ...identity }) {
       return mutate(
@@ -149,37 +248,24 @@ export function createSagaGitHub(
       );
     },
 
-    rerunFailedJobs({ runId, ...identity }) {
-      return mutate(identity, async (github, signal) => {
-        const response = await github.request(
-          `/actions/runs/${runId}/rerun-failed-jobs`,
-          { method: "POST", signal },
-        );
-        if (response.status === 201) return { outcome: "started" } as const;
-        return mutationRefusal(response);
-      });
+    rerunFailedJobs(request) {
+      return rerun(request, "rerun-failed-jobs");
     },
 
-    rerunAllJobs({ runId, ...identity }) {
-      return mutate(identity, async (github, signal) => {
-        const response = await github.request(`/actions/runs/${runId}/rerun`, {
-          method: "POST",
-          signal,
-        });
-        if (response.status === 201) return { outcome: "started" } as const;
-        return mutationRefusal(response);
-      });
+    rerunAllJobs(request) {
+      return rerun(request, "rerun");
     },
 
-    async readHookRun({ runId, ...identity }) {
-      return readHookRun(await repository(identity, "actions"), runId);
+    async readHookRun({ runId, attempt, ...identity }) {
+      return readHookRun(await repository(identity, "actions"), runId, attempt);
     },
 
-    async readRun({ runId, step, ...identity }) {
+    async readRun({ runId, step, attempt, ...identity }) {
       return readWorkflowRun(
         await repository(identity, "actions"),
         runId,
         step,
+        attempt,
       );
     },
 

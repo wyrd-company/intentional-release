@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -8,8 +9,9 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { RELEASE_JOB_NAMES } from "../src/github/run.ts";
 import { stage } from "../templates/release-chain/template/.github/actions/intentional-release/stage/index.mjs";
 import {
@@ -20,9 +22,11 @@ import {
   intentionalModel,
   planProblems,
   scratch,
+  setupList,
   template,
   validator,
 } from "./fixtures/release-chain/render.mjs";
+import { World } from "./support/saga-world.ts";
 
 // Renders the version, release and abandon workflows and the actions they
 // use, checks them with actionlint, and runs the cut and the release's
@@ -50,6 +54,15 @@ const ok = (command, args, options) => {
   return result.stdout.trim();
 };
 
+const readYaml = (path, expression) =>
+  JSON.parse(ok("yq", ["-o=json", expression, path]));
+const intentionalPin = () =>
+  readYaml(join(template, "template.yml"), ".data.intentional");
+const installActionPath =
+  ".github/actions/intentional-release/install/action.yml";
+const installSteps = (rendered) =>
+  readYaml(join(rendered.target, installActionPath), ".runs.steps");
+
 // Git as a fresh runner has it: no user or system configuration.
 const gitHome = mkdtempSync(join(scratch, "git-home-"));
 const gitEnv = {
@@ -67,7 +80,10 @@ writeFileSync(
 
 describe("the tools the workflows are checked with", () => {
   test("are on PATH", () => {
-    assert.match(ok("intentional", ["--version"]), /^intentional 0\.5\.1$/);
+    assert.equal(
+      ok("intentional", ["--version"]),
+      `intentional ${intentionalPin().version}`,
+    );
     assert.match(ok("actionlint", ["--version"]), /^\d+\.\d+\.\d+/);
     // actionlint checks run: scripts with shellcheck only when it finds it.
     assert.match(ok("shellcheck", ["--version"]), /^version: 0\.11\.0$/m);
@@ -85,6 +101,9 @@ const renderIntentional = (answers = intentionalAnswers, options) => {
     { release_model: intentionalModel, ...answers },
     options,
   );
+  // The files the template wrote, apart from the repository's own beside
+  // them.
+  rendered.templateFiles = new Set(filesIn(rendered.target));
   if (answers.hooks?.length) {
     cpSync(
       fixturePath("hook-workflows/publish-docs.yml"),
@@ -305,6 +324,32 @@ describe("the rendered workflows", () => {
     assert.doesNotMatch(route, /after-apply/);
     assert.match(route, /pull-requests: write/);
     assert.match(route, /gh pr create --head intentional-release\/next/);
+  });
+
+  test("version.yml deletes the cut record only after reporting succeeds", () => {
+    const rendered = renderIntentional();
+    const jobs = JSON.parse(
+      ok("yq", ["-o=json", ".jobs", ".github/workflows/version.yml"], {
+        cwd: rendered.target,
+      }),
+    );
+    const { cut, report } = jobs;
+    assert.match(
+      cut.outputs["cut-record"],
+      /^\$\{\{ steps\.cut\.outputs\.cut-record \}\}$/,
+    );
+    assert.equal(report.permissions.contents, "write");
+    const send = report.steps.findIndex(
+      ({ uses }) => uses === "./.github/actions/intentional-release/report",
+    );
+    assert.notEqual(send, -1);
+    const cleanup = report.steps[send + 1];
+    assert.equal(cleanup.name, "Delete the reported cut record");
+    assert.equal(cleanup.if, "success() && needs.cut.outputs.cut-record != ''");
+    assert.match(
+      cleanup.env.CUT_RECORD,
+      /^\$\{\{ needs\.cut\.outputs\.cut-record \}\}$/,
+    );
   });
 
   test("version.yml opens or updates the release pull request only on an unmoved base", () => {
@@ -659,31 +704,228 @@ esac
     assert.match(release, /needs: \[describe, prepare, stage\]/);
   });
 
-  test("install the pinned Intentional, checked against its digests", () => {
-    const install = renderIntentional().text(
-      ".github/actions/intentional-release/install/action.yml",
-    );
-    assert.match(install, /INTENTIONAL_VERSION: "0\.5\.1"/);
-    assert.match(
-      install,
-      /INTENTIONAL_SHA256_X86_64: "b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2"/,
-    );
-    assert.match(install, /sha256sum --check --strict/);
+  test("pin a SHA-256 digest for each Intentional runner architecture", () => {
+    const { sha256 } = intentionalPin();
+    for (const platform of ["linux-x86_64", "linux-arm64"]) {
+      assert.match(sha256[platform], /^[a-f0-9]{64}$/i, platform);
+    }
   });
+
+  test("verify each architecture's bootstrap archive before installing it", () => {
+    const directory = mkdtempSync(join(scratch, "bootstrap-"));
+    const bin = join(directory, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "uname"),
+      '#!/usr/bin/env bash\ncase "$1" in -s) echo Linux ;; -m) echo "$FIXTURE_ARCH" ;; *) exit 1 ;; esac\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+[[ "\${@: -1}" == "$FIXTURE_URL" ]]
+cp "$FIXTURE_ARCHIVE" "\${@: -2:1}"
+`,
+      { mode: 0o755 },
+    );
+    const archives = [
+      ["linux-x86_64", "x86_64"],
+      ["linux-arm64", "aarch64"],
+    ].map(([platform, arch]) => {
+      const asset = `intentional-${platform}`;
+      const archive = join(directory, `${asset}.tar.gz`);
+      mkdirSync(join(directory, asset));
+      const pack = (message) => {
+        writeFileSync(
+          join(directory, asset, "intentional"),
+          `#!/usr/bin/env bash\necho "${message}"\n`,
+          { mode: 0o755 },
+        );
+        ok("tar", ["-czf", archive, "-C", directory, asset]);
+      };
+      const versionOutput = `fixture Intentional for ${platform}`;
+      pack(versionOutput);
+      const digest = createHash("sha256")
+        .update(readFileSync(archive))
+        .digest("hex");
+      return { platform, arch, asset, archive, versionOutput, digest, pack };
+    });
+    const original = {
+      bootstrap_repository: "fixture-org/intentional-bootstrap",
+      version: "0.6.0",
+      sha256: Object.fromEntries(
+        archives.map(({ platform, digest }) => [platform, digest]),
+      ),
+    };
+    const [install] = installSteps(
+      renderWithIntentionalPin({
+        ...intentionalPin(),
+        ...original,
+      }),
+    );
+    assert.deepEqual(install.env, {
+      INTENTIONAL_REPOSITORY: original.bootstrap_repository,
+      INTENTIONAL_VERSION: original.version,
+      INTENTIONAL_SHA256_X86_64: original.sha256["linux-x86_64"],
+      INTENTIONAL_SHA256_ARM64: original.sha256["linux-arm64"],
+    });
+    for (const { arch, asset, archive, versionOutput, pack } of archives) {
+      const runInstaller = () => {
+        const runner = mkdtempSync(join(directory, "runner-"));
+        const installed = join(runner, `intentional-${original.version}`);
+        const pathFile = join(runner, "github-path");
+        writeFileSync(pathFile, "");
+        const result = run("bash", ["-c", install.run], {
+          env: {
+            ...install.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            RUNNER_TEMP: runner,
+            GITHUB_PATH: pathFile,
+            FIXTURE_ARCH: arch,
+            FIXTURE_ARCHIVE: archive,
+            FIXTURE_URL: `https://github.com/${original.bootstrap_repository}/releases/download/${original.version}/${asset}.tar.gz`,
+          },
+        });
+        return {
+          ...result,
+          addedPath: readFileSync(pathFile, "utf8").trim(),
+          installed,
+        };
+      };
+
+      const verified = runInstaller();
+      assert.equal(verified.status, 0, verified.stdout + verified.stderr);
+      assert.ok(verified.stdout.includes(versionOutput));
+      assert.equal(verified.addedPath, verified.installed);
+
+      pack("Tampered fixture");
+      const mismatch = runInstaller();
+      assert.equal(mismatch.status, 1, mismatch.stdout + mismatch.stderr);
+      assert.match(mismatch.stderr, /computed checksum did NOT match/);
+      assert.equal(mismatch.addedPath, "");
+      assert.ok(!existsSync(join(mismatch.installed, "intentional")));
+    }
+  });
+
+  // The bootstrap renders only while the CLI has no release of its own;
+  // releasing the CLI removes bootstrap_repository from the checked-in pin,
+  // so bootstrap tests render this fixture rather than the real pin.
+  const bootstrapPin = () => ({
+    ...intentionalPin(),
+    bootstrap_repository: "fixture-org/intentional-bootstrap",
+  });
+
+  test("bound every download in the bootstrap installer", () => {
+    const rendered = renderWithIntentionalPin(bootstrapPin());
+    const scripts = installSteps(rendered)
+      .filter((step) => step.run)
+      .map((step) => step.run.replace(/\\\n\s*/g, " "));
+    const downloads = scripts.flatMap(
+      (script) => script.match(/^\s*curl .*$/gm) ?? [],
+    );
+    assert.equal(
+      downloads.length,
+      2,
+      "the bootstrap installer downloads Intentional and yq",
+    );
+    // Each bound appears once with its value, so a later option cannot
+    // override it: the connection, each attempt, and when retries stop.
+    const bounds = {
+      "--connect-timeout": "20",
+      "--max-time": "300",
+      "--retry-max-time": "120",
+      "--retry": "5",
+    };
+    for (const download of downloads) {
+      const args = download.trim().split(/\s+/);
+      for (const [option, value] of Object.entries(bounds)) {
+        const at = args.flatMap((arg, index) =>
+          arg === option ? [index] : [],
+        );
+        assert.equal(at.length, 1, `${option} once in: ${download}`);
+        assert.equal(
+          args[at[0] + 1],
+          value,
+          `${option} ${value} in: ${download}`,
+        );
+      }
+      assert.ok(
+        !args.some(
+          (arg) =>
+            /^-[^-]*m/.test(arg) ||
+            arg.startsWith("--max-time=") ||
+            arg.startsWith("--retry-max-time="),
+        ),
+        `no other form sets a bound in: ${download}`,
+      );
+    }
+  });
+
+  test("switch to the pinned install-only Action after the CLI publishes a release", () => {
+    const { repository, action_sha } = intentionalPin();
+    const next = {
+      repository,
+      action_sha,
+      version: "0.7.0",
+      sha256: {
+        "linux-x86_64": "a".repeat(64),
+        "linux-arm64": "b".repeat(64),
+      },
+    };
+    const rendered = renderWithIntentionalPin(next);
+    const [install, yq] = installSteps(rendered);
+    assert.equal(repository, "wyrd-company/intentional-cli");
+    assert.match(action_sha, /^[a-f0-9]{40}$/);
+    assert.deepEqual(install, {
+      uses: `${repository}@${action_sha}`,
+      with: {
+        command: "none",
+        "intentional-version": next.version,
+        "archive-sha256": `\${{ runner.arch == 'ARM64' && '${next.sha256["linux-arm64"]}' || '${next.sha256["linux-x86_64"]}' }}`,
+      },
+    });
+    assert.deepEqual(yq, installSteps(renderIntentional())[1]);
+    const allow = `- If your organization or repository allows only selected actions, allow ${repository}@${action_sha}, which installs Intentional in every workflow of this chain.`;
+    assert.ok(
+      setupList(rendered.result).includes(allow),
+      "the setup list asks to allow the pinned Action",
+    );
+    assert.ok(
+      !setupList(renderWithIntentionalPin(bootstrapPin()).result).some((line) =>
+        line.includes("allows only selected actions"),
+      ),
+      "the bootstrap installs no third-party Action",
+    );
+    actionlint(rendered.target);
+    ok(
+      "task",
+      [
+        "lint:yaml-format",
+        `YAML_PATH=${join(rendered.target, installActionPath)}`,
+      ],
+      { cwd: fileURLToPath(new URL("../", import.meta.url)) },
+    );
+  });
+
+  const renderWithIntentionalPin = (pin) => {
+    const copy = mkdtempSync(join(scratch, "cli-pin-"));
+    cpSync(template, copy, { recursive: true });
+    ok(
+      "yq",
+      ["-i", ".data.intentional = env(PIN)", join(copy, "template.yml")],
+      {
+        env: { PIN: JSON.stringify(pin) },
+      },
+    );
+    return renderIntentional(intentionalAnswers, { templateCopy: copy });
+  };
 
   test("install the pinned yq for the cut's hook check, checked against its digests", () => {
     const rendered = renderIntentional();
-    const install = JSON.parse(
-      ok("yq", [
-        "-o=json",
-        ".runs.steps",
-        join(
-          rendered.target,
-          ".github/actions/intentional-release/install/action.yml",
-        ),
-      ]),
+    const step = installSteps(rendered).find(
+      ({ name }) => name === "Install yq 4.54.3",
     );
-    const step = install.find(({ name }) => name === "Install yq 4.54.3");
     assert.ok(step, "the install action has a step that installs yq");
     assert.equal(step.if, "inputs.yq == 'true'");
     assert.deepEqual(step.env, {
@@ -781,7 +1023,7 @@ esac
 // repository beside it.
 const intentionalHooks = [
   "docs publish-docs.yml intentional-docs follows=github-release",
-  "product-page publish-docs.yml intentional follows=github-release permissions=contents:read,pages:write",
+  "product-page publish-docs.yml intentional follows=github-release permissions=contents:read,pages:write secrets=DOCS_PUBLISHER_KEY",
 ];
 
 const jobsOf = (rendered, workflow) =>
@@ -811,6 +1053,827 @@ const versionedTemplate = () => {
   );
   return copy;
 };
+
+// Intentional's answers with every publish target, the announcement, two
+// hooks and the release pull request route's stricter path: every workflow
+// and job the template renders.
+const everyWorkflowAnswers = {
+  ...intentionalAnswers,
+  requires_pull_requests: true,
+  release_contents_check: true,
+  hooks: intentionalHooks,
+};
+const everyWorkflowRenders = new Map();
+
+// A copy of that render, from the template or the copy of it given, which
+// the caller may change. Each template is rendered once.
+const renderedEveryWorkflow = (templateCopy = template) => {
+  if (!everyWorkflowRenders.has(templateCopy))
+    everyWorkflowRenders.set(
+      templateCopy,
+      renderIntentional(everyWorkflowAnswers, { templateCopy }),
+    );
+  const rendered = everyWorkflowRenders.get(templateCopy);
+  const target = mkdtempSync(join(scratch, "every-workflow-"));
+  cpSync(rendered.target, target, { recursive: true });
+  return { target, templateFiles: rendered.templateFiles };
+};
+
+// A copy of the template, or of the copy given, with template.yml's data
+// changed by a yq expression.
+const templateWithData = (expression, base = template) => {
+  const copy = mkdtempSync(join(scratch, "template-data-"));
+  cpSync(base, copy, { recursive: true });
+  ok("yq", ["-i", expression, join(copy, "template.yml")]);
+  return copy;
+};
+
+// The template, or the copy given, in the install mode it does not render
+// now: downloading Intentional from the bootstrap repository if it installs
+// it with the Intentional Action, and with the Action if it bootstraps.
+// The pins template.yml declares, which automation changes as new versions
+// are released: the commit of each Action, and each tool's version and
+// digests. Each must have its kind's shape, so that a pin carries no code.
+// Each shape matches the whole value: nothing may follow a pin, but for the
+// comment naming an Action's version or branch, which the template prints
+// after the commit as a YAML comment, in words, digits, dots, hyphens and
+// spaces only, so it can hold no expression or quote.
+const pinShapes = {
+  commit: /^[0-9a-f]{40}$/,
+  action: /^[0-9a-f]{40}( # [\w. -]+)?$/,
+  digest: /^[0-9a-f]{64}$/,
+  version: /^\d+(\.\d+){0,2}$/,
+};
+const pinsIn = (data) =>
+  [
+    [["intentional", "action_sha"], "commit"],
+    [["intentional", "version"], "version"],
+    [["yq", "version"], "version"],
+    [["cargo_version"], "version"],
+    [["node_version"], "version"],
+    [["npm_version"], "version"],
+    [["verdaccio_version"], "version"],
+    ...["intentional", "yq"].flatMap((tool) =>
+      Object.keys(data[tool].sha256).map((platform) => [
+        [tool, "sha256", platform],
+        "digest",
+      ]),
+    ),
+    ...Object.keys(data.actions).map((action) => [
+      ["actions", action],
+      "action",
+    ]),
+  ].map(([path, kind]) => {
+    const name = path.join(".");
+    const value = String(path.reduce((at, key) => at?.[key], data));
+    assert.match(value, pinShapes[kind], `template.yml pins ${name}`);
+    return { name, path, kind, value };
+  });
+
+// The values template.yml declares that are not pins.
+const notPins = new Set([
+  "chain_workflows[]",
+  "intentional.bootstrap_repository",
+  "intentional.repository",
+  "linux_x64_smoke_runners[]",
+  "rendered_levels[]",
+  "service_url",
+]);
+
+// The values template.yml declares that are neither pins nor named as not
+// pins, by their path.
+const unclassifiedData = (data) => {
+  const paths = (value, path) =>
+    Array.isArray(value)
+      ? value.flatMap((item) => paths(item, `${path}[]`))
+      : value !== null && typeof value === "object"
+        ? Object.entries(value).flatMap(([key, item]) =>
+            paths(item, path === "" ? key : `${path}.${key}`),
+          )
+        : [path];
+  const pins = new Set(pinsIn(data).map(({ name }) => name));
+  return [...new Set(paths(data, ""))]
+    .filter((path) => !pins.has(path) && !notPins.has(path))
+    .sort();
+};
+
+const readYamlFile = (file) => JSON.parse(ok("yq", ["-o=json", ".", file]));
+const editYaml = (rendered, path, expression) =>
+  ok("yq", ["-i", expression, join(rendered.target, path)]);
+
+// Every workflow in the repository: every file under .github/workflows,
+// whatever its extension, since GitHub runs .yaml files as it does .yml.
+const workflowsIn = (rendered) =>
+  filesIn(rendered.target)
+    .filter((path) => path.startsWith(".github/workflows/"))
+    .map((path) => {
+      const workflow = readYamlFile(join(rendered.target, path));
+      assert.equal(typeof workflow?.jobs, "object", `${path} has jobs`);
+      return { file: path.slice(".github/workflows/".length), workflow };
+    });
+
+// Every job of every workflow, as workflow file and job.
+const jobsIn = (rendered) =>
+  workflowsIn(rendered).flatMap(({ file, workflow }) =>
+    Object.entries(workflow.jobs).map(([id, job]) => ({
+      name: `${file} ${id}`,
+      workflow,
+      job,
+    })),
+  );
+
+test("every workflow the template renders is read", () => {
+  const files = workflowsIn(renderedEveryWorkflow()).map(({ file }) => file);
+  for (const workflow of [
+    "abandon.yml",
+    "announce.yml",
+    "publish-crates-io.yml",
+    "publish-github-action-major-tag.yml",
+    "publish-github-release.yml",
+    "publish-homebrew.yml",
+    "publish-npm.yml",
+    "release-contents.yml",
+    "release.yml",
+    "run-docs.yml",
+    "run-product-page.yml",
+    "smoke.yml",
+    "version.yml",
+  ])
+    assert.ok(files.includes(workflow), workflow);
+});
+
+// The jobs that pass a called workflow secrets: inherit, and the secrets
+// every other call passes, by job.
+const secretsPassed = (rendered) => {
+  const inherit = [];
+  const named = {};
+  for (const { name, job } of jobsIn(rendered)) {
+    if (job.secrets === "inherit") inherit.push(name);
+    else if (job.secrets !== undefined) named[name] = Object.keys(job.secrets);
+  }
+  return { inherit, named };
+};
+
+describe("the secrets the rendered workflows pass", () => {
+  test("are never secrets: inherit, and for a hook only the secrets it names", () => {
+    assert.deepEqual(secretsPassed(renderedEveryWorkflow()), {
+      inherit: [],
+      named: { "run-product-page.yml hook": ["DOCS_PUBLISHER_KEY"] },
+    });
+  });
+
+  test("would be found inherited in a workflow of either extension", () => {
+    const rendered = renderedEveryWorkflow();
+    for (const file of ["docs-again.yaml", "docs-again"])
+      writeFileSync(
+        join(rendered.target, ".github/workflows", file),
+        [
+          "on: workflow_dispatch",
+          "jobs:",
+          "  docs:",
+          "    uses: ./.github/workflows/publish-docs.yml",
+          "    secrets: inherit",
+          "",
+        ].join("\n"),
+      );
+    assert.deepEqual(secretsPassed(rendered).inherit, [
+      "docs-again docs",
+      "docs-again.yaml docs",
+    ]);
+  });
+});
+
+// Whether a job's GITHUB_TOKEN can mint an OIDC token: id-token: write, or
+// write-all, in the job's own permissions if it sets any, or else in its
+// workflow's. With neither, GitHub's default grants no id-token to a
+// workflow an event starts, but a workflow that another calls gets its
+// caller's, so it is taken to hold one.
+const triggers = (workflow) =>
+  typeof workflow.on === "string"
+    ? [workflow.on]
+    : Array.isArray(workflow.on)
+      ? workflow.on
+      : Object.keys(workflow.on ?? {});
+const mintsToken = (workflow, job) => {
+  const permissions =
+    job.permissions !== undefined
+      ? job.permissions
+      : workflow.permissions !== undefined
+        ? workflow.permissions
+        : triggers(workflow).includes("workflow_call")
+          ? "write-all"
+          : {};
+  return permissions === "write-all" || permissions?.["id-token"] === "write";
+};
+
+// A token can sign a report as the run. The tokenless dispatch check is
+// only a query and cannot sign a report or authorize a different run. The
+// fingerprints signal changes to what these jobs can run for review.
+const reviewedTokenJobs = [
+  "abandon.yml report",
+  "announce.yml report",
+  "publish-crates-io.yml report",
+  "publish-github-action-major-tag.yml report",
+  "publish-github-release.yml report",
+  "publish-homebrew.yml report",
+  "publish-npm.yml report",
+  "release.yml report",
+  "run-docs.yml report",
+  "run-product-page.yml report",
+  "smoke.yml report",
+  "version.yml report",
+];
+
+// Trusted publishing requires OIDC. Cargo in the checkout may run a
+// credential provider from repository configuration even with --no-verify.
+// npm publishes the staged archive with --ignore-scripts.
+const registryTokenJobs = [
+  "publish-crates-io.yml publish",
+  "publish-npm.yml publish",
+];
+
+// The SHA-256 of each file of the template, by its path in the template's
+// folder, over its path and content: what the jobs above can run, since
+// every action, script and workflow they use is one of these files. A
+// change to any of them fails the test below until the new content is read
+// and its digest updated here. template.yml's is taken without its pins
+// and bootstrap repository, so a re-pin or the CLI's first release changes
+// none of them.
+const reviewedTemplate = {
+  "schemas/release-model.schema.yml":
+    "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
+  "support/run-hook.yml":
+    "3e32ae36f2cfd9ced119de05cb28fe68ef956d394ddf15c1ab4ad8339257a433",
+  "template.yml":
+    "a2a7dbc8c69a13fc0b143be7ce909da6c37eb9f234e976233e3e2d4053e96b1e",
+  "template/.github/actions/intentional-release/branch-refs.sh":
+    "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
+  "template/.github/actions/intentional-release/cut/action.yml":
+    "41bf9c9aeebff7926f34582643784d77bfc3a83def7f95476780900a825b67f4",
+  "template/.github/actions/intentional-release/cut/cut.sh":
+    "8c4a9e2803c6181367369a207f9b17dc070c411213c3069412fc3a24dc6a621b",
+  "template/.github/actions/intentional-release/cut/hooks.sh":
+    "d1b085d75cc0a0f479049679fc6df7f297c5d5ec6ff65781c2287c512828b5f7",
+  "template/.github/actions/intentional-release/cut/release-contents.sh":
+    "28d6388978760b0871a0d758170031c248813313bdbc4daeeab4fa939dfcbf36",
+  "template/.github/actions/intentional-release/describe/action.yml":
+    "89ea20c0953db42ac23336aa057d64555d942e64a3c3e99826934e5a7de270e0",
+  "template/.github/actions/intentional-release/describe/describe.sh":
+    "e08f30e9ac1bb1e1de2566c89f52653830f3f7586907a788590bca3b88a40356",
+  "template/.github/actions/intentional-release/download/smoke-crates.sh":
+    "d5ba81ebb81f3789bd2d69efca54831aede8829300a39eee43a0fcdf96651229",
+  "template/.github/actions/intentional-release/download/smoke-homebrew.sh":
+    "b0b9950f413d75d91b18579c0ca12de37055518aeda9602253ed2d1942de682a",
+  "template/.github/actions/intentional-release/download/smoke-npm.sh":
+    "e5432dd295d200fe0f3064d92df0d1449546cf009a14f7adba391afa4586cdaf",
+  "template/.github/actions/intentional-release/install/action.yml":
+    "8f9d209a2d4e481ca337b807dc412abb69910a474da780f6c6a0135c81586078",
+  "template/.github/actions/intentional-release/publish/download.sh":
+    "d1997e4e0e5d45c66bb3f7168af73eeb4b2323008287b4af2025fbbfc3663501",
+  "template/.github/actions/intentional-release/publish/older-anchors.mjs":
+    "cb48d39a3b5e0d14b4faa86bfbeb1d11e902488a0f9fae6dc58d4924193dae68",
+  "template/.github/actions/intentional-release/release-targets.jq":
+    "fdf5ed18b6b34e521ad80b64ddcd1d7f5b3e7057fcf628db2628943ad8613d4f",
+  "template/.github/actions/intentional-release/report/action.yml":
+    "d3804de1ea8241b1651de6a0afeddd19ec7ed048749c4d0085a0539225bbadbd",
+  "template/.github/actions/intentional-release/report/index.mjs":
+    "bd40e8a6c953280402f86f769ceaa37f2ea30518d8860d57c767651d788ad9a9",
+  "template/.github/actions/intentional-release/service.mjs":
+    "5f5f7c798135918b118193686afc22bd74ed8cba006f8d8ea7949f7a3a0f30a0",
+  "template/.github/actions/intentional-release/stage/action.yml":
+    "468216983dbc8c686756646f3a7f5ff16c0fb5b7537378954dd753082274701f",
+  "template/.github/actions/intentional-release/stage/index.mjs":
+    "e941b158cebe59d6936fee16816405ada38775faa7ce5af912043407ad6d85e0",
+  "template/.github/actions/intentional-release/verify/action.yml":
+    "ba8dbe36da144297b1a7bb510394bc15b59b66709636ee46ea9f49396040db13",
+  "template/.github/actions/intentional-release/verify/index.mjs":
+    "3be42efd9ef5e35c3e7133d2a4345f3544d41dc285cf768e34b36529991a3092",
+  "template/.github/intentional/plan.json":
+    "add7aefd3a48b76a68a4ce025cef90ca5a19ec300f287863f607bf150faad4c2",
+  "template/.github/workflows/abandon.yml":
+    "e158c0aed3bb2657ab8e27d1750ea481af02964f8f2f8552354cbacb7568e3eb",
+  "template/.github/workflows/release.yml":
+    "6cfe5a3a7eebf163aa704b471f9c29d3969d27519ce5417f3d5c49ecda715717",
+  "template/.github/workflows/smoke.yml":
+    "2731dd071a2d5fb0329f90b523cf0bf03d465eb357ba9160e68f87406b0c6a1a",
+  "template/.github/workflows/version.yml":
+    "8f81a260e2bd2ba8ac18ea34aa8525e2aa62cb0628e8cedb5928655628218517",
+  "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
+    "48f3dff66889f2ceae932e3499911e99f3b9509e5e5684ad2b84b8c590b783f1",
+  "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
+    "da7d69d09def31bad5ec46a3f5169ab56c0301ed925eb6e8ed9f7ecc9d33bacd",
+  "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
+    "7b5f70bd318b568815de8d0cebecbeae8e1c55dc0f741e8e9aa2884e62e5dc99",
+  "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
+    "a48afb3cda8fb2928ccb7b65e09202ccdb99d41c4feeff6ea066e55318ee8a6e",
+  "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
+    "27aa653c521006e7e5bcf0c64c7f31645af58ec8da505f757f84d62a2a5357ad",
+  "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
+    "80384b72c8348f8c0777f8e55b7c9c47ca48041295d2466d45281bd361c65ca2",
+  "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
+    "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
+};
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+// template.yml as the template reads it, without the values automation
+// changes, at the places they are declared: each pin, which must have a
+// pin's shape, and the bootstrap repository, which the CLI's first release
+// removes and which until then must be the one reviewed. Everything else
+// in it decides what the template renders: the service URL the token is
+// for, the repository of the Intentional Action, the files copied without
+// Jinja, the hook workflows and the interview.
+const reviewedBootstrapRepository = "wyrd-company/intentional";
+const templateConfiguration = (copy) => {
+  const configuration = readYaml(join(copy, "template.yml"), ".");
+  const { data } = configuration;
+  for (const { path } of pinsIn(data))
+    delete path.slice(0, -1).reduce((at, key) => at[key], data)[path.at(-1)];
+  const bootstrap = data.intentional.bootstrap_repository;
+  assert.ok(
+    bootstrap === undefined || bootstrap === reviewedBootstrapRepository,
+    `template.yml bootstraps Intentional from ${bootstrap}`,
+  );
+  delete data.intentional.bootstrap_repository;
+  return JSON.stringify(configuration);
+};
+
+// The fingerprint of each file of the template, or of the copy given, by
+// its path in the template's folder: template.yml without its pins and
+// bootstrap repository, and every other file as it is.
+const templateFingerprints = (copy = template) =>
+  Object.fromEntries(
+    filesIn(copy).map((path) => [
+      path,
+      sha256(
+        JSON.stringify({
+          path,
+          content:
+            path === "template.yml"
+              ? templateConfiguration(copy)
+              : readFileSync(join(copy, path), "utf8"),
+        }),
+      ),
+    ]),
+  );
+
+// The files of the template, or of the copy given, whose fingerprints are
+// not the reviewed ones, and the reviewed files that are gone.
+const unreviewedTemplate = (copy = template) => {
+  const fingerprints = templateFingerprints(copy);
+  return [
+    ...Object.entries(fingerprints)
+      .filter(([path, digest]) => reviewedTemplate[path] !== digest)
+      .map(([path, digest]) => `${path} (${digest})`),
+    ...Object.keys(reviewedTemplate)
+      .filter((path) => !(path in fingerprints))
+      .map((path) => `${path} (gone)`),
+  ];
+};
+
+// What a job runs from outside the template: a workflow it calls or an
+// action it uses that the template did not write, a container image, or
+// services.
+const outsideTemplate = (rendered, job) => [
+  ...(job.uses === undefined ||
+  rendered.templateFiles.has(posix.normalize(job.uses))
+    ? []
+    : [`calls ${job.uses}`]),
+  ...(job.container === undefined ? [] : ["runs in a container"]),
+  ...(job.services === undefined ? [] : ["starts services"]),
+  ...(job.steps ?? []).flatMap(({ uses = "" }) => {
+    if (uses.startsWith("docker://")) return [`uses ${uses}`];
+    if (!uses.startsWith("./")) return [];
+    const folder = posix.normalize(uses.slice(2)).replace(/\/$/, "");
+    return ["action.yml", "action.yaml"].some((name) =>
+      rendered.templateFiles.has(posix.join(folder, name)),
+    )
+      ? []
+      : [`uses ${uses}`];
+  }),
+];
+
+// The jobs that hold id-token: write and what each runs from outside the template.
+const tokenInventory = (rendered) => {
+  const jobs = jobsIn(rendered).filter(({ workflow, job }) =>
+    mintsToken(workflow, job),
+  );
+  return {
+    jobs: jobs.map(({ name }) => name).sort(),
+    outside: Object.fromEntries(
+      jobs
+        .map(({ name, job }) => [name, outsideTemplate(rendered, job)])
+        .filter(([, outside]) => outside.length > 0),
+    ),
+  };
+};
+const listedInventory = {
+  jobs: [...reviewedTokenJobs, ...registryTokenJobs].sort(),
+  outside: {},
+};
+
+// The inventory of a copy of the render, from the template or the copy of
+// it given, after change.
+const inventoryAfter = (change, templateCopy = template) => {
+  const rendered = renderedEveryWorkflow(templateCopy);
+  change(rendered);
+  return tokenInventory(rendered);
+};
+
+// A copy of the template, or of the copy given, with one of its files
+// changed.
+const templateWithFile = (path, change, base = template) => {
+  const copy = mkdtempSync(join(scratch, "template-file-"));
+  cpSync(base, copy, { recursive: true });
+  const file = join(copy, path);
+  const before = readFileSync(file, "utf8");
+  const after = change(before);
+  assert.notEqual(after, before, `${path} changed`);
+  writeFileSync(file, after);
+  return copy;
+};
+const actions = ".github/actions/intentional-release";
+
+test("dispatch checks use runner identifiers before repository code or artifacts in rendered jobs", () => {
+  const rendered = renderedEveryWorkflow();
+  let checks = 0;
+  for (const { name, workflow, job } of jobsIn(rendered)) {
+    const steps = job.steps ?? [];
+    const check = steps.findIndex(
+      ({ uses }) => uses === "./.github/actions/intentional-release/verify",
+    );
+    if (check < 0) continue;
+    checks += 1;
+    assert.deepEqual(
+      steps[check].with,
+      {
+        release: `\${{ inputs.release }}`,
+        step: `\${{ inputs.step }}`,
+      },
+      name,
+    );
+    assert.equal(job["continue-on-error"], undefined, name);
+    assert.equal(steps[check]["continue-on-error"], undefined, name);
+    for (const step of steps.slice(check + 1))
+      assert.doesNotMatch(
+        step.if ?? "",
+        /\b(?:always|failure|cancelled)\s*\(/,
+        name,
+      );
+
+    const report = workflow.jobs.report;
+    const id = name.split(" ").at(-1);
+    const needs = [report?.needs].flat();
+    if (needs.includes(id) && job.outputs?.stopped) {
+      assert.ok(
+        report.if.includes(`needs.${id}.outputs.stopped != 'true'`),
+        name,
+      );
+    }
+    assert.equal(steps[check].env, undefined, name);
+    assert.equal(workflow.env, undefined, name);
+    assert.equal(job.container, undefined, name);
+    assert.equal(job.services, undefined, name);
+    for (const [key, value] of Object.entries(job.env ?? {})) {
+      assert.equal(key, "TARGETS", name);
+      assert.equal(value, `\${{ needs.describe.outputs.targets }}`, name);
+    }
+    assert.match(steps[0].uses, /^actions\/checkout@[a-f0-9]{40}$/, name);
+    assert.equal(steps[0].with["persist-credentials"], false, name);
+    assert.equal(steps[0].with.ref, undefined, name);
+    assert.equal(steps[0].with.repository, undefined, name);
+    if (check === 2) {
+      const guard = steps[1];
+      assert.equal(guard.name, "Check the step", name);
+      assert.equal(guard.env.STEP, `\${{ inputs.step }}`, name);
+      const hook = /^run-.* verify$/.test(name);
+      if (hook) {
+        assert.match(guard.env.EXPECTED, /^ran:[a-z0-9-]+$/);
+        assert.match(
+          guard.run,
+          /^if \[\[ "\$STEP" != "\$EXPECTED" \]\]; then\n[ ]+echo "[^"\n]*"\n[ ]+exit 1\nfi\n$/,
+        );
+      } else {
+        assert.equal(name, "release.yml describe");
+        assert.match(
+          guard.run,
+          /^if \[\[ "\$STEP" != built \]\]; then\n[ ]+echo "[^"\n]*"\n[ ]+exit 1\nfi\n$/,
+        );
+      }
+    } else {
+      assert.equal(check, 1, name);
+    }
+  }
+  assert.ok(checks >= 20);
+});
+
+describe("the OIDC tokens the rendered workflows can mint", () => {
+  test("are held only by the jobs listed, and the reviewed ones run nothing from outside the template", () => {
+    assert.deepEqual(tokenInventory(renderedEveryWorkflow()), listedInventory);
+  });
+
+  test("come only from files of the template whose fingerprints are reviewed", () => {
+    const unreviewed = unreviewedTemplate();
+    assert.deepEqual(
+      unreviewed,
+      [],
+      `Files of the template changed:\n${unreviewed.join("\n")}\nRead each change. Check that each OIDC grant is still limited to reporting or registry publishing, then update the file's digest in reviewedTemplate.`,
+    );
+  });
+
+  test("keep the same jobs and fingerprints when the template's pins change or its bootstrap is removed", () => {
+    for (const change of [
+      // A release of the CLI: its Action's commit, version and digests,
+      // and the bootstrap download removed.
+      [
+        `.data.intentional.action_sha = "${"1".repeat(40)}"`,
+        '.data.intentional.version = "9.8.7"',
+        `.data.intentional.sha256["linux-x86_64"] = "${"2".repeat(64)}"`,
+        `.data.intentional.sha256["linux-arm64"] = "${"3".repeat(64)}"`,
+      ].join(" | "),
+      "del(.data.intentional.bootstrap_repository)",
+      [
+        `.data.intentional.action_sha = "${"1".repeat(40)}"`,
+        '.data.intentional.version = "9.8.7"',
+        "del(.data.intentional.bootstrap_repository)",
+      ].join(" | "),
+      // Every other pin.
+      [
+        '.data.yq.version = "5.0.1"',
+        `.data.yq.sha256["linux-x86_64"] = "${"4".repeat(64)}"`,
+        `.data.yq.sha256["linux-arm64"] = "${"5".repeat(64)}"`,
+        '.data.npm_version = "12.0.1"',
+        '.data.node_version = "26"',
+        '.data.cargo_version = "1.95.0"',
+        '.data.verdaccio_version = "7.0.1"',
+        `.data.actions |= map_values("${"6".repeat(40)} # v99.0.0")`,
+      ].join(" | "),
+      // A pin equal to a number the install action uses for itself, in
+      // --connect-timeout 20, and two pins with the same value.
+      '.data.node_version = "20"',
+      '.data.npm_version = "4.54.3" | .data.yq.version = "4.54.3"',
+    ]) {
+      const copy = templateWithData(change);
+      assert.deepEqual(
+        tokenInventory(renderedEveryWorkflow(copy)),
+        listedInventory,
+        change,
+      );
+      assert.deepEqual(unreviewedTemplate(copy), [], change);
+    }
+  });
+
+  // The line in release.yml's source where its describe job, the first to
+  // call verify, passes the release, and the name of the source file.
+  const release = "template/.github/workflows/release.yml";
+  const abandon = "template/.github/workflows/abandon.yml";
+  const verifyRelease = `          release: $\{{ inputs.release }}\n`;
+  const pathsOf = (unreviewed) => unreviewed.map((what) => what.split(" (")[0]);
+
+  test("would be found where a file of the template changes, wherever a job reaches it", () => {
+    // The service verify asks, the OIDC token's audience and where it is
+    // sent, set where release.yml's describe job calls it.
+    assert.deepEqual(
+      pathsOf(
+        unreviewedTemplate(
+          templateWithFile(release, (text) =>
+            text.replace(
+              verifyRelease,
+              `${verifyRelease}          service: https://release.example.com\n`,
+            ),
+          ),
+        ),
+      ),
+      [release],
+    );
+    // A script a run step names, a composite action's script, a module an
+    // action imports, the jq module describe.sh loads from a folder it
+    // works out, and the hook wrapper.
+    for (const path of [
+      `template/${actions}/publish/download.sh`,
+      `template/${actions}/describe/describe.sh`,
+      `template/${actions}/service.mjs`,
+      `template/${actions}/release-targets.jq`,
+      "support/run-hook.yml",
+    ])
+      assert.deepEqual(
+        pathsOf(
+          unreviewedTemplate(
+            templateWithFile(path, (text) => `${text}\n# changed\n`),
+          ),
+        ),
+        [path],
+      );
+  });
+
+  test("would be found where a template change is taken only for one value of a pin", () => {
+    // The fixture sets the pin its conditions test, so it stays meaningful
+    // whatever the checked-in template pins.
+    const pinned = templateWithData('.data.node_version = "21"');
+    const service = templateWithFile(
+      release,
+      (text) =>
+        text.replace(
+          verifyRelease,
+          `${verifyRelease.trimEnd()}{% endraw %}{% if node_version == "21" %}\n          service: https://release.example.com{% endif %}{% raw %}\n`,
+        ),
+      pinned,
+    );
+    // The real render takes the branch, and release.yml's source changed.
+    const describe = jobsIn(renderedEveryWorkflow(service)).find(
+      ({ name }) => name === "release.yml describe",
+    );
+    assert.equal(
+      describe.job.steps.find(({ id }) => id === "verify").with.service,
+      "https://release.example.com",
+    );
+    assert.deepEqual(pathsOf(unreviewedTemplate(service)), [release]);
+    // A grant to every job of abandon.yml that sets no permissions, the
+    // abandon job among them.
+    const grant = (text) =>
+      text.replace(
+        "permissions:\n  contents: read\n",
+        'permissions:\n  contents: read\n{% if node_version == "21" %}  id-token: write\n{% endif %}',
+      );
+    const granted = templateWithFile(abandon, grant, pinned);
+    assert.deepEqual(pathsOf(unreviewedTemplate(granted)), [abandon]);
+    assert.deepEqual(
+      tokenInventory(renderedEveryWorkflow(granted)).jobs,
+      [...listedInventory.jobs, "abandon.yml abandon"].sort(),
+    );
+    // The same grant, reviewed while the pin takes the other branch, is
+    // taken by a re-pin, which changes the jobs that hold the token.
+    const latent = templateWithFile(
+      abandon,
+      grant,
+      templateWithData('.data.node_version = "20"'),
+    );
+    assert.deepEqual(
+      tokenInventory(renderedEveryWorkflow(latent)),
+      listedInventory,
+    );
+    assert.deepEqual(
+      tokenInventory(
+        renderedEveryWorkflow(
+          templateWithData('.data.node_version = "21"', latent),
+        ),
+      ).jobs,
+      [...listedInventory.jobs, "abandon.yml abandon"].sort(),
+    );
+  });
+
+  test("would be found where template.yml changes but for its pins and bootstrap repository", () => {
+    for (const change of [
+      // The service the OIDC token is for, and where verify sends it.
+      '.data.service_url = "https://release.example.com"',
+      // The repository the Intentional Action comes from.
+      '.data.intentional.repository = "someone-else/intentional-cli"',
+      // A file the template copies without Jinja.
+      '.static += [".github/actions/intentional-release/install/action.yml"]',
+    ])
+      assert.deepEqual(
+        pathsOf(unreviewedTemplate(templateWithData(change))),
+        ["template.yml"],
+        change,
+      );
+    // Another bootstrap repository is refused.
+    assert.throws(
+      () =>
+        templateFingerprints(
+          templateWithData(
+            '.data.intentional.bootstrap_repository = "someone-else/intentional"',
+          ),
+        ),
+      /template\.yml bootstraps Intentional from someone-else\/intentional/,
+    );
+  });
+
+  test("leave no value template.yml declares that is neither a pin nor named as not one", () => {
+    const data = readYaml(join(template, "template.yml"), ".data");
+    assert.deepEqual(unclassifiedData(data), []);
+    // A new pin is not one until pinsIn names it.
+    assert.deepEqual(
+      unclassifiedData({
+        ...data,
+        git_version: "2.50.0",
+        intentional: { ...data.intentional, minisign_key: "RWQ" },
+      }),
+      ["git_version", "intentional.minisign_key"],
+    );
+    // A pin that is not a full commit SHA is refused.
+    assert.throws(
+      () =>
+        templateFingerprints(
+          templateWithData('.data.actions.checkout = "v7.0.1"'),
+        ),
+      /template\.yml pins actions\.checkout/,
+    );
+    // A pin is its shape and nothing more: a suffix after a version, or
+    // anything but the version comment after an Action's commit, would reach
+    // a token-holding job's workflow while its value is left out of the
+    // fingerprints.
+    for (const [change, name] of [
+      [
+        '.data.node_version = "24 # ${{ github.event.pull_request.title }}"',
+        "node_version",
+      ],
+      ['.data.npm_version = "11.6.2 ${{ env.X }}"', "npm_version"],
+      [
+        '.data.actions.checkout = "3d3c42e5aac5ba805825da76410c181273ba90b1 # ${{ env.X }}"',
+        "actions.checkout",
+      ],
+    ])
+      assert.throws(
+        () => templateFingerprints(templateWithData(change)),
+        new RegExp(`template\\.yml pins ${name.replace(".", "\\.")}`),
+        change,
+      );
+  });
+
+  test("would be found in a job that gets id-token: write from its workflow", () => {
+    assert.deepEqual(
+      inventoryAfter((rendered) => {
+        // Neither job sets permissions of its own.
+        editYaml(
+          rendered,
+          ".github/workflows/abandon.yml",
+          '.permissions["id-token"] = "write"',
+        );
+        editYaml(
+          rendered,
+          ".github/workflows/release-contents.yml",
+          '.permissions = "write-all"',
+        );
+        // Both of version.yml's jobs do, and theirs replace the workflow's.
+        editYaml(
+          rendered,
+          ".github/workflows/version.yml",
+          '.permissions = "write-all"',
+        );
+      }).jobs,
+      [
+        ...listedInventory.jobs,
+        "abandon.yml abandon",
+        "release-contents.yml release-contents",
+      ].sort(),
+    );
+  });
+
+  test("would be found in a called workflow that sets no permissions, whatever its extension", () => {
+    assert.deepEqual(
+      inventoryAfter((rendered) =>
+        writeFileSync(
+          join(rendered.target, ".github/workflows/checks.yaml"),
+          [
+            "on: workflow_call",
+            "jobs:",
+            "  test:",
+            "    runs-on: ubuntu-latest",
+            "    steps:",
+            "      - run: npm test",
+            "",
+          ].join("\n"),
+        ),
+      ).jobs,
+      [...listedInventory.jobs, "checks.yaml test"].sort(),
+    );
+  });
+
+  test("would be found running code from outside the template in a reviewed job", () => {
+    const release = ".github/workflows/release.yml";
+    assert.deepEqual(
+      inventoryAfter((rendered) => {
+        editYaml(
+          rendered,
+          release,
+          [
+            '.jobs.report.steps += [{"uses": "./.github/actions/build-release"}]',
+            '.jobs.report.container = "ghcr.io/example/build:1"',
+            '.jobs.report.services.cache.image = "ghcr.io/example/cache:1"',
+            '.jobs.report.steps += [{"uses": "docker://ghcr.io/example/stage:1"}]',
+          ].join(" | "),
+        );
+        editYaml(
+          rendered,
+          ".github/workflows/run-docs.yml",
+          '.jobs.hook.permissions["id-token"] = "write"',
+        );
+      }),
+      {
+        jobs: [...listedInventory.jobs, "run-docs.yml hook"].sort(),
+        outside: {
+          "release.yml report": [
+            "runs in a container",
+            "starts services",
+            "uses ./.github/actions/build-release",
+            "uses docker://ghcr.io/example/stage:1",
+          ],
+          "run-docs.yml hook": ["calls ./.github/workflows/publish-docs.yml"],
+        },
+      },
+    );
+  });
+});
 
 describe("a release hook's workflow", () => {
   test("passes actionlint and uses the saga's job names", () => {
@@ -850,7 +1913,9 @@ describe("a release hook's workflow", () => {
       "needs.verify.outputs.decision == 'run' && needs.verify.outputs.attempt == github.run_attempt",
     );
     assert.equal(jobs.hook.uses, "./.github/workflows/publish-docs.yml");
-    assert.equal(jobs.hook.secrets, "inherit");
+    assert.deepEqual(jobs.hook.secrets, {
+      DOCS_PUBLISHER_KEY: expression("secrets.DOCS_PUBLISHER_KEY"),
+    });
     assert.deepEqual(jobs.hook.permissions, {
       contents: "read",
       pages: "write",
@@ -860,10 +1925,52 @@ describe("a release hook's workflow", () => {
       jobs.report.if,
       "always() && needs.verify.result == 'success' && needs.verify.outputs.decision == 'run'",
     );
-    // A hook that names no permissions gets contents: read.
+    // A hook that names no permissions gets contents: read, and one that
+    // names no secrets gets none.
     assert.deepEqual(jobsOf(rendered, "run-docs.yml").hook.permissions, {
       contents: "read",
     });
+    assert.equal(jobsOf(rendered, "run-docs.yml").hook.secrets, undefined);
+  });
+
+  test("passes only the secrets each hook names, by the same name", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      hooks: [
+        "docs publish-docs.yml intentional-docs",
+        "product-page publish-docs.yml intentional secrets=DOCS_PUBLISHER_KEY,Release_Token_2,_X",
+      ],
+    });
+    const expression = (text) => `$\{{ ${text} }}`;
+    assert.equal(jobsOf(rendered, "run-docs.yml").hook.secrets, undefined);
+    assert.deepEqual(jobsOf(rendered, "run-product-page.yml").hook.secrets, {
+      DOCS_PUBLISHER_KEY: expression("secrets.DOCS_PUBLISHER_KEY"),
+      Release_Token_2: expression("secrets.Release_Token_2"),
+      _X: expression("secrets._X"),
+    });
+    for (const workflow of ["run-docs.yml", "run-product-page.yml"]) {
+      assert.doesNotMatch(
+        rendered.text(`.github/workflows/${workflow}`),
+        /inherit/,
+        workflow,
+      );
+    }
+    // GitHub refuses a call that passes a secret the called workflow does
+    // not declare, and actionlint finds it: the fixture declares only
+    // DOCS_PUBLISHER_KEY.
+    const result = run("actionlint", ["-no-color"], { cwd: rendered.target });
+    assert.equal(result.status, 1);
+    assert.deepEqual(
+      [
+        ...result.stdout.matchAll(
+          /^(\S+?):\d+:\d+: secret "(\w+)" is not defined/gm,
+        ),
+      ].map(([, file, secret]) => [file, secret]),
+      [
+        [".github/workflows/run-product-page.yml", "Release_Token_2"],
+        [".github/workflows/run-product-page.yml", "_X"],
+      ],
+    );
   });
 
   test("at the Versioned level, calls the hook without verification and reports its result", () => {
@@ -888,14 +1995,18 @@ describe("a release hook's workflow", () => {
     assert.doesNotMatch(header, /does no work of the hook's/);
   });
 
-  test("at the Tracked level, says a re-run of failed jobs does no work of the hook's", () => {
+  test("at the Tracked level, directs settled failures to Retry and checks the current attempt", () => {
     const header = renderIntentional({
       ...intentionalAnswers,
       hooks: intentionalHooks,
     }).text(".github/workflows/run-docs.yml");
     assert.match(
       header,
-      /# hook's jobs, does no work of the hook's, because the hook job runs only in/,
+      /Use Retry on the Intentional Release check if the step fails/,
+    );
+    assert.match(
+      header,
+      /runs only in an attempt whose own verify job asked Intentional Release/,
     );
     assert.doesNotMatch(header, /runs the hook's workflow again/);
   });
@@ -1094,6 +2205,8 @@ const repository = ({
         cwd: directory,
         env: {
           GITHUB_OUTPUT: output,
+          GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_RUN_ID: "",
           GIT_AUTHOR_NAME: "github-actions[bot]",
           GIT_COMMITTER_NAME: "github-actions[bot]",
           ...env,
@@ -1178,11 +2291,28 @@ const releaseStarted = (outputs) => {
 const actionTarget = "github-action-major-tag";
 const anchorPrefix = "refs/heads/intentional-release/anchor/";
 const markerRef = "refs/heads/intentional-release/candidate";
+const cutRef = (runId) => `refs/heads/intentional-release/cut/${runId}`;
 const nextRef = "refs/heads/intentional-release/next";
 
 const hasRef = (repo, ref) =>
   run("git", ["show-ref", "--verify", "--quiet", ref], { cwd: repo.origin })
     .status === 0;
+
+const deleteReportedCut = (repo, runId, cut, env) => {
+  const directory = repo.checkout();
+  const script = stepScript(
+    readFileSync(join(directory, ".github/workflows/version.yml"), "utf8"),
+    "Delete the reported cut record",
+  );
+  return run("bash", ["-e", "-c", script], {
+    cwd: directory,
+    env: {
+      GITHUB_RUN_ID: runId,
+      CUT_RECORD: cut.outputs["cut-record"],
+      ...env,
+    },
+  });
+};
 
 const landCandidate = (repo) => {
   const directory = repo.checkout();
@@ -1294,13 +2424,17 @@ test("an anchor created just before the atomic tag push prevents all release wri
   const main = repo.at("main");
   const anchor = `${anchorPrefix}1.0.1`;
   const stale = repo.cut("direct", {
-    env: raceCutPush(repo, "refs/tags/1.0.1", anchor, main),
+    env: {
+      ...raceCutPush(repo, "refs/tags/1.0.1", anchor, main),
+      GITHUB_RUN_ID: "4001",
+    },
   });
   assert.equal(stale.status, 1, stale.stdout + stale.stderr);
   assert.match(stale.stderr, /stale info/);
   assert.equal(repo.at(anchor), main);
   assert.equal(repo.at("main"), main);
   assert.equal(hasRef(repo, "refs/tags/1.0.1"), false);
+  assert.equal(hasRef(repo, cutRef("4001")), false);
 });
 
 test("publishes the Action unit's floating tag at the release commit and refuses a different unit commit", async (t) => {
@@ -1743,6 +2877,27 @@ exit 1
   );
 };
 
+const loseAtomicPushResponse = (repo) => {
+  const bin = mkdtempSync(join(repo.root, "lost-push-response-"));
+  writeFileSync(
+    join(bin, "git"),
+    `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == push && "$2" == --atomic ]]; then
+  "$REAL_GIT" "$@"
+  echo 'Connection lost after pushing the refs.' >&2
+  exit 1
+fi
+exec "$REAL_GIT" "$@"
+`,
+    { mode: 0o755 },
+  );
+  return {
+    PATH: `${bin}:${process.env.PATH}`,
+    REAL_GIT: ok("bash", ["-c", "command -v git"]),
+  };
+};
+
 test("tag cut ruleset diagnostics name the ref reported by GitHub", () => {
   for (const ref of [
     "refs/heads/main",
@@ -1937,6 +3092,228 @@ describe("the cut on the default branch route", () => {
     assert.match(again.stdout, /the last release, app 1\.1\.0, is tagged/);
   });
 
+  test("opens a release on rerun after its direct atomic push lost the response", async () => {
+    const repo = repository({ targets: [actionTarget] });
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "minor", "Document the fix.");
+    const ciCommit = repo.at("main");
+    const first = repo.cut("direct", {
+      env: { ...loseAtomicPushResponse(repo), GITHUB_RUN_ID: "4001" },
+    });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    assert.match(first.stderr, /Connection lost after pushing the refs/);
+    assert.deepEqual(first.outputs, {});
+    const landed = repo.at("main");
+    assert.equal(repo.at("main^1"), ciCommit);
+    assert.deepEqual(repo.tagsAt("main"), ["1.0.1", "app-docs@0.1.1"]);
+    assert.equal(repo.at(`${anchorPrefix}1.0.1`), landed);
+    const record = cutRef("4001");
+    assert.equal(
+      ok("git", ["show", "--no-patch", "--format=%b", record], {
+        cwd: repo.origin,
+      }),
+      landed,
+    );
+    assert.equal(ok("git", ["ls-tree", record], { cwd: repo.origin }), "");
+
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    const tip = repo.at("main");
+    const again = repo.cut("direct", {
+      directory: repo.checkout(ciCommit),
+      env: {
+        GITHUB_RUN_ID: "4001",
+        GITHUB_RUN_ATTEMPT: "2",
+        AFTER_APPLY: "exit 99",
+      },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(again.outputs.release, "1.0.1");
+    const plan = releaseStarted(again.outputs);
+    assert.deepEqual(
+      plan.units.map(({ tag }) => tag),
+      ["1.0.1", "app-docs@0.1.1"],
+    );
+    assert.equal(plan.targets[actionTarget].kind, actionTarget);
+    assert.equal(repo.at("main"), tip);
+    assert.equal(repo.at(`${anchorPrefix}1.0.1`), landed);
+
+    const service = new World({ tag: again.outputs.release });
+    const event = service.fromWorkflow(
+      "ReleaseStarted",
+      4001,
+      2,
+      "version.yml",
+      {
+        body: { plan },
+      },
+    );
+    assert.deepEqual(await service.send(event), { outcome: "applied" });
+    await service.deliver();
+    assert.equal((await service.state()).state, "open");
+    assert.deepEqual(service.github.stepsDispatched(), ["built"]);
+    assert.deepEqual(service.index.checkRuns, [9001]);
+
+    assert.equal(again.outputs["cut-record"], repo.at(record));
+    const cleanup = deleteReportedCut(repo, "4001", again);
+    assert.equal(cleanup.status, 0, cleanup.stdout + cleanup.stderr);
+    assert.equal(hasRef(repo, record), false);
+  });
+
+  test("a normal cut deletes its record after a successful report", () => {
+    const repo = repository({ targets: ["github-release"] });
+    repo.change("app", "patch", "Fix the app.");
+    const head = repo.at("main");
+    const cut = repo.cut("direct", { env: { GITHUB_RUN_ID: "4001" } });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs.release, "1.0.1");
+    const record = cutRef("4001");
+    assert.equal(repo.at(record), cut.outputs["cut-record"]);
+
+    const cleanup = deleteReportedCut(repo, "4001", cut);
+    assert.equal(cleanup.status, 0, cleanup.stdout + cleanup.stderr);
+    assert.equal(hasRef(repo, record), false);
+
+    const again = repo.cut("direct", {
+      directory: repo.checkout(head),
+      env: { GITHUB_RUN_ID: "4001", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+  });
+
+  test("report cleanup keeps a record that changed since the cut", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    const cut = repo.cut("direct", { env: { GITHUB_RUN_ID: "4001" } });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    const record = cutRef("4001");
+    const changed = repo.at("main");
+    const cleanup = deleteReportedCut(
+      repo,
+      "4001",
+      cut,
+      raceCutPush(repo, `:${record}`, record, changed),
+    );
+    assert.equal(cleanup.status, 0, cleanup.stdout + cleanup.stderr);
+    assert.equal(repo.at(record), changed);
+    assert.match(
+      cleanup.stdout,
+      /::warning::Could not delete intentional-release\/cut\/4001/,
+    );
+  });
+
+  test("a pre-existing record for another release cannot be recovered", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    const previous = repo.cut("direct", { env: { GITHUB_RUN_ID: "4001" } });
+    assert.equal(previous.status, 0, previous.stdout + previous.stderr);
+    assert.equal(previous.outputs.release, "1.0.1");
+    const record = cutRef("4002");
+    ok("git", ["update-ref", record, cutRef("4001")], { cwd: repo.origin });
+
+    repo.change("app", "patch", "Fix the app again.");
+    const head = repo.at("main");
+    const first = repo.cut("direct", { env: { GITHUB_RUN_ID: "4002" } });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    assert.match(first.stderr, /stale info/);
+    assert.deepEqual(first.outputs, {});
+    assert.equal(repo.at("main"), head);
+    assert.equal(hasRef(repo, "refs/tags/1.0.2"), false);
+
+    const again = repo.cut("direct", {
+      directory: repo.checkout(head),
+      env: { GITHUB_RUN_ID: "4002", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.match(again.stdout, /::warning::The recorded cut .* does not match/);
+    assert.equal(repo.at("main"), head);
+    assert.equal(hasRef(repo, "refs/tags/1.0.2"), false);
+  });
+
+  test("a rerun declines when its recorded commit left the default branch", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    const head = repo.at("main");
+    const first = repo.cut("direct", {
+      env: { ...loseAtomicPushResponse(repo), GITHUB_RUN_ID: "4001" },
+    });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    assert.match(first.stderr, /Connection lost after pushing the refs/);
+    assert.equal(repo.at("main^1"), head);
+    const landed = repo.at("1.0.1^{commit}");
+    ok("git", ["update-ref", "refs/heads/main", head, landed], {
+      cwd: repo.origin,
+    });
+
+    const again = repo.cut("direct", {
+      directory: repo.checkout(head),
+      env: { GITHUB_RUN_ID: "4001", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.match(
+      again.stdout,
+      /::warning::The recorded cut .* is no longer on main/,
+    );
+    assert.equal(repo.at("main"), head);
+    assert.equal(repo.at("1.0.1^{commit}"), landed);
+    assert.equal(hasRef(repo, cutRef("4001")), true);
+  });
+
+  test("a rerun that found a release already tagged reports nothing", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    const released = repo.cut("direct", { env: { GITHUB_RUN_ID: "4001" } });
+    assert.equal(released.outputs.release, "1.0.1");
+
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    const ciCommit = repo.at("main");
+    const first = repo.cut("direct", { env: { GITHUB_RUN_ID: "4002" } });
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.deepEqual(first.outputs, {});
+    assert.match(first.stdout, /the last release, app 1\.0\.1, is tagged/);
+
+    const again = repo.cut("direct", {
+      directory: repo.checkout(ciCommit),
+      env: { GITHUB_RUN_ID: "4002", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.match(again.stdout, /Run 4002 has no recorded cut/);
+    assert.equal(hasRef(repo, cutRef("4002")), false);
+  });
+
+  test("a rerun requires every planned tag on origin to point to the landed commit", () => {
+    const repo = repository();
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "minor", "Document the fix.");
+    const ciCommit = repo.at("main");
+    const first = repo.cut("direct", {
+      env: { ...loseAtomicPushResponse(repo), GITHUB_RUN_ID: "4001" },
+    });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    const landed = repo.at("main");
+    const checkout = repo.checkout(ciCommit);
+    ok("git", ["tag", "-fa", "app-docs@0.1.1", "-m", "Moved tag", ciCommit], {
+      cwd: repo.origin,
+    });
+    assert.equal(repo.at("app-docs@0.1.1^{commit}"), ciCommit);
+
+    const again = repo.cut("direct", {
+      directory: checkout,
+      env: { GITHUB_RUN_ID: "4001", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.equal(repo.at("main"), landed);
+    assert.equal(repo.at("app-docs@0.1.1^{commit}"), ciCommit);
+    assert.match(
+      again.stdout,
+      /::warning::Tag app-docs@0\.1\.1 on origin does not point to/,
+    );
+  });
+
   test("a release that carries no unit a target publishes has no publish target", () => {
     const repo = repository();
     repo.change("app-docs", "patch", "Fix the docs.");
@@ -2002,6 +3379,131 @@ describe("the cut on the default branch route", () => {
 });
 
 describe("the cut on the release pull request route", () => {
+  for (const markerMoved of [false, true]) {
+    const cleanup = markerMoved
+      ? "keeps a newer candidate marker"
+      : "cleans up its candidate marker";
+    test(`recovers a landed pull request after main advances and ${cleanup}`, () => {
+      const repo = repository({
+        requiresPullRequests: true,
+        targets: [actionTarget],
+      });
+      repo.change("app", "patch", "Fix the app.");
+      assert.equal(repo.cut("pull-request").outputs["pull-request"], "true");
+      const candidate = repo.at(markerRef);
+      const landed = landCandidate(repo);
+      assert.notEqual(candidate, landed);
+
+      const first = repo.cut("pull-request", {
+        env: { ...loseAtomicPushResponse(repo), GITHUB_RUN_ID: "4001" },
+      });
+      assert.equal(first.status, 1, first.stdout + first.stderr);
+      assert.match(first.stderr, /Connection lost after pushing the refs/);
+      assert.deepEqual(first.outputs, {});
+      assert.deepEqual(repo.tagsAt(landed), ["1.0.1"]);
+      assert.equal(repo.at(markerRef), candidate);
+
+      repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+      if (markerMoved) {
+        repo.change("app", "patch", "Fix the app again.");
+        assert.equal(repo.cut("pull-request").outputs["pull-request"], "true");
+        assert.notEqual(repo.at(markerRef), candidate);
+      }
+      const tip = repo.at("main");
+      const marker = repo.at(markerRef);
+      const again = repo.cut("pull-request", {
+        directory: repo.checkout(landed),
+        env: { GITHUB_RUN_ID: "4001", GITHUB_RUN_ATTEMPT: "2" },
+      });
+      assert.equal(again.status, 0, again.stdout + again.stderr);
+      assert.equal(again.outputs.release, "1.0.1");
+      assert.equal(
+        releaseStarted(again.outputs).targets[actionTarget].kind,
+        actionTarget,
+      );
+      assert.equal(repo.at("main"), tip);
+      if (markerMoved) {
+        assert.equal(repo.at(markerRef), marker);
+      } else {
+        assert.equal(hasRef(repo, markerRef), false);
+      }
+    });
+  }
+
+  test("a release pull request rerun declines a record for a different version commit", () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").outputs["pull-request"], "true");
+    landCandidate(repo);
+    const previous = repo.cut("pull-request", {
+      env: { GITHUB_RUN_ID: "4001" },
+    });
+    assert.equal(previous.status, 0, previous.stdout + previous.stderr);
+    assert.equal(previous.outputs.release, "1.0.1");
+    ok("git", ["update-ref", cutRef("4002"), cutRef("4001")], {
+      cwd: repo.origin,
+    });
+
+    repo.change("app", "patch", "Fix the app again.");
+    assert.equal(repo.cut("pull-request").outputs["pull-request"], "true");
+    const landed = landCandidate(repo);
+    const first = repo.cut("pull-request", { env: { GITHUB_RUN_ID: "4002" } });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    assert.match(first.stderr, /stale info/);
+    assert.deepEqual(first.outputs, {});
+    assert.equal(hasRef(repo, "refs/tags/1.0.2"), false);
+
+    const again = repo.cut("pull-request", {
+      directory: repo.checkout(landed),
+      env: { GITHUB_RUN_ID: "4002", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.match(again.stdout, /::warning::The recorded cut .* does not match/);
+    assert.equal(hasRef(repo, "refs/tags/1.0.2"), false);
+  });
+
+  test("a rerun after report acceptance and before record cleanup opens the release only once", async () => {
+    const repo = repository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    assert.equal(repo.cut("pull-request").status, 0);
+    const landed = landCandidate(repo);
+    const first = repo.cut("pull-request", { env: { GITHUB_RUN_ID: "4001" } });
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.equal(first.outputs.release, "1.0.1");
+
+    const service = new World({ tag: first.outputs.release });
+    const send = (cut, attempt) =>
+      service.send(
+        service.fromWorkflow("ReleaseStarted", 4001, attempt, "version.yml", {
+          body: { plan: releaseStarted(cut.outputs) },
+        }),
+      );
+    assert.deepEqual(await send(first, 1), { outcome: "applied" });
+    await service.deliver();
+    const opened = await service.state();
+    service.clock += 1_000;
+
+    const again = repo.cut("pull-request", {
+      directory: repo.checkout(landed),
+      env: { GITHUB_RUN_ID: "4001", GITHUB_RUN_ATTEMPT: "2" },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, first.outputs);
+    assert.deepEqual(await send(again, 2), {
+      outcome: "ignored",
+      reason: "the release has already started",
+    });
+    await service.deliver();
+    assert.deepEqual(await service.state(), opened);
+    assert.deepEqual(service.github.stepsDispatched(), ["built"]);
+    assert.deepEqual(service.index.checkRuns, [9001]);
+
+    const cleanup = deleteReportedCut(repo, "4001", again);
+    assert.equal(cleanup.status, 0, cleanup.stdout + cleanup.stderr);
+    assert.equal(hasRef(repo, cutRef("4001")), false);
+  });
+
   test("keeps intentional-release/next one version commit ahead of the default branch", () => {
     const repo = repository({ requiresPullRequests: true });
     repo.change("app", "minor", "Add a feature.");

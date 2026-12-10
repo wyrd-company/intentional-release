@@ -9,9 +9,11 @@ inputs:
 runs:
   using: composite
   steps:
+{%- if intentional.bootstrap_repository is defined %}
     - name: Install Intentional {{ intentional.version }}
       shell: bash
       env:
+        INTENTIONAL_REPOSITORY: {{ intentional.bootstrap_repository | tojson }}
         INTENTIONAL_VERSION: {{ intentional.version | tojson }}
         INTENTIONAL_SHA256_X86_64: {{ intentional.sha256["linux-x86_64"] | tojson }}
         INTENTIONAL_SHA256_ARM64: {{ intentional.sha256["linux-arm64"] | tojson }}
@@ -25,12 +27,19 @@ runs:
         directory="$RUNNER_TEMP/intentional-$INTENTIONAL_VERSION"
         mkdir -p "$directory"
         curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-          --retry 5 --retry-all-errors --output "$directory/$asset.tar.gz" \
-          "https://github.com/wyrd-company/intentional/releases/download/$INTENTIONAL_VERSION/$asset.tar.gz"
+          --retry 5 --retry-all-errors --connect-timeout 20 --max-time 300 --retry-max-time 120 --output "$directory/$asset.tar.gz" \
+          "https://github.com/$INTENTIONAL_REPOSITORY/releases/download/$INTENTIONAL_VERSION/$asset.tar.gz"
         echo "$digest  $directory/$asset.tar.gz" | sha256sum --check --strict
         tar --extract --gzip --file "$directory/$asset.tar.gz" --directory "$directory" --strip-components 1 "$asset/intentional"
         echo "$directory" >> "$GITHUB_PATH"
         "$directory/intentional" --version
+{%- else %}
+    - uses: {{ intentional.repository }}@{{ intentional.action_sha }}
+      with:
+        command: none
+        intentional-version: {{ intentional.version | tojson }}
+        archive-sha256: {{ "${{ " }}runner.arch == 'ARM64' && '{{ intentional.sha256["linux-arm64"] }}' || '{{ intentional.sha256["linux-x86_64"] }}' {{ "}}" }}
+{%- endif %}
     - name: Install yq {{ yq.version }}
       if: inputs.yq == 'true'
       shell: bash
@@ -48,7 +57,7 @@ runs:
         directory="$RUNNER_TEMP/yq-$YQ_VERSION"
         mkdir -p "$directory"
         curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-          --retry 5 --retry-all-errors --output "$directory/yq" \
+          --retry 5 --retry-all-errors --connect-timeout 20 --max-time 300 --retry-max-time 120 --output "$directory/yq" \
           "https://github.com/mikefarah/yq/releases/download/v$YQ_VERSION/$asset"
         echo "$digest  $directory/yq" | sha256sum --check --strict
         chmod +x "$directory/yq"

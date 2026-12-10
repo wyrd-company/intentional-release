@@ -54,7 +54,14 @@ tasks:
       - pnpm exec biome ci .
       - "{{.RUMDL}} check ."
       - "{{.RYL}} check ."
-      - "{{.RYL}} format --check ."
+      - task: lint:yaml-format
+
+  lint:yaml-format:
+    desc: Check YAML formatting for the repository or a rendered file
+    env:
+      RYL_PATH: '{{default "." .YAML_PATH}}'
+    cmds:
+      - '{{.RYL}} format --check --config-file .ryl.toml "$RYL_PATH"'
 
   lint:commit-msg:
     desc: Check a Conventional Commit message
