@@ -34,3 +34,9 @@ Run `task check` before pushing. It runs the same project checks as pull request
 | `task dev` | Starts the local Wrangler runtime with the ingress Worker as the HTTP entry point. |
 
 The release saga's rules live in `src/saga/`, apart from the Workers, and reach GitHub, publish targets and the release index only through the ports in `src/saga/ports.ts`. `tests/support/saga-world.ts` drives a saga with a fake clock and a fake of each port. `src/state/ports.ts` holds stand-ins for the ports that are not built yet. The release index's rules live in `src/release-index/`, apart from its Durable Object in `src/state/release-index.ts`, and `tests/support/repository-world.ts` drives several releases of one repository with them.
+
+## Deploying the service
+
+The [Deploy workflow](.github/workflows/deploy.yml) deploys the service to [release.intentional.foo](https://release.intentional.foo) when a change lands on `main`. It deploys the Worker that owns the Durable Objects first, then the queue consumer, then the ingress and webhook Workers. In the repository's GitHub settings, the `release-deploy` environment allows the `main` branch and holds the `CLOUDFLARE_API_TOKEN` environment secret.
+
+The state Worker uses `GITHUB_APP_ACTOR_ID` to correlate re-runs with the GitHub App that requested them. Configure the App bot's numeric GitHub user ID alongside `GITHUB_APP_ID` when deploying with a different App.
