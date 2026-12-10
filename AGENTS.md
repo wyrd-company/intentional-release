@@ -33,4 +33,4 @@ The terms an agent most often gets wrong here. Every term only Intentional Relea
 
 ## Thar be Dragons
 
-- The README's guide to adopting the release chain template has no copy on intentional.foo yet. Until it moves there, update it in the same pull request as a template change.
+- The template's setup list (`templates/release-chain/template.yml`) and the cut's hook advice (`cut/hooks.sh`) send adopters to the README's Release hooks section, which links to the guide on intentional.foo. Keep that heading until both point at the site.
