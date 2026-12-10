@@ -4,37 +4,15 @@ The release system of Intentional: the Cloudflare Workers service that follows e
 
 ## Glossary
 
-Terms the CLI and Intentional Release share are defined in the product repository, [wyrd-company/intentional](https://github.com/wyrd-company/intentional):
+The terms an agent most often gets wrong here. Every term only Intentional Release uses is defined in [`docs/terms/`](docs/terms/); read it before naming a new concept. Terms the CLI shares, such as [release](https://github.com/wyrd-company/intentional/blob/main/terms/release.yml) and [release unit](https://github.com/wyrd-company/intentional/blob/main/terms/release-unit.yml), are defined in the product repository, [wyrd-company/intentional](https://github.com/wyrd-company/intentional).
 
-- [Release](https://github.com/wyrd-company/intentional/blob/main/terms/release.yml): one version of one or more release units of a repository, identified by the repository and its version tag.
-- [Release unit](https://github.com/wyrd-company/intentional/blob/main/terms/release-unit.yml): one thing a repository versions and releases together.
-- [Release model](https://github.com/wyrd-company/intentional/blob/main/terms/release-model.yml): the committed description of a repository's release units that release processes read.
-
-Terms only Intentional Release uses are defined here:
-
-- [Accountability ladder](docs/terms/accountability-ladder.yml): the levels an owner chooses from for a repository's releases: Versioned, Tracked, Proven and Gated.
-- [Adoption setup](docs/terms/adoption-setup.yml): what an owner sets up by hand to adopt the release workflows, beyond committing the rendered files.
-- [Dispatch](docs/terms/dispatch.yml): a command from the service to a repository to run the workflow of a release's next step.
-- [Dispatch verification](docs/terms/dispatch-verification.yml): the check a workflow makes with the service, at Tracked and above, that a step may run.
+- [Accountability ladder](docs/terms/accountability-ladder.yml): the levels an owner chooses for a repository's releases: Versioned, Tracked, Proven and Gated. The template offers Tracked only.
+- [Release plan](docs/terms/release-plan.yml): what a release contains and where it goes: its release units, publish targets, deployment environments and gates.
+- [Step](docs/terms/step.yml): one unit of a release's work that one workflow performs. A [release hook](docs/terms/release-hook.yml) is a step that runs a workflow of the repository's own.
+- [Release saga](docs/terms/release-saga.yml): the service's long-running record of one release, from which it decides the next step. It reacts to [release events](docs/terms/release-event.yml) that workflows send.
+- [Dispatch verification](docs/terms/dispatch-verification.yml): the check a workflow makes with the service, at Tracked and above, that a step may run, before it does the step's work.
 - [Gate](docs/terms/gate.yml): a condition a release waits on before its next steps can start.
-- [Intentional Release GitHub App](docs/terms/intentional-github-app.yml): the App that connects a repository to the service.
-- [Intentional Release Authority](docs/terms/intentional-release-authority.yml): the release authority the service provides for an owner who brings no App.
-- [Package index](docs/terms/package-index.yml): a publish target that tells users where to get a release, such as a Homebrew tap.
-- [Promotion](docs/terms/promotion.yml): moving a release's one build from staging to production without building it again.
-- [Publish target](docs/terms/publish-target.yml): a place a release's packages are published to and its users get them from.
-- [Release authority](docs/terms/release-authority.yml): the GitHub App that creates version commits and tags at Proven and above.
-- [Release check](docs/terms/release-check.yml): the check run on a release's tagged commit that shows its status and its buttons.
-- [Release event](docs/terms/release-event.yml): a message a workflow sends to the service to report a fact about a release.
-- [Release hook](docs/terms/release-hook.yml): a workflow of the repository's own that the service runs as a step of each release of one release unit.
-- [Release plan](docs/terms/release-plan.yml): what a release contains and where it goes.
-- [Release pull request](docs/terms/release-pull-request.yml): the pull request that brings a release's version commit to a default branch that requires pull requests.
-- [Release saga](docs/terms/release-saga.yml): the service's long-running record of one release, from which it decides the next step.
-- [Release Started](docs/terms/release-started.yml): the release event that opens a release, sent once its version is tagged.
-- [Reminder](docs/terms/reminder.yml): a message that tells a release saga to look again at something it is waiting on.
-- [Staged file](docs/terms/staged-file.yml): a file from a release's one build, held where it can be tested before it is published.
-- [Stand-in registry](docs/terms/stand-in-registry.yml): a registry a smoke test runs in place of the real one.
-- [Step](docs/terms/step.yml): one unit of a release's work that one workflow performs.
-- [Supersession](docs/terms/supersession.yml): the end of an open release because a newer release carries all its release units.
+- [Release authority](docs/terms/release-authority.yml): the GitHub App that creates version commits and tags at Proven and above. It is not the [Intentional Release GitHub App](docs/terms/intentional-github-app.yml), which connects a repository to the service; the [Intentional Release Authority](docs/terms/intentional-release-authority.yml) is the release authority the service provides.
 
 ## Orient
 
