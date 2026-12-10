@@ -33,4 +33,4 @@ The terms an agent most often gets wrong here. Every term only Intentional Relea
 
 ## Thar be Dragons
 
-- The template's setup list (`templates/release-chain/template.yml`) and the cut's hook advice (`cut/hooks.sh`) send adopters to the README: its Release hooks section, the step to retire previous release workflows, and the Renovate rule for the template's Node pin. Keep them in the README until the template points at intentional.foo for each.
+- The template's setup list (`templates/release-chain/template.yml`) sends adopters to the README for the Renovate rule that keeps Renovate off the template's Node pin. Keep the rule in the README until the setup list points at intentional.foo for it.
