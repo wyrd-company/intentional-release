@@ -1305,7 +1305,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "3e32ae36f2cfd9ced119de05cb28fe68ef956d394ddf15c1ab4ad8339257a433",
   "template.yml":
-    "3ad64adb9de9d525816f32b3f9d2a24985bfff3056127a429d8285709aae4beb",
+    "a2a7dbc8c69a13fc0b143be7ce909da6c37eb9f234e976233e3e2d4053e96b1e",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/cut/action.yml":
@@ -1313,7 +1313,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/cut/cut.sh":
     "8c4a9e2803c6181367369a207f9b17dc070c411213c3069412fc3a24dc6a621b",
   "template/.github/actions/intentional-release/cut/hooks.sh":
-    "57ca56a7c6da909001f499274fb9582a91c635584a8645aeb7686478a552d120",
+    "d1b085d75cc0a0f479049679fc6df7f297c5d5ec6ff65781c2287c512828b5f7",
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "28d6388978760b0871a0d758170031c248813313bdbc4daeeab4fa939dfcbf36",
   "template/.github/actions/intentional-release/describe/action.yml":

@@ -150,7 +150,7 @@ case "$level" in
   *) tag_effect="At the ${level^} level the chain's tags start no workflow, because version.yml pushes them with its GITHUB_TOKEN." ;;
 esac
 release_effect="The chain's GitHub Releases start no workflow at any level, because the publish workflow publishes them with its GITHUB_TOKEN."
-advice="A workflow meant to run for each release is a release hook: see Adopting the release chain template, Release hooks, in wyrd-company/intentional-release's README."
+advice="A workflow meant to run for each release is a release hook: see https://intentional.foo/docs/release/hooks/"
 
 warn() {
   echo "::warning file=$1::$2"
