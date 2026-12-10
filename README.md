@@ -1,12 +1,24 @@
 # Intentional Release
 
-Intentional release apparatus. The service follows a release from its version tag through the workflows that build, test and publish it. See the [release orchestration design](docs/technical-designs/release-orchestration.yml).
+Intentional release apparatus.
 
-For local setup and service checks, see [Contributing](CONTRIBUTING.md).
+Intentional Release takes a version from its tag to everywhere your users get it: your workflows build it once, and the service starts each next step for you and waits until each package is available.
+
+It is a component of [Intentional](https://github.com/wyrd-company/intentional), whose product repository holds the concept, the jobs and personas it serves, and the terms it shares with the [Intentional CLI](https://github.com/wyrd-company/intentional-cli).
+
+## Features
+
+- Adopt it from an interview: the release chain template writes the release plan and the small workflows that cut, build and stage each release, and lists the setup your answers call for.
+- Each release is followed from its version tag to its end, and each next step starts when the steps before it have finished.
+- Each release is built once: its files are staged on a draft GitHub Release with their SHA-256 digests, and the same files are published.
+- The service waits until each publish target, such as crates.io, npm or the GitHub Release, serves the release before it starts the steps that follow it.
+- A check on the tagged commit shows each step's state, and its Retry button runs a failed step again without starting the release over.
+- Your own workflows, such as one that publishes your documentation, run as release hooks inside each release.
+- A step you run by hand is held by the same gates as one the service starts.
 
 ## Adopting the release chain template
 
-The [release chain template](templates/release-chain/template.yml) is a [Toha](https://wyrd.foo/docs/toha/) template. It interviews you about a repository that versions its releases with [Intentional](https://github.com/wyrd-company/intentional). From your answers it writes the plan Intentional Release follows for each release into `.github/intentional/plan.json`, and the workflows that cut, build and stage each release. The [release workflow templates design](docs/technical-designs/release-workflow-templates.yml) describes the chain they belong to.
+The [release chain template](templates/release-chain/template.yml) is a [Toha](https://wyrd.foo/docs/toha/) template. It interviews you about a repository that versions its releases with the [Intentional CLI](https://github.com/wyrd-company/intentional-cli). From your answers it writes the plan Intentional Release follows for each release into `.github/intentional/plan.json`, and the workflows that cut, build and stage each release. The [release workflow templates design](docs/technical-designs/release-workflow-templates.yml) describes the chain they belong to.
 
 Before you start, install Toha 0.5.1 or later, and make sure the repository has the release model Intentional writes, `.intentional/release-model.json`. The interview reads the release units from it.
 
@@ -168,3 +180,8 @@ The hooks of one release run at the same time, and the hooks of releases of diff
 To retry a failed Tracked step, use **Retry** on the Intentional Release check. A working job from a manual dispatch or a direct GitHub rerun stops and points to that check. For a hook, Retry re-runs the whole workflow so the verify job asks again in the same attempt as the hook's work.
 
 To take a newer version of the template, run the same command with `--update`, which replays your recorded answers. Add `--reanswer` to change them.
+
+## Credits
+
+- [Cloudflare Workers](https://developers.cloudflare.com/workers/), with Queues and Durable Objects, run the service.
+- [Toha](https://wyrd.foo/docs/toha/) renders the release chain template.
