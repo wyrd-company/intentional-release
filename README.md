@@ -4,7 +4,7 @@ Intentional release apparatus.
 
 Intentional Release takes a version from its tag to everywhere your users get it: your workflows build it once, and the service starts each next step for you and waits until each package is available.
 
-It is a component of [Intentional](https://github.com/wyrd-company/intentional), whose product repository holds the concept, the jobs and personas it serves, and the terms it shares with the [Intentional CLI](https://github.com/wyrd-company/intentional-cli).
+It is the release half of [Intentional](https://github.com/wyrd-company/intentional). With the [Intentional CLI](https://github.com/wyrd-company/intentional-cli), each change carries a change intent: the release units it affects, its significance and its changelog text. The release chain's version workflow runs the CLI to turn the pending intents into a version, a changelog and a tag, and from that tag Intentional Release runs your release workflows until every publish target serves the release.
 
 ## Features
 
