@@ -45,15 +45,9 @@ If you use Renovate, add this object to the `packageRules` array in your Renovat
 }
 ```
 
-### What the template writes
-
 The [release chain guide](https://intentional.foo/docs/release/release-chain/) describes each file the template writes and how the chain runs.
 
-### Release hooks
-
 The [release hooks guide](https://intentional.foo/docs/release/hooks/) shows how to run a workflow of your own, such as one that publishes your documentation, in each release.
-
-### Updating the template
 
 To take a newer version of the template, or to change your answers, see [Update the template](https://intentional.foo/docs/release/adopt/#update-the-template).
 
