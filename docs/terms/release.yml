@@ -1,8 +1,0 @@
-$schema: https://refinery.systems/ontology/term
-relationships:
-  references:
-    - release-orchestration
-title: Release
-description: >-
-  One version of one or more release units of a repository, identified by
-  the repository and its version tag.
