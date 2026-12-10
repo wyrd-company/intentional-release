@@ -28,6 +28,23 @@ toha apply gh:wyrd-company/intentional-release#templates/release-chain .
 
 Commit what it writes and `.toha.json`, then do the setup it lists once, starting with installing the Intentional Release GitHub App on the repository. Retire your previous release and publication workflows, so they cannot publish alongside the chain, and make any that must still run with each release into release hooks. The [adoption guide](https://intentional.foo/docs/release/adopt/) walks through the interview and the setup.
 
+If you use Renovate, add this object to the `packageRules` array in your Renovate configuration (create the array if needed). The template owns the Node version in these generated workflows; update it by applying a newer template instead of accepting a change to the rendered files.
+
+```json
+{
+  "description": "The release-chain template owns the Node.js version in these generated workflows.",
+  "matchManagers": ["github-actions"],
+  "matchDepTypes": ["uses-with"],
+  "matchPackageNames": ["actions/node-versions"],
+  "matchFileNames": [
+    ".github/workflows/publish-npm.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/smoke.yml"
+  ],
+  "enabled": false
+}
+```
+
 ### What the template writes
 
 The [release chain guide](https://intentional.foo/docs/release/release-chain/) describes each file the template writes and how the chain runs.
