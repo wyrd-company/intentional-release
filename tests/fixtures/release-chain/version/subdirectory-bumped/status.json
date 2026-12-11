@@ -1,0 +1,23 @@
+{
+  "intents": [],
+  "release_units": [
+    {
+      "id": "app",
+      "current": "0.6.2",
+      "next": "0.6.2",
+      "bump": "none",
+      "graduates": false
+    }
+  ],
+  "drift": [
+    {
+      "release_unit": "app",
+      "file": "packages/app/package.json",
+      "expected": "0.6.2",
+      "actual": "0.6.3"
+    }
+  ],
+  "missing_baselines": [],
+  "tag_record_issues": [],
+  "release_model_stale": false
+}
