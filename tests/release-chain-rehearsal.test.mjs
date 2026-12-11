@@ -337,17 +337,32 @@ describe("the rehearsal", () => {
     );
   });
 
-  test("stops on a release hook that names rehearse.yml, which the template writes", () => {
-    for (const rehearse of [true, false]) {
-      const stopped = render({
-        ...answers,
-        github_release_rehearse: rehearse,
-        hooks: ["notes rehearse.yml intentional"],
-      });
-      assert.equal(stopped.result.kind, "stop", String(rehearse));
-      assert.match(
-        stopped.result.label,
-        /A release hook names a workflow the template writes/,
+  test("stops on a release hook that names rehearse.yml only when the template writes it", () => {
+    const hooks = ["notes rehearse.yml intentional"];
+    const stopped = render({
+      ...answers,
+      github_release_rehearse: true,
+      hooks,
+    });
+    assert.equal(stopped.result.kind, "stop");
+    assert.match(
+      stopped.result.label,
+      /A release hook names a workflow the template writes/,
+    );
+    // Without the rehearsal, an owner's own rehearse.yml stays a hook, as it
+    // was before the template wrote one.
+    for (const declined of [
+      { github_release_rehearse: false },
+      { targets: ["crates-io"] },
+    ]) {
+      const kept = applied({ ...answers, ...declined, hooks });
+      assert.ok(
+        existsSync(join(kept.target, ".github/workflows/run-notes.yml")),
+        JSON.stringify(declined),
+      );
+      assert.equal(
+        existsSync(join(kept.target, ".github/workflows/rehearse.yml")),
+        false,
       );
     }
   });

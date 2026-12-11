@@ -76,7 +76,6 @@ data:
     - publish-crates-io.yml
     - publish-npm.yml
     - publish-homebrew.yml
-    - rehearse.yml
 
 # One run-<hook>.yml for each release hook the interview names.
 files:
@@ -465,7 +464,10 @@ interview:
     when: hook_secrets | select('startingwith', 'GITHUB_') | list | length > 0
   - flow: stop
     label: A release hook names a workflow the template writes, either a workflow of the release chain or the run-<hook>.yml it writes for a hook. Start the interview again and name the repository's own workflow.
-    when: hook_workflows | select('in', chain_workflows + hook_wrappers) | list | length > 0
+    # rehearse.yml is the chain's only when the template writes it, so an
+    # owner's own rehearse.yml stays a valid hook until the rehearsal is
+    # chosen.
+    when: hook_workflows | select('in', chain_workflows + hook_wrappers + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else [])) | list | length > 0
 
   - id: ci_workflow
     type: text
