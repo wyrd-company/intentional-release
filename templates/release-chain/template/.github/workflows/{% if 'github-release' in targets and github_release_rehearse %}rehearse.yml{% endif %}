@@ -44,6 +44,9 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+          # intentional status reads the release tags and the commits they
+          # name.
+          fetch-depth: 0
       - uses: ./.github/actions/intentional-release/install
       - id: version
         name: Read the version of {{ github_release_unit }}
