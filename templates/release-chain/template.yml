@@ -190,7 +190,7 @@ interview:
         when: github_release_rehearse
         prompt: Name a path pattern whose changes in a pull request rehearse the builds (empty to finish, or none to rehearse every pull request)
         description: >-
-          A pattern of GitHub's paths filter, such as src/** or Cargo.lock, or one that starts with ! to leave paths out. A pull request that changes rehearse.yml, the chain's own actions, or a build or smoke action in this repository rehearses too, whatever your patterns leave out. A pull request that changes none of these paths skips the rehearsal, so a required check from it would never report; require the rehearsal's checks only when every pull request is rehearsed.
+          A pattern of GitHub's paths filter, such as src/** or Cargo.lock, or one that starts with ! to leave paths out. A pull request that changes rehearse.yml, the chain's own actions, or a build or smoke action in this repository rehearses too, whatever your patterns leave out. A pull request that changes none of these paths skips the rehearsal, so a required check from it would never report; require the rehearsal's checks only when every pull request is rehearsed. On the release pull request route, version.yml opens and updates the release pull request with its GITHUB_TOKEN, so GitHub holds its rehearsal until someone with write access selects Approve workflows to run.
         loop:
           min: 0
         default: []
