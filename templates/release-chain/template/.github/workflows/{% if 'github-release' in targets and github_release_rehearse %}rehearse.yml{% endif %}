@@ -11,14 +11,17 @@ name: Release rehearsal
 on:
   pull_request:
 {%- if paths %}
+    # The owner's patterns, then the chain's own files. GitHub reads the
+    # patterns in order and the last that matches a path decides, so a
+    # negative pattern above cannot exclude the files below.
     paths:
+{%- for path in paths %}
+      - {{ path | tojson }}
+{%- endfor %}
       - .github/workflows/rehearse.yml
       - .github/actions/intentional-release/**
 {%- for recipe in [github_release_recipe, github_release_smoke_recipe] | unique | select("startingwith", "./") %}
       - {{ ((recipe[2:] | trim("/")) ~ "/**" if recipe != "./" else "action.y*ml") | tojson }}
-{%- endfor %}
-{%- for path in paths %}
-      - {{ path | tojson }}
 {%- endfor %}
 {%- endif %}
   schedule:
