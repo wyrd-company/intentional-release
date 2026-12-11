@@ -55,8 +55,11 @@ after(() => service.close());
 let answers = [];
 let calls = [];
 // GitHub's check runs for the release's commit, which the actions read to
-// link the current Intentional Release check.
+// link the current Intentional Release check. The release's tag names sha;
+// the run itself is on branchSha, as a dispatch from a branch is.
 const sha = "0123456789abcdef0123456789abcdef01234567";
+const branchSha = "fedcba9876543210fedcba9876543210fedcba98";
+let releaseTags = ["0.6.0", "1.0.0"];
 const checkRun = (id) => ({
   id,
   name: "Intentional Release",
@@ -67,12 +70,22 @@ let githubCalls = [];
 service.handle = (request, body, response) => {
   const url = new URL(request.url, service.url);
   if (url.pathname.startsWith("/github/")) {
+    const path = url.pathname.slice("/github".length);
     githubCalls.push({
-      path: url.pathname.slice("/github".length),
+      path,
       query: Object.fromEntries(url.searchParams),
       authorization: request.headers.authorization,
     });
-    json(response, ...checkRunsAnswer);
+    const commit = path.match(/^\/repos\/example\/release\/commits\/([^/]+)$/);
+    if (commit) {
+      const ref = decodeURIComponent(commit[1]);
+      if (releaseTags.includes(ref)) json(response, 200, { sha });
+      else json(response, 404, { message: "No commit found" });
+      return;
+    }
+    if (path === `/repos/example/release/commits/${sha}/check-runs`)
+      json(response, ...checkRunsAnswer);
+    else json(response, 200, { total_count: 0, check_runs: [] });
     return;
   }
   if (url.pathname === "/token") {
@@ -125,7 +138,7 @@ const runAction = (
     GITHUB_API_URL: `${service.url}/github`,
     GITHUB_SERVER_URL: "https://github.com",
     GITHUB_REPOSITORY: "example/release",
-    GITHUB_SHA: sha,
+    GITHUB_SHA: branchSha,
     INPUT_TOKEN: "job-token",
     GITHUB_REPOSITORY_ID: "812345678",
     GITHUB_RUN_ID: runId,
@@ -179,6 +192,7 @@ const reset = (
   calls = [];
   checkRunsAnswer = checkRuns;
   githubCalls = [];
+  releaseTags = ["0.6.0", "1.0.0"];
 };
 
 // The link to the current release check, and the sentence that goes with it,
@@ -236,7 +250,14 @@ describe("dispatch verification action", () => {
     assert.deepEqual(run.outputs, { answer: "stop" });
     assert.match(run.stdout, /::error::Stopped before built for 0\.6\.0\./);
     assertRetryHint(run, "https://github.com/example/release/runs/41");
+    // The check is on the commit the release's tag names, not on the
+    // commit this run was dispatched from.
     assert.deepEqual(githubCalls, [
+      {
+        path: "/repos/example/release/commits/0.6.0",
+        query: {},
+        authorization: "Bearer job-token",
+      },
       {
         path: `/repos/example/release/commits/${sha}/check-runs`,
         query: {
@@ -268,6 +289,17 @@ describe("dispatch verification action", () => {
     const run = await runAction("verify", { release: "0.6.0", step: "built" });
     assert.equal(run.code, 1);
     assertRetryHint(run, "https://github.com/example/release/runs/57");
+  });
+
+  test("links the run's own commit's checks when the release's tag cannot be read", async () => {
+    reset([[200, { answer: "stop" }]]);
+    releaseTags = [];
+    const run = await runAction("verify", { release: "0.6.0", step: "built" });
+    assert.equal(run.code, 1);
+    assertRetryHint(
+      run,
+      `https://github.com/example/release/commit/${branchSha}/checks`,
+    );
   });
 
   test("links the commit's checks when it cannot read the check runs", async () => {

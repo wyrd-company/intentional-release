@@ -61,6 +61,7 @@ await main(async () => {
     setOutput("answer", "stop");
     await retryHint(
       `Intentional Release stopped this run before ${step} for ${release}: only the run it started for the step may do it.`,
+      { release },
     );
     throw new FinalError(`Stopped before ${step} for ${release}.`);
   }
@@ -71,6 +72,7 @@ await main(async () => {
   }
   await retryHint(
     `Intentional Release refused this run for ${step} of ${release}.`,
+    { release },
   );
   throw new FinalError(
     `Intentional Release refused dispatch verification for ${step} of ${release}: ${describeRefusal(answer)}`,

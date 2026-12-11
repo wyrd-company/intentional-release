@@ -40,6 +40,8 @@ await main(async () => {
     `Intentional Release accepted ${type}${step ? ` ${step}` : ""} for ${release}.`,
   );
   if (type === "StepFailed") {
-    await retryHint(`${step || "This step"} failed for ${release}.`);
+    await retryHint(`${step || "This step"} failed for ${release}.`, {
+      release,
+    });
   }
 });
