@@ -1322,7 +1322,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "3e32ae36f2cfd9ced119de05cb28fe68ef956d394ddf15c1ab4ad8339257a433",
   "template.yml":
-    "f7878ec9216f3cad2043e6bae2bca88fb95cd04b5576ca2232a104f988711f6c",
+    "cef37dc36854d18b4d038a1efb7095ea4221a9cfd4152943f2559d56a0514ea2",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
