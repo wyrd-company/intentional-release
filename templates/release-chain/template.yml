@@ -25,10 +25,9 @@ data:
   # Intentional Release's URL, which is also the audience of the OIDC token
   # each workflow signs in with.
   service_url: https://release.intentional.foo
-  # The Intentional Action and the verified release it installs. The version
-  # and both digests move together, as the CLI's template pin hook does.
-  # While bootstrap_repository is present, the release's files come from it
-  # instead of repository.
+  # The Intentional Action and the verified release it installs.
+  # The Action's commit (action_sha), the version and both archive digests move together, as the CLI's template pin hook updates them.
+  # While bootstrap_repository is present, the release's files come from it instead of repository.
   intentional:
     repository: wyrd-company/intentional-cli
     action_sha: e43be91fdca589d0745f528cfc130b6d24db4484
