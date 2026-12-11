@@ -238,13 +238,13 @@ describe("the rehearsal", () => {
       );
       assert.equal(refused.status, 1, JSON.stringify(disagreeing));
       assert.match(
-        refused.stdout,
+        refused.stderr,
         /::error::The committed versions of app disagree/,
       );
     }
     const missing = version({ release_units: [], drift: [] }, committed);
     assert.equal(missing.status, 1);
-    assert.match(missing.stdout, /names no release unit app/);
+    assert.match(missing.stderr, /names no release unit app/);
     // An injected projection needs no refusal while nothing drifts.
     const stamped = model(["committed", "injected"]);
     const quiet = version({ release_units: [unit], drift: [] }, stamped);
@@ -276,13 +276,52 @@ describe("the rehearsal", () => {
         assert.equal(result.stdout, `${expected}\n`, fixture);
       } else {
         assert.equal(result.status, 1, fixture);
+        assert.equal(result.stdout, "", fixture);
         assert.match(
-          result.stdout,
+          result.stderr,
           /::error::The rehearsal cannot tell intentional's version: .*https:\/\/github\.com\/wyrd-company\/intentional-cli\/issues\/79/,
           fixture,
         );
       }
     }
+  });
+
+  test("shows the version script's refusal in the job's log", () => {
+    const rendered = applied(answers);
+    const step = workflow(rendered, "rehearse").jobs.version.steps.find(
+      ({ id }) => id === "version",
+    );
+    const fixture = fixturePath("version/injected-field-released");
+    const bin = mkdtempSync(join(scratch, "version-log-"));
+    writeFileSync(
+      join(bin, "intentional"),
+      `#!/bin/sh\ncat ${JSON.stringify(join(fixture, "status.json"))}\n`,
+      { mode: 0o755 },
+    );
+    mkdirSync(join(rendered.target, ".intentional"), { recursive: true });
+    writeFileSync(
+      join(rendered.target, ".intentional/release-model.json"),
+      readFileSync(join(fixture, "release-model.json")),
+    );
+    const output = join(bin, "output");
+    writeFileSync(output, "");
+    // As the runner runs a step: bash -e, with stdout and stderr both in the
+    // job's log.
+    const result = run("bash", ["-e", "-c", step.run], {
+      cwd: rendered.target,
+      env: {
+        ...process.env,
+        ...step.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        GITHUB_OUTPUT: output,
+      },
+    });
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stdout + result.stderr,
+      /::error::The rehearsal cannot tell intentional's version: .*https:\/\/github\.com\/wyrd-company\/intentional-cli\/issues\/79/,
+    );
+    assert.equal(readFileSync(output, "utf8"), "");
   });
 
   test("on the paths named, and the chain's and the actions' own, when paths are named", () => {
