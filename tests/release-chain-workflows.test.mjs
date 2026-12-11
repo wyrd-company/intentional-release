@@ -1330,7 +1330,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/extract.sh":
     "4cf43607319fc3c41011772b570b587a8db97df8572e0c136beb86f34ec1238c",
   "template/.github/actions/intentional-release/builds/version.sh":
-    "b691adfc902aba208558b94847685651a82ea99595441a7d9ba06961c1a482f1",
+    "017a1e06305cf60eed54331d68894650daab0db661b6d4b302804ee79f5f567c",
   "template/.github/actions/intentional-release/cut/action.yml":
     "41bf9c9aeebff7926f34582643784d77bfc3a83def7f95476780900a825b67f4",
   "template/.github/actions/intentional-release/cut/cut.sh":

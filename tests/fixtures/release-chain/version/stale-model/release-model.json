@@ -1,0 +1,41 @@
+{
+  "$schema": "https://intentional.foo/schemas/release-model/1",
+  "paths": {
+    "config": ".intentional/config.yml",
+    "intents": ".intentional/intents",
+    "model": ".intentional/release-model.json"
+  },
+  "release_groups": {
+    "fixed": [],
+    "linked": []
+  },
+  "release_units": {
+    "app": {
+      "changelog": "packages/app/CHANGELOG.md",
+      "depends_on": [],
+      "disposition": "managed",
+      "ecosystems": ["npm"],
+      "path": "packages/app",
+      "projections": [
+        {
+          "adapter": "npm",
+          "file": "package.json",
+          "generic": false,
+          "mode": "committed",
+          "native_identity": "app",
+          "workspace_file": "packages/app/package.json"
+        }
+      ],
+      "release_record": "required",
+      "sources": [],
+      "tags": {
+        "primary": {
+          "role": "primary",
+          "tag_after": [],
+          "template": "app@{version}"
+        }
+      }
+    }
+  },
+  "workspace_tags": {}
+}

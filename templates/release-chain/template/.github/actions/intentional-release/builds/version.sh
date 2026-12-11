@@ -14,7 +14,9 @@
 #
 # Status lists an injected projection's placeholder as drift too, and does
 # not say which projection a drift entry belongs to, so a unit with injected
-# projections and drift cannot be rehearsed until it does:
+# projections and drift cannot be rehearsed until it does, nor one whose
+# release model is stale, since the model says which projections are
+# injected:
 # https://github.com/wyrd-company/intentional-cli/issues/79
 set -euo pipefail
 
@@ -32,6 +34,10 @@ mapfile -t drifted < <(jq -r --arg unit "$unit" '.drift[]? | select(.release_uni
 if [[ ${#drifted[@]} -eq 0 ]]; then
   echo "$current"
   exit 0
+fi
+if jq -e '.release_model_stale == true' <<<"$status" >/dev/null; then
+  echo "::error::The release model is stale, so the rehearsal cannot tell which of $unit's projections are injected. Run intentional model and commit .intentional/release-model.json." >&2
+  exit 1
 fi
 injected="$(jq -er --arg unit "$unit" '[.release_units[$unit].projections[]? | select(.mode == "injected")] | length' .intentional/release-model.json)"
 if [[ $injected -gt 0 ]]; then
