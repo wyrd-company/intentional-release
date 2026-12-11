@@ -133,12 +133,15 @@ export const call = async ({
 // The release check's name, as Intentional Release names its check run.
 const releaseCheckName = "Intentional Release";
 
-// The page of the commit's current Intentional Release check run, where
-// Retry and Abandon are. Each Retry makes a new check run, so it is looked
-// up by the commit and the check's name when it is needed, and the newest
-// wins. Without a token that can read checks, or an answer, it is the
-// commit's checks page, which lists the check.
+// The page of the release's current Intentional Release check run, where
+// Retry and Abandon are. The check is on the commit the release's tag names,
+// which is not this run's commit when a person dispatched it from a branch,
+// so the tag is resolved first. Each Retry makes a new check run, so it is
+// looked up by that commit and the check's name when it is needed, and the
+// newest wins. Without a token that can read checks, or an answer, it is
+// the commit's checks page, which lists the check.
 export const releaseCheckUrl = async ({
+  release,
   token = input("token"),
   fetchCheckRuns = fetch,
 } = {}) => {
@@ -150,14 +153,25 @@ export const releaseCheckUrl = async ({
     process.env.GITHUB_SERVER_URL || "https://github.com"
   ).replace(/\/+$/, "");
   const repository = process.env.GITHUB_REPOSITORY;
-  const sha = process.env.GITHUB_SHA;
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let sha = process.env.GITHUB_SHA;
+  if (release) {
+    try {
+      const response = await fetchCheckRuns(
+        `${api}/repos/${repository}/commits/${release.split("/").map(encodeURIComponent).join("/")}`,
+        { headers, signal: AbortSignal.timeout(30_000) },
+      );
+      const commit = response.ok ? (await response.json())?.sha : undefined;
+      if (typeof commit === "string" && /^[0-9a-f]{40,64}$/.test(commit))
+        sha = commit;
+    } catch {}
+  }
   const commitChecks = `${server}/${repository}/commit/${sha}/checks`;
   try {
-    const headers = {
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-    };
-    if (token) headers.Authorization = `Bearer ${token}`;
     const response = await fetchCheckRuns(
       `${api}/repos/${repository}/commits/${sha}/check-runs?check_name=${encodeURIComponent(releaseCheckName)}&filter=latest&per_page=100`,
       { headers, signal: AbortSignal.timeout(30_000) },

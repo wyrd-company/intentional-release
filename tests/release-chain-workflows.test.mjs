@@ -1399,9 +1399,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/report/action.yml":
     "eaa4bc59cd8b44b111454b246a97cbd95dac6bc67275d023bda66d95b5052edb",
   "template/.github/actions/intentional-release/report/index.mjs":
-    "efe8a8bf9146ed4817634712ef954fb1d6853f5f1e9790c1a4b3b3f5cab0cbda",
+    "a8d19003994a9ed94f08733449d8c398d20bac41e339b158c52882a86fd65038",
   "template/.github/actions/intentional-release/service.mjs":
-    "7576ebf17ff355db3e697f2684180d6cb29992d1025ceb16eadf0e6b069b2bbd",
+    "6b7efed93b8cdd71bfe5f5873a99de65f13ad6937646d18f55c7a739df6c5cf3",
   "template/.github/actions/intentional-release/stage/action.yml":
     "468216983dbc8c686756646f3a7f5ff16c0fb5b7537378954dd753082274701f",
   "template/.github/actions/intentional-release/stage/index.mjs":
@@ -1409,7 +1409,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/verify/action.yml":
     "dc0143bdb643022061bb4f0930fa873e1631f07c5bfae548a7aa67fba4b9b4d7",
   "template/.github/actions/intentional-release/verify/index.mjs":
-    "1f64fd4e6ce3245816efd3be7da1a7db52e4ea04d8fb2756fb9a22c6ee64f3e3",
+    "5a2ee8367cbe5ab10a2d14e45040a5d3ea0518ea6e6f72422dd7fe18413123e8",
   "template/.github/intentional/plan.json":
     "add7aefd3a48b76a68a4ce025cef90ca5a19ec300f287863f607bf150faad4c2",
   "template/.github/workflows/abandon.yml":
