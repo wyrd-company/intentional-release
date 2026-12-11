@@ -1,7 +1,8 @@
 // Builds the pattern the release chain template's build and formula action
 // answers must match. Toha checks answers with Rust's regex crate, which has
 // no look-around, so each git rule a ref must follow is built into the
-// pattern's structure. Run it to print the pattern; the template's tests
+// pattern's structure. Run it to print the pattern, or with branch to print
+// the branch name pattern; the template's tests
 // check that templates/release-chain/template.yml holds what it prints.
 //
 // An action is local, ./ or ./<path>, or in another repository,
@@ -69,10 +70,15 @@ const remote = `${owner}/${segment}(?:/${segment})*@${ref}`;
 
 export const actionReference = `^(?:${local}|${remote})$`;
 
+// A branch name, as the rehearsal's default branch answer takes it: a ref
+// by the rules above. Git also refuses a branch named HEAD or beginning
+// with -, which the template stops on, as no lookahead can refuse them here.
+export const branchName = `^${ref}$`;
+
 // A pattern as JavaScript reads it, with the u flag.
 export const forJavaScript = (pattern) =>
   new RegExp(pattern.replace(/\\x\{([0-9a-f]+)\}/g, "\\u{$1}"), "u");
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  console.log(actionReference);
+  console.log(process.argv[2] === "branch" ? branchName : actionReference);
 }

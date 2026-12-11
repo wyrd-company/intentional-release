@@ -29,7 +29,9 @@ on:
   # What merges, from a fork's pull request too, which is not rehearsed
   # until it is on the default branch.
   push:
-    branches: [{{ default_branch | tojson }}]{{ path_filter() }}
+    # A branch filter reads + and a leading ! as pattern characters, which a
+    # backslash makes literal.
+    branches: [{{ ((("\\" if default_branch is startingwith("!") else "") ~ (default_branch | replace("+", "\\+")))) | tojson }}]{{ path_filter() }}
   schedule:
     # Every Monday, so a runner image that changed with no change here is
     # rehearsed before the next release depends on it.
