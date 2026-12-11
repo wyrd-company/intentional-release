@@ -76,6 +76,7 @@ data:
     - publish-crates-io.yml
     - publish-npm.yml
     - publish-homebrew.yml
+    - rehearse.yml
 
 # One run-<hook>.yml for each release hook the interview names.
 files:
