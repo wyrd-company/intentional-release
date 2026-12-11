@@ -14,7 +14,7 @@ It is the release half of [Intentional](https://github.com/wyrd-company/intentio
 - The service waits until each publish target, such as crates.io, npm or the GitHub Release, serves the release before it starts the steps that follow it.
 - A check on the tagged commit shows each step's state, and its Retry button runs a failed step again without starting the release over.
 - Your own workflows, such as one that publishes your documentation, run as release hooks inside each release.
-- A rehearsal builds and smoke tests every build on its own runner on pull requests and every week, so a change to your repository or to a runner image that breaks a build fails before a release depends on it. The chain extracts each build's archive itself, with the tools the runner's operating system provides. See [Rehearsal](https://intentional.foo/docs/release/release-chain/#rehearsal) and [Archives](https://intentional.foo/docs/release/release-chain/#archives).
+- A rehearsal builds and smoke tests every build on its own runner on pull requests, on each push to the default branch and every week, so a change to your repository or to a runner image that breaks a build fails before a release depends on it. The chain extracts each build's archive itself, with the tools the runner's operating system provides. See [Rehearsal](https://intentional.foo/docs/release/release-chain/#rehearsal) and [Archives](https://intentional.foo/docs/release/release-chain/#archives).
 - At the Tracked level, each job that does a step's work first checks with the service that it is the run the service started, so a run started by hand or re-run directly in GitHub stops before doing any work and points to Retry on the release check.
 
 ## Adopting the release chain template
