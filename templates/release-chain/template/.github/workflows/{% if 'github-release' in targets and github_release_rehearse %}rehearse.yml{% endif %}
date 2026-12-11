@@ -37,6 +37,10 @@ concurrency:{% raw %}
 jobs:
   version:
     name: Read the version
+    # Only a pull request from a branch of this repository: a fork's build
+    # code would run on the build runners, which may be the same hosts that
+    # build releases. The jobs that need this one are skipped with it.{% raw %}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository{% endraw %}
     runs-on: ubuntu-latest
     outputs:{% raw %}
       version: ${{ steps.version.outputs.version }}{% endraw %}
@@ -59,7 +63,8 @@ jobs:
           echo "Rehearsing $UNIT $version."
 
   build:{% raw %}
-    name: Build ${{ matrix.name }}{% endraw %}
+    name: Build ${{ matrix.name }}
+    needs: version{% endraw %}
     strategy:
       fail-fast: false
       matrix:

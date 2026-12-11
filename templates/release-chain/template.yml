@@ -184,7 +184,7 @@ interview:
         type: confirm
         prompt: Rehearse the builds and their smoke tests on pull requests and every week?
         description: >-
-          rehearse.yml runs the build action for each build on its build runner, then the smoke action for each build on its smoke runner, as a release runs them but from the pull request's or the default branch's commit and with no version tag. It runs on pull requests and every Monday, so a change to the repository or to a runner image that breaks a build or its smoke test fails before a release depends on it. The build action then receives the input rehearsal set to true, and must build without a version tag. Each rehearsal uses the runner minutes of the release's builds and smoke tests.
+          rehearse.yml runs the build action for each build on its build runner, then the smoke action for each build on its smoke runner, as a release runs them but from the pull request's or the default branch's commit and with no version tag. It runs on pull requests and every Monday, so a change to the repository or to a runner image that breaks a build or its smoke test fails before a release depends on it. The build action then receives the input rehearsal set to true, and must build without a version tag. A pull request from a fork is not rehearsed, because its build code would run on the build runners, which may be the hosts that build releases. Each rehearsal uses the runner minutes of the release's builds and smoke tests.
         default: true
       - id: github_release_rehearsal_paths
         type: text
