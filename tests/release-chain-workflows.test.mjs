@@ -420,7 +420,10 @@ esac
       );
     }
     assert.match(release, /uses: "\.\/\.github\/actions\/build-release"\n/);
-    assert.match(release, /sha256sum -- "\$\{files\[@\]\}" >SHA256SUMS/);
+    assert.match(
+      release,
+      /run: bash \.github\/actions\/intentional-release\/builds\/collect\.sh\n/,
+    );
     assert.match(release, /uses: "\.\/\.github\/actions\/homebrew-formula"\n/);
     assert.match(
       release,
@@ -507,6 +510,7 @@ esac
         "bash",
         ["--noprofile", "--norc", "-eo", "pipefail", "-c", collect.run],
         {
+          cwd: rendered.target,
           env: { ...collect.env, RUNNER_TEMP: temp, STAGED: staged },
         },
       );
@@ -557,9 +561,9 @@ esac
   });
 
   test("release.yml stages nothing unless every build wrote its files", () => {
-    const script = stepScript(
-      renderIntentional().text(".github/workflows/release.yml"),
-      "Collect the GitHub Release's files and write SHA256SUMS",
+    const script = join(
+      renderIntentional().target,
+      ".github/actions/intentional-release/builds/collect.sh",
     );
     const attempt = (builds) => {
       const temp = mkdtempSync(join(scratch, "collect-"));
@@ -571,7 +575,7 @@ esac
           writeFileSync(join(temp, "builds", build, name), name);
         }
       }
-      const result = run("bash", ["-e", "-c", script], {
+      const result = run("bash", [script], {
         env: {
           RUNNER_TEMP: temp,
           STAGED: join(temp, "staged"),
@@ -1308,6 +1312,8 @@ const reviewedTemplate = {
     "a2a7dbc8c69a13fc0b143be7ce909da6c37eb9f234e976233e3e2d4053e96b1e",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
+  "template/.github/actions/intentional-release/builds/collect.sh":
+    "2891a1861455c3139d0638e78b93e66f2a3fe0018e698cef5b63601cb87c6943",
   "template/.github/actions/intentional-release/cut/action.yml":
     "41bf9c9aeebff7926f34582643784d77bfc3a83def7f95476780900a825b67f4",
   "template/.github/actions/intentional-release/cut/cut.sh":
@@ -1353,7 +1359,7 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "e158c0aed3bb2657ab8e27d1750ea481af02964f8f2f8552354cbacb7568e3eb",
   "template/.github/workflows/release.yml":
-    "6cfe5a3a7eebf163aa704b471f9c29d3969d27519ce5417f3d5c49ecda715717",
+    "571911749c9a15145d6c2a441986955c72cd1c27889fcdd723761f23b50f23f5",
   "template/.github/workflows/smoke.yml":
     "2731dd071a2d5fb0329f90b523cf0bf03d465eb357ba9160e68f87406b0c6a1a",
   "template/.github/workflows/version.yml":

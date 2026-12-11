@@ -85,6 +85,7 @@ const intentionalPlan = {
 // What the template writes for Intentional's answers.
 const intentionalFiles = [
   ".github/actions/intentional-release/branch-refs.sh",
+  ".github/actions/intentional-release/builds/collect.sh",
   ".github/actions/intentional-release/cut/action.yml",
   ".github/actions/intentional-release/cut/cut.sh",
   ".github/actions/intentional-release/cut/hooks.sh",

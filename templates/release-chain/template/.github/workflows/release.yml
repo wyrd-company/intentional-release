@@ -157,36 +157,7 @@ jobs:
         if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
         env:
           BUILDS: {{ github_release_builds | map('split', ' ') | map('first') | join(' ') | tojson }}
-        run: |
-          # Every build must have written files, and a release's files share
-          # one folder, so each name comes from one build.
-          read -r -a builds <<<"$BUILDS"
-          mkdir -p "$RUNNER_TEMP/builds" "$STAGED/github-release"
-          for folder in "$RUNNER_TEMP"/builds/*; do
-            if [[ -e "$folder" && " ${builds[*]} " != *" ${folder##*/} "* ]]; then
-              echo "::error::${folder##*/} is from no build release.yml runs."
-              exit 1
-            fi
-          done
-          for build in "${builds[@]}"; do
-            folder="$RUNNER_TEMP/builds/$build"
-            if [[ ! -d "$folder" || -z "$(find "$folder" -type f -print -quit)" ]]; then
-              echo "::error::The build $build wrote no files."
-              exit 1
-            fi
-            while IFS= read -r -d '' file; do
-              name="$(basename "$file")"
-              if [[ "$name" == SHA256SUMS || -e "$STAGED/github-release/$name" ]]; then
-                echo "::error::Two builds wrote $name, or a build wrote SHA256SUMS, which release.yml writes."
-                exit 1
-              fi
-              mv "$file" "$STAGED/github-release/$name"
-            done < <(find "$folder" -type f -print0)
-          done
-          cd "$STAGED/github-release"
-          mapfile -t files < <(find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
-          sha256sum -- "${files[@]}" >SHA256SUMS
-          cat SHA256SUMS
+        run: bash .github/actions/intentional-release/builds/collect.sh
 {%- endif %}
 {%- if 'homebrew' in targets %}
       - name: Write the Homebrew formula
