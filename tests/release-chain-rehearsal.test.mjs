@@ -140,6 +140,11 @@ describe("the rehearsal", () => {
     );
     const output = join(bin, "output");
     writeFileSync(output, "");
+    assert.equal(
+      version.steps[0].with["fetch-depth"],
+      0,
+      "intentional status reads the tags and their commits",
+    );
     const read = version.steps.find(({ id }) => id === "version");
     const result = run("bash", ["-e", "-c", read.run], {
       env: {
