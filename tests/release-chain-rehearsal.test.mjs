@@ -183,104 +183,105 @@ describe("the rehearsal", () => {
       target,
       ".github/actions/intentional-release/builds/version.sh",
     );
-    const version = (status, projections = 2) => {
+    // Runs the script where intentional status prints status and the
+    // release model is model.
+    const version = (status, model, unit = "app") => {
       const root = mkdtempSync(join(scratch, "version-"));
       mkdirSync(join(root, ".intentional"));
       writeFileSync(
         join(root, ".intentional/release-model.json"),
-        JSON.stringify({
-          release_units: {
-            app: {
-              projections: [
-                ...Array.from({ length: projections }, (_, index) => ({
-                  file: `file-${index}`,
-                  mode: "committed",
-                })),
-                { file: "stamped", mode: "injected" },
-              ],
-            },
-          },
-        }),
+        JSON.stringify(model),
       );
+      writeFileSync(join(root, "status.json"), JSON.stringify(status));
       writeFileSync(
         join(root, "intentional"),
-        `#!/bin/sh\ncat <<'JSON'\n${JSON.stringify(status)}\nJSON\n`,
+        `#!/bin/sh\ncat ${JSON.stringify(join(root, "status.json"))}\n`,
         { mode: 0o755 },
       );
-      return run("bash", [script, "app"], {
+      return run("bash", [script, unit], {
         cwd: root,
         env: { ...process.env, PATH: `${root}:${process.env.PATH}` },
       });
     };
+    const model = (modes) => ({
+      release_units: {
+        app: { projections: modes.map((mode) => ({ file: "f", mode })) },
+      },
+    });
     const unit = { id: "app", current: "0.6.2", next: "0.6.2" };
-    // A tagged commit: no drift, the latest release's version.
-    const tagged = version({ release_units: [unit], drift: [] });
-    assert.equal(tagged.status, 0, tagged.stdout + tagged.stderr);
-    assert.equal(tagged.stdout, "0.6.2\n");
-    // An untagged version commit, as intentional-cli's 0.6.3 commit with
-    // 0.6.2 as its latest tag: every committed projection carries 0.6.3.
-    const drift = (actual, file = "file-0") => ({
+    const drift = (actual) => ({
       release_unit: "app",
-      file,
+      file: "f",
       expected: "0.6.2",
       actual,
     });
-    const bumped = version({
-      release_units: [unit],
-      drift: [drift("0.6.3"), drift("0.6.3", "file-1")],
-    });
+    const committed = model(["committed", "committed"]);
+    // A tagged commit: no drift, the latest release's version.
+    const tagged = version({ release_units: [unit], drift: [] }, committed);
+    assert.equal(tagged.status, 0, tagged.stdout + tagged.stderr);
+    assert.equal(tagged.stdout, "0.6.2\n");
+    // An untagged version commit: every committed projection carries 0.6.3.
+    const bumped = version(
+      { release_units: [unit], drift: [drift("0.6.3"), drift("0.6.3")] },
+      committed,
+    );
     assert.equal(bumped.status, 0, bumped.stdout + bumped.stderr);
     assert.equal(bumped.stdout, "0.6.3\n");
     // Manifests that disagree, or only some of them bumped, name no version.
     for (const disagreeing of [
-      [drift("0.6.3"), drift("0.7.0", "file-1")],
+      [drift("0.6.3"), drift("0.7.0")],
       [drift("0.6.3")],
     ]) {
-      const refused = version({ release_units: [unit], drift: disagreeing });
+      const refused = version(
+        { release_units: [unit], drift: disagreeing },
+        committed,
+      );
       assert.equal(refused.status, 1, JSON.stringify(disagreeing));
       assert.match(
         refused.stdout,
         /::error::The committed versions of app disagree/,
       );
     }
-    const missing = version({ release_units: [], drift: [] });
+    const missing = version({ release_units: [], drift: [] }, committed);
     assert.equal(missing.status, 1);
     assert.match(missing.stdout, /names no release unit app/);
+    // An injected projection needs no refusal while nothing drifts.
+    const stamped = model(["committed", "injected"]);
+    const quiet = version({ release_units: [unit], drift: [] }, stamped);
+    assert.equal(quiet.stdout, "0.6.2\n");
 
-    // intentional-cli's real status, from the pinned intentional, with an
-    // injected build-metadata.json holding the placeholder 0.0.0 beside its
-    // four committed projections: at 653104e, released as 0.6.2, and at
-    // 79fd1a3, the untagged 0.6.3 version commit. Status lists the
-    // injected placeholder as drift in both; it is not the build's version.
-    for (const [state, expected] of [
-      ["released", "0.6.2"],
-      ["bumped", "0.6.3"],
+    // Real intentional status output, from the pinned intentional 0.5.1.
+    // plain-bumped: intentional-cli's untagged 0.6.3 version commit, 79fd1a3
+    // with its tag deleted. subdirectory-bumped: a release unit rooted at
+    // packages/app whose package.json is 0.6.3 with app@0.6.2 its latest
+    // tag. The injected cases add, to intentional-cli at the released
+    // 653104e or the untagged 79fd1a3, an injected build-metadata.json, or
+    // an injected /buildVersion in npm/package.json beside its committed
+    // version, each holding the placeholder 0.0.0.
+    for (const [fixture, release, expected] of [
+      ["plain-bumped", "intentional", "0.6.3"],
+      ["subdirectory-bumped", "app", "0.6.3"],
+      ["injected-file-released", "intentional", null],
+      ["injected-file-bumped", "intentional", null],
+      ["injected-field-released", "intentional", null],
+      ["injected-field-bumped", "intentional", null],
     ]) {
-      const fixtures = fixturePath(`version/${state}`);
-      const status = JSON.parse(
-        readFileSync(join(fixtures, "status.json"), "utf8"),
-      );
-      assert.ok(
-        status.drift.some(({ file }) => file === "build-metadata.json"),
-        state,
-      );
-      const root = mkdtempSync(join(scratch, "version-"));
-      mkdirSync(join(root, ".intentional"));
-      writeFileSync(
-        join(root, ".intentional/release-model.json"),
-        readFileSync(join(fixtures, "release-model.json")),
-      );
-      writeFileSync(
-        join(root, "intentional"),
-        `#!/bin/sh\ncat ${JSON.stringify(join(fixtures, "status.json"))}\n`,
-        { mode: 0o755 },
-      );
-      const result = run("bash", [script, "intentional"], {
-        cwd: root,
-        env: { ...process.env, PATH: `${root}:${process.env.PATH}` },
-      });
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.equal(result.stdout, `${expected}\n`, state);
+      const read = (name) =>
+        JSON.parse(
+          readFileSync(fixturePath(`version/${fixture}/${name}.json`), "utf8"),
+        );
+      const result = version(read("status"), read("release-model"), release);
+      if (expected) {
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.equal(result.stdout, `${expected}\n`, fixture);
+      } else {
+        assert.equal(result.status, 1, fixture);
+        assert.match(
+          result.stdout,
+          /::error::The rehearsal cannot tell intentional's version: .*https:\/\/github\.com\/wyrd-company\/intentional-cli\/issues\/79/,
+          fixture,
+        );
+      }
     }
   });
 

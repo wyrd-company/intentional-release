@@ -1,0 +1,41 @@
+{
+  "intents": [],
+  "release_units": [
+    {
+      "id": "intentional",
+      "current": "0.6.2",
+      "next": "0.6.2",
+      "bump": "none",
+      "graduates": false
+    }
+  ],
+  "drift": [
+    {
+      "release_unit": "intentional",
+      "file": "Cargo.toml",
+      "expected": "0.6.2",
+      "actual": "0.6.3"
+    },
+    {
+      "release_unit": "intentional",
+      "file": "crates/cli/Cargo.toml",
+      "expected": "0.6.2",
+      "actual": "0.6.3"
+    },
+    {
+      "release_unit": "intentional",
+      "file": "npm/package.json",
+      "expected": "0.6.2",
+      "actual": "0.6.3"
+    },
+    {
+      "release_unit": "intentional",
+      "file": "docs/user/docs.yml",
+      "expected": "0.6.2",
+      "actual": "0.6.3"
+    }
+  ],
+  "missing_baselines": [],
+  "tag_record_issues": [],
+  "release_model_stale": false
+}
