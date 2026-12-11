@@ -11,6 +11,10 @@ inputs:
   output-directory:
     description: The folder to write the release archive to.
     required: true
+  rehearsal:
+    description: true when the release chain's rehearsal runs the build, from a commit with no version tag.
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:

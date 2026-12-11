@@ -21,6 +21,8 @@
     "aarch64-apple-darwin intentional-macos-arm64.tar.gz",
     "x86_64-pc-windows-msvc intentional-windows-x86_64.zip"
   ],
+  "github_release_rehearse": true,
+  "github_release_rehearsal_paths": [],
   "crates_io_unit": "intentional",
   "crates_io_packages": ["intentional-core", "intentional-cli"],
   "crates_io_from_release": false,

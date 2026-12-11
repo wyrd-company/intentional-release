@@ -1,0 +1,157 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+# Rehearses the GitHub Release's builds and their smoke tests, as release.yml
+# and smoke.yml run them, from this commit and with no version tag. It runs
+# on pull requests and every week, so a change to the repository or to a
+# runner image that breaks a build or its smoke test fails here first. It
+# reports to no one and needs no token beyond reading the repository.
+{%- set archives = github_release_archives | default([], true) %}
+{%- set paths = github_release_rehearsal_paths | default([], true) %}
+name: Release rehearsal
+
+on:
+  pull_request:
+{%- if paths %}
+    paths:
+      - .github/workflows/rehearse.yml
+      - .github/actions/intentional-release/**
+{%- for recipe in [github_release_recipe, github_release_smoke_recipe] | unique | select("startingwith", "./") %}
+      - {{ ((recipe[2:] | trim("/")) ~ "/**" if recipe != "./" else "action.y*ml") | tojson }}
+{%- endfor %}
+{%- for path in paths %}
+      - {{ path | tojson }}
+{%- endfor %}
+{%- endif %}
+  schedule:
+    # Every Monday, so a runner image that changed with no change here is
+    # rehearsed before the next release depends on it.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:{% raw %}
+  group: rehearse-${{ github.event.pull_request.number || github.ref }}{% endraw %}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Read the version
+    runs-on: ubuntu-latest
+    outputs:{% raw %}
+      version: ${{ steps.version.outputs.version }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/intentional-release/install
+      - id: version
+        name: Read the version of {{ github_release_unit }}
+        env:
+          UNIT: {{ github_release_unit | tojson }}
+        run: |
+          # The version the build reports is the one committed here, which a
+          # release of this commit would carry unless intents are pending.
+          version="$(intentional status --json | jq -er --arg unit "$UNIT" '.release_units[] | select(.id == $unit) | .current')"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "Rehearsing $UNIT $version."
+
+  build:{% raw %}
+    name: Build ${{ matrix.name }}{% endraw %}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+{%- for build in github_release_builds %}
+          - name: {{ build | split(" ") | first | tojson }}
+            runner: {{ (build | split(" "))[1] | tojson }}
+{%- endfor %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - name: Build
+        uses: {{ github_release_recipe | tojson }}
+        with:{% raw %}
+          target: ${{ matrix.name }}
+          output-directory: ${{ runner.temp }}/release-files{% endraw %}
+          rehearsal: "true"
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: rehearsal-files-${{ matrix.name }}
+          path: ${{ runner.temp }}/release-files/{% endraw %}
+          if-no-files-found: error
+          retention-days: 3
+
+  collect:
+    name: Collect the files and write SHA256SUMS
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+{%- for build in github_release_builds %}
+{%- set name = build | split(" ") | first %}
+      - name: Download the {{ name }} build
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-files-{{ name }}
+          path: {% raw %}${{ runner.temp }}{% endraw %}/builds/{{ name }}
+{%- endfor %}
+      - name: Collect the GitHub Release's files and write SHA256SUMS
+        env:
+          BUILDS: {{ github_release_builds | map('split', ' ') | map('first') | join(' ') | tojson }}{% raw %}
+          STAGED: ${{ runner.temp }}/staged{% endraw %}
+        run: bash .github/actions/intentional-release/builds/collect.sh
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:
+          name: rehearsal-staged-files{% raw %}
+          path: ${{ runner.temp }}/staged/{% endraw %}
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  smoke:{% raw %}
+    name: Test ${{ matrix.target }}{% endraw %}
+    needs: [version, collect]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+{%- for build in github_release_builds %}
+          - target: {{ build | split(" ") | first | tojson }}
+            runner: {{ build | split(" ") | last | tojson }}
+{%- if archives %}
+            archive: {{ archives | select("startingwith", (build | split(" ") | first) ~ " ") | map("split", " ") | map("last") | first | default("") | tojson }}
+{%- endif %}
+{%- endfor %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-staged-files{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+{%- if archives %}
+      - name: Extract the build's archive
+        if: matrix.archive != ''
+        shell: bash
+        env:{% raw %}
+          ARCHIVE: ${{ matrix.archive }}
+          VERSION: ${{ needs.version.outputs.version }}{% endraw %}
+        run: bash .github/actions/intentional-release/builds/extract.sh "$RUNNER_TEMP/staged/github-release/${ARCHIVE//\{version\}/$VERSION}" "$RUNNER_TEMP/archive"
+{%- endif %}
+      - name: Install and test the build
+        uses: {{ github_release_smoke_recipe | tojson }}
+        with:{% raw %}
+          target: ${{ matrix.target }}
+          version: ${{ needs.version.outputs.version }}
+          files-directory: ${{ runner.temp }}/staged/github-release{% endraw %}
+{%- if archives %}{% raw %}
+          archive-directory: ${{ matrix.archive != '' && format('{0}/archive', runner.temp) || '' }}{% endraw %}
+{%- endif %}
