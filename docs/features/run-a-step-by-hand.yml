@@ -33,7 +33,7 @@ rules:
           - and: The release's smoke test failed.
           - when: The maintainer starts the smoke test workflow by hand for that release.
           - then: The working job stops before the smoke test.
-          - and: The log directs the maintainer to Retry on the release check.
+          - and: The log and the job's summary link the current release check and direct the maintainer to Retry there.
       run-by-hand-after-approval:
         steps:
           - given: The repository is at the Gated level.
