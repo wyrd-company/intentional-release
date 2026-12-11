@@ -1322,7 +1322,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "3e32ae36f2cfd9ced119de05cb28fe68ef956d394ddf15c1ab4ad8339257a433",
   "template.yml":
-    "cef37dc36854d18b4d038a1efb7095ea4221a9cfd4152943f2559d56a0514ea2",
+    "742b480875358b72eed24b475cca44fe0139200e95186bb700ccfecfbe24cbfd",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1388,7 +1388,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "7b5f70bd318b568815de8d0cebecbeae8e1c55dc0f741e8e9aa2884e62e5dc99",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "96a080d9f84bc7fe9cfd5d7cd7b858c4671c22da46b59720174fa6154d5b6ef9",
+    "606fcf14fcc3de6d406ba45c4340d329ba6a7b65b20a31994a297cff1bc809ff",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
     "a48afb3cda8fb2928ccb7b65e09202ccdb99d41c4feeff6ea066e55318ee8a6e",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":

@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { branchName } from "../scripts/action-reference-pattern.mjs";
 import {
   applied,
   fixturePath,
@@ -17,6 +18,7 @@ import {
   render,
   scratch,
   setupList,
+  template,
 } from "./fixtures/release-chain/render.mjs";
 
 // rehearse.yml runs the GitHub Release's builds and their smoke tests, as a
@@ -42,10 +44,25 @@ describe("the rehearsal", () => {
     const rehearse = workflow(rendered, "rehearse");
     assert.deepEqual(Object.keys(rehearse.on).sort(), [
       "pull_request",
+      "push",
       "schedule",
       "workflow_dispatch",
     ]);
     assert.equal(rehearse.on.pull_request, null, "every pull request");
+    // Each push to the default branch, so a change merged from a fork's
+    // pull request, which is not rehearsed, is rehearsed once it lands.
+    assert.deepEqual(rehearse.on.push, { branches: ["main"] });
+    // A push's run is grouped by its branch and a pull request's by its
+    // number, so neither cancels the other's.
+    assert.equal(
+      rehearse.concurrency.group,
+      `rehearse-\${{ github.event.pull_request.number || github.ref }}`,
+    );
+    assert.deepEqual(
+      workflow(applied({ ...answers, default_branch: "trunk" }), "rehearse").on
+        .push,
+      { branches: ["trunk"] },
+    );
     assert.deepEqual(rehearse.on.schedule, [{ cron: "17 6 * * 1" }]);
     assert.deepEqual(rehearse.permissions, { contents: "read" });
     assert.equal(rehearse.concurrency["cancel-in-progress"], true);
@@ -356,6 +373,11 @@ describe("the rehearsal", () => {
       github_release_rehearsal_paths: ["src/**", "!.github/**"],
     });
     const paths = workflow(negative, "rehearse").on.pull_request.paths;
+    // A push to the default branch takes the same filter.
+    assert.deepEqual(workflow(negative, "rehearse").on.push, {
+      branches: ["main"],
+      paths,
+    });
     assert.deepEqual(paths.slice(0, 2), ["src/**", "!.github/**"]);
     for (const own of [
       ".github/workflows/rehearse.yml",
@@ -415,6 +437,50 @@ describe("the rehearsal", () => {
         existsSync(join(kept.target, ".github/workflows/rehearse.yml")),
         false,
       );
+    }
+  });
+
+  test("takes any branch Git takes as the default branch, and filters pushes to it literally", () => {
+    const text = readFileSync(join(template, "template.yml"), "utf8");
+    assert.ok(
+      text.includes(`regex: '${branchName}'\n`),
+      "template.yml holds the pattern scripts/action-reference-pattern.mjs branch builds",
+    );
+    // Each name with the filter GitHub reads it as: + and a leading ! are
+    // pattern characters, which a backslash makes literal.
+    for (const [name, filter] of [
+      ["main", "main"],
+      ["_main", "_main"],
+      ["release/1.x", "release/1.x"],
+      ["feature@x", "feature@x"],
+      ["a{b", "a{b"],
+      ["c++", "c\\+\\+"],
+      ["!main", "\\!main"],
+    ]) {
+      const git = run("git", ["check-ref-format", "--branch", name]);
+      assert.equal(git.status, 0, `git takes ${name}`);
+      const rendered = applied({ ...answers, default_branch: name });
+      assert.deepEqual(
+        workflow(rendered, "rehearse").on.push,
+        { branches: [filter] },
+        name,
+      );
+    }
+    for (const name of [
+      "-main",
+      "HEAD",
+      "main.lock",
+      "a..b",
+      "a b",
+      "main/",
+      "@{x",
+      "a~b",
+      "a:b",
+    ]) {
+      const git = run("git", ["check-ref-format", "--branch", name]);
+      assert.notEqual(git.status, 0, `git refuses ${name}`);
+      const refused = render({ ...answers, default_branch: name });
+      assert.notEqual(refused.result.status, "applied", name);
     }
   });
 

@@ -6,10 +6,7 @@
 # reports to no one and needs no token beyond reading the repository.
 {%- set archives = github_release_archives | default([], true) %}
 {%- set paths = github_release_rehearsal_paths | default([], true) %}
-name: Release rehearsal
-
-on:
-  pull_request:
+{%- macro path_filter() %}
 {%- if paths %}
     # The owner's patterns, then the chain's own files. GitHub reads the
     # patterns in order and the last that matches a path decides, so a
@@ -24,6 +21,17 @@ on:
       - {{ ((recipe[2:] | trim("/")) ~ "/**" if recipe != "./" else "action.y*ml") | tojson }}
 {%- endfor %}
 {%- endif %}
+{%- endmacro %}
+name: Release rehearsal
+
+on:
+  pull_request:{{ path_filter() }}
+  # What merges, from a fork's pull request too, which is not rehearsed
+  # until it is on the default branch.
+  push:
+    # A branch filter reads + and a leading ! as pattern characters, which a
+    # backslash makes literal.
+    branches: [{{ ((("\\" if default_branch is startingwith("!") else "") ~ (default_branch | replace("+", "\\+")))) | tojson }}]{{ path_filter() }}
   schedule:
     # Every Monday, so a runner image that changed with no change here is
     # rehearsed before the next release depends on it.
