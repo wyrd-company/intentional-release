@@ -21,6 +21,18 @@
           path: ${{ runner.temp }}/staged{% endraw %}
 {%- endif %}
 {%- endmacro %}
+{#- The archive each build names for the template to extract, as
+    "<build> <file>" lines. #}
+{%- set archives = (github_release_archives | default([], true)) if 'github-release' in targets else [] %}
+{%- macro extract_archive(archive, version) %}
+      - name: Extract the build's archive
+        if: steps.verify.outputs.answer == 'run' && {{ archive }} != ''
+        shell: bash
+        env:
+          ARCHIVE: {{ "${{ " ~ archive ~ " }}" }}
+          VERSION: {{ "${{ " ~ version ~ " }}" }}
+        run: bash .github/actions/intentional-release/builds/extract.sh "$RUNNER_TEMP/staged/github-release/${ARCHIVE//\{version\}/$VERSION}" "$RUNNER_TEMP/archive"
+{%- endmacro %}
 name: Release smoke tests
 
 on:
@@ -154,10 +166,16 @@ jobs:
 {%- for build in github_release_builds %}
           - target: {{ build | split(" ") | first | tojson }}
             runner: {{ build | split(" ") | last | tojson }}
+{%- if archives %}
+            archive: {{ archives | select("startingwith", (build | split(" ") | first) ~ " ") | map("split", " ") | map("last") | first | default("") | tojson }}
+{%- endif %}
 {%- endfor %}{% raw %}
     runs-on: ${{ matrix.runner }}{% endraw %}
     steps:
 {{ smoke_files() }}
+{%- if archives %}
+{{ extract_archive("matrix.archive", "needs.download.outputs.version") }}
+{%- endif %}
       - name: Install and test the staged build
         if: steps.verify.outputs.answer == 'run'
         uses: {{ github_release_smoke_recipe | tojson }}
@@ -165,6 +183,9 @@ jobs:
           target: ${{ matrix.target }}
           version: ${{ needs.download.outputs.version }}
           files-directory: ${{ runner.temp }}/staged/github-release{% endraw %}
+{%- if archives %}{% raw %}
+          archive-directory: ${{ matrix.archive != '' && format('{0}/archive', runner.temp) || '' }}{% endraw %}
+{%- endif %}
 {%- endif %}
 {%- if 'crates-io' in targets %}
 
@@ -275,17 +296,26 @@ jobs:
     steps:
 {{ smoke_files(download=github_action_from_release, full_history=true) }}
 {%- if github_action_from_release %}
+{%- set action = namespace(build="", archive="") %}
+{%- for build in github_release_builds if build | split(' ') | last | lower == github_action_smoke_runner %}
+{%- if loop.first %}
+{%- set action.build = build | split(' ') | first %}
+{%- set action.archive = archives | select("startingwith", action.build ~ " ") | map("split", " ") | map("last") | first | default("") %}
+{%- endif %}
+{%- endfor %}
+{%- if action.archive %}
+{{ extract_archive("'" ~ action.archive ~ "'", "needs.download.outputs.version") }}
+{%- endif %}
       - name: Install the staged build on PATH
         if: steps.verify.outputs.answer == 'run'
         uses: {{ github_release_smoke_recipe | tojson }}
         with:
-{%- for build in github_release_builds if build | split(' ') | last | lower == github_action_smoke_runner %}
-{%- if loop.first %}
-          target: {{ build | split(' ') | first | tojson }}
-{%- endif %}
-{%- endfor %}{% raw %}
+          target: {{ action.build | tojson }}{% raw %}
           version: ${{ needs.download.outputs.version }}
           files-directory: ${{ runner.temp }}/staged/github-release{% endraw %}
+{%- if archives %}
+          archive-directory: {{ ("${{ runner.temp }}/archive" if action.archive else "") | tojson }}
+{%- endif %}
 {%- endif %}
       - name: Run the Action from the tagged commit
         if: steps.verify.outputs.answer == 'run'

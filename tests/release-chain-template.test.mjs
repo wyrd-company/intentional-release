@@ -86,6 +86,7 @@ const intentionalPlan = {
 const intentionalFiles = [
   ".github/actions/intentional-release/branch-refs.sh",
   ".github/actions/intentional-release/builds/collect.sh",
+  ".github/actions/intentional-release/builds/extract.sh",
   ".github/actions/intentional-release/cut/action.yml",
   ".github/actions/intentional-release/cut/cut.sh",
   ".github/actions/intentional-release/cut/hooks.sh",
@@ -128,6 +129,7 @@ const intentionalSetup = [
   "- Install the Intentional Release GitHub App on this repository. Installing it registers the repository with Intentional Release.",
   "- Add the action ./.github/actions/build-release, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. release.yml runs it for each of x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-pc-windows-msvc.",
   "- Add the action ./.github/actions/smoke-release, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.",
+  "- Have ./.github/actions/smoke-release take the input archive-directory: the folder the chain extracted the build's archive into, for each build you named an archive for (x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-pc-windows-msvc), and empty for the others. Test the extracted files there instead of extracting the archive again.",
   "- Have ./.github/actions/smoke-release add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.",
   "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use release in archive download URLs and version for the formula version; write the formula to output using the files in files-directory.",
   releaseBranchSetup,
@@ -306,6 +308,7 @@ describe("release chain template", () => {
       ],
       [
         {
+          github_release_archives: [],
           github_release_builds: [
             "linux ubuntu-latest",
             "linux ubuntu-24.04-arm",
@@ -346,6 +349,7 @@ describe("release chain template", () => {
       "github-action-major-tag",
     ];
     const answers = {
+      github_release_archives: [],
       github_release_builds: ["linux ubuntu-latest"],
       crates_io_packages: ["example"],
       npm_packages: ["@example/cli"],
@@ -386,6 +390,7 @@ describe("release chain template", () => {
     const run = applied(
       withModel({
         targets: ["github-release", "homebrew"],
+        github_release_archives: [],
         github_release_builds: ["linux ubuntu-latest"],
         homebrew_tap: "example/homebrew-tap",
       }),
@@ -411,6 +416,7 @@ describe("release chain template", () => {
       [
         {
           targets: ["github-release", "github-action-major-tag"],
+          github_release_archives: [],
           github_release_builds: ["mac-arm macos-15"],
         },
         /Configure a Linux smoke runner/,
@@ -470,6 +476,7 @@ describe("release chain template", () => {
       app,
       build,
       smoke,
+      archive,
       action,
       formula,
       ...credentials
@@ -480,6 +487,7 @@ describe("release chain template", () => {
       app,
       build,
       smoke,
+      archive,
       action,
       formula,
       actionsItem,
@@ -491,6 +499,7 @@ describe("release chain template", () => {
       app,
       build,
       smoke,
+      archive,
       action,
       formula,
       actionsItem,

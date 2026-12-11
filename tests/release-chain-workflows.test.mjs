@@ -453,6 +453,7 @@ esac
     test(`release.yml collects and checksums the files from ${description}`, () => {
       const rendered = renderIntentional({
         ...intentionalAnswers,
+        github_release_archives: [],
         github_release_builds: builds.map((build) => `${build} ubuntu-latest`),
       });
       const { build, prepare } = JSON.parse(
@@ -1309,11 +1310,13 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "3e32ae36f2cfd9ced119de05cb28fe68ef956d394ddf15c1ab4ad8339257a433",
   "template.yml":
-    "a2a7dbc8c69a13fc0b143be7ce909da6c37eb9f234e976233e3e2d4053e96b1e",
+    "436677d379e47a7b91032e52b7dcc926743f6e2772528cd5bb39be2876424d30",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
     "2891a1861455c3139d0638e78b93e66f2a3fe0018e698cef5b63601cb87c6943",
+  "template/.github/actions/intentional-release/builds/extract.sh":
+    "4cf43607319fc3c41011772b570b587a8db97df8572e0c136beb86f34ec1238c",
   "template/.github/actions/intentional-release/cut/action.yml":
     "41bf9c9aeebff7926f34582643784d77bfc3a83def7f95476780900a825b67f4",
   "template/.github/actions/intentional-release/cut/cut.sh":
@@ -1361,7 +1364,7 @@ const reviewedTemplate = {
   "template/.github/workflows/release.yml":
     "571911749c9a15145d6c2a441986955c72cd1c27889fcdd723761f23b50f23f5",
   "template/.github/workflows/smoke.yml":
-    "2731dd071a2d5fb0329f90b523cf0bf03d465eb357ba9160e68f87406b0c6a1a",
+    "9af9b26a01cb708243c633ba77169762394c2a186fdbf3d90aa55a76ae5c6f26",
   "template/.github/workflows/version.yml":
     "8f81a260e2bd2ba8ac18ea34aa8525e2aa62cb0628e8cedb5928655628218517",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
@@ -2144,6 +2147,7 @@ const repository = ({
     {
       targets,
       github_action_unit: githubActionUnit,
+      github_release_archives: [],
       github_release_builds: ["linux ubuntu-latest"],
       github_release_unit: githubReleaseUnit,
       npm_from_release: true,
