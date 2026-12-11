@@ -164,6 +164,16 @@ describe("the rehearsal", () => {
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(readFileSync(output, "utf8"), "version=0.6.2\n");
+
+    // No fork's build code runs: a fork's pull request skips the version
+    // job, and every other job needs it.
+    assert.equal(
+      version.if,
+      "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository",
+    );
+    assert.equal(build.needs, "version");
+    assert.deepEqual(collect.needs, "build");
+    assert.deepEqual(smoke.needs, ["version", "collect"]);
   });
 
   test("reads the version the commit's manifests carry, which an untagged version commit has bumped", () => {
