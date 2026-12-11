@@ -42,10 +42,25 @@ describe("the rehearsal", () => {
     const rehearse = workflow(rendered, "rehearse");
     assert.deepEqual(Object.keys(rehearse.on).sort(), [
       "pull_request",
+      "push",
       "schedule",
       "workflow_dispatch",
     ]);
     assert.equal(rehearse.on.pull_request, null, "every pull request");
+    // Each push to the default branch, so a change merged from a fork's
+    // pull request, which is not rehearsed, is rehearsed once it lands.
+    assert.deepEqual(rehearse.on.push, { branches: ["main"] });
+    // A push's run is grouped by its branch and a pull request's by its
+    // number, so neither cancels the other's.
+    assert.equal(
+      rehearse.concurrency.group,
+      `rehearse-\${{ github.event.pull_request.number || github.ref }}`,
+    );
+    assert.deepEqual(
+      workflow(applied({ ...answers, default_branch: "trunk" }), "rehearse").on
+        .push,
+      { branches: ["trunk"] },
+    );
     assert.deepEqual(rehearse.on.schedule, [{ cron: "17 6 * * 1" }]);
     assert.deepEqual(rehearse.permissions, { contents: "read" });
     assert.equal(rehearse.concurrency["cancel-in-progress"], true);
@@ -356,6 +371,11 @@ describe("the rehearsal", () => {
       github_release_rehearsal_paths: ["src/**", "!.github/**"],
     });
     const paths = workflow(negative, "rehearse").on.pull_request.paths;
+    // A push to the default branch takes the same filter.
+    assert.deepEqual(workflow(negative, "rehearse").on.push, {
+      branches: ["main"],
+      paths,
+    });
     assert.deepEqual(paths.slice(0, 2), ["src/**", "!.github/**"]);
     for (const own of [
       ".github/workflows/rehearse.yml",
