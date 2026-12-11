@@ -1399,7 +1399,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/report/action.yml":
     "eaa4bc59cd8b44b111454b246a97cbd95dac6bc67275d023bda66d95b5052edb",
   "template/.github/actions/intentional-release/report/index.mjs":
-    "a8d19003994a9ed94f08733449d8c398d20bac41e339b158c52882a86fd65038",
+    "51174dc5777eb4e3c61fb9e5099a2c82327d672f36952f71b193ef192b43ab7f",
   "template/.github/actions/intentional-release/service.mjs":
     "6b7efed93b8cdd71bfe5f5873a99de65f13ad6937646d18f55c7a739df6c5cf3",
   "template/.github/actions/intentional-release/stage/action.yml":

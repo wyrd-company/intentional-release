@@ -489,6 +489,22 @@ describe("report action", () => {
     assert.equal(calls.length, 1);
   });
 
+  test("links the release check for a failed step even when the service refuses its report", async () => {
+    reset([[403, { error: "forbidden", detail: "no such release" }]]);
+    const run = await runAction("report", {
+      type: "StepFailed",
+      release: "1.0.0",
+      step: "built",
+      body: JSON.stringify({ result: { job_result: "failure" } }),
+    });
+    assert.equal(run.code, 1);
+    assert.match(
+      run.stdout,
+      /::error::Intentional Release refused StepFailed for 1\.0\.0: HTTP 403 forbidden: no such release/,
+    );
+    assertRetryHint(run, "https://github.com/example/release/runs/41");
+  });
+
   test("fails a body that is not JSON, before sending", async () => {
     reset([]);
     const run = await runAction("report", {
