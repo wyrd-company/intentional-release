@@ -1329,6 +1329,8 @@ const reviewedTemplate = {
     "a77f67e2316261a1b0c1f1f54f427661a50715ac36f4280e057b09fc60b87c83",
   "template/.github/actions/intentional-release/builds/extract.sh":
     "4cf43607319fc3c41011772b570b587a8db97df8572e0c136beb86f34ec1238c",
+  "template/.github/actions/intentional-release/builds/version.sh":
+    "a6a8773e9f39077712c74bf128d1cae110f6b1e922ae698da8bf25837d10fa33",
   "template/.github/actions/intentional-release/cut/action.yml":
     "41bf9c9aeebff7926f34582643784d77bfc3a83def7f95476780900a825b67f4",
   "template/.github/actions/intentional-release/cut/cut.sh":
@@ -1386,7 +1388,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "7b5f70bd318b568815de8d0cebecbeae8e1c55dc0f741e8e9aa2884e62e5dc99",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "d941e0aa39234af94e48d2589c73fd2767a1c2abc287bc522b9a216c3dd04e7a",
+    "4b61d502913f5f9b910ce6a2bc212e496004eba93c0f07c4e1aebc950c1eaa0d",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
     "a48afb3cda8fb2928ccb7b65e09202ccdb99d41c4feeff6ea066e55318ee8a6e",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
