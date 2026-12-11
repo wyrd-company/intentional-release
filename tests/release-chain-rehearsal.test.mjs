@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
@@ -148,6 +154,7 @@ describe("the rehearsal", () => {
     );
     const read = version.steps.find(({ id }) => id === "version");
     const result = run("bash", ["-e", "-c", read.run], {
+      cwd: rendered.target,
       env: {
         ...process.env,
         ...read.env,
@@ -157,6 +164,76 @@ describe("the rehearsal", () => {
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(readFileSync(output, "utf8"), "version=0.6.2\n");
+  });
+
+  test("reads the version the commit's manifests carry, which an untagged version commit has bumped", () => {
+    const { target } = applied(answers);
+    const script = join(
+      target,
+      ".github/actions/intentional-release/builds/version.sh",
+    );
+    const version = (status, projections = 2) => {
+      const root = mkdtempSync(join(scratch, "version-"));
+      mkdirSync(join(root, ".intentional"));
+      writeFileSync(
+        join(root, ".intentional/release-model.json"),
+        JSON.stringify({
+          release_units: {
+            app: {
+              projections: [
+                ...Array.from({ length: projections }, (_, index) => ({
+                  file: `file-${index}`,
+                  mode: "committed",
+                })),
+                { file: "stamped", mode: "injected" },
+              ],
+            },
+          },
+        }),
+      );
+      writeFileSync(
+        join(root, "intentional"),
+        `#!/bin/sh\ncat <<'JSON'\n${JSON.stringify(status)}\nJSON\n`,
+        { mode: 0o755 },
+      );
+      return run("bash", [script, "app"], {
+        cwd: root,
+        env: { ...process.env, PATH: `${root}:${process.env.PATH}` },
+      });
+    };
+    const unit = { id: "app", current: "0.6.2", next: "0.6.2" };
+    // A tagged commit: no drift, the latest release's version.
+    const tagged = version({ release_units: [unit], drift: [] });
+    assert.equal(tagged.status, 0, tagged.stdout + tagged.stderr);
+    assert.equal(tagged.stdout, "0.6.2\n");
+    // An untagged version commit, as intentional-cli's 0.6.3 commit with
+    // 0.6.2 as its latest tag: every committed projection carries 0.6.3.
+    const drift = (actual) => ({
+      release_unit: "app",
+      expected: "0.6.2",
+      actual,
+    });
+    const bumped = version({
+      release_units: [unit],
+      drift: [drift("0.6.3"), drift("0.6.3")],
+    });
+    assert.equal(bumped.status, 0, bumped.stdout + bumped.stderr);
+    assert.equal(bumped.stdout, "0.6.3\n");
+    // Manifests that disagree, or only some of them bumped, name no version.
+    for (const disagreeing of [
+      [drift("0.6.3"), drift("0.7.0")],
+      [drift("0.6.3")],
+    ]) {
+      const refused = version({ release_units: [unit], drift: disagreeing });
+      assert.equal(refused.status, 1, JSON.stringify(disagreeing));
+      assert.match(
+        refused.stdout,
+        /::error::The committed versions of app disagree/,
+      );
+    }
+    const missing = version({ release_units: [], drift: [] });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stdout, /names no release unit app/);
   });
 
   test("on the paths named, and the chain's and the actions' own, when paths are named", () => {

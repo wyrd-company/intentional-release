@@ -53,9 +53,8 @@ jobs:
         env:
           UNIT: {{ github_release_unit | tojson }}
         run: |
-          # The version the build reports is the one committed here, which a
-          # release of this commit would carry unless intents are pending.
-          version="$(intentional status --json | jq -er --arg unit "$UNIT" '.release_units[] | select(.id == $unit) | .current')"
+          # The version this commit's manifests carry, which its build reports.
+          version="$(bash .github/actions/intentional-release/builds/version.sh "$UNIT")"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "Rehearsing $UNIT $version."
 
