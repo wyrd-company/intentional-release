@@ -26,6 +26,7 @@ jobs:
     if: inputs.step == 'published:crates-io'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
       id-token: write
     outputs:{% raw %}
@@ -119,6 +120,7 @@ jobs:
     if: always() && inputs.step == 'published:crates-io' && needs.publish.outputs.stopped != 'true'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
       id-token: write
     steps:

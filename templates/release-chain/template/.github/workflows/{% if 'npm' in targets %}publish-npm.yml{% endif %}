@@ -28,6 +28,7 @@ jobs:
     if: inputs.step == 'published:npm'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
@@ -81,6 +82,7 @@ jobs:
     if: needs.download.outputs.stopped != 'true'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
       id-token: write
     outputs:{% raw %}
@@ -157,6 +159,7 @@ jobs:
     if: always() && inputs.step == 'published:npm' && needs.download.outputs.stopped != 'true' && needs.publish.outputs.stopped != 'true'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
       id-token: write
     steps:

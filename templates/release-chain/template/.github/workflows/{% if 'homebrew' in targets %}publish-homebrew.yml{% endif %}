@@ -28,6 +28,7 @@ jobs:
     if: inputs.step == 'published:homebrew'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
@@ -76,6 +77,7 @@ jobs:
     if: needs.download.outputs.stopped != 'true'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}{% endraw %}
@@ -131,6 +133,7 @@ jobs:
     if: always() && inputs.step == 'published:homebrew' && needs.download.outputs.stopped != 'true' && needs.publish.outputs.stopped != 'true'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
       id-token: write
     steps:

@@ -16,6 +16,10 @@ inputs:
     description: The event's body, as JSON.
     required: false
     default: "{}"
+  token:
+    description: A token that can read the commit's checks, to link the Intentional Release check when the step must run again.
+    required: false
+    default: {% raw %}${{ github.token }}{% endraw %}
   service:
     description: Intentional Release's URL, which is also the audience of the run's OIDC token.
     required: false
