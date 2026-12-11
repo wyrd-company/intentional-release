@@ -11,6 +11,7 @@ import {
   render,
   scratch,
   setupList,
+  template,
   validator,
 } from "./fixtures/release-chain/render.mjs";
 
@@ -84,7 +85,11 @@ test("the build and smoke runner answer round-trips through both workflows", () 
       : `build.${index} ${label} ${smoke}`;
   });
   const githubOnly = { ...answers, targets: ["github-release"] };
-  const rendered = applied({ ...githubOnly, github_release_builds: builds });
+  const rendered = applied({
+    ...githubOnly,
+    github_release_archives: [],
+    github_release_builds: builds,
+  });
   const release = readWorkflow(rendered, "release").jobs.build.strategy.matrix
     .include;
   const smoke = readWorkflow(rendered, "smoke").jobs.binaries.strategy.matrix
@@ -102,6 +107,7 @@ test("the build and smoke runner answer round-trips through both workflows", () 
   );
   const invalid = render({
     ...githubOnly,
+    github_release_archives: [],
     github_release_builds: ["build ubuntu-latest ubuntu-24.04-arm extra"],
   });
   assert.equal(invalid.exit, 4);
@@ -138,6 +144,7 @@ const homebrewMatrix = (github_release_builds) =>
     applied({
       ...answers,
       targets: ["github-release", "homebrew"],
+      github_release_archives: [],
       github_release_builds,
     }),
     "smoke",
@@ -154,6 +161,7 @@ test("Homebrew follows the release smoke runners for its supported platforms", (
   ]);
   const unsupported = render({
     ...answers,
+    github_release_archives: [],
     github_release_builds: ["x86_64-pc-windows-msvc windows-latest"],
   });
   assert.equal(unsupported.result.kind, "stop");
@@ -184,6 +192,7 @@ test("Homebrew uses ubuntu-latest for x86-64 Linux even when the ARM build is li
 test("the interview refuses Homebrew when the only build is ARM Linux", () => {
   const unsupported = render({
     ...answers,
+    github_release_archives: [],
     github_release_builds: [armLinuxBuild],
   });
   assert.equal(unsupported.result.kind, "stop");
@@ -197,6 +206,7 @@ test("the tagged Action runs after the staged build has been installed on its na
   const rendered = applied({
     ...answers,
     targets: ["github-release", "github-action-major-tag"],
+    github_release_archives: [],
     github_release_builds: [
       "mac-arm macos-latest",
       "aarch64-unknown-linux-gnu ubuntu-latest Ubuntu-24.04-ARM",
@@ -231,7 +241,7 @@ test("the tagged Action runs after the staged build has been installed on its na
   }
 });
 
-test("the Intentional smoke recipe puts the executable from the staged archive on PATH", () => {
+test("the Intentional smoke recipe puts the executable the chain extracted on PATH", () => {
   const recipe = spawnSync(
     "yq",
     [
@@ -254,6 +264,19 @@ test("the Intentional smoke recipe puts the executable from the staged archive o
     encoding: "utf8",
   });
   assert.equal(packed.status, 0, packed.stderr);
+  const extracted = spawnSync(
+    "bash",
+    [
+      join(
+        template,
+        "template/.github/actions/intentional-release/builds/extract.sh",
+      ),
+      join(root, `${artifact}.tar.gz`),
+      join(root, "archive"),
+    ],
+    { encoding: "utf8", env: { ...process.env, RUNNER_OS: "Linux" } },
+  );
+  assert.equal(extracted.status, 0, extracted.stdout + extracted.stderr);
   const pathFile = join(root, "path");
   const installed = spawnSync("bash", ["-e", "-c", recipe.stdout], {
     cwd: root,
@@ -262,7 +285,7 @@ test("the Intentional smoke recipe puts the executable from the staged archive o
       ...process.env,
       TARGET: "x86_64-unknown-linux-gnu",
       VERSION: "0.5.2",
-      FILES: root,
+      ARCHIVE: join(root, "archive"),
       RUNNER_OS: "Linux",
       RUNNER_TEMP: root,
       GITHUB_PATH: pathFile,
@@ -270,6 +293,7 @@ test("the Intentional smoke recipe puts the executable from the staged archive o
   });
   assert.equal(installed.status, 0, installed.stderr);
   const path = readFileSync(pathFile, "utf8").trim();
+  assert.equal(path, join(root, "archive", artifact));
   const binary = spawnSync("intentional", ["--version"], {
     env: { ...process.env, PATH: `${path}:${process.env.PATH}` },
     encoding: "utf8",

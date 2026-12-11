@@ -164,6 +164,21 @@ interview:
         required: true
         validate:
           regex: *action-reference
+      - id: github_release_archives
+        type: text
+        prompt: Name a build and the archive among its files for the template to extract before its smoke test (empty to finish)
+        description: >-
+          For example x86_64-pc-windows-msvc app-windows-x86_64.zip. Write {version} where the name carries the release unit's version, as in app-{version}-linux.tar.gz. Before the smoke action runs, smoke.yml and rehearse.yml extract that archive into a new folder, with a tool the runner's operating system provides, and pass the folder to the smoke action as archive-directory. Windows and macOS extract a .zip, .tar.gz or .tgz with their own tar; Linux extracts a .tar.gz or .tgz with tar, and a .zip only with unzip or bsdtar on the runner. Name no archive for a build whose smoke action reads its files itself.
+        loop:
+          min: 0
+        default: []
+        validate:
+          regex: '^[A-Za-z0-9][A-Za-z0-9._-]* (?:[A-Za-z0-9]|\{version\})(?:[A-Za-z0-9._-]|\{version\})*\.(?:zip|tar\.gz|tgz)$'
+          max: 256
+      - flow: stop
+        label: An archive is named for a build the GitHub Release does not have, or a build is given two archives. Start the interview again and name at most one archive for each build.
+        when: >-
+          github_release_archives | map('split', ' ') | map('first') | reject('in', github_release_builds | map('split', ' ') | map('first') | list) | list | length > 0 or github_release_archives | map('split', ' ') | map('first') | unique | list | length != github_release_archives | length
       - id: github_release_target
         computed: >-
           {"name": "github-release", "kind": "github-release", "release_unit": github_release_unit, "follows": [], "consumer_path": {}}
@@ -525,6 +540,9 @@ messages:
     {%- endif %}
     {%- if 'github-release' in targets %}
     - Add the action {{ github_release_smoke_recipe }}, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.
+    {%- if github_release_archives | default([], true) %}
+    - Have {{ github_release_smoke_recipe }} take the input archive-directory: the folder the chain extracted the build's archive into, for each build you named an archive for ({{ github_release_archives | map('split', ' ') | map('first') | join(', ') }}), and empty for the others. Test the extracted files there instead of extracting the archive again.
+    {%- endif %}
     {%- endif %}
     {%- if 'github-action-major-tag' in targets and github_action_from_release %}
     - Have {{ github_release_smoke_recipe }} add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.
