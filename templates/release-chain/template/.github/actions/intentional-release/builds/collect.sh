@@ -27,6 +27,12 @@ for build in "${builds[@]}"; do
   fi
   while IFS= read -r -d '' file; do
     name="$(basename "$file")"
+    # The names smoke.yml and the publishers download by: SHA256SUMS lists
+    # each name on one line, and a GitHub Release asset name is one word.
+    if [[ "$name" == *\\* || "$name" =~ [[:space:][:cntrl:]] ]]; then
+      echo "::error::The build $build wrote a file whose name has a space, a backslash or a control character, which the GitHub Release cannot stage: $(printf '%q' "$name")"
+      exit 1
+    fi
     if [[ "$name" == SHA256SUMS || -e "$STAGED/github-release/$name" ]]; then
       echo "::error::Two builds wrote $name, or a build wrote SHA256SUMS, which the chain writes."
       exit 1
