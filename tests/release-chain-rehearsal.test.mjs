@@ -265,13 +265,24 @@ describe("the rehearsal", () => {
       ["injected-file-bumped", "intentional", null],
       ["injected-field-released", "intentional", null],
       ["injected-field-bumped", "intentional", null],
+      // A unit at packages/app, released as 0.6.2, whose config gained an
+      // injected build.json holding 0.0.0 after the model was written: the
+      // stale model still says its one projection is committed.
+      ["stale-model", "app", "stale"],
     ]) {
       const read = (name) =>
         JSON.parse(
           readFileSync(fixturePath(`version/${fixture}/${name}.json`), "utf8"),
         );
       const result = version(read("status"), read("release-model"), release);
-      if (expected) {
+      if (expected === "stale") {
+        assert.equal(result.status, 1, fixture);
+        assert.equal(result.stdout, "", fixture);
+        assert.match(
+          result.stderr,
+          /::error::The release model is stale, .* Run intentional model and commit \.intentional\/release-model\.json\./,
+        );
+      } else if (expected) {
         assert.equal(result.status, 0, result.stdout + result.stderr);
         assert.equal(result.stdout, `${expected}\n`, fixture);
       } else {
