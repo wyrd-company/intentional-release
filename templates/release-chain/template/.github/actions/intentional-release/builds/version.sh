@@ -19,13 +19,13 @@
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
-  echo "::error::Usage: version.sh RELEASE_UNIT"
+  echo "::error::Usage: version.sh RELEASE_UNIT" >&2
   exit 2
 fi
 unit="$1"
 status="$(intentional status --json)"
 current="$(jq -er --arg unit "$unit" '.release_units[] | select(.id == $unit) | .current' <<<"$status")" || {
-  echo "::error::intentional status names no release unit $unit."
+  echo "::error::intentional status names no release unit $unit." >&2
   exit 1
 }
 mapfile -t drifted < <(jq -r --arg unit "$unit" '.drift[]? | select(.release_unit == $unit) | .actual' <<<"$status")
@@ -35,13 +35,13 @@ if [[ ${#drifted[@]} -eq 0 ]]; then
 fi
 injected="$(jq -er --arg unit "$unit" '[.release_units[$unit].projections[]? | select(.mode == "injected")] | length' .intentional/release-model.json)"
 if [[ $injected -gt 0 ]]; then
-  echo "::error::The rehearsal cannot tell $unit's version: intentional status reports drift, and $unit has injected projections, whose placeholders status lists as drift without saying which projection each entry is. Rehearse a commit with no drift, or follow https://github.com/wyrd-company/intentional-cli/issues/79, which makes status name each entry's projection."
+  echo "::error::The rehearsal cannot tell $unit's version: intentional status reports drift, and $unit has injected projections, whose placeholders status lists as drift without saying which projection each entry is. Rehearse a commit with no drift, or follow https://github.com/wyrd-company/intentional-cli/issues/79, which makes status name each entry's projection." >&2
   exit 1
 fi
 committed="$(jq -er --arg unit "$unit" '[.release_units[$unit].projections[]? | select(.mode == "committed")] | length' .intentional/release-model.json)"
 mapfile -t versions < <(printf '%s\n' "${drifted[@]}" | LC_ALL=C sort -u)
 if [[ ${#versions[@]} -ne 1 || ${#drifted[@]} -ne $committed ]]; then
-  echo "::error::The committed versions of $unit disagree: its latest release is $current, and its manifests carry $(printf '%s ' "${drifted[@]}")across ${#drifted[@]} of its $committed committed projections."
+  echo "::error::The committed versions of $unit disagree: its latest release is $current, and its manifests carry $(printf '%s ' "${drifted[@]}")across ${#drifted[@]} of its $committed committed projections." >&2
   exit 1
 fi
 echo "${versions[0]}"
