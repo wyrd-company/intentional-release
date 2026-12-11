@@ -252,23 +252,38 @@ describe("the rehearsal", () => {
       github_release_rehearsal_paths: ["crates/**", "Cargo.lock"],
     });
     assert.deepEqual(workflow(rendered, "rehearse").on.pull_request.paths, [
+      "crates/**",
+      "Cargo.lock",
       ".github/workflows/rehearse.yml",
       ".github/actions/intentional-release/**",
       ".github/actions/build-release/**",
       ".github/actions/smoke-release/**",
-      "crates/**",
-      "Cargo.lock",
     ]);
+    // GitHub's last matching pattern decides, so the chain's own files come
+    // after the owner's patterns, and a negative pattern cannot leave them
+    // out.
+    const negative = applied({
+      ...answers,
+      github_release_rehearsal_paths: ["src/**", "!.github/**"],
+    });
+    const paths = workflow(negative, "rehearse").on.pull_request.paths;
+    assert.deepEqual(paths.slice(0, 2), ["src/**", "!.github/**"]);
+    for (const own of [
+      ".github/workflows/rehearse.yml",
+      ".github/actions/smoke-release/**",
+    ]) {
+      assert.ok(paths.indexOf(own) > paths.indexOf("!.github/**"), own);
+    }
     const external = applied({
       ...answers,
       github_release_recipe: "octo/build@v1",
       github_release_rehearsal_paths: ["src/**"],
     });
     assert.deepEqual(workflow(external, "rehearse").on.pull_request.paths, [
+      "src/**",
       ".github/workflows/rehearse.yml",
       ".github/actions/intentional-release/**",
       ".github/actions/smoke-release/**",
-      "src/**",
     ]);
   });
 
