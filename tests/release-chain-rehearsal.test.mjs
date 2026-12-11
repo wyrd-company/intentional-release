@@ -7,6 +7,7 @@ import {
   applied,
   intentionalAnswers,
   intentionalModel,
+  render,
   scratch,
   setupList,
 } from "./fixtures/release-chain/render.mjs";
@@ -194,6 +195,21 @@ describe("the rehearsal", () => {
       setupList(rendered.result).some((item) => item.includes("rehearsal")),
       false,
     );
+  });
+
+  test("stops on a release hook that names rehearse.yml, which the template writes", () => {
+    for (const rehearse of [true, false]) {
+      const stopped = render({
+        ...answers,
+        github_release_rehearse: rehearse,
+        hooks: ["notes rehearse.yml intentional"],
+      });
+      assert.equal(stopped.result.kind, "stop", String(rehearse));
+      assert.match(
+        stopped.result.label,
+        /A release hook names a workflow the template writes/,
+      );
+    }
   });
 
   test("is not rendered without a GitHub Release", () => {
