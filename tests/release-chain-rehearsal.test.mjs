@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
   applied,
+  fixturePath,
   intentionalAnswers,
   intentionalModel,
   render,
@@ -218,20 +219,21 @@ describe("the rehearsal", () => {
     assert.equal(tagged.stdout, "0.6.2\n");
     // An untagged version commit, as intentional-cli's 0.6.3 commit with
     // 0.6.2 as its latest tag: every committed projection carries 0.6.3.
-    const drift = (actual) => ({
+    const drift = (actual, file = "file-0") => ({
       release_unit: "app",
+      file,
       expected: "0.6.2",
       actual,
     });
     const bumped = version({
       release_units: [unit],
-      drift: [drift("0.6.3"), drift("0.6.3")],
+      drift: [drift("0.6.3"), drift("0.6.3", "file-1")],
     });
     assert.equal(bumped.status, 0, bumped.stdout + bumped.stderr);
     assert.equal(bumped.stdout, "0.6.3\n");
     // Manifests that disagree, or only some of them bumped, name no version.
     for (const disagreeing of [
-      [drift("0.6.3"), drift("0.7.0")],
+      [drift("0.6.3"), drift("0.7.0", "file-1")],
       [drift("0.6.3")],
     ]) {
       const refused = version({ release_units: [unit], drift: disagreeing });
@@ -244,6 +246,42 @@ describe("the rehearsal", () => {
     const missing = version({ release_units: [], drift: [] });
     assert.equal(missing.status, 1);
     assert.match(missing.stdout, /names no release unit app/);
+
+    // intentional-cli's real status, from the pinned intentional, with an
+    // injected build-metadata.json holding the placeholder 0.0.0 beside its
+    // four committed projections: at 653104e, released as 0.6.2, and at
+    // 79fd1a3, the untagged 0.6.3 version commit. Status lists the
+    // injected placeholder as drift in both; it is not the build's version.
+    for (const [state, expected] of [
+      ["released", "0.6.2"],
+      ["bumped", "0.6.3"],
+    ]) {
+      const fixtures = fixturePath(`version/${state}`);
+      const status = JSON.parse(
+        readFileSync(join(fixtures, "status.json"), "utf8"),
+      );
+      assert.ok(
+        status.drift.some(({ file }) => file === "build-metadata.json"),
+        state,
+      );
+      const root = mkdtempSync(join(scratch, "version-"));
+      mkdirSync(join(root, ".intentional"));
+      writeFileSync(
+        join(root, ".intentional/release-model.json"),
+        readFileSync(join(fixtures, "release-model.json")),
+      );
+      writeFileSync(
+        join(root, "intentional"),
+        `#!/bin/sh\ncat ${JSON.stringify(join(fixtures, "status.json"))}\n`,
+        { mode: 0o755 },
+      );
+      const result = run("bash", [script, "intentional"], {
+        cwd: root,
+        env: { ...process.env, PATH: `${root}:${process.env.PATH}` },
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(result.stdout, `${expected}\n`, state);
+    }
   });
 
   test("on the paths named, and the chain's and the actions' own, when paths are named", () => {
