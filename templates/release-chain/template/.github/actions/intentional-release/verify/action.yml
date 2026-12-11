@@ -8,6 +8,10 @@ inputs:
   step:
     description: The step this run was started for, from the dispatch input step.
     required: true
+  token:
+    description: A token that can read the commit's checks, to link the Intentional Release check when the step must run again.
+    required: false
+    default: {% raw %}${{ github.token }}{% endraw %}
   service:
     description: Intentional Release's URL.
     required: false

@@ -26,6 +26,7 @@ jobs:
     if: inputs.step == 'published:github-release'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}{% endraw %}
@@ -68,6 +69,7 @@ jobs:
     if: always() && inputs.step == 'published:github-release' && needs.publish.outputs.stopped != 'true'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
       id-token: write
     steps:

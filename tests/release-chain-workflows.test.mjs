@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
@@ -1231,6 +1232,44 @@ const secretsPassed = (rendered) => {
   return { inherit, named };
 };
 
+describe("the release check the rendered workflows link", () => {
+  test("every job that can stop or report a failed step may read the commit's checks, and no other job gains a permission", () => {
+    const rendered = renderedEveryWorkflow();
+    const linking = [];
+    for (const workflow of readdirSync(
+      join(rendered.target, ".github/workflows"),
+    )) {
+      if (!rendered.templateFiles.has(`.github/workflows/${workflow}`))
+        continue;
+      for (const [name, job] of Object.entries(jobsOf(rendered, workflow))) {
+        const uses = (job.steps ?? []).map((step) => step.uses ?? "");
+        const verifies = uses.includes(
+          "./.github/actions/intentional-release/verify",
+        );
+        const reportsSteps =
+          uses.includes("./.github/actions/intentional-release/report") &&
+          !["version.yml", "abandon.yml"].includes(workflow);
+        if (verifies || reportsSteps) {
+          linking.push(`${workflow} ${name}`);
+          assert.equal(job.permissions?.checks, "read", `${workflow} ${name}`);
+        } else {
+          assert.equal(
+            job.permissions?.checks,
+            undefined,
+            `${workflow} ${name}`,
+          );
+        }
+      }
+    }
+    // A hook's own job keeps exactly the permissions its line grants.
+    assert.ok(linking.includes("run-docs.yml verify"));
+    assert.ok(linking.includes("run-docs.yml report"));
+    assert.ok(!linking.includes("run-docs.yml hook"));
+    assert.ok(linking.includes("smoke.yml binaries"));
+    assert.ok(linking.includes("release.yml build"));
+  });
+});
+
 describe("the secrets the rendered workflows pass", () => {
   test("are never secrets: inherit, and for a hook only the secrets it names", () => {
     assert.deepEqual(secretsPassed(renderedEveryWorkflow()), {
@@ -1320,7 +1359,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "support/run-hook.yml":
-    "3e32ae36f2cfd9ced119de05cb28fe68ef956d394ddf15c1ab4ad8339257a433",
+    "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
     "742b480875358b72eed24b475cca44fe0139200e95186bb700ccfecfbe24cbfd",
   "template/.github/actions/intentional-release/branch-refs.sh":
@@ -1358,43 +1397,43 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/release-targets.jq":
     "fdf5ed18b6b34e521ad80b64ddcd1d7f5b3e7057fcf628db2628943ad8613d4f",
   "template/.github/actions/intentional-release/report/action.yml":
-    "d3804de1ea8241b1651de6a0afeddd19ec7ed048749c4d0085a0539225bbadbd",
+    "eaa4bc59cd8b44b111454b246a97cbd95dac6bc67275d023bda66d95b5052edb",
   "template/.github/actions/intentional-release/report/index.mjs":
-    "bd40e8a6c953280402f86f769ceaa37f2ea30518d8860d57c767651d788ad9a9",
+    "efe8a8bf9146ed4817634712ef954fb1d6853f5f1e9790c1a4b3b3f5cab0cbda",
   "template/.github/actions/intentional-release/service.mjs":
-    "5f5f7c798135918b118193686afc22bd74ed8cba006f8d8ea7949f7a3a0f30a0",
+    "7576ebf17ff355db3e697f2684180d6cb29992d1025ceb16eadf0e6b069b2bbd",
   "template/.github/actions/intentional-release/stage/action.yml":
     "468216983dbc8c686756646f3a7f5ff16c0fb5b7537378954dd753082274701f",
   "template/.github/actions/intentional-release/stage/index.mjs":
     "e941b158cebe59d6936fee16816405ada38775faa7ce5af912043407ad6d85e0",
   "template/.github/actions/intentional-release/verify/action.yml":
-    "ba8dbe36da144297b1a7bb510394bc15b59b66709636ee46ea9f49396040db13",
+    "dc0143bdb643022061bb4f0930fa873e1631f07c5bfae548a7aa67fba4b9b4d7",
   "template/.github/actions/intentional-release/verify/index.mjs":
-    "3be42efd9ef5e35c3e7133d2a4345f3544d41dc285cf768e34b36529991a3092",
+    "1f64fd4e6ce3245816efd3be7da1a7db52e4ea04d8fb2756fb9a22c6ee64f3e3",
   "template/.github/intentional/plan.json":
     "add7aefd3a48b76a68a4ce025cef90ca5a19ec300f287863f607bf150faad4c2",
   "template/.github/workflows/abandon.yml":
     "e158c0aed3bb2657ab8e27d1750ea481af02964f8f2f8552354cbacb7568e3eb",
   "template/.github/workflows/release.yml":
-    "571911749c9a15145d6c2a441986955c72cd1c27889fcdd723761f23b50f23f5",
+    "8475b3e6a84faf2ff5ec7673369e5d62634911163aa1a74904652c59e462a72e",
   "template/.github/workflows/smoke.yml":
-    "9af9b26a01cb708243c633ba77169762394c2a186fdbf3d90aa55a76ae5c6f26",
+    "6d2e5ecc37b91dc4a0f6ff01f9c1e1f749342d397be7b215f92c5577e719dd7e",
   "template/.github/workflows/version.yml":
     "8f81a260e2bd2ba8ac18ea34aa8525e2aa62cb0628e8cedb5928655628218517",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
-    "48f3dff66889f2ceae932e3499911e99f3b9509e5e5684ad2b84b8c590b783f1",
+    "352d81bb96e3c0195506ad4474cc49d5b0800fe8c3791890d38373f1ffecac7a",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
-    "da7d69d09def31bad5ec46a3f5169ab56c0301ed925eb6e8ed9f7ecc9d33bacd",
+    "203bc85bff1ff3e94ed5229d920b51c1ae7b9822a8bbc197a6724c6610f7f034",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
-    "7b5f70bd318b568815de8d0cebecbeae8e1c55dc0f741e8e9aa2884e62e5dc99",
+    "e537585341ea6b408a5800770e757ef9ce78935b126694b005eb8157439b7171",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
     "606fcf14fcc3de6d406ba45c4340d329ba6a7b65b20a31994a297cff1bc809ff",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "a48afb3cda8fb2928ccb7b65e09202ccdb99d41c4feeff6ea066e55318ee8a6e",
+    "6a9acfc9d8984ecfaca975272cd2af09fc27392e358151f2a1113220556e5977",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "27aa653c521006e7e5bcf0c64c7f31645af58ec8da505f757f84d62a2a5357ad",
+    "5c748c8b365244edfd00e9bca4f6bd55872065f2f4e5237d11e5db345fc055dd",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
-    "80384b72c8348f8c0777f8e55b7c9c47ca48041295d2466d45281bd361c65ca2",
+    "bb9fa49d3c448db1f0f17392674fee5b349d9bce57f55b52771e994081880fae",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
 };

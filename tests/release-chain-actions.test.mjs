@@ -54,8 +54,27 @@ const service = await serve();
 after(() => service.close());
 let answers = [];
 let calls = [];
+// GitHub's check runs for the release's commit, which the actions read to
+// link the current Intentional Release check.
+const sha = "0123456789abcdef0123456789abcdef01234567";
+const checkRun = (id) => ({
+  id,
+  name: "Intentional Release",
+  html_url: `https://github.com/example/release/runs/${id}`,
+});
+let checkRunsAnswer = [200, { total_count: 1, check_runs: [checkRun(41)] }];
+let githubCalls = [];
 service.handle = (request, body, response) => {
   const url = new URL(request.url, service.url);
+  if (url.pathname.startsWith("/github/")) {
+    githubCalls.push({
+      path: url.pathname.slice("/github".length),
+      query: Object.fromEntries(url.searchParams),
+      authorization: request.headers.authorization,
+    });
+    json(response, ...checkRunsAnswer);
+    return;
+  }
   if (url.pathname === "/token") {
     assert.equal(request.headers.authorization, "bearer request-token");
     json(response, 200, {
@@ -97,9 +116,17 @@ const runAction = (
   runs += 1;
   const output = join(scratch, `action-output-${runs}`);
   writeFileSync(output, "");
+  const summary = join(scratch, `action-summary-${runs}`);
+  writeFileSync(summary, "");
   const env = {
     PATH: process.env.PATH,
     GITHUB_OUTPUT: output,
+    GITHUB_STEP_SUMMARY: summary,
+    GITHUB_API_URL: `${service.url}/github`,
+    GITHUB_SERVER_URL: "https://github.com",
+    GITHUB_REPOSITORY: "example/release",
+    GITHUB_SHA: sha,
+    INPUT_TOKEN: "job-token",
     GITHUB_REPOSITORY_ID: "812345678",
     GITHUB_RUN_ID: runId,
     GITHUB_RUN_ATTEMPT: "2",
@@ -134,14 +161,42 @@ const runAction = (
       stdout += chunk;
     });
     child.on("close", (code) =>
-      resolve({ code, stdout, outputs: outputsOf(output) }),
+      resolve({
+        code,
+        stdout,
+        outputs: outputsOf(output),
+        summary: readFileSync(summary, "utf8"),
+      }),
     );
   });
 };
 
-const reset = (next) => {
+const reset = (
+  next,
+  checkRuns = [200, { total_count: 1, check_runs: [checkRun(41)] }],
+) => {
   answers = next;
   calls = [];
+  checkRunsAnswer = checkRuns;
+  githubCalls = [];
+};
+
+// The link to the current release check, and the sentence that goes with it,
+// in a job's log and its summary.
+const assertRetryHint = (run, url) => {
+  const escaped = url.replace(/[.?*+^$[\]\\(){}|-]/g, "\\$&");
+  assert.match(
+    run.stdout,
+    new RegExp(
+      `::error title=Retry on the Intentional Release check::.* To run this step again, press Retry at the top right of the Intentional Release check, which needs write access to the repository: ${escaped}\\n`,
+    ),
+  );
+  assert.match(
+    run.summary,
+    new RegExp(
+      `press \\*\\*Retry\\*\\* at the top right of the \\[Intentional Release check\\]\\(${escaped}\\)\\. Retry needs write access to the repository\\.`,
+    ),
+  );
 };
 
 describe("dispatch verification action", () => {
@@ -179,10 +234,58 @@ describe("dispatch verification action", () => {
     });
     assert.equal(run.code, 1, run.stdout);
     assert.deepEqual(run.outputs, { answer: "stop" });
-    assert.match(
-      run.stdout,
-      /::error::Stopped before built for 0\.6\.0\. See the Intentional Release check\. If the step failed, use Retry there\./,
+    assert.match(run.stdout, /::error::Stopped before built for 0\.6\.0\./);
+    assertRetryHint(run, "https://github.com/example/release/runs/41");
+    assert.deepEqual(githubCalls, [
+      {
+        path: `/repos/example/release/commits/${sha}/check-runs`,
+        query: {
+          check_name: "Intentional Release",
+          filter: "latest",
+          per_page: "100",
+        },
+        authorization: "Bearer job-token",
+      },
+    ]);
+  });
+
+  test("links the newest Intentional Release check run, which each Retry replaces", async () => {
+    reset(
+      [[200, { answer: "stop" }]],
+      [
+        200,
+        {
+          total_count: 4,
+          check_runs: [
+            checkRun(41),
+            checkRun(57),
+            { ...checkRun(99), name: "Another check" },
+            { ...checkRun(98), html_url: "https://example.com/runs/98" },
+          ],
+        },
+      ],
     );
+    const run = await runAction("verify", { release: "0.6.0", step: "built" });
+    assert.equal(run.code, 1);
+    assertRetryHint(run, "https://github.com/example/release/runs/57");
+  });
+
+  test("links the commit's checks when it cannot read the check runs", async () => {
+    for (const checkRuns of [
+      [403, { message: "Resource not accessible by integration" }],
+      [200, { total_count: 0, check_runs: [] }],
+    ]) {
+      reset([[200, { answer: "stop" }]], checkRuns);
+      const run = await runAction("verify", {
+        release: "0.6.0",
+        step: "built",
+      });
+      assert.equal(run.code, 1);
+      assertRetryHint(
+        run,
+        `https://github.com/example/release/commit/${sha}/checks`,
+      );
+    }
   });
 
   test("fails the job on a refusal, which is final", async () => {
@@ -205,6 +308,7 @@ describe("dispatch verification action", () => {
       run.stdout,
       /::error::Intentional Release refused dispatch verification for published:npm of 0\.6\.0: HTTP 403 workflow-not-allowed: release\.yml is not the workflow of published:npm/,
     );
+    assertRetryHint(run, "https://github.com/example/release/runs/41");
     assert.equal(calls.length, 1);
   });
 
@@ -292,6 +396,10 @@ describe("report action", () => {
       body: { result },
     });
     validateEvent(calls[0].body);
+    // A step that succeeded needs no Retry, and reads no checks.
+    assert.deepEqual(githubCalls, []);
+    assert.equal(run.summary, "");
+    assert.doesNotMatch(run.stdout, /Retry/);
   });
 
   test("sends no step for an event that names none", async () => {
@@ -324,6 +432,12 @@ describe("report action", () => {
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[0].body, calls[1].body);
     validateEvent(calls[1].body);
+    // A failed step's report links the release check, where Retry is.
+    assert.match(
+      run.stdout,
+      /title=Retry on the Intentional Release check::built failed for 1\.0\.0\./,
+    );
+    assertRetryHint(run, "https://github.com/example/release/runs/41");
   });
 
   test("fails the job when the service refuses the event", async () => {

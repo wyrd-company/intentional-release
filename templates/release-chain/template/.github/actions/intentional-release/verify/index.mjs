@@ -9,6 +9,7 @@ import {
   input,
   log,
   main,
+  retryHint,
   serviceUrl,
   setOutput,
 } from "../service.mjs";
@@ -58,15 +59,19 @@ await main(async () => {
   }
   if (status === 200 && body?.answer === "stop") {
     setOutput("answer", "stop");
-    throw new FinalError(
-      `Stopped before ${step} for ${release}. See the Intentional Release check. If the step failed, use Retry there.`,
+    await retryHint(
+      `Intentional Release stopped this run before ${step} for ${release}: only the run it started for the step may do it.`,
     );
+    throw new FinalError(`Stopped before ${step} for ${release}.`);
   }
   if (status === 200) {
     throw new FinalError(
       `Intentional Release answered dispatch verification with no answer this action knows: ${JSON.stringify(body)}`,
     );
   }
+  await retryHint(
+    `Intentional Release refused this run for ${step} of ${release}.`,
+  );
   throw new FinalError(
     `Intentional Release refused dispatch verification for ${step} of ${release}: ${describeRefusal(answer)}`,
   );

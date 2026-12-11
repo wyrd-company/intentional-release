@@ -130,6 +130,72 @@ export const call = async ({
   }
 };
 
+// The release check's name, as Intentional Release names its check run.
+const releaseCheckName = "Intentional Release";
+
+// The page of the commit's current Intentional Release check run, where
+// Retry and Abandon are. Each Retry makes a new check run, so it is looked
+// up by the commit and the check's name when it is needed, and the newest
+// wins. Without a token that can read checks, or an answer, it is the
+// commit's checks page, which lists the check.
+export const releaseCheckUrl = async ({
+  token = input("token"),
+  fetchCheckRuns = fetch,
+} = {}) => {
+  const api = (process.env.GITHUB_API_URL || "https://api.github.com").replace(
+    /\/+$/,
+    "",
+  );
+  const server = (
+    process.env.GITHUB_SERVER_URL || "https://github.com"
+  ).replace(/\/+$/, "");
+  const repository = process.env.GITHUB_REPOSITORY;
+  const sha = process.env.GITHUB_SHA;
+  const commitChecks = `${server}/${repository}/commit/${sha}/checks`;
+  try {
+    const headers = {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetchCheckRuns(
+      `${api}/repos/${repository}/commits/${sha}/check-runs?check_name=${encodeURIComponent(releaseCheckName)}&filter=latest&per_page=100`,
+      { headers, signal: AbortSignal.timeout(30_000) },
+    );
+    if (!response.ok) return commitChecks;
+    const runs = (await response.json())?.check_runs ?? [];
+    const latest = runs
+      .filter(
+        (run) =>
+          run?.name === releaseCheckName &&
+          Number.isSafeInteger(run.id) &&
+          typeof run.html_url === "string" &&
+          run.html_url.startsWith(`${server}/`),
+      )
+      .sort((a, b) => b.id - a.id)[0];
+    return latest?.html_url ?? commitChecks;
+  } catch {
+    return commitChecks;
+  }
+};
+
+// Says where to run the step again: the error annotation and the job's
+// summary both link the current release check.
+export const retryHint = async (what, options) => {
+  const url = await releaseCheckUrl(options);
+  const sentence = `To run this step again, press Retry at the top right of the Intentional Release check, which needs write access to the repository: ${url}`;
+  console.log(
+    `::error title=Retry on the Intentional Release check::${escapeData(`${what} ${sentence}`)}`,
+  );
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `### ${what}\n\nTo run this step again, press **Retry** at the top right of the [Intentional Release check](${url}). Retry needs write access to the repository.\n`,
+    );
+  }
+  return url;
+};
+
 export const describeRefusal = ({ status, body }) =>
   typeof body === "object" && body !== null && body.error
     ? `HTTP ${status} ${body.error}: ${body.detail}`

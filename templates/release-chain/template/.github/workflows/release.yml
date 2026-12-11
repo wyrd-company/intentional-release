@@ -29,6 +29,7 @@ jobs:
     name: Verify the release
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
@@ -74,6 +75,7 @@ jobs:
 {%- endfor %}{% raw %}
     runs-on: ${{ matrix.runner }}{% endraw %}
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
@@ -114,6 +116,7 @@ jobs:
 {%- endif %}
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
@@ -238,6 +241,7 @@ jobs:
     if: needs.prepare.outputs.stopped != 'true'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: write
     outputs:{% raw %}
       stopped: ${{ steps.verify.outputs.answer == 'stop' }}
@@ -284,6 +288,7 @@ jobs:
       needs.stage.outputs.stopped != 'true'
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
       id-token: write
     steps:

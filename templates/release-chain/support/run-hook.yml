@@ -42,6 +42,7 @@ jobs:
     name: Verify the dispatch
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
     outputs:{% raw %}
       decision: ${{ steps.verify.outputs.answer }}
@@ -105,6 +106,7 @@ jobs:
 {%- endif %}
     runs-on: ubuntu-latest
     permissions:
+      checks: read # links the Intentional Release check when the step must run again
       contents: read
       id-token: write
     steps:
