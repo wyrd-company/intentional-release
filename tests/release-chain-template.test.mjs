@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
   applied,
@@ -125,6 +127,24 @@ const intentionalFiles = [
 const releaseBranchSetup =
   "- Reserve intentional-release/ for the release chain on either route. Let GitHub Actions create, force-push and delete branches matching intentional-release/**/* in your branch protection rules and rulesets. Every tagging cut pushes a branch under intentional-release/cut/ atomically with its tags, so a rule blocking that branch also refuses the tags. The report job deletes the branch after the service accepts the release. Leave an unreported cut record in place while its run can be rerun. The release pull request uses intentional-release/next and intentional-release/candidate. You can delete the candidate marker once no release pull request is open and the latest release on the default branch is tagged. You can delete a branch under intentional-release/anchor/ once its release has ended and no major-tag publish run for it is queued or in progress in GitHub.";
 
+// The Intentional pin in template.yml, read here so a pin update needs no test change.
+const intentionalPin = JSON.parse(
+  execFileSync(
+    "yq",
+    ["-o=json", ".data.intentional", join(template, "template.yml")],
+    {
+      encoding: "utf8",
+    },
+  ),
+);
+// Without a bootstrap download, the chain installs Intentional through its Action.
+const actionAllowSetup =
+  intentionalPin.bootstrap_repository === undefined
+    ? [
+        `- If your organization or repository allows only selected actions, allow ${intentionalPin.repository}@${intentionalPin.action_sha}, which installs Intentional in every workflow of this chain.`,
+      ]
+    : [];
+
 const intentionalSetup = [
   "- Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the release hooks guide at https://intentional.foo/docs/release/hooks/ describes.",
   "- If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.",
@@ -135,6 +155,7 @@ const intentionalSetup = [
   "- Have ./.github/actions/smoke-release take the input archive-directory: the folder the chain extracted the build's archive into, for each build you named an archive for (x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-pc-windows-msvc), and empty for the others. Test the extracted files there instead of extracting the archive again.",
   "- Have ./.github/actions/smoke-release add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.",
   "- Add the action ./.github/actions/homebrew-formula, which writes the Homebrew formula: given the inputs release, version, files-directory and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use release in archive download URLs and version for the formula version; write the formula to output using the files in files-directory.",
+  ...actionAllowSetup,
   releaseBranchSetup,
   "- On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: intentional-core, intentional-cli.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: @wyrd-company/intentional.",
@@ -483,8 +504,9 @@ describe("release chain template", () => {
       archive,
       action,
       formula,
-      ...credentials
+      ...rest
     ] = intentionalSetup;
+    const credentials = rest.slice(actionAllowSetup.length);
     assert.deepEqual(setupList(route.result), [
       retire,
       renovate,
@@ -495,6 +517,7 @@ describe("release chain template", () => {
       archive,
       action,
       formula,
+      ...actionAllowSetup,
       actionsItem,
       ...credentials,
     ]);
@@ -508,6 +531,7 @@ describe("release chain template", () => {
       archive,
       action,
       formula,
+      ...actionAllowSetup,
       actionsItem,
       stricterItem,
       ...credentials,

@@ -27,15 +27,13 @@ data:
   service_url: https://release.intentional.foo
   # The Intentional Action and the verified release it installs.
   # The Action's commit (action_sha), the version and both archive digests move together, as the CLI's template pin hook updates them.
-  # While bootstrap_repository is present, the release's files come from it instead of repository.
   intentional:
     repository: wyrd-company/intentional-cli
-    action_sha: e43be91fdca589d0745f528cfc130b6d24db4484
-    bootstrap_repository: wyrd-company/intentional
-    version: "0.5.1"
+    action_sha: "79fd1a3a9eed9c38f1dce347f91c2f651b6f4316"
+    version: "0.6.3"
     sha256:
-      linux-x86_64: b3334f08c692bb79c34e53bb7528666fa74726453723f5eed5b002f0118658d2
-      linux-arm64: e445b2d8a1dabe3b5172f4c9c914826c4b2c92ccabd3e8fc02f9d2a2dc978033
+      linux-x86_64: "52d5217eabdc2963bccdf80d54e4b939e21d8bf572eff4d29a7fcb180a9af48d"
+      linux-arm64: "2729ed2ede1cace65294180f45a64d5f1a49770c2d37302f855eb1a6d72281fd"
   # The Cargo that packages the crates in release.yml, which
   # publish-crates-io.yml pins too. Cargo 1.88.0 cannot package a crate before
   # the workspace crates it depends on are published; 1.90.0 packages them
