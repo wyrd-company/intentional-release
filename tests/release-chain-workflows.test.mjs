@@ -611,6 +611,18 @@ esac
     assert.equal(duplicate.status, 1);
     assert.match(duplicate.stdout, /::error::Two builds wrote app\.tar\.gz/);
     assert.equal(duplicate.sums, false);
+    // A name the release's smoke downloader refuses fails here, before the
+    // release stages it or a rehearsal passes with it.
+    for (const name of ["Release Notes.txt", "tab\tname", "back\\slash"]) {
+      const refused = attempt({ linux: ["a.tar.gz"], macos: [name] });
+      assert.equal(refused.status, 1, name);
+      assert.match(
+        refused.stdout,
+        /::error::The build macos wrote a file whose name has a space, a backslash or a control character/,
+        name,
+      );
+      assert.equal(refused.sums, false, name);
+    }
     assert.equal(
       attempt({ linux: ["a.tar.gz"], macos: ["b.tar.gz"] }).status,
       0,
@@ -1314,7 +1326,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
-    "2891a1861455c3139d0638e78b93e66f2a3fe0018e698cef5b63601cb87c6943",
+    "a77f67e2316261a1b0c1f1f54f427661a50715ac36f4280e057b09fc60b87c83",
   "template/.github/actions/intentional-release/builds/extract.sh":
     "4cf43607319fc3c41011772b570b587a8db97df8572e0c136beb86f34ec1238c",
   "template/.github/actions/intentional-release/cut/action.yml":
