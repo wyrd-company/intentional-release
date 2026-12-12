@@ -30,10 +30,13 @@ jobs:
       - name: Run the commands the release chain reads
         run: |
           intentional check
+          # The fields of status the chain reads: the pending intents, each
+          # release unit's id and current version, each drift entry's release
+          # unit and actual value, and whether the release model is stale.
           intentional status --json | jq --exit-status '
-            (.intents | type == "array")
-            and (.release_units | type == "array")
-            and (.drift | type == "array")
+            (.intents | type == "array" and all(.[]; type == "string"))
+            and (.release_units | type == "array" and all(.[]; (.id | type == "string") and has("current")))
+            and (.drift | type == "array" and all(.[]; has("release_unit") and has("actual")))
             and (.release_model_stale | type == "boolean")
           ' >/dev/null
           echo "Intentional $(intentional --version) checks this repository and reports its status as the release chain reads it."

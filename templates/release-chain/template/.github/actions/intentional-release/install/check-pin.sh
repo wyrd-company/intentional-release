@@ -42,12 +42,47 @@ mapfile -t pins < <(grep -E "^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*${escap
 if [[ ${#pins[@]} -ne 1 ]]; then
   refuse "$recorded must record $repository in one step, as uses: $repository@<commit> # <version>."
 fi
-pattern="^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*${escaped}@([0-9a-f]{40})[[:space:]]+#[[:space:]]+([^[:space:]]+)[[:space:]]*$"
+pattern="^    - uses: ${escaped}@([0-9a-f]{40})[[:space:]]+#[[:space:]]+([^[:space:]]+)[[:space:]]*$"
 if [[ ! "${pins[0]}" =~ $pattern ]]; then
   refuse "$recorded records $repository as '${pins[0]#"${pins[0]%%[![:space:]]*}"}', not uses: $repository@<40-character commit> # <version>."
 fi
 commit="${BASH_REMATCH[1]}"
 tag="${BASH_REMATCH[2]}"
+
+# Everything else in the file is the template's, so GitHub runs that one step
+# with the checked digest and nothing besides. A template upgrade changes this
+# text and the template's file together.
+before="$(
+  cat <<'TEMPLATE'
+# Written by Intentional Release's release-chain template. The line between
+# the toha:user markers is this repository's: it records the Intentional CLI
+# the release chain runs, as the commit of the CLI's Action with the release
+# tag as its comment. Renovate, Dependabot or a person moves it, and
+# template upgrades keep it. The rest of the file is the template's.
+name: Intentional CLI
+description: >-
+  Installs the Intentional CLI this repository records. The release chain's install action checks the pin first and passes the archive digest from the release's verified attestation.
+inputs:
+  archive-sha256:
+    description: The SHA-256 of this runner's Intentional archive, from the release's verified attestation.
+    required: true
+runs:
+  using: composite
+  steps:
+    # >>> toha:user intentional-cli >>>
+TEMPLATE
+)"
+after="$(
+  cat <<'TEMPLATE'
+    # <<< toha:user intentional-cli <<<
+      with:
+        command: none
+        archive-sha256: ${{ inputs.archive-sha256 }}
+TEMPLATE
+)"
+if [[ "$(cat "$recorded")" != "$before"$'\n'"${pins[0]}"$'\n'"$after" ]]; then
+  refuse "$recorded differs from the release-chain template's file in more than the recorded pin. Apply the template again with --update and keep only the uses: line between the toha:user markers as yours."
+fi
 
 # A stable version, within the line and not older than the minimum.
 stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
