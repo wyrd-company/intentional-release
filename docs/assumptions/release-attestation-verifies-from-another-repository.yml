@@ -1,0 +1,10 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - intentional-cli-dependency
+description: >-
+  A job in an adopter's repository can run `gh release verify-asset` against a public release of `wyrd-company/intentional-cli` with its own `GITHUB_TOKEN`, and no permission beyond what the job already has, because the release and its attestation are public. The check passes for an asset of an immutable release and fails for an asset whose digest the release attestation does not list.
+end-descendant-type: spike
+evidence:
+  - On 2026-12-12, `gh release verify-asset 0.6.3 intentional-linux-x86_64.tar.gz -R wyrd-company/intentional-cli` with a GitHub App installation token passed, resolving tag 0.6.3 and loading the attestation from GitHub's API. The release reports `immutable` true, and the repository reports immutable releases enabled. Not yet run with another repository's `GITHUB_TOKEN` in a workflow.
+  - Proven by a workflow in another repository whose job has only `contents: read` running the check against 0.6.3's Linux archive, and against a changed copy of it, which must fail.

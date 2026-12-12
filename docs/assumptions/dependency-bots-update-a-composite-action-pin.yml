@@ -1,0 +1,10 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - intentional-cli-dependency
+description: >-
+  Renovate's `github-actions` manager and Dependabot's `github-actions` ecosystem each update a step `uses: wyrd-company/intentional-cli@<commit> # <version>` inside a composite action at `.github/actions/intentional/action.yml` to the commit of a newer release tag, and rewrite the version comment with it. Renovate finds the file by default. Dependabot finds it when its configuration lists `/.github/actions/intentional` among its `directories`. Neither changes the Toha user section markers around the step.
+end-descendant-type: spike
+evidence:
+  - Renovate documents its `github-actions` manager reading `action.yml` files and updating commit pins with version comments, and Dependabot documents `directories` and composite actions for `github-actions` (believed; not read for this design).
+  - Proven by a repository holding the file pinned to an older CLI release, where each bot opens a pull request moving the commit and the comment to the newest release, and `toha apply --update` afterwards leaves the file as the bot wrote it.
