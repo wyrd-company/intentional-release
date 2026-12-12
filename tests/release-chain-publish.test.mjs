@@ -493,7 +493,9 @@ const homebrewTap = () => {
         '  new=$(git -c user.name=Other -c user.email=other@example.com commit-tree -m "Update racing-$n" -p $tip "$tip^{tree}")',
         "  git update-ref refs/heads/main $new $tip",
         "fi",
-        decline ? "echo 'denied by the tap' >&2; exit 1" : "exit 0",
+        decline
+          ? "echo 'denied by the tap (non-fast-forward) incorrect old value provided' >&2; exit 1"
+          : "exit 0",
         "",
       ].join("\n"),
       { mode: 0o755 },
@@ -642,7 +644,7 @@ test("does not retry a push the tap's rules refuse, even when the tap moved too"
   const result = push();
   assert.notEqual(result.status, 0);
   assert.equal(pushes(), 1);
-  assert.match(result.stdout, /denied by the tap/);
+  assert.match(result.stdout, /denied by the tap \(non-fast-forward\)/);
   assert.match(
     result.stdout,
     /::error::The tap refused the push for a reason other than a newer commit/,

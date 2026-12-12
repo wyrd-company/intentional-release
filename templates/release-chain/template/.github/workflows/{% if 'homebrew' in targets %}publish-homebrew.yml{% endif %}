@@ -136,10 +136,12 @@ jobs:
               exit 0
             fi
             echo "$pushed"
-            # Only a rejection because the tap has a newer commit is a race.
+            # Only a rejection because the tap has a newer commit is a race,
+            # as git's own status line for this ref says; a hook's message,
+            # which git prefixes with "remote:", does not count.
             # A refusal by the tap's rules, such as a branch protection or a
             # hook, or a failure to reach it, does not change by pushing again.
-            if ! grep -Eq '\((fetch first|non-fast-forward|failed to update ref)\)|incorrect old value provided' <<<"$pushed"; then
+            if ! grep -Eq "^![[:space:]]+HEAD:$ref[[:space:]]+\[(rejected|remote rejected)\] \((fetch first|non-fast-forward|failed to update ref|incorrect old value provided)\)" <<<"$pushed"; then
               echo "::error::The tap refused the push for a reason other than a newer commit, so the step does not retry it. Read the push's output above."
               exit 1
             fi
