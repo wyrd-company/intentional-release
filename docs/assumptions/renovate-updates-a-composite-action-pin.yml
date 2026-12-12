@@ -1,0 +1,13 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - intentional-cli-dependency
+description: >-
+  Renovate opens a pull request that moves `uses: wyrd-company/intentional-cli@<commit> # <tag>`, inside the composite action `.github/actions/intentional/action.yml`, to the commit of a newer CLI tag within the template's line and rewrites the comment to that tag, leaving the Toha user section markers around the line as they are.
+end-descendant-type: spike
+evidence:
+  - From Renovate's source, read by the independent review of this design, its Actions manager extracts `action.yml` files and keeps a commit together with its version comment.
+  - On 2026-12-12, Toha 0.5.1 added a new file on a versioned template update, and kept an edited user section in it byte for byte across the next update.
+  - Renovate resolves tags, not releases, so a proposed tag may have no published release yet; the design's install action refuses such a pin, and Renovate's preset waits a day after the date it has for a tag.
+  - On 2026-12-12, Renovate 45.30.6, run as `renovate --platform=local --dry-run=lookup` on a repository rendered from the template with the rendered preset as its configuration, proposed moving `wyrd-company/intentional-cli@<0.6.0 commit> # 0.6.0` to 0.6.3 and its commit, with the replaced text only the Action, commit and comment, so the Toha markers lie outside it; with the line 0.5 and a 0.5.0 pin it proposed 0.5.1, not 0.6.3, while a workflow of the repository's own using the CLI's Action at 0.5.0 was offered 0.6.3, since the preset matches only the recorded file. On this repository's `template.yml` pinned to 0.6.0, its regex manager proposed 0.6.3 with that tag's commit as the digest.
+  - Not yet seen end to end with hosted Renovate, nor its resolution of a `local>` preset. Proven by a repository holding the file pinned to an older CLI release, where hosted Renovate opens a pull request that moves the commit and the comment to the newest release in the line, and `toha apply --update` afterwards leaves the line as Renovate wrote it.

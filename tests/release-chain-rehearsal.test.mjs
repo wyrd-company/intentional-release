@@ -352,6 +352,26 @@ describe("the rehearsal", () => {
     assert.equal(readFileSync(output, "utf8"), "");
   });
 
+  // A pull request that moves only the recorded CLI is rehearsed, and the
+  // rehearsal installs that CLI through the install action, which checks the
+  // pin first, so an ineligible pin fails the pull request's checks.
+  test("on a pull request that moves the recorded CLI, which it installs through the pin check", () => {
+    const rendered = applied({
+      ...answers,
+      github_release_rehearsal_paths: ["src/**", "!.github/**"],
+    });
+    const rehearse = workflow(rendered, "rehearse");
+    assert.ok(
+      rehearse.on.pull_request.paths.indexOf(".github/actions/intentional/**") >
+        rehearse.on.pull_request.paths.indexOf("!.github/**"),
+    );
+    assert.ok(
+      rehearse.jobs.version.steps.some(
+        ({ uses }) => uses === "./.github/actions/intentional-release/install",
+      ),
+    );
+  });
+
   test("on the paths named, and the chain's and the actions' own, when paths are named", () => {
     const rendered = applied({
       ...answers,
@@ -362,6 +382,7 @@ describe("the rehearsal", () => {
       "Cargo.lock",
       ".github/workflows/rehearse.yml",
       ".github/actions/intentional-release/**",
+      ".github/actions/intentional/**",
       ".github/actions/build-release/**",
       ".github/actions/smoke-release/**",
     ]);
@@ -381,6 +402,7 @@ describe("the rehearsal", () => {
     assert.deepEqual(paths.slice(0, 2), ["src/**", "!.github/**"]);
     for (const own of [
       ".github/workflows/rehearse.yml",
+      ".github/actions/intentional/**",
       ".github/actions/smoke-release/**",
     ]) {
       assert.ok(paths.indexOf(own) > paths.indexOf("!.github/**"), own);
@@ -394,6 +416,7 @@ describe("the rehearsal", () => {
       "src/**",
       ".github/workflows/rehearse.yml",
       ".github/actions/intentional-release/**",
+      ".github/actions/intentional/**",
       ".github/actions/smoke-release/**",
     ]);
   });

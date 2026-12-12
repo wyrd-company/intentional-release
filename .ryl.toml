@@ -2,8 +2,10 @@
 # blocks. Prose is never hard-wrapped: `ryl format` joins wrapped strings, and
 # editors wrap them for the reader, so there is no line-length rule. The rules
 # are ryl's default preset otherwise, and agree with the formatter's style.
+# .github/actions/ holds only the release chain installer CI renders from the
+# template, which the template's own tests check.
 
-exclude = ["/docs/", "/pnpm-lock.yaml", "/templates/release-chain/template/", "/templates/release-chain/support/"]
+exclude = ["/.github/actions/", "/docs/", "/pnpm-lock.yaml", "/templates/release-chain/template/", "/templates/release-chain/support/"]
 
 [files]
 yaml = ["*.yaml", "*.yml"]

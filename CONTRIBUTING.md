@@ -8,7 +8,7 @@ Use [GitHub Issues](https://github.com/wyrd-company/intentional-release/issues) 
 
 Use the Node.js version in [.node-version](.node-version), Python 3.11 or later, [Task](https://taskfile.dev/installation/) 3.55.0, [uv](https://docs.astral.sh/uv/getting-started/installation/), and the tools the release chain template's tests run: [Toha](https://wyrd.foo/docs/toha/install/) 0.5.1, [actionlint](https://github.com/rhysd/actionlint) 1.7.12, [ShellCheck](https://github.com/koalaman/shellcheck) 0.11.0, [yq](https://github.com/mikefarah/yq) 4.54.3, jq and Git. Corepack reads the pnpm version from [package.json](package.json). Task uses uv to run the pinned Markdown and YAML tools.
 
-Install the Intentional version pinned under `data.intentional.version` in the [template data](templates/release-chain/template.yml). Download it from the GitHub Releases of `data.intentional.bootstrap_repository` when that field is present, or `data.intentional.repository` otherwise. Check the archive against the corresponding `data.intentional.sha256` digest and put the binary on `PATH`.
+Install the Intentional version pinned under `data.intentional.version` in the [template data](templates/release-chain/template.yml), from the GitHub Releases of `data.intentional.repository`. Check the archive with `gh release verify-asset <version> <archive> --repo <repository>`, which verifies the release's attestation of it, and put the binary on `PATH`.
 
 ```sh
 corepack enable

@@ -1,0 +1,79 @@
+{
+  "verificationResult": {
+    "statement": {
+      "_type": "https://in-toto.io/Statement/v1",
+      "subject": [
+        {
+          "uri": "pkg:github/wyrd-company/intentional-cli@0.6.3",
+          "digest": {
+            "sha1": "5e0074bec5fb330ed61272cec5f9306472fa31f8"
+          }
+        },
+        {
+          "name": "intentional-cli-0.6.3.crate",
+          "digest": {
+            "sha256": "7e891aeead5f99ff877d54779e1ca557ccc4bd530fb322c5ea85295a387888a3"
+          }
+        },
+        {
+          "name": "intentional-core-0.6.3.crate",
+          "digest": {
+            "sha256": "fabac0c30eb885ad5f5b70ca32cb4889c4d82bc3a11597fab4f7f53ad1d5c6d1"
+          }
+        },
+        {
+          "name": "intentional-linux-arm64.tar.gz",
+          "digest": {
+            "sha256": "2729ed2ede1cace65294180f45a64d5f1a49770c2d37302f855eb1a6d72281fd"
+          }
+        },
+        {
+          "name": "intentional-linux-x86_64.tar.gz",
+          "digest": {
+            "sha256": "52d5217eabdc2963bccdf80d54e4b939e21d8bf572eff4d29a7fcb180a9af48d"
+          }
+        },
+        {
+          "name": "intentional-macos-arm64.tar.gz",
+          "digest": {
+            "sha256": "ad9ae8d361741119a6230e30f37f6c4628640895ce950e10c4994c32b376c149"
+          }
+        },
+        {
+          "name": "intentional-windows-x86_64.zip",
+          "digest": {
+            "sha256": "3feb09a4cb2645a86c1fdfed136ca7bd3dc61d5733d64a91565b215287ea5198"
+          }
+        },
+        {
+          "name": "intentional.rb",
+          "digest": {
+            "sha256": "beedebb484efa2c0ffd8e911f36c12a59912577cd92042254e1796a137b5456a"
+          }
+        },
+        {
+          "name": "SHA256SUMS",
+          "digest": {
+            "sha256": "d024c8db710ffb998998d607baae7c8c8dbca14c81ca91b08b5029336c07ee12"
+          }
+        },
+        {
+          "name": "wyrd-company-intentional-0.6.3.tgz",
+          "digest": {
+            "sha256": "3416c9a6c58237e25520c283460439723d58c8f4cb6be1a275694b2ff81acbe4"
+          }
+        }
+      ],
+      "predicateType": "https://in-toto.io/attestation/release/v0.2",
+      "predicate": {
+        "databaseId": "477694024",
+        "ownerId": "223966433",
+        "packageId": "1487985286",
+        "purl": "pkg:github/wyrd-company/intentional-cli@0.6.3",
+        "repository": "wyrd-company/intentional-cli",
+        "repositoryId": "1487985286",
+        "tag": "0.6.3"
+      }
+    }
+  }
+}
