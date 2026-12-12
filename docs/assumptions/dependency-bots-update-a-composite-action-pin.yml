@@ -1,0 +1,12 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - intentional-cli-dependency
+description: >-
+  Renovate and Dependabot each open a pull request that moves `uses: wyrd-company/intentional-cli@<commit> # <tag>`, inside the composite action `.github/actions/intentional/action.yml`, to the commit of a newer CLI tag and rewrites the comment to that tag, leaving the Toha user section markers around the line as they are.
+end-descendant-type: spike
+evidence:
+  - From the bots' source, read by the independent review of this design. Renovate's Actions manager extracts `action.yml` files and keeps a commit together with its version comment. Dependabot's Actions updater lists YAML in each configured directory, and its version commenter rewrites a recognised version comment for a new commit.
+  - On 2026-12-12, Toha 0.5.1 added a new file on a versioned template update, and kept an edited user section in it byte for byte across the next update.
+  - Both bots resolve tags, not releases, so a proposed tag may have no published release yet; the design's install action refuses such a pin, and Renovate's preset waits a day after a tag.
+  - Not yet seen end to end. Proven by a repository holding the file pinned to an older CLI release, where each bot, as hosted, opens a pull request that moves the commit and the comment to the newest release, and `toha apply --update` afterwards leaves the line as the bot wrote it.
