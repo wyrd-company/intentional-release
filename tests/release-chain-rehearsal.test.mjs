@@ -362,6 +362,7 @@ describe("the rehearsal", () => {
       "Cargo.lock",
       ".github/workflows/rehearse.yml",
       ".github/actions/intentional-release/**",
+      ".github/actions/intentional/**",
       ".github/actions/build-release/**",
       ".github/actions/smoke-release/**",
     ]);
@@ -381,6 +382,7 @@ describe("the rehearsal", () => {
     assert.deepEqual(paths.slice(0, 2), ["src/**", "!.github/**"]);
     for (const own of [
       ".github/workflows/rehearse.yml",
+      ".github/actions/intentional/**",
       ".github/actions/smoke-release/**",
     ]) {
       assert.ok(paths.indexOf(own) > paths.indexOf("!.github/**"), own);
@@ -394,6 +396,7 @@ describe("the rehearsal", () => {
       "src/**",
       ".github/workflows/rehearse.yml",
       ".github/actions/intentional-release/**",
+      ".github/actions/intentional/**",
       ".github/actions/smoke-release/**",
     ]);
   });

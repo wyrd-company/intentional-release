@@ -17,6 +17,7 @@
 {%- endfor %}
       - .github/workflows/rehearse.yml
       - .github/actions/intentional-release/**
+      - .github/actions/intentional/**
 {%- for recipe in [github_release_recipe, github_release_smoke_recipe] | unique | select("startingwith", "./") %}
       - {{ ((recipe[2:] | trim("/")) ~ "/**" if recipe != "./" else "action.y*ml") | tojson }}
 {%- endfor %}
