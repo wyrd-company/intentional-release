@@ -60,6 +60,20 @@ jobs:
           yq: "true"
       # The rendered files are the template's, which its own tests check, not
       # this repository's, which task check lints.
+      - name: Refuse a CLI tag with no published release, with this job's token
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTENTIONAL_REPOSITORY: wyrd-company/intentional-cli
+          INTENTIONAL_LINE: "0.6"
+          INTENTIONAL_MINIMUM: "0.6.0"
+        run: |
+          recorded="$RUNNER_TEMP/unreleased.yml"
+          echo "    - uses: wyrd-company/intentional-cli@06c7b7cf6cdb765e4ef14561ec692971e27c7fdc # 0.6.2" > "$recorded"
+          if bash .github/actions/intentional-release/install/check-pin.sh "$recorded"; then
+            echo "::error::0.6.2 was accepted."
+            exit 1
+          fi
       - name: Remove the rendered installer
         run: rm -r .github/actions
       - name: Install the tools the release chain workflow tests run
