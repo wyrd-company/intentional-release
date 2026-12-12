@@ -1099,6 +1099,43 @@ esac
     );
   });
 
+  // This repository's own Renovate configuration moves the first value of the
+  // recorded pin within the template's line, as an adopter's preset does.
+  test("move the template's first CLI pin within its line", () => {
+    const config = JSON.parse(
+      readFileSync(new URL("../renovate.json", import.meta.url), "utf8"),
+    );
+    const data = intentionalPin();
+    const [manager] = config.customManagers;
+    assert.deepEqual(manager.managerFilePatterns, [
+      "/^templates/release-chain/template\\.yml$/",
+    ]);
+    assert.equal(manager.datasourceTemplate, "github-tags");
+    const groups = new RegExp(manager.matchStrings[0]).exec(
+      readFileSync(join(template, "template.yml"), "utf8"),
+    )?.groups;
+    assert.deepEqual(
+      { ...groups },
+      {
+        depName: data.repository,
+        currentDigest: data.action_sha,
+        currentValue: data.version,
+      },
+    );
+    const rendered = renderIntentional();
+    const [preset] = JSON.parse(
+      readFileSync(
+        join(rendered.target, ".github/intentional/renovate.json"),
+        "utf8",
+      ),
+    ).packageRules;
+    const rule = config.packageRules.find((each) =>
+      each.matchPackageNames?.includes(data.repository),
+    );
+    assert.deepEqual(rule.matchManagers, ["custom.regex"]);
+    assert.equal(rule.allowedVersions, preset.allowedVersions);
+  });
+
   test("render the Renovate preset that holds the compatibility line", () => {
     for (const [line, allowed] of [
       ["0.6", "/^0\\.6\\.\\d+$/"],

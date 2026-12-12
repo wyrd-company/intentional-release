@@ -1,5 +1,24 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>wyrd-company/.github:renovate-config"],
-  "minimumReleaseAge": "3 days"
+  "minimumReleaseAge": "3 days",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The Intentional CLI the release chain template records for a new adopter: its tag's commit and its version, moved together.",
+      "managerFilePatterns": ["/^templates/release-chain/template\\.yml$/"],
+      "matchStrings": [
+        "repository: (?<depName>wyrd-company/intentional-cli)\\n\\s+action_sha: \"(?<currentDigest>[0-9a-f]{40})\"\\n\\s+version: \"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-tags"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Keep the recorded Intentional CLI within the template's compatibility line, data.intentional.line.",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["wyrd-company/intentional-cli"],
+      "allowedVersions": "/^0\\.6\\.\\d+$/"
+    }
+  ]
 }
