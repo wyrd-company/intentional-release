@@ -23,7 +23,6 @@ import {
   planProblems,
   render,
   scratch,
-  setupList,
   template,
   validator,
 } from "./fixtures/release-chain/render.mjs";
@@ -843,7 +842,7 @@ esac
   // A fake gh and uname for check-pin.sh, answering from the CLI's real 0.6.3
   // release, tag and attestation, each overridable.
   const pinFixture = (name) =>
-    readFileSync(fixturePath(`cli-pin/${name}.json`), "utf8");
+    readFileSync(fixturePath(`check-pin/${name}.json`), "utf8");
   const checkPin = (
     pinLine,
     {
@@ -1124,83 +1123,6 @@ esac
     );
   });
 
-  test("cli-pin.yml checks the recorded CLI on pull requests that move it, with the history Intentional reads", () => {
-    const rendered = renderIntentional();
-    const workflow = readYaml(
-      join(rendered.target, ".github/workflows/cli-pin.yml"),
-      ".",
-    );
-    assert.deepEqual(workflow.on, {
-      pull_request: {
-        paths: [
-          ".github/actions/intentional/**",
-          ".github/actions/intentional-release/**",
-        ],
-      },
-      workflow_dispatch: null,
-    });
-    assert.deepEqual(workflow.permissions, { contents: "read" });
-    const { check } = workflow.jobs;
-    assert.equal(check["runs-on"], "ubuntu-latest");
-    assert.equal(check.permissions, undefined);
-    assert.deepEqual(check.steps[0].with, {
-      "persist-credentials": false,
-      "fetch-depth": 0,
-    });
-    assert.equal(
-      check.steps[1].uses,
-      "./.github/actions/intentional-release/install",
-    );
-    assert.match(check.steps[2].run, /^intentional check$/m);
-    assert.equal(check.steps[2].shell, "bash");
-    const program =
-      /intentional status --json \| jq --exit-status '([^']+)'/.exec(
-        check.steps[2].run,
-      )?.[1];
-    assert.ok(program, check.steps[2].run);
-    // A status with every field the chain reads passes; one without any of
-    // them fails.
-    const status = {
-      intents: ["calm-river-1a2b"],
-      release_units: [{ id: "intentional", current: "0.6.3" }],
-      drift: [{ release_unit: "intentional", actual: "0.7.0" }],
-      release_model_stale: false,
-    };
-    const filter = (value) =>
-      run("jq", ["--exit-status", program], { input: JSON.stringify(value) });
-    assert.equal(filter(status).status, 0, filter(status).stderr);
-    for (const [name, change] of [
-      ["intents", (it) => delete it.intents],
-      ["a release unit's id", (it) => delete it.release_units[0].id],
-      [
-        "a release unit's current version",
-        (it) => {
-          it.release_units[0].version = it.release_units[0].current;
-          delete it.release_units[0].current;
-        },
-      ],
-      ["a drift entry's release unit", (it) => delete it.drift[0].release_unit],
-      ["a drift entry's actual value", (it) => delete it.drift[0].actual],
-      [
-        "a null current version",
-        (it) => {
-          it.release_units[0].current = null;
-        },
-      ],
-      [
-        "a null actual value",
-        (it) => {
-          it.drift[0].actual = null;
-        },
-      ],
-      ["release_model_stale", (it) => delete it.release_model_stale],
-    ]) {
-      const changed = structuredClone(status);
-      change(changed);
-      assert.notEqual(filter(changed).status, 0, name);
-    }
-  });
-
   // This repository's own Renovate configuration moves the first value of the
   // recorded pin within the template's line, as an adopter's preset does.
   test("move the template's first CLI pin within its line", () => {
@@ -1273,15 +1195,6 @@ esac
         ? ["0.7.0", "0.6.4-rc.1", "0.60.1"]
         : ["2.0.0", "1.4.2-rc.1"])
         assert.doesNotMatch(version, new RegExp(allowed.slice(1, -1)), version);
-      const dependabot = setupList(rendered.result).find((item) =>
-        item.includes("For Dependabot"),
-      );
-      assert.match(
-        dependabot,
-        new RegExp(
-          `versions ">= ${line === "0.6" ? "0\\.7\\.0" : "2\\.0\\.0"}"`,
-        ),
-      );
     }
   });
 
@@ -1703,7 +1616,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "c4b75f7fcd26f92a3a9d58c7f91012cd5999b490eab4421bb461c04a61948246",
+    "e8c6603ba932f1bd580f44d54fd252453ac51301831ae3548de39381dd3c4e09",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1733,7 +1646,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/install/action.yml":
     "51d1c7dd13caf1c385d344f14148835ba7107190e7fe2e4d3ad04cfcbf0c5ec2",
   "template/.github/actions/intentional-release/install/check-pin.sh":
-    "497ff65f584efa88fe1737c001dd745b3551c892f98174f88295109a1a981d68",
+    "2001317c5e1cb3cccb1e248028e87dd668249fef0e0c2567756bc76cca29296f",
   "template/.github/actions/intentional-release/publish/cargo-config.sh":
     "358759a634f38d878c2558dcd6f54c1e14118e1b04491725fe8ee08ff9794315",
   "template/.github/actions/intentional-release/publish/download.sh":
@@ -1757,15 +1670,13 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/verify/index.mjs":
     "5a2ee8367cbe5ab10a2d14e45040a5d3ea0518ea6e6f72422dd7fe18413123e8",
   "template/.github/actions/intentional/action.yml":
-    "184190c4a3ef9649c3887fe15f9fb1a378d9b3d6894a81fc4978f2adc765ea0f",
+    "32a32a0623c677cad0be981af7fa760dd0610b9de74c226879ee62a3f3a59368",
   "template/.github/intentional/plan.json":
     "add7aefd3a48b76a68a4ce025cef90ca5a19ec300f287863f607bf150faad4c2",
   "template/.github/intentional/renovate.json":
     "0a95448e84151ddb9c9d99931891b80ec424e4113075334bda1b9e4925e6e645",
   "template/.github/workflows/abandon.yml":
     "e158c0aed3bb2657ab8e27d1750ea481af02964f8f2f8552354cbacb7568e3eb",
-  "template/.github/workflows/cli-pin.yml":
-    "1608e27b984bbf3ecd3165a39512ea2b5030f16397a5b734d8cf92b724f927ad",
   "template/.github/workflows/release.yml":
     "8475b3e6a84faf2ff5ec7673369e5d62634911163aa1a74904652c59e462a72e",
   "template/.github/workflows/smoke.yml":

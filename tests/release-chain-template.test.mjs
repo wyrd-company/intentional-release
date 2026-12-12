@@ -117,7 +117,6 @@ const intentionalFiles = [
   ".github/intentional/renovate.json",
   ".github/workflows/abandon.yml",
   ".github/workflows/announce.yml",
-  ".github/workflows/cli-pin.yml",
   ".github/workflows/publish-crates-io.yml",
   ".github/workflows/publish-github-action-major-tag.yml",
   ".github/workflows/publish-github-release.yml",
@@ -142,14 +141,10 @@ const intentionalPin = JSON.parse(
     },
   ),
 );
-// The recorded CLI's setup: the bots that move it within the line, and the
-// Action to allow.
-const nextLine = (line) => {
-  const [major, minor] = line.split(".").map(Number);
-  return minor === undefined ? `${major + 1}.0.0` : `0.${minor + 1}.0`;
-};
+// The recorded CLI's setup: the line, Renovate's preset, and the Action to
+// allow.
 const actionAllowSetup = [
-  `- .github/actions/intentional/action.yml records the Intentional CLI this chain runs, ${intentionalPin.version} at first. This template runs releases in the compatibility line ${intentionalPin.line} from ${intentionalPin.minimum}; when the file records an older release or another line, move it to such a release in the same pull request as this template, as https://intentional.foo/docs/release/adopt/#the-intentional-cli describes. Let your dependency bot move it within the line. For Renovate, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. For Dependabot, add a github-actions update of its own for the directory "/.github/actions/intentional" that ignores ${intentionalPin.repository} versions ">= ${nextLine(intentionalPin.line)}", so the ignore leaves your other workflows' uses of it alone.`,
+  `- .github/actions/intentional/action.yml records the Intentional CLI this chain runs, ${intentionalPin.version} at first. This template runs releases in the compatibility line ${intentionalPin.line} from ${intentionalPin.minimum}; when the file records an older release or another line, move it to such a release in the same pull request as this template, as https://intentional.foo/docs/release/adopt/#the-intentional-cli describes. To let Renovate move it within the line, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. Dependabot is not supported yet; with Dependabot, move the recorded release by hand, as that page describes.`,
   `- If your organization or repository allows only selected actions, allow ${intentionalPin.repository}@*, whose Action at the recorded commit installs Intentional in every workflow of this chain. An entry for one commit would block each new pin your dependency bot proposes.`,
 ];
 
