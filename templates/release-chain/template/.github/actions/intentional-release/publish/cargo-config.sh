@@ -42,7 +42,7 @@ for file in "${files[@]}"; do
   fi
   if [[ "$file" == "$checkout"/* ]]; then
     path="${file#"$checkout"/}"
-    echo "::error file=$path::The checkout holds $path, which Cargo reads when this job runs cargo publish with the crates.io token. A Cargo config can choose a credential provider, a proxy or a registry that receives the token, so the release chain does not publish to crates.io from a commit that has one. Remove it from the repository's root, or move what it sets into Cargo.toml or the build's own environment, and release again."
+    echo "::error::The checkout holds $path, which Cargo reads when this job runs cargo publish with the crates.io token. A Cargo config can choose a credential provider, a proxy or a registry that receives the token, so the release chain does not publish to crates.io from a commit that has one. Remove it from the repository's root, or move what it sets into Cargo.toml or the build's own environment, and release again."
     refused=1
   else
     echo "::warning::Cargo reads $file, which this runner provides, when this job runs cargo publish with the crates.io token. Check that it chooses no credential provider, proxy or registry."

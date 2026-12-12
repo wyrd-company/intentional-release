@@ -1392,7 +1392,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/install/action.yml":
     "8f9d209a2d4e481ca337b807dc412abb69910a474da780f6c6a0135c81586078",
   "template/.github/actions/intentional-release/publish/cargo-config.sh":
-    "6eb9115c1805e5f8ddc484c14090380bcaee07d0274d5be41d81c4b925595792",
+    "358759a634f38d878c2558dcd6f54c1e14118e1b04491725fe8ee08ff9794315",
   "template/.github/actions/intentional-release/publish/download.sh":
     "d1997e4e0e5d45c66bb3f7168af73eeb4b2323008287b4af2025fbbfc3663501",
   "template/.github/actions/intentional-release/publish/older-anchors.mjs":
