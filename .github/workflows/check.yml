@@ -58,6 +58,10 @@ jobs:
       - uses: ./.github/actions/intentional-release/install
         with:
           yq: "true"
+      # The rendered files are the template's, which its own tests check, not
+      # this repository's, which task check lints.
+      - name: Remove the rendered installer
+        run: rm -r .github/actions
       - name: Install the tools the release chain workflow tests run
         env:
           ACTIONLINT_VERSION: "1.7.12"
