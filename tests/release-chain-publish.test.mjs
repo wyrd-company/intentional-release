@@ -604,6 +604,34 @@ test("accepts a tap that already holds the staged formula after it moved", () =>
   );
 });
 
+test("retries on a default branch whose name holds regular expression characters", () => {
+  const { origin, tap, other, bytes, git, push } = homebrewTap();
+  const branch = "release+homebrew";
+  git(["branch", "--move", branch], tap);
+  git(["push", "--quiet", "origin", branch], tap);
+  git(["symbolic-ref", "HEAD", `refs/heads/${branch}`], origin);
+  git(["push", "--quiet", "origin", ":main"], tap);
+  git(["fetch", "--quiet", "origin"], other);
+  git(["checkout", "--quiet", "-B", branch, `origin/${branch}`], other);
+  writeFileSync(join(other, "other.rb"), "class Other < Formula\nend\n");
+  git(["add", "--", "other.rb"], other);
+  git(["commit", "--quiet", "-m", "Add other.rb"], other);
+  git(["push", "--quiet", "origin", branch], other);
+
+  const result = push();
+  passed(result);
+  assert.match(result.stdout, /The tap moved\. Rebasing/);
+  assert.equal(
+    git(["show", `${branch}:Formula/intentional.rb`], origin),
+    bytes.trim(),
+  );
+  assert.deepEqual(git(["log", "--format=%s", branch], origin).split("\n"), [
+    `Publish ${sourceRepo} ${releaseTag}`,
+    "Add other.rb",
+    "Bootstrap tap",
+  ]);
+});
+
 test("does not retry a push that failed while the tap stayed where it was", () => {
   const { origin, tap, git, push } = homebrewTap();
   git(["remote", "set-url", "--push", "origin", join(origin, "missing")], tap);

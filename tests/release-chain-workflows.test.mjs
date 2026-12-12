@@ -1692,7 +1692,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
     "c629186b651fa44a3123cd05fa608e7bcc1dd9e2d621b90e1638662d0296309b",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "6b038eb327507afa6c5452dad1d8328d738e1a35ab16ccdd661bb5dd5f14abbe",
+    "ddcb13b1d3421f5f69f73dae3f867884f1d0de9dcf88adad54b5a0ecf1e981b4",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
     "5c748c8b365244edfd00e9bca4f6bd55872065f2f4e5237d11e5db345fc055dd",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
