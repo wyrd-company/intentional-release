@@ -1,0 +1,39 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+# Checks the Intentional CLI this repository records, as the release
+# chain's install action does before every release step: on a pull request
+# that moves the pin or changes the chain's actions, and by hand. Its result
+# is for the pull request's reviewer, not a merge gate; the install action
+# refuses an ineligible pin in every release workflow.
+name: Intentional CLI pin
+
+on:
+  pull_request:
+    paths:
+      - .github/actions/intentional/**
+      - .github/actions/intentional-release/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the recorded Intentional CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          # Intentional reads the history and the release tags.
+          fetch-depth: 0
+      - uses: ./.github/actions/intentional-release/install
+      - name: Run the commands the release chain reads
+        run: |
+          intentional check
+          intentional status --json | jq --exit-status '
+            (.intents | type == "array")
+            and (.release_units | type == "array")
+            and (.drift | type == "array")
+            and (.release_model_stale | type == "boolean")
+          ' >/dev/null
+          echo "Intentional $(intentional --version) checks this repository and reports its status as the release chain reads it."

@@ -1,0 +1,8 @@
+{
+  "ref": "refs/tags/0.6.3",
+  "object": {
+    "sha": "5e0074bec5fb330ed61272cec5f9306472fa31f8",
+    "type": "tag",
+    "url": "https://api.github.com/repos/wyrd-company/intentional-cli/git/tags/5e0074bec5fb330ed61272cec5f9306472fa31f8"
+  }
+}

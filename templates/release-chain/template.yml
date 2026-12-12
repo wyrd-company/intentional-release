@@ -25,15 +25,19 @@ data:
   # Intentional Release's URL, which is also the audience of the OIDC token
   # each workflow signs in with.
   service_url: https://release.intentional.foo
-  # The Intentional Action and the verified release it installs.
-  # The Action's commit (action_sha), the version and both archive digests move together, as the CLI's template pin hook updates them.
+  # The Intentional CLI. action_sha and version are the first value a new
+  # repository records in .github/actions/intentional/action.yml, the
+  # commit of the CLI's Action and its release tag, which this repository's
+  # Renovate moves together. line is the CLI's compatibility line the
+  # template works with, 0.<minor> before 1.0 and the major after, and
+  # minimum the oldest stable release in it that has everything the
+  # template reads; the install action refuses a recorded CLI outside them.
   intentional:
     repository: wyrd-company/intentional-cli
     action_sha: "79fd1a3a9eed9c38f1dce347f91c2f651b6f4316"
     version: "0.6.3"
-    sha256:
-      linux-x86_64: "52d5217eabdc2963bccdf80d54e4b939e21d8bf572eff4d29a7fcb180a9af48d"
-      linux-arm64: "2729ed2ede1cace65294180f45a64d5f1a49770c2d37302f855eb1a6d72281fd"
+    line: "0.6"
+    minimum: "0.6.3"
   # The Cargo that packages the crates in release.yml, which
   # publish-crates-io.yml pins too. Cargo 1.88.0 cannot package a crate before
   # the workspace crates it depends on are published; 1.90.0 packages them
@@ -74,6 +78,7 @@ data:
     - publish-crates-io.yml
     - publish-npm.yml
     - publish-homebrew.yml
+    - cli-pin.yml
 
 # One run-<hook>.yml for each release hook the interview names.
 files:
@@ -588,9 +593,10 @@ messages:
     {%- if 'homebrew' in targets %}
     - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version, files-directory and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use release in archive download URLs and version for the formula version; write the formula to output using the files in files-directory.
     {%- endif %}
-    {%- if not intentional.bootstrap_repository %}
-    - If your organization or repository allows only selected actions, allow {{ intentional.repository }}@{{ intentional.action_sha }}, which installs Intentional in every workflow of this chain.
-    {%- endif %}
+    {%- set line_parts = intentional.line | split(".") | list %}
+    {%- set beyond_line = ("0." ~ ((line_parts[1] | int) + 1) ~ ".0") if line_parts | length == 2 else (((line_parts[0] | int) + 1) ~ ".0.0") %}
+    - .github/actions/intentional/action.yml records the Intentional CLI this chain runs, {{ intentional.version }} at first. Let your dependency bot move it within the compatibility line {{ intentional.line }}. For Renovate, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. For Dependabot, add "/.github/actions/intentional" to the directories of your github-actions update, and ignore {{ intentional.repository }} versions ">= {{ beyond_line }}".
+    - If your organization or repository allows only selected actions, allow {{ intentional.repository }}, whose Action at the recorded commit installs Intentional in every workflow of this chain.
     {%- if requires_pull_requests %}
     - In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.
     {%- endif %}

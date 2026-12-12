@@ -48,9 +48,13 @@ jobs:
             --slurpfile model "$fixture/intentional-release-model.json" \
             '{template: $template, answers: ($answers[0] + {release_model: $model[0]})}' |
             toha apply "$template" "$rendered" --answers -
-          install=.github/actions/intentional-release/install
-          mkdir -p "$install"
-          cp "$rendered/$install/action.yml" "$install/action.yml"
+          for file in \
+            .github/actions/intentional-release/install/action.yml \
+            .github/actions/intentional-release/install/check-pin.sh \
+            .github/actions/intentional/action.yml; do
+            mkdir -p "$(dirname "$file")"
+            cp "$rendered/$file" "$file"
+          done
       - uses: ./.github/actions/intentional-release/install
         with:
           yq: "true"

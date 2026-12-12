@@ -100,6 +100,7 @@ const intentionalFiles = [
   ".github/actions/intentional-release/download/smoke-homebrew.sh",
   ".github/actions/intentional-release/download/smoke-npm.sh",
   ".github/actions/intentional-release/install/action.yml",
+  ".github/actions/intentional-release/install/check-pin.sh",
   ".github/actions/intentional-release/publish/cargo-config.sh",
   ".github/actions/intentional-release/publish/download.sh",
   ".github/actions/intentional-release/publish/older-anchors.mjs",
@@ -111,9 +112,12 @@ const intentionalFiles = [
   ".github/actions/intentional-release/stage/index.mjs",
   ".github/actions/intentional-release/verify/action.yml",
   ".github/actions/intentional-release/verify/index.mjs",
+  ".github/actions/intentional/action.yml",
   ".github/intentional/plan.json",
+  ".github/intentional/renovate.json",
   ".github/workflows/abandon.yml",
   ".github/workflows/announce.yml",
+  ".github/workflows/cli-pin.yml",
   ".github/workflows/publish-crates-io.yml",
   ".github/workflows/publish-github-action-major-tag.yml",
   ".github/workflows/publish-github-release.yml",
@@ -138,13 +142,16 @@ const intentionalPin = JSON.parse(
     },
   ),
 );
-// Without a bootstrap download, the chain installs Intentional through its Action.
-const actionAllowSetup =
-  intentionalPin.bootstrap_repository === undefined
-    ? [
-        `- If your organization or repository allows only selected actions, allow ${intentionalPin.repository}@${intentionalPin.action_sha}, which installs Intentional in every workflow of this chain.`,
-      ]
-    : [];
+// The recorded CLI's setup: the bots that move it within the line, and the
+// Action to allow.
+const nextLine = (line) => {
+  const [major, minor] = line.split(".").map(Number);
+  return minor === undefined ? `${major + 1}.0.0` : `0.${minor + 1}.0`;
+};
+const actionAllowSetup = [
+  `- .github/actions/intentional/action.yml records the Intentional CLI this chain runs, ${intentionalPin.version} at first. Let your dependency bot move it within the compatibility line ${intentionalPin.line}. For Renovate, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. For Dependabot, add "/.github/actions/intentional" to the directories of your github-actions update, and ignore ${intentionalPin.repository} versions ">= ${nextLine(intentionalPin.line)}".`,
+  `- If your organization or repository allows only selected actions, allow ${intentionalPin.repository}, whose Action at the recorded commit installs Intentional in every workflow of this chain.`,
+];
 
 const intentionalSetup = [
   "- Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the release hooks guide at https://intentional.foo/docs/release/hooks/ describes.",

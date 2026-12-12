@@ -70,13 +70,16 @@ let runs = 0;
 
 // Applies the template, or the copy of it given, with the scripted route, to
 // a new, empty Git repository or to the repository given, and returns Toha's
-// result document and what it wrote.
+// result document and what it wrote. With update, Toha updates the target from
+// its record of an earlier run, whose root holds that record.
 export const render = (
   answers,
-  { modelFile, target, templateCopy = template } = {},
+  { modelFile, target, templateCopy = template, root, update = false } = {},
 ) => {
-  runs += 1;
-  const root = join(scratch, `run-${runs}`);
+  if (!root) {
+    runs += 1;
+    root = join(scratch, `run-${runs}`);
+  }
   mkdirSync(join(root, "home"), { recursive: true });
   if (!target) {
     target = join(root, "repository");
@@ -93,7 +96,14 @@ export const render = (
   }
   const toha = spawnSync(
     "toha",
-    ["apply", templateCopy, target, "--answers", "-"],
+    [
+      "apply",
+      templateCopy,
+      target,
+      "--answers",
+      "-",
+      ...(update ? ["--update"] : []),
+    ],
     {
       input: JSON.stringify({ template: templateCopy, answers }),
       env: isolated(root),
@@ -108,7 +118,7 @@ export const render = (
   const result = JSON.parse(toha.stdout);
   const read = (path) => JSON.parse(readFileSync(join(target, path), "utf8"));
   const text = (path) => readFileSync(join(target, path), "utf8");
-  return { exit: toha.status, result, target, read, text };
+  return { exit: toha.status, result, root, target, read, text };
 };
 
 export const applied = (answers, options) => {
