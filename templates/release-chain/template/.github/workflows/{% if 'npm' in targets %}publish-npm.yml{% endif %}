@@ -125,6 +125,36 @@ jobs:
           if [[ "${VERSION%%+*}" == *-* ]]; then tag=next; fi
           metadata="$(mktemp)"
           trap 'rm -f "$metadata"' EXIT
+          # Make the release's dist-tag point at this version, unless a newer
+          # version holds it. npm publish sets the tag as it publishes, but a
+          # first attempt can publish and fail before the tag is set, and a
+          # tag can be moved by hand, so every attempt checks it.
+          ensure_tag() {
+            local package="$1" status holder
+            status="$(curl --silent --show-error --retry 3 --max-time 60 \
+              --header 'Cache-Control: no-cache' --output "$metadata" \
+              --write-out '%{http_code}' \
+              "$registry/-/package/$(jq -rn --arg package "$package" '$package | @uri')/dist-tags")"
+            if [[ "$status" != 200 ]]; then
+              echo "::error::npm returned HTTP $status for the dist-tags of $package."
+              exit 1
+            fi
+            holder="$(jq -r --arg tag "$tag" '.[$tag] // ""' "$metadata")"
+            if [[ "$holder" == "$VERSION" ]]; then
+              echo "The $tag tag of $package already points at $VERSION."
+              return
+            fi
+            if [[ -n "$holder" ]] &&
+              [[ "$(node "$GITHUB_WORKSPACE/.github/actions/intentional-release/publish/semver-compare.mjs" "$holder" "$VERSION")" == 1 ]]; then
+              echo "::notice::The $tag tag of $package points at $holder, which is newer than $VERSION, so it stays."
+              return
+            fi
+            echo "The $tag tag of $package points at ${holder:-nothing}. Pointing it at $VERSION."
+            if ! npm dist-tag add --registry="$registry" -- "$package@$VERSION" "$tag"; then
+              echo "::error::npm did not set the $tag tag of $package to $VERSION. Trusted publishing needs the Allow npm dist-tag option on this package's trusted publisher to set a tag. Turn it on, then press Retry on the release check."
+              exit 1
+            fi
+          }
           while IFS= read -r package; do
             filename="${package#@}"
             archive="$RUNNER_TEMP/npm-tarballs/${filename/\//-}-$VERSION.tgz"
@@ -151,6 +181,7 @@ jobs:
                 exit 1
                 ;;
             esac
+            ensure_tag "$package"
           done < <(jq -r '.[]' <<<"$PACKAGES")
 
   report:

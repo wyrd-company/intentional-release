@@ -325,17 +325,24 @@ test("downloads the exact staged asset and refuses a missing asset or mismatchin
   );
 });
 
-test("uploads the npm tarball as staged, skips a matching version, and refuses a mismatch", () => {
+// The npm publish step with the registry and the npm client replaced by
+// shell functions: nothing here reaches the real registry. The registry holds
+// `metadata` for the version and `tags` for the package's dist-tags; the
+// client logs each publish and each dist-tag add.
+const npmPublish = ({ version = "1.2.3-beta.1" } = {}) => {
   const work = temp("npm");
   const archive = join(
     work,
     "npm-tarballs",
-    "wyrd-company-intentional-1.2.3-beta.1.tgz",
+    `wyrd-company-intentional-${version}.tgz`,
   );
   mkdirSync(join(work, "npm-tarballs"));
   const bytes = "the staged tarball\n";
   writeFileSync(archive, bytes);
-  const log = join(work, "npm-publish");
+  const publishLog = join(work, "npm-publish");
+  const tagLog = join(work, "npm-dist-tag");
+  writeFileSync(publishLog, "");
+  writeFileSync(tagLog, "");
   const publish = script(
     "publish-npm",
     "publish",
@@ -343,24 +350,55 @@ test("uploads the npm tarball as staged, skips a matching version, and refuses a
   );
   const mock = [
     "curl() {",
-    "  while [[ $1 != --output ]]; do shift; done",
-    "  [[ $5 == https://registry.npmjs.org/%40wyrd-company%2Fintentional/1.2.3-beta.1 ]] || exit 7",
-    '  printf \'%s\' "$METADATA" >"$2"',
-    "  printf '%s' \"$STATUS\"",
+    "  local url output",
+    "  for url; do :; done",
+    '  while [[ $1 != --output ]]; do shift; done; output="$2"',
+    '  case "$url" in',
+    "    https://registry.npmjs.org/%40wyrd-company%2Fintentional/*)",
+    `      [[ $url == */${version} ]] || exit 7`,
+    '      printf \'%s\' "$METADATA" >"$output"; printf \'%s\' "$STATUS" ;;',
+    "    https://registry.npmjs.org/-/package/%40wyrd-company%2Fintentional/dist-tags)",
+    '      printf \'%s\' "$TAGS" >"$output"; printf \'%s\' "$TAGS_STATUS" ;;',
+    "    *) exit 7 ;;",
+    "  esac",
     "}",
-    'npm() { printf \'%s\\n\' "$@" >"$LOG"; for arg; do :; done; cat -- "$arg" >>"$LOG"; }',
+    "npm() {",
+    '  case "$1" in',
+    '    publish) printf \'%s\\n\' "$@" >"$PUBLISH_LOG"; for arg; do :; done; cat -- "$arg" >>"$PUBLISH_LOG" ;;',
+    '    dist-tag) printf \'%s\\n\' "$@" >>"$TAG_LOG"; [[ -z $TAG_FAILS ]] ;;',
+    "    *) exit 7 ;;",
+    "  esac",
+    "}",
   ].join("\n");
   const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
   const env = {
     RUNNER_TEMP: work,
-    VERSION: "1.2.3-beta.1",
+    GITHUB_WORKSPACE: rendered.target,
+    VERSION: version,
     PACKAGES: '["@wyrd-company/intentional"]',
-    LOG: log,
+    PUBLISH_LOG: publishLog,
+    TAG_LOG: tagLog,
     METADATA: JSON.stringify({ dist: { integrity } }),
+    TAGS: "{}",
+    TAGS_STATUS: "200",
+    TAG_FAILS: "",
   };
-  passed(bash(`${mock}\n${publish}`, { env: { ...env, STATUS: "404" } }));
+  return {
+    archive,
+    bytes,
+    publishes: () => readFileSync(publishLog, "utf8"),
+    tagAdds: () => readFileSync(tagLog, "utf8"),
+    // `registry` is what the registry holds; the step runs against it.
+    run: (registry) =>
+      bash(`${mock}\n${publish}`, { env: { ...env, ...registry } }),
+  };
+};
+
+test("uploads the npm tarball as staged, skips a matching version, and refuses a mismatch", () => {
+  const { archive, bytes, publishes, run: attempt } = npmPublish();
+  passed(attempt({ STATUS: "404", TAGS: '{"next":"1.2.3-beta.1"}' }));
   assert.equal(
-    readFileSync(log, "utf8"),
+    publishes(),
     [
       "publish",
       "--ignore-scripts",
@@ -373,20 +411,155 @@ test("uploads the npm tarball as staged, skips a matching version, and refuses a
       bytes,
     ].join("\n"),
   );
-  writeFileSync(log, "");
-  passed(bash(`${mock}\n${publish}`, { env: { ...env, STATUS: "200" } }));
-  assert.equal(readFileSync(log, "utf8"), "");
 
-  const different = bash(`${mock}\n${publish}`, {
-    env: {
-      ...env,
-      STATUS: "200",
-      METADATA: '{"dist":{"integrity":"sha512-other"}}',
-    },
+  const published = npmPublish();
+  passed(published.run({ STATUS: "200", TAGS: '{"next":"1.2.3-beta.1"}' }));
+  assert.equal(published.publishes(), "");
+
+  const different = npmPublish();
+  const result = different.run({
+    STATUS: "200",
+    METADATA: '{"dist":{"integrity":"sha512-other"}}',
   });
-  assert.notEqual(different.status, 0);
-  assert.match(different.stdout, /different integrity/);
-  assert.equal(readFileSync(log, "utf8"), "");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stdout, /different integrity/);
+  assert.equal(different.publishes(), "");
+  assert.equal(different.tagAdds(), "");
+});
+
+test("sets the release's dist-tag when the version is already published and the tag is missing or elsewhere", () => {
+  const added = (version, tag) =>
+    `${[
+      "dist-tag",
+      "add",
+      "--registry=https://registry.npmjs.org",
+      "--",
+      `@wyrd-company/intentional@${version}`,
+      tag,
+    ].join("\n")}\n`;
+  // A first attempt published the version and failed before setting the tag.
+  const missing = npmPublish();
+  const output = passed(missing.run({ STATUS: "200", TAGS: "{}" }));
+  assert.match(
+    output,
+    /The next tag of @wyrd-company\/intentional points at nothing/,
+  );
+  assert.equal(missing.publishes(), "");
+  assert.equal(missing.tagAdds(), added("1.2.3-beta.1", "next"));
+
+  // The tag was moved by hand to an older version, and another tag exists.
+  const older = npmPublish();
+  passed(
+    older.run({
+      STATUS: "200",
+      TAGS: '{"next":"1.2.3-beta.0","latest":"1.0.0"}',
+    }),
+  );
+  assert.equal(older.tagAdds(), added("1.2.3-beta.1", "next"));
+
+  // A stable release uses latest.
+  const stable = npmPublish({ version: "1.2.3" });
+  passed(
+    stable.run({
+      STATUS: "200",
+      TAGS: '{"latest":"1.2.2","next":"1.2.3-beta.1"}',
+    }),
+  );
+  assert.equal(stable.tagAdds(), added("1.2.3", "latest"));
+
+  // A fresh publish also leaves the tag correct, and is checked.
+  const fresh = npmPublish();
+  passed(fresh.run({ STATUS: "404", TAGS: "{}" }));
+  assert.match(fresh.publishes(), /--tag=next/);
+  assert.equal(fresh.tagAdds(), added("1.2.3-beta.1", "next"));
+});
+
+test("leaves a dist-tag alone when it is right or a newer release holds it", () => {
+  const right = npmPublish();
+  const output = passed(
+    right.run({ STATUS: "200", TAGS: '{"next":"1.2.3-beta.1"}' }),
+  );
+  assert.match(output, /already points at 1\.2\.3-beta\.1/);
+  assert.equal(right.tagAdds(), "");
+
+  for (const [version, holder, tags] of [
+    ["1.2.3-beta.1", "1.2.3-beta.2", '{"next":"1.2.3-beta.2"}'],
+    ["1.2.3-beta.1", "1.2.3", '{"next":"1.2.3"}'],
+    ["1.2.3", "1.10.0", '{"latest":"1.10.0"}'],
+  ]) {
+    const newer = npmPublish({ version });
+    const result = passed(newer.run({ STATUS: "200", TAGS: tags }));
+    assert.match(
+      result,
+      new RegExp(`points at ${holder.replaceAll(".", "\\.")}, which is newer`),
+    );
+    assert.equal(newer.tagAdds(), "", `${version} under ${holder}`);
+  }
+});
+
+test("fails plainly when the dist-tag cannot be read or set", () => {
+  const unreadable = npmPublish();
+  const read = unreadable.run({ STATUS: "200", TAGS_STATUS: "503" });
+  assert.notEqual(read.status, 0);
+  assert.match(
+    read.stdout,
+    /::error::npm returned HTTP 503 for the dist-tags of @wyrd-company\/intentional/,
+  );
+  assert.equal(unreadable.tagAdds(), "");
+
+  const refused = npmPublish();
+  const set = refused.run({ STATUS: "200", TAGS: "{}", TAG_FAILS: "1" });
+  assert.notEqual(set.status, 0);
+  assert.match(
+    set.stdout,
+    /::error::npm did not set the next tag of @wyrd-company\/intentional to 1\.2\.3-beta\.1\. Trusted publishing needs the Allow npm dist-tag option/,
+  );
+});
+
+test("compares SemVer versions by precedence", () => {
+  const compare = (left, right) =>
+    passed(
+      run("node", [
+        join(
+          rendered.target,
+          ".github/actions/intentional-release/publish/semver-compare.mjs",
+        ),
+        left,
+        right,
+      ]),
+    ).trim();
+  // The order the SemVer specification lists, each below the next.
+  const ascending = [
+    "1.0.0-alpha",
+    "1.0.0-alpha.1",
+    "1.0.0-alpha.beta",
+    "1.0.0-beta",
+    "1.0.0-beta.2",
+    "1.0.0-beta.11",
+    "1.0.0-rc.1",
+    "1.0.0",
+    "1.0.1",
+    "1.2.0",
+    "1.10.0",
+    "2.0.0",
+    "10.0.0",
+  ];
+  for (const [at, left] of ascending.slice(0, -1).entries()) {
+    const right = ascending[at + 1];
+    assert.equal(compare(left, right), "-1", `${left} ${right}`);
+    assert.equal(compare(right, left), "1", `${right} ${left}`);
+  }
+  assert.equal(compare("1.0.0+a", "1.0.0+b"), "0");
+  const invalid = run("node", [
+    join(
+      rendered.target,
+      ".github/actions/intentional-release/publish/semver-compare.mjs",
+    ),
+    "latest",
+    "1.0.0",
+  ]);
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /latest is not a SemVer version/);
 });
 
 test("commits the staged formula to the tap and can rerun without a new commit", () => {

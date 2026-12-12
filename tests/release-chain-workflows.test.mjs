@@ -1616,7 +1616,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "e8c6603ba932f1bd580f44d54fd252453ac51301831ae3548de39381dd3c4e09",
+    "ac19e7cb4e2c083bc6bfa6ea9ad32e09954729739042caeaeea6703de338595b",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1653,6 +1653,8 @@ const reviewedTemplate = {
     "d1997e4e0e5d45c66bb3f7168af73eeb4b2323008287b4af2025fbbfc3663501",
   "template/.github/actions/intentional-release/publish/older-anchors.mjs":
     "cb48d39a3b5e0d14b4faa86bfbeb1d11e902488a0f9fae6dc58d4924193dae68",
+  "template/.github/actions/intentional-release/publish/semver-compare.mjs":
+    "ebb194f11b6d4a044c076fdf353a3109979738301b65e104f8db4349b5bf155a",
   "template/.github/actions/intentional-release/release-targets.jq":
     "fdf5ed18b6b34e521ad80b64ddcd1d7f5b3e7057fcf628db2628943ad8613d4f",
   "template/.github/actions/intentional-release/report/action.yml":
@@ -1694,7 +1696,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
     "6a9acfc9d8984ecfaca975272cd2af09fc27392e358151f2a1113220556e5977",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "5c748c8b365244edfd00e9bca4f6bd55872065f2f4e5237d11e5db345fc055dd",
+    "f7c73b48db1388685c60eb6991b34fe92792cce5bc6e25ad0dfd7a7ffcbca7fa",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "bb9fa49d3c448db1f0f17392674fee5b349d9bce57f55b52771e994081880fae",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
