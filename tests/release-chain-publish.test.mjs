@@ -153,7 +153,7 @@ test("refuses a Cargo config in the checkout before crates.io signs in", () => {
     assert.match(
       refused.stdout,
       new RegExp(
-        `^::error file=${path.replaceAll(".", "\\.")}::The checkout holds ${path.replaceAll(".", "\\.")}, which Cargo reads when this job runs cargo publish with the crates\\.io token\\.`,
+        `^::error::The checkout holds ${path.replaceAll(".", "\\.")}, which Cargo reads when this job runs cargo publish with the crates\\.io token\\.`,
         "m",
       ),
       path,
@@ -166,7 +166,10 @@ test("refuses a Cargo config in the checkout before crates.io signs in", () => {
   writeFileSync(join(work, "elsewhere", "config.toml"), "");
   const linked = attempt({ ".cargo": join(work, "elsewhere") });
   assert.equal(linked.status, 1);
-  assert.match(linked.stdout, /^::error file=\.cargo\/config\.toml::/m);
+  assert.match(
+    linked.stdout,
+    /^::error::The checkout holds \.cargo\/config\.toml,/m,
+  );
   // Cargo does not read a package's own .cargo, so the guard leaves it.
   const nested = attempt({ "crates/core/.cargo/config.toml": undefined });
   assert.equal(nested.status, 0, nested.stdout);
