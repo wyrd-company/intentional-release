@@ -129,14 +129,28 @@ jobs:
           # version holds it. npm publish sets the tag as it publishes, but a
           # first attempt can publish and fail before the tag is set, and a
           # tag can be moved by hand, so every attempt checks it.
+          #
+          # npm sets the tag with an unconditional write, so a writer that moves
+          # the tag between this read and that write wins; the chain assumes
+          # the release service's ordering is the only one moving it.
           ensure_tag() {
             local package="$1" status holder
-            status="$(curl --silent --show-error --retry 3 --max-time 60 \
-              --header 'Cache-Control: no-cache' --output "$metadata" \
-              --write-out '%{http_code}' \
-              "$registry/-/package/$(jq -rn --arg package "$package" '$package | @uri')/dist-tags")"
+            # A version just published can take a moment to show in the
+            # registry's reads, which answer 404 until it does.
+            for _ in 1 2 3 4 5; do
+              status="$(curl --silent --show-error --retry 3 --max-time 60 \
+                --header 'Cache-Control: no-cache' --output "$metadata" \
+                --write-out '%{http_code}' \
+                "$registry/-/package/$(jq -rn --arg package "$package" '$package | @uri')/dist-tags")"
+              if [[ "$status" != 404 ]]; then break; fi
+              sleep "${TAG_READ_SECONDS:-3}"
+            done
             if [[ "$status" != 200 ]]; then
               echo "::error::npm returned HTTP $status for the dist-tags of $package."
+              exit 1
+            fi
+            if jq -e 'length == 0' "$metadata" >/dev/null; then
+              echo "::error::$package has no dist-tags on npm, and npm dist-tag add cannot set one when the package has none. Set the $tag tag to $VERSION by hand."
               exit 1
             fi
             holder="$(jq -r --arg tag "$tag" '.[$tag] // ""' "$metadata")"

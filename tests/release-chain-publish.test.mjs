@@ -343,6 +343,8 @@ const npmPublish = ({ version = "1.2.3-beta.1" } = {}) => {
   const tagLog = join(work, "npm-dist-tag");
   writeFileSync(publishLog, "");
   writeFileSync(tagLog, "");
+  const reads = join(work, "tag-reads");
+  writeFileSync(reads, "0");
   const publish = script(
     "publish-npm",
     "publish",
@@ -358,7 +360,10 @@ const npmPublish = ({ version = "1.2.3-beta.1" } = {}) => {
     `      [[ $url == */${version} ]] || exit 7`,
     '      printf \'%s\' "$METADATA" >"$output"; printf \'%s\' "$STATUS" ;;',
     "    https://registry.npmjs.org/-/package/%40wyrd-company%2Fintentional/dist-tags)",
-    '      printf \'%s\' "$TAGS" >"$output"; printf \'%s\' "$TAGS_STATUS" ;;',
+    '      n=$(($(cat "$READS") + 1)); echo $n >"$READS"',
+    "      status=$(printf '%s\\n' $TAGS_STATUS | sed -n \"$n\"p)",
+    "      [[ -n $status ]] || status=$(printf '%s\\n' $TAGS_STATUS | tail -n 1)",
+    '      printf \'%s\' "$TAGS" >"$output"; printf \'%s\' "$status" ;;',
     "    *) exit 7 ;;",
     "  esac",
     "}",
@@ -378,6 +383,8 @@ const npmPublish = ({ version = "1.2.3-beta.1" } = {}) => {
     PACKAGES: '["@wyrd-company/intentional"]',
     PUBLISH_LOG: publishLog,
     TAG_LOG: tagLog,
+    READS: reads,
+    TAG_READ_SECONDS: "0",
     METADATA: JSON.stringify({ dist: { integrity } }),
     TAGS: "{}",
     TAGS_STATUS: "200",
@@ -388,6 +395,7 @@ const npmPublish = ({ version = "1.2.3-beta.1" } = {}) => {
     bytes,
     publishes: () => readFileSync(publishLog, "utf8"),
     tagAdds: () => readFileSync(tagLog, "utf8"),
+    tagReads: () => Number(readFileSync(reads, "utf8")),
     // `registry` is what the registry holds; the step runs against it.
     run: (registry) =>
       bash(`${mock}\n${publish}`, { env: { ...env, ...registry } }),
@@ -439,7 +447,9 @@ test("sets the release's dist-tag when the version is already published and the 
     ].join("\n")}\n`;
   // A first attempt published the version and failed before setting the tag.
   const missing = npmPublish();
-  const output = passed(missing.run({ STATUS: "200", TAGS: "{}" }));
+  const output = passed(
+    missing.run({ STATUS: "200", TAGS: '{"latest":"1.0.0"}' }),
+  );
   assert.match(
     output,
     /The next tag of @wyrd-company\/intentional points at nothing/,
@@ -469,7 +479,7 @@ test("sets the release's dist-tag when the version is already published and the 
 
   // A fresh publish also leaves the tag correct, and is checked.
   const fresh = npmPublish();
-  passed(fresh.run({ STATUS: "404", TAGS: "{}" }));
+  passed(fresh.run({ STATUS: "404", TAGS: '{"latest":"1.0.0"}' }));
   assert.match(fresh.publishes(), /--tag=next/);
   assert.equal(fresh.tagAdds(), added("1.2.3-beta.1", "next"));
 });
@@ -508,12 +518,62 @@ test("fails plainly when the dist-tag cannot be read or set", () => {
   assert.equal(unreadable.tagAdds(), "");
 
   const refused = npmPublish();
-  const set = refused.run({ STATUS: "200", TAGS: "{}", TAG_FAILS: "1" });
+  const set = refused.run({
+    STATUS: "200",
+    TAGS: '{"latest":"1.0.0"}',
+    TAG_FAILS: "1",
+  });
   assert.notEqual(set.status, 0);
   assert.match(
     set.stdout,
     /::error::npm did not set the next tag of @wyrd-company\/intentional to 1\.2\.3-beta\.1\. Trusted publishing needs the Allow npm dist-tag option/,
   );
+});
+
+test("reads the dist-tags again when a version just published is not served yet, and stops after five reads", () => {
+  const added = (version, tag) =>
+    `${["dist-tag", "add", "--registry=https://registry.npmjs.org", "--", `@wyrd-company/intentional@${version}`, tag].join("\n")}\n`;
+  // The first read after a publish answers 404, then the registry serves it.
+  const lagging = npmPublish();
+  passed(
+    lagging.run({
+      STATUS: "404",
+      TAGS_STATUS: "404 404 200",
+      TAGS: '{"next":"1.2.3-beta.1"}',
+    }),
+  );
+  assert.equal(lagging.tagReads(), 3);
+  assert.equal(lagging.tagAdds(), "");
+
+  const stale = npmPublish();
+  passed(
+    stale.run({
+      STATUS: "404",
+      TAGS_STATUS: "404 200",
+      TAGS: '{"next":"1.2.3-beta.0"}',
+    }),
+  );
+  assert.equal(stale.tagAdds(), added("1.2.3-beta.1", "next"));
+
+  const absent = npmPublish();
+  const result = absent.run({ STATUS: "200", TAGS_STATUS: "404" });
+  assert.notEqual(result.status, 0);
+  assert.equal(absent.tagReads(), 5);
+  assert.match(
+    result.stdout,
+    /::error::npm returned HTTP 404 for the dist-tags/,
+  );
+});
+
+test("fails plainly when the package has no dist-tag at all, which npm dist-tag add cannot repair", () => {
+  const bare = npmPublish();
+  const result = bare.run({ STATUS: "200", TAGS: "{}" });
+  assert.notEqual(result.status, 0);
+  assert.match(
+    result.stdout,
+    /::error::@wyrd-company\/intentional has no dist-tags on npm, and npm dist-tag add cannot set one when the package has none\. Set the next tag to 1\.2\.3-beta\.1 by hand/,
+  );
+  assert.equal(bare.tagAdds(), "");
 });
 
 test("compares SemVer versions by precedence", () => {

@@ -1696,7 +1696,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
     "6a9acfc9d8984ecfaca975272cd2af09fc27392e358151f2a1113220556e5977",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "f7c73b48db1388685c60eb6991b34fe92792cce5bc6e25ad0dfd7a7ffcbca7fa",
+    "3f874ce8832c6e988fa302a3f3bd84c0fa17e6a1fa05e9a2f55dd5d065880a59",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "bb9fa49d3c448db1f0f17392674fee5b349d9bce57f55b52771e994081880fae",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
