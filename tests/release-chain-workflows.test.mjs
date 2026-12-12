@@ -1156,6 +1156,7 @@ esac
       "./.github/actions/intentional-release/install",
     );
     assert.match(check.steps[2].run, /^intentional check$/m);
+    assert.equal(check.steps[2].shell, "bash");
     const program =
       /intentional status --json \| jq --exit-status '([^']+)'/.exec(
         check.steps[2].run,
@@ -1184,6 +1185,18 @@ esac
       ],
       ["a drift entry's release unit", (it) => delete it.drift[0].release_unit],
       ["a drift entry's actual value", (it) => delete it.drift[0].actual],
+      [
+        "a null current version",
+        (it) => {
+          it.release_units[0].current = null;
+        },
+      ],
+      [
+        "a null actual value",
+        (it) => {
+          it.drift[0].actual = null;
+        },
+      ],
       ["release_model_stale", (it) => delete it.release_model_stale],
     ]) {
       const changed = structuredClone(status);
@@ -1689,7 +1702,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "a42363a64928089db42bf28fe869d4d973c561a8aea1660a3a519b16f511f0a6",
+    "8a66e461cf6cef3eea3d8a9c81ac64458319c22e44e1d4ddd6ac09cd2dfcbc3f",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1751,7 +1764,7 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "e158c0aed3bb2657ab8e27d1750ea481af02964f8f2f8552354cbacb7568e3eb",
   "template/.github/workflows/cli-pin.yml":
-    "0318f95d9625b21de3384aacbc47f8217307eeeea630d5a0b8ee0a461a30e129",
+    "1608e27b984bbf3ecd3165a39512ea2b5030f16397a5b734d8cf92b724f927ad",
   "template/.github/workflows/release.yml":
     "8475b3e6a84faf2ff5ec7673369e5d62634911163aa1a74904652c59e462a72e",
   "template/.github/workflows/smoke.yml":
