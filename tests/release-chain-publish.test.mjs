@@ -571,7 +571,7 @@ test("fails plainly when the package has no dist-tag at all, which npm dist-tag 
   assert.notEqual(result.status, 0);
   assert.match(
     result.stdout,
-    /::error::@wyrd-company\/intentional has no dist-tags on npm, and npm dist-tag add cannot set one when the package has none\. Set the next tag to 1\.2\.3-beta\.1 by hand/,
+    /::error::@wyrd-company\/intentional has no dist-tags on npm, and npm dist-tag add cannot set one when the package has none\. Neither this step nor npm's dist-tag command can set a tag on a package that has none, so a maintainer has to set the next tag to 1\.2\.3-beta\.1 through the registry's API or with npm support/,
   );
   assert.equal(bare.tagAdds(), "");
 });

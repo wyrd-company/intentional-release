@@ -130,9 +130,10 @@ jobs:
           # first attempt can publish and fail before the tag is set, and a
           # tag can be moved by hand, so every attempt checks it.
           #
-          # npm sets the tag with an unconditional write, so a writer that moves
-          # the tag between this read and that write wins; the chain assumes
-          # the release service's ordering is the only one moving it.
+          # npm sets the tag with an unconditional write, so the repair
+          # overwrites a tag that another writer moves between this read and
+          # that write; the chain assumes the release service's ordering is
+          # the only one moving it.
           ensure_tag() {
             local package="$1" status holder
             # A version just published can take a moment to show in the
@@ -150,7 +151,7 @@ jobs:
               exit 1
             fi
             if jq -e 'length == 0' "$metadata" >/dev/null; then
-              echo "::error::$package has no dist-tags on npm, and npm dist-tag add cannot set one when the package has none. Set the $tag tag to $VERSION by hand."
+              echo "::error::$package has no dist-tags on npm, and npm dist-tag add cannot set one when the package has none. Neither this step nor npm's dist-tag command can set a tag on a package that has none, so a maintainer has to set the $tag tag to $VERSION through the registry's API or with npm support."
               exit 1
             fi
             holder="$(jq -r --arg tag "$tag" '.[$tag] // ""' "$metadata")"
