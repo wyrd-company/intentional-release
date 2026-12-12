@@ -1340,9 +1340,10 @@ const reviewedTokenJobs = [
   "version.yml report",
 ];
 
-// Trusted publishing requires OIDC. Cargo in the checkout may run a
-// credential provider from repository configuration even with --no-verify.
-// npm publishes the staged archive with --ignore-scripts.
+// Trusted publishing requires OIDC in the job that publishes. Cargo in the
+// checkout builds nothing with --no-verify, and the job refuses a committed
+// Cargo config, which could choose a credential provider, before it signs
+// in. npm publishes the staged archive with --ignore-scripts.
 const registryTokenJobs = [
   "publish-crates-io.yml publish",
   "publish-npm.yml publish",
@@ -1361,7 +1362,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "742b480875358b72eed24b475cca44fe0139200e95186bb700ccfecfbe24cbfd",
+    "55d676f3338766d4015bd83bad7c1e7d92498b87c826cdc03bcf78a435bd5837",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1390,6 +1391,8 @@ const reviewedTemplate = {
     "e5432dd295d200fe0f3064d92df0d1449546cf009a14f7adba391afa4586cdaf",
   "template/.github/actions/intentional-release/install/action.yml":
     "8f9d209a2d4e481ca337b807dc412abb69910a474da780f6c6a0135c81586078",
+  "template/.github/actions/intentional-release/publish/cargo-config.sh":
+    "6eb9115c1805e5f8ddc484c14090380bcaee07d0274d5be41d81c4b925595792",
   "template/.github/actions/intentional-release/publish/download.sh":
     "d1997e4e0e5d45c66bb3f7168af73eeb4b2323008287b4af2025fbbfc3663501",
   "template/.github/actions/intentional-release/publish/older-anchors.mjs":
@@ -1421,7 +1424,7 @@ const reviewedTemplate = {
   "template/.github/workflows/version.yml":
     "8f81a260e2bd2ba8ac18ea34aa8525e2aa62cb0628e8cedb5928655628218517",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
-    "352d81bb96e3c0195506ad4474cc49d5b0800fe8c3791890d38373f1ffecac7a",
+    "1deea76e169c2a6ecffa2bfb07bf7758689bcb5b522a8b25be5f372f19ef270e",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
     "203bc85bff1ff3e94ed5229d920b51c1ae7b9822a8bbc197a6724c6610f7f034",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":

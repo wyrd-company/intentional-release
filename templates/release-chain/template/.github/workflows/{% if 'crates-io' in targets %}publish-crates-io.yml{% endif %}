@@ -46,6 +46,14 @@ jobs:
         uses: ./.github/actions/intentional-release/describe
         with:{% raw %}
           release: ${{ inputs.release }}{% endraw %}
+      # This job holds the run's OIDC token and, once signed in, the crates.io
+      # token, while Cargo runs in the checkout. cargo publish --no-verify
+      # builds nothing, but a committed Cargo config could still choose a
+      # credential provider, proxy or registry that receives the token, so the
+      # job stops before signing in if the checkout has one.
+      - name: Refuse a Cargo config in the checkout
+        if: steps.verify.outputs.answer == 'run'
+        run: bash .github/actions/intentional-release/publish/cargo-config.sh
       - name: Set up Cargo {{ cargo_version }}
         if: steps.verify.outputs.answer == 'run'
         uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}

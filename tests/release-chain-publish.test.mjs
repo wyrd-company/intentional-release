@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -91,6 +92,91 @@ test("publishes the existing GitHub Release draft and skips a public one", () =>
   ]);
   passed(bash(`${mock}\n${publish}`, { env: { ...env, DRAFT: "false" } }));
   assert.equal(readFileSync(log, "utf8").split("edit").length, 2);
+});
+
+test("refuses a Cargo config in the checkout before crates.io signs in", () => {
+  const steps = workflow("publish-crates-io").jobs.publish.steps;
+  const index = (name) => steps.findIndex((step) => step.name === name);
+  const guard = index("Refuse a Cargo config in the checkout");
+  assert.notEqual(guard, -1);
+  assert.equal(
+    steps[guard].run,
+    "bash .github/actions/intentional-release/publish/cargo-config.sh",
+  );
+  assert.equal(steps[guard].if, "steps.verify.outputs.answer == 'run'");
+  // Before the job can hold the crates.io token, and before any Cargo runs.
+  const auth = steps.findIndex((step) => step.id === "crates-auth");
+  assert.notEqual(auth, -1);
+  assert.ok(guard < auth, "the guard precedes the sign-in");
+  assert.ok(guard < index("Set up Cargo 1.90.0"), "and the toolchain");
+  assert.ok(
+    steps.slice(0, guard).every((step) => !/\bcargo\b/.test(step.run ?? "")),
+    "no step before the guard runs Cargo",
+  );
+  // Only the sign-in's steps after it hold the token, and only the publish
+  // step reads it.
+  assert.ok(index("Publish crates in dependency order") > auth);
+
+  const guardScript = join(
+    rendered.target,
+    ".github/actions/intentional-release/publish/cargo-config.sh",
+  );
+  // A checkout, its runner's Cargo home, and the job's working directory,
+  // the checkout's root.
+  const attempt = (files, { home = [] } = {}) => {
+    const work = temp("cargo-config");
+    const checkout = join(work, "checkout");
+    const cargoHome = join(work, "cargo-home");
+    mkdirSync(checkout, { recursive: true });
+    mkdirSync(cargoHome);
+    for (const [path, target] of Object.entries(files)) {
+      mkdirSync(join(checkout, path, ".."), { recursive: true });
+      if (target === undefined) writeFileSync(join(checkout, path), "");
+      else symlinkSync(target, join(checkout, path));
+    }
+    for (const name of home) writeFileSync(join(cargoHome, name), "");
+    return run("bash", [guardScript], {
+      cwd: checkout,
+      env: { GITHUB_WORKSPACE: checkout, CARGO_HOME: cargoHome },
+    });
+  };
+  const clean = attempt({ "Cargo.toml": undefined });
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  assert.doesNotMatch(clean.stdout, /::(error|warning)::/);
+  for (const [files, path] of [
+    [{ ".cargo/config.toml": undefined }, ".cargo/config.toml"],
+    [{ ".cargo/config": undefined }, ".cargo/config"],
+    [{ ".cargo/config.toml": "/nonexistent" }, ".cargo/config.toml"],
+  ]) {
+    const refused = attempt(files);
+    assert.equal(refused.status, 1, path);
+    assert.match(
+      refused.stdout,
+      new RegExp(
+        `^::error file=${path.replaceAll(".", "\\.")}::The checkout holds ${path.replaceAll(".", "\\.")}, which Cargo reads when this job runs cargo publish with the crates\\.io token\\.`,
+        "m",
+      ),
+      path,
+    );
+  }
+  // A .cargo directory that is a link out of the checkout is still the
+  // checkout's.
+  const work = temp("cargo-config-link");
+  mkdirSync(join(work, "elsewhere"));
+  writeFileSync(join(work, "elsewhere", "config.toml"), "");
+  const linked = attempt({ ".cargo": join(work, "elsewhere") });
+  assert.equal(linked.status, 1);
+  assert.match(linked.stdout, /^::error file=\.cargo\/config\.toml::/m);
+  // Cargo does not read a package's own .cargo, so the guard leaves it.
+  const nested = attempt({ "crates/core/.cargo/config.toml": undefined });
+  assert.equal(nested.status, 0, nested.stdout);
+  // The runner's own config is not the repository's: a warning, not a stop.
+  const runner = attempt({}, { home: ["config.toml"] });
+  assert.equal(runner.status, 0, runner.stdout);
+  assert.match(
+    runner.stdout,
+    /^::warning::Cargo reads .*cargo-home\/config\.toml, which this runner provides/m,
+  );
 });
 
 test("passes Cargo the pinned toolchain and dependencies first, and skips an already published dependency", () => {
