@@ -602,6 +602,7 @@ messages:
     {%- endif %}
     {%- if 'crates-io' in targets %}
     - On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: {{ crates_io_packages | join(', ') }}.
+    - Keep .cargo/config.toml and .cargo/config out of the repository's root. publish-crates-io.yml runs Cargo there with the crates.io token and refuses to publish when the tagged commit has either, because a Cargo config can choose a credential provider, proxy or registry that receives the token.
     {%- endif %}
     {%- if 'npm' in targets %}
     - On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: {{ npm_packages | join(', ') }}.
