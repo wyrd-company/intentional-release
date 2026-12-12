@@ -131,8 +131,17 @@ jobs:
           ref="$(git symbolic-ref HEAD)"
           attempts=5
           for ((attempt = 1; ; attempt++)); do
-            if git push origin "HEAD:$ref"; then
+            if pushed="$(git push --porcelain origin "HEAD:$ref" 2>&1)"; then
+              echo "$pushed"
               exit 0
+            fi
+            echo "$pushed"
+            # Only a rejection because the tap has a newer commit is a race.
+            # A refusal by the tap's rules, such as a branch protection or a
+            # hook, or a failure to reach it, does not change by pushing again.
+            if ! grep -Eq '\((fetch first|non-fast-forward|failed to update ref)\)|incorrect old value provided' <<<"$pushed"; then
+              echo "::error::The tap refused the push for a reason other than a newer commit, so the step does not retry it. Read the push's output above."
+              exit 1
             fi
             if ((attempt >= attempts)); then
               echo "::error::The tap kept moving: $attempts pushes of the formula were each rejected. Press Retry on the release check."
@@ -141,7 +150,7 @@ jobs:
             git fetch --quiet origin "$ref"
             tip="$(git rev-parse FETCH_HEAD)"
             if git merge-base --is-ancestor "$tip" HEAD; then
-              echo "::error::The push to the tap failed although the tap has not moved. Read the push's error above."
+              echo "::error::The push to the tap was rejected although the tap has not moved. Read the push's output above."
               exit 1
             fi
             if git diff --quiet "$tip" HEAD -- "$FORMULA"; then
@@ -153,7 +162,9 @@ jobs:
               exit 1
             fi
             echo "The tap moved. Rebasing the formula commit onto it, attempt $attempt of $attempts."
-            if ! git "${identity[@]}" rebase "$tip"; then
+            # Replay only the formula commit, not whatever else the checkout
+            # holds below it, which the tap may have since removed.
+            if ! git "${identity[@]}" rebase --onto "$tip" HEAD~1; then
               git rebase --abort || true
               echo "::error::The formula commit does not rebase onto the tap's new tip. Press Retry on the release check."
               exit 1
