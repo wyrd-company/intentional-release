@@ -122,10 +122,44 @@ jobs:
             echo "The tap's formula already matches the staged file."
             exit 0
           fi
-          git -c user.name='github-actions[bot]' \
-            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "Publish $GITHUB_REPOSITORY $RELEASE" -- "$FORMULA"
-          git push origin "HEAD:$(git symbolic-ref HEAD)"
+          identity=(-c user.name='github-actions[bot]'
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com')
+          git "${identity[@]}" commit -m "Publish $GITHUB_REPOSITORY $RELEASE" -- "$FORMULA"
+          # The tap is shared, so another product can push between the checkout
+          # and this push. When that is why the push failed, take the tap's new
+          # tip under the one formula commit and push again, a few times.
+          ref="$(git symbolic-ref HEAD)"
+          attempts=5
+          for ((attempt = 1; ; attempt++)); do
+            if git push origin "HEAD:$ref"; then
+              exit 0
+            fi
+            if ((attempt >= attempts)); then
+              echo "::error::The tap kept moving: $attempts pushes of the formula were each rejected. Press Retry on the release check."
+              exit 1
+            fi
+            git fetch --quiet origin "$ref"
+            tip="$(git rev-parse FETCH_HEAD)"
+            if git merge-base --is-ancestor "$tip" HEAD; then
+              echo "::error::The push to the tap failed although the tap has not moved. Read the push's error above."
+              exit 1
+            fi
+            if git diff --quiet "$tip" HEAD -- "$FORMULA"; then
+              echo "The tap's formula already matches the staged file."
+              exit 0
+            fi
+            if ! git diff --quiet HEAD~1 "$tip" -- "$FORMULA"; then
+              echo "::error::The tap changed $FORMULA after this release checked it out. Someone else changed this product's formula, so the release does not overwrite it. Check the tap's history for $FORMULA, then press Retry on the release check."
+              exit 1
+            fi
+            echo "The tap moved. Rebasing the formula commit onto it, attempt $attempt of $attempts."
+            if ! git "${identity[@]}" rebase "$tip"; then
+              git rebase --abort || true
+              echo "::error::The formula commit does not rebase onto the tap's new tip. Press Retry on the release check."
+              exit 1
+            fi
+            sleep "${TAP_RETRY_SECONDS:-$((RANDOM % 5 + 1))}"
+          done
 
   report:
     name: Report
