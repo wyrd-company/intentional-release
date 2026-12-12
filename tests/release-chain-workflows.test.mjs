@@ -1262,6 +1262,11 @@ esac
         "wyrd-company/intentional-cli",
       ]);
       assert.deepEqual(rule.matchManagers, ["github-actions"]);
+      // Only the recorded pin: the repository's own workflows that use the
+      // CLI's Action keep their own updates.
+      assert.deepEqual(rule.matchFileNames, [
+        ".github/actions/intentional/action.yml",
+      ]);
       assert.equal(rule.allowedVersions, allowed, line);
       assert.equal(rule.pinDigests, true);
       for (const version of line === "0.6"
@@ -1702,7 +1707,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "8a66e461cf6cef3eea3d8a9c81ac64458319c22e44e1d4ddd6ac09cd2dfcbc3f",
+    "c4b75f7fcd26f92a3a9d58c7f91012cd5999b490eab4421bb461c04a61948246",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1760,7 +1765,7 @@ const reviewedTemplate = {
   "template/.github/intentional/plan.json":
     "add7aefd3a48b76a68a4ce025cef90ca5a19ec300f287863f607bf150faad4c2",
   "template/.github/intentional/renovate.json":
-    "eba5023b590ef3b0624f0848774e4bc62318efe9a73350a69149a1d3c840a175",
+    "0a95448e84151ddb9c9d99931891b80ec424e4113075334bda1b9e4925e6e645",
   "template/.github/workflows/abandon.yml":
     "e158c0aed3bb2657ab8e27d1750ea481af02964f8f2f8552354cbacb7568e3eb",
   "template/.github/workflows/cli-pin.yml":

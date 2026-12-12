@@ -6,6 +6,7 @@
     {
       "description": "Move the Intentional CLI the release chain records within the line {{ intentional.line }}, to stable releases only, keeping the commit pin and its version comment.",
       "matchManagers": ["github-actions"],
+      "matchFileNames": [".github/actions/intentional/action.yml"],
       "matchPackageNames": [{{ intentional.repository | tojson }}],
       "allowedVersions": {{ ("/^" ~ escaped_line ~ ("\\.\\d+$/" if "." in intentional.line else "\\.\\d+\\.\\d+$/")) | tojson }},
       "pinDigests": true,
