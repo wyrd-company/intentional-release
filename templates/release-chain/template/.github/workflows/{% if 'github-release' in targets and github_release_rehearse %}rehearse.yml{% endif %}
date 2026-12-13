@@ -1,6 +1,7 @@
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
 # Rehearses the GitHub Release's builds and their smoke tests, as release.yml
-# and smoke.yml run them, from this commit and with no version tag. It runs
+# and smoke.yml run them, and the Homebrew formula's recipe and its install
+# and test, from this commit and with no version tag. It runs
 # on pull requests and every week, so a change to the repository or to a
 # runner image that breaks a build or its smoke test fails here first. It
 # reports to no one and needs no token beyond reading the repository.
@@ -18,7 +19,7 @@
       - .github/workflows/rehearse.yml
       - .github/actions/intentional-release/**
       - .github/actions/intentional/**
-{%- for recipe in [github_release_recipe, github_release_smoke_recipe] | unique | select("startingwith", "./") %}
+{%- for recipe in ([github_release_recipe, github_release_smoke_recipe] + ([homebrew_formula_recipe] if 'homebrew' in targets else [])) | unique | select("startingwith", "./") %}
       - {{ ((recipe[2:] | trim("/")) ~ "/**" if recipe != "./" else "action.y*ml") | tojson }}
 {%- endfor %}
 {%- endif %}
@@ -56,6 +57,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:{% raw %}
       version: ${{ steps.version.outputs.version }}{% endraw %}
+{%- if 'homebrew' in targets %}{% raw %}
+      tag: ${{ steps.formula.outputs.tag }}
+      formula-version: ${{ steps.formula.outputs.version }}{% endraw %}
+{%- endif %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -73,6 +78,32 @@ jobs:
           version="$(bash .github/actions/intentional-release/builds/version.sh "$UNIT")"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "Rehearsing $UNIT $version."
+{%- if 'homebrew' in targets %}
+      - id: formula
+        name: Name the release the formula is written for
+        env:
+          UNIT: {{ github_release_unit | tojson }}
+          FORMULA_UNIT: {{ homebrew_unit | tojson }}{% raw %}
+          VERSION: ${{ steps.version.outputs.version }}{% endraw %}
+        run: |
+          # The staging tag a release of this version would carry: the
+          # GitHub Release unit's primary tag template, filled in. The
+          # formula's URLs name it, and the smoke test checks them against it.
+          template="$(jq -er --arg unit "$UNIT" '[.release_units[$unit].tags[] | select(.role == "primary")] | first | .template' .intentional/release-model.json)"
+          tag="${template//\{id\}/$UNIT}"
+          tag="${tag//\{version\}/$VERSION}"
+          # The formula installs the version of its own release unit.
+          if [[ "$FORMULA_UNIT" == "$UNIT" ]]; then
+            formula_version="$VERSION"
+          else
+            formula_version="$(bash .github/actions/intentional-release/builds/version.sh "$FORMULA_UNIT")"
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$formula_version"
+          } >>"$GITHUB_OUTPUT"
+          echo "Rehearsing the formula for $tag, version $formula_version."
+{%- endif %}
 
   build:{% raw %}
     name: Build ${{ matrix.name }}
@@ -173,4 +204,72 @@ jobs:
           files-directory: ${{ runner.temp }}/staged/github-release{% endraw %}
 {%- if archives %}{% raw %}
           archive-directory: ${{ matrix.archive != '' && format('{0}/archive', runner.temp) || '' }}{% endraw %}
+{%- endif %}
+{%- if 'homebrew' in targets %}
+
+  formula:
+    name: Write the Homebrew formula
+    needs: [version, collect]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-staged-files{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+      # As release.yml writes it, from the rehearsal's own archives.
+      - name: Write the Homebrew formula
+        uses: {{ homebrew_formula_recipe | tojson }}
+        with:{% raw %}
+          release: ${{ needs.version.outputs.tag }}
+          version: ${{ needs.version.outputs.formula-version }}
+          files-directory: ${{ runner.temp }}/staged/github-release
+          output: ${{ runner.temp }}/homebrew-formula/{% endraw %}{{ homebrew_formula | split("/") | last }}
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:
+          name: rehearsal-homebrew-formula{% raw %}
+          path: ${{ runner.temp }}/homebrew-formula/{% endraw %}
+          if-no-files-found: error
+          retention-days: 3
+{%- if 'github-release' in targets and homebrew_from_release %}
+
+  homebrew:
+    name: Test the Homebrew formula{% raw %} (${{ matrix.runner }}){% endraw %}
+    needs: [version, formula]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+{%- if github_release_has_linux_x64 %}
+          - ubuntu-latest
+{%- endif %}
+{%- for runner in github_release_smoke_runners if runner | lower | split("-") | first == "macos" %}
+{%- if loop.first %}
+          - {{ runner | tojson }}
+{%- endif %}
+{%- endfor %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-staged-files{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-homebrew-formula{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+      # As smoke.yml tests the staged formula, with the same script: a local
+      # tap, the formula's archives served from the files the rehearsal
+      # collected, then brew install and brew test.
+      - name: Install and test the formula from a local tap
+        env:{% raw %}
+          STAGING_TAG: ${{ needs.version.outputs.tag }}
+          INTENTIONAL_RELEASE_FILES: ${{ runner.temp }}/staged/github-release{% endraw %}
+        run: bash .github/actions/intentional-release/download/smoke-homebrew.sh
+{%- endif %}
 {%- endif %}
