@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -389,10 +390,15 @@ test("uploads the npm tarball as staged, skips a matching version, and refuses a
   assert.equal(readFileSync(log, "utf8"), "");
 });
 
-test("commits the staged formula to the tap and can rerun without a new commit", () => {
+// A tap's bare origin with one commit, the job's checkout of it, the staged
+// formula, and the job's push step with no pause between retries. Nothing here
+// reaches a real tap: every remote is a bare repository in the scratch
+// directory.
+const homebrewTap = () => {
   const work = temp("homebrew");
   const tap = join(work, "tap");
   const origin = join(work, "origin.git");
+  const other = join(work, "other");
   mkdirSync(join(work, "homebrew-formula"));
   const bytes = "class Intentional < Formula\nend\n";
   writeFileSync(join(work, "homebrew-formula", "intentional.rb"), bytes);
@@ -410,6 +416,7 @@ test("commits the staged formula to the tap and can rerun without a new commit",
   git(["clone", "--quiet", origin, tap]);
   git(["commit", "--quiet", "--allow-empty", "-m", "Bootstrap tap"], tap);
   git(["push", "--quiet", "origin", "main"], tap);
+  git(["clone", "--quiet", origin, other]);
 
   const publish = script(
     "publish-homebrew",
@@ -422,15 +429,289 @@ test("commits the staged formula to the tap and can rerun without a new commit",
     GITHUB_REPOSITORY: sourceRepo,
     RELEASE: releaseTag,
     RUNNER_TEMP: work,
+    TAP_RETRY_SECONDS: "0",
   };
-  passed(bash(publish, { cwd: tap, env }));
+  // Another product commits `file` to the tap, from a second clone.
+  const commitElsewhere = (file, content) => {
+    git(["pull", "--quiet", "--ff-only", "origin", "main"], other);
+    mkdirSync(join(other, file, ".."), { recursive: true });
+    writeFileSync(join(other, file), content);
+    git(["add", "--", file], other);
+    git(["commit", "--quiet", "-m", `Update ${file}`], other);
+    git(["push", "--quiet", "origin", "main"], other);
+  };
+  // Another product's commit lands just before each of the job's first
+  // `moves` pushes reaches the tap: after the job's checkout and commit.
+  const moveDuringPushes = (moves, file = (n) => `Formula/other-${n}.rb`) => {
+    const hook = join(tap, ".git/hooks/pre-push");
+    const count = join(work, "pushes");
+    writeFileSync(count, "0");
+    const lines = (n) => [
+      `git -C ${other} pull --quiet --ff-only origin main`,
+      `mkdir -p "$(dirname ${other}/${file(n)})"`,
+      `echo ${n} >${other}/${file(n)}`,
+      `git -C ${other} add -- ${file(n)}`,
+      `git -C ${other} commit --quiet -m "Update ${file(n)}"`,
+      `git -C ${other} push --quiet origin main`,
+    ];
+    writeFileSync(
+      hook,
+      [
+        "#!/bin/sh",
+        "set -e",
+        "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE",
+        `n=$(($(cat ${count}) + 1))`,
+        `echo $n >${count}`,
+        ...Array.from({ length: moves }, (_, i) => [
+          `if [ $n -eq ${i + 1} ]; then`,
+          ...lines(i + 1),
+          "fi",
+        ]).flat(),
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    return () => Number(readFileSync(count, "utf8"));
+  };
+  // The tap's server moves its own branch, as another product's push does,
+  // while it handles each of the job's first `moves` pushes, after it told the
+  // job the branch's tip. `decline` makes it refuse the push as well, as a
+  // server's rule does.
+  const moveOnServer = (moves, { decline = false } = {}) => {
+    const hook = join(origin, "hooks/pre-receive");
+    const count = join(work, "server-pushes");
+    writeFileSync(count, "0");
+    writeFileSync(
+      hook,
+      [
+        "#!/bin/sh",
+        "unset GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        `n=$(($(cat ${count}) + 1))`,
+        `echo $n >${count}`,
+        `if [ $n -le ${moves} ]; then`,
+        "  tip=$(git rev-parse refs/heads/main)",
+        '  new=$(git -c user.name=Other -c user.email=other@example.com commit-tree -m "Update racing-$n" -p $tip "$tip^{tree}")',
+        "  git update-ref refs/heads/main $new $tip",
+        "fi",
+        decline
+          ? "echo 'denied by the tap (non-fast-forward) incorrect old value provided' >&2; exit 1"
+          : "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    return () => Number(readFileSync(count, "utf8"));
+  };
+  // The job's checkout is the one the workflow makes: one commit deep.
+  const checkOutShallow = () => {
+    rmSync(tap, { recursive: true });
+    git(["clone", "--quiet", "--depth", "1", `file://${origin}`, tap]);
+  };
+  return {
+    origin,
+    tap,
+    other,
+    bytes,
+    git,
+    checkOutShallow,
+    commitElsewhere,
+    moveDuringPushes,
+    moveOnServer,
+    push: () => bash(publish, { cwd: tap, env }),
+  };
+};
+
+test("commits the staged formula to the tap and can rerun without a new commit", () => {
+  const { origin, bytes, git, push } = homebrewTap();
+  passed(push());
   assert.equal(
     git(["show", "main:Formula/intentional.rb"], origin),
     bytes.trim(),
   );
   const published = git(["rev-parse", "main"], origin);
-  assert.match(passed(bash(publish, { cwd: tap, env })), /already matches/);
+  assert.match(passed(push()), /already matches/);
   assert.equal(git(["rev-parse", "main"], origin), published);
+});
+
+test("puts the formula commit on the tap's new tip when another product committed first", () => {
+  const { origin, bytes, git, moveDuringPushes, push } = homebrewTap();
+  // Another product's commit lands after the job's checkout, so the push is
+  // rejected as non-fast-forward. A second one lands during the first retry.
+  const pushes = moveDuringPushes(2);
+  const result = push();
+  passed(result);
+  assert.equal(pushes(), 3);
+  assert.match(result.stdout, /The tap moved\. Rebasing/);
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    bytes.trim(),
+  );
+  // The formula commit sits on both of the other products' commits, with no
+  // merge, and nothing of theirs was lost.
+  assert.deepEqual(git(["log", "--format=%s", "main"], origin).split("\n"), [
+    `Publish ${sourceRepo} ${releaseTag}`,
+    "Update Formula/other-2.rb",
+    "Update Formula/other-1.rb",
+    "Bootstrap tap",
+  ]);
+});
+
+test("stops after a bounded number of rejected pushes", () => {
+  const { origin, git, moveDuringPushes, push } = homebrewTap();
+  const pushes = moveDuringPushes(99);
+  const result = push();
+  assert.notEqual(result.status, 0);
+  assert.equal(pushes(), 5);
+  assert.match(result.stdout, /::error::The tap kept moving/);
+  assert.equal(
+    git(["ls-tree", "-r", "--name-only", "main"], origin).includes(
+      "intentional.rb",
+    ),
+    false,
+  );
+});
+
+test("fails plainly when someone else changed this product's formula in the meantime", () => {
+  const { origin, git, commitElsewhere, push } = homebrewTap();
+  commitElsewhere(
+    "Formula/intentional.rb",
+    "class Intentional < Formula\n# by hand\nend\n",
+  );
+  const result = push();
+  assert.notEqual(result.status, 0);
+  assert.match(
+    result.stdout,
+    /::error::The tap changed Formula\/intentional\.rb after this release checked it out\. Someone else changed this product's formula/,
+  );
+  // The tap keeps the other change; nothing was pushed over it.
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    "class Intentional < Formula\n# by hand\nend",
+  );
+  assert.equal(
+    git(["log", "--format=%s", "main"], origin).split("\n").length,
+    2,
+  );
+});
+
+test("accepts a tap that already holds the staged formula after it moved", () => {
+  const { origin, bytes, git, commitElsewhere, push } = homebrewTap();
+  commitElsewhere("Formula/intentional.rb", bytes);
+  assert.match(passed(push()), /already matches/);
+  assert.equal(
+    git(["log", "--format=%s", "main"], origin).split("\n").length,
+    2,
+  );
+});
+
+test("retries on a default branch whose name holds regular expression characters", () => {
+  const { origin, tap, other, bytes, git, push } = homebrewTap();
+  const branch = "release+homebrew";
+  git(["branch", "--move", branch], tap);
+  git(["push", "--quiet", "origin", branch], tap);
+  git(["symbolic-ref", "HEAD", `refs/heads/${branch}`], origin);
+  git(["push", "--quiet", "origin", ":main"], tap);
+  git(["fetch", "--quiet", "origin"], other);
+  git(["checkout", "--quiet", "-B", branch, `origin/${branch}`], other);
+  writeFileSync(join(other, "other.rb"), "class Other < Formula\nend\n");
+  git(["add", "--", "other.rb"], other);
+  git(["commit", "--quiet", "-m", "Add other.rb"], other);
+  git(["push", "--quiet", "origin", branch], other);
+
+  const result = push();
+  passed(result);
+  assert.match(result.stdout, /The tap moved\. Rebasing/);
+  assert.equal(
+    git(["show", `${branch}:Formula/intentional.rb`], origin),
+    bytes.trim(),
+  );
+  assert.deepEqual(git(["log", "--format=%s", branch], origin).split("\n"), [
+    `Publish ${sourceRepo} ${releaseTag}`,
+    "Add other.rb",
+    "Bootstrap tap",
+  ]);
+});
+
+test("does not retry a push that failed while the tap stayed where it was", () => {
+  const { origin, tap, git, push } = homebrewTap();
+  git(["remote", "set-url", "--push", "origin", join(origin, "missing")], tap);
+  const result = push();
+  assert.notEqual(result.status, 0);
+  assert.match(
+    result.stdout,
+    /::error::The tap refused the push for a reason other than a newer commit/,
+  );
+  assert.doesNotMatch(result.stdout, /Rebasing/);
+});
+
+test("retries a push that lost the race after the tap named its tip", () => {
+  const { origin, bytes, git, moveOnServer, push } = homebrewTap();
+  const pushes = moveOnServer(2);
+  const result = push();
+  passed(result);
+  assert.equal(pushes(), 3);
+  assert.match(
+    result.stdout,
+    /incorrect old value provided|failed to update ref/,
+  );
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    bytes.trim(),
+  );
+  assert.deepEqual(git(["log", "--format=%s", "main"], origin).split("\n"), [
+    `Publish ${sourceRepo} ${releaseTag}`,
+    "Update racing-2",
+    "Update racing-1",
+    "Bootstrap tap",
+  ]);
+});
+
+test("does not retry a push the tap's rules refuse, even when the tap moved too", () => {
+  const { origin, git, moveOnServer, push } = homebrewTap();
+  const pushes = moveOnServer(1, { decline: true });
+  const result = push();
+  assert.notEqual(result.status, 0);
+  assert.equal(pushes(), 1);
+  assert.match(result.stdout, /denied by the tap \(non-fast-forward\)/);
+  assert.match(
+    result.stdout,
+    /::error::The tap refused the push for a reason other than a newer commit/,
+  );
+  assert.doesNotMatch(result.stdout, /Rebasing/);
+  assert.equal(
+    git(["ls-tree", "-r", "--name-only", "main"], origin).includes(
+      "intentional.rb",
+    ),
+    false,
+  );
+});
+
+test("puts only the formula commit on the new tip when the tap's history was rewritten", () => {
+  const { origin, other, git, checkOutShallow, commitElsewhere, push } =
+    homebrewTap();
+  // The job checked out the tap one commit deep, at a commit that adds a
+  // formula. The tap's owner then removed that commit by rewriting the branch,
+  // and another product committed.
+  commitElsewhere("Formula/removed.rb", "class Removed < Formula\nend\n");
+  checkOutShallow();
+  git(["reset", "--quiet", "--hard", "HEAD~1"], other);
+  writeFileSync(
+    join(other, "Formula-other.rb"),
+    "class Other < Formula\nend\n",
+  );
+  git(["add", "--", "Formula-other.rb"], other);
+  git(["commit", "--quiet", "-m", "Add Formula-other.rb"], other);
+  git(["push", "--quiet", "--force", "origin", "main"], other);
+
+  passed(push());
+  assert.deepEqual(git(["log", "--format=%s", "main"], origin).split("\n"), [
+    `Publish ${sourceRepo} ${releaseTag}`,
+    "Add Formula-other.rb",
+    "Bootstrap tap",
+  ]);
+  const files = git(["ls-tree", "-r", "--name-only", "main"], origin);
+  assert.ok(!files.includes("removed.rb"), files);
+  assert.ok(files.includes("Formula/intentional.rb"), files);
 });
 
 test("isolates draft downloads from npm publishing and the tap deploy key", () => {
