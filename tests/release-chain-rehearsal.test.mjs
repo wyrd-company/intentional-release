@@ -603,6 +603,23 @@ describe("the rehearsal", () => {
     assert.equal(other.output, "tag=0.6.2\nversion=1.2.3\n");
   });
 
+  test("tests the formula on the runners the release's smoke does, so a Linux-only product is tested on Linux only", () => {
+    const linuxOnly = applied({
+      ...answers,
+      github_release_builds: ["x86_64-unknown-linux-gnu ubuntu-latest"],
+      github_release_archives: [
+        "x86_64-unknown-linux-gnu intentional-linux-x86_64.tar.gz",
+      ],
+    });
+    const { homebrew } = workflow(linuxOnly, "rehearse").jobs;
+    assert.deepEqual(homebrew.strategy.matrix.runner, ["ubuntu-latest"]);
+    assert.deepEqual(
+      homebrew.strategy.matrix.runner,
+      workflow(linuxOnly, "smoke").jobs.homebrew.strategy.matrix.runner,
+      "the rehearsal adds no runner the release's smoke does not use",
+    );
+  });
+
   test("only writes the formula when the formula does not download from the GitHub Release, and writes none without the Homebrew target", () => {
     const elsewhere = workflow(
       applied({ ...answers, homebrew_from_release: false }),
