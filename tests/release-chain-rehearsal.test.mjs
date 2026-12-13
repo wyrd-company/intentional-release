@@ -479,12 +479,14 @@ describe("the rehearsal", () => {
       `\${{ needs.version.outputs.formula-version }}`,
     );
     assert.match(written.with.output, /\/intentional\.rb$/);
+    const uploaded = formula.steps.find(
+      ({ with: w }) => w?.name === "rehearsal-homebrew-formula",
+    );
+    assert.equal(uploaded.with["if-no-files-found"], "error");
     assert.equal(
-      formula.steps.find(
-        ({ with: w }) => w?.name === "rehearsal-homebrew-formula",
-      ).with["if-no-files-found"],
-      "error",
-      "a formula action that writes nothing fails",
+      uploaded.with.path,
+      written.with.output,
+      "the upload is the file the action was asked to write, so another file does not pass",
     );
     assert.equal(
       formula.steps.find(({ with: w }) => w?.name === "rehearsal-staged-files")
