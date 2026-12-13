@@ -268,14 +268,20 @@ interview:
         prompt: Name a package the release publishes to npm (empty to finish)
         description: >-
           The default is each package the release unit's npm projections name in the release model.
-        required: true
+        # Neither required nor loop.min: Toha checks a default against them even
+        # when the group is skipped, so a release model with no npm projection,
+        # whose default is [], would refuse every application. The stop below
+        # holds the minimum when npm is a target.
         loop:
-          min: 1
+          min: 0
         default: >-
           release_model.release_units[npm_unit].projections | selectattr('adapter', 'eq', 'npm') | selectattr('native_identity') | map(attribute='native_identity') | list
         validate:
           regex: '^(?:@[^\s/@]+/)?[^\s/@]+$'
           max: 214
+      - flow: stop
+        label: No package is named for npm. Start the interview again and name each package the release publishes, or name the packages in the release model's npm projection.
+        when: npm_packages | length == 0
       - flow: stop
         label: A package is named more than once for npm. Start the interview again and name each package once.
         when: npm_packages | unique(case_sensitive=true) | list | length != npm_packages | length
