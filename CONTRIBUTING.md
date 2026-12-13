@@ -49,7 +49,13 @@ The release saga's rules live in `src/saga/`, apart from the Workers, and reach 
 
 Intentional versions this repository's two release units. The service's version is in the root `package.json` and its changelog is the root [CHANGELOG.md](CHANGELOG.md); the template has no manifest, so its version is its tag alone and its changelog is [templates/CHANGELOG.md](templates/CHANGELOG.md). Tags are `service@<version>` and `release-chain@<version>`. Adopters still pin the template by commit in their `.toha.json`; its version names the commits that carry a change.
 
-Nothing here runs the release chain yet, so a release is made by hand with the binary pinned under `data.intentional.version` in the [template data](templates/release-chain/template.yml): `intentional status`, `intentional plan > release-plan.json`, `intentional apply`, a pull request for the version commit, and then `intentional tag --plan release-plan.json` on the commit that lands. Merging a version commit deploys the service as every merge to `main` does; the version is a label on that deployment, not a gate on it. Run `intentional check` to see whether the versions, changelogs and release model agree.
+Nothing here runs the release chain yet, so a release is made by hand with the binary pinned under `data.intentional.version` in the [template data](templates/release-chain/template.yml). Tags are never made on a branch: a squash merge would leave them behind.
+
+1. Once, to start the tag streams, on `main` after the Intentional adoption merged: `intentional tag --baseline --version release-chain=0.1.0`, then push `service@0.1.0` and `release-chain@0.1.0`. The explicit version is needed because the template unit has no manifest. Until the baseline tags exist, `intentional check` reports `missing-baseline`.
+2. For each release, fetch the tags and run `intentional status`, then `intentional plan > release-plan.json` and `intentional apply`. Land the version commit through a pull request.
+3. On the commit that lands, run `intentional tag --plan release-plan.json`. It creates annotated tags in your clone only; push the ones it names, for example `git push origin service@0.2.0`.
+
+Merging a version commit deploys the service as every merge to `main` does; the version is a label on that deployment, not a gate on it. Run `intentional check` to see whether the versions, changelogs and release model agree.
 
 ## Deploying the service
 
