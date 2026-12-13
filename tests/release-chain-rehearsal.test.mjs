@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -385,6 +386,7 @@ describe("the rehearsal", () => {
       ".github/actions/intentional/**",
       ".github/actions/build-release/**",
       ".github/actions/smoke-release/**",
+      ".github/actions/homebrew-formula/**",
     ]);
     // GitHub's last matching pattern decides, so the chain's own files come
     // after the owner's patterns, and a negative pattern cannot leave them
@@ -418,7 +420,212 @@ describe("the rehearsal", () => {
       ".github/actions/intentional-release/**",
       ".github/actions/intentional/**",
       ".github/actions/smoke-release/**",
+      ".github/actions/homebrew-formula/**",
     ]);
+    // A formula action in another repository is not a path here, and with no
+    // Homebrew target there is no formula action at all.
+    const remote = applied({
+      ...answers,
+      homebrew_formula_recipe: "octo/formula@v1",
+      github_release_rehearsal_paths: ["src/**"],
+    });
+    assert.ok(
+      !workflow(remote, "rehearse").on.pull_request.paths.some((path) =>
+        path.includes("formula"),
+      ),
+    );
+    const without = applied({
+      ...answers,
+      targets: answers.targets.filter((target) => target !== "homebrew"),
+      github_release_rehearsal_paths: ["src/**"],
+    });
+    assert.ok(
+      !workflow(without, "rehearse").on.pull_request.paths.some((path) =>
+        path.includes("formula"),
+      ),
+    );
+  });
+
+  test("writes the Homebrew formula from the rehearsal's archives and installs and tests it with the release's smoke script", () => {
+    const rendered = applied(answers);
+    const rehearse = workflow(rendered, "rehearse");
+    const { version, collect, formula, homebrew } = rehearse.jobs;
+
+    // The formula action gets the inputs release.yml gives it, with the
+    // files the rehearsal collected, and runs on the runner release.yml does.
+    const release = workflow(rendered, "release").jobs.prepare;
+    const released = release.steps.find(
+      ({ name }) => name === "Write the Homebrew formula",
+    );
+    assert.equal(release["runs-on"], formula["runs-on"]);
+    assert.deepEqual(formula.needs, ["version", "collect"]);
+    const written = formula.steps.find(
+      ({ name }) => name === "Write the Homebrew formula",
+    );
+    assert.equal(written.uses, released.uses);
+    assert.deepEqual(Object.keys(written.with).sort(), [
+      "files-directory",
+      "output",
+      "release",
+      "version",
+    ]);
+    assert.equal(
+      written.with["files-directory"],
+      `\${{ runner.temp }}/staged/github-release`,
+    );
+    assert.equal(written.with.release, `\${{ needs.version.outputs.tag }}`);
+    assert.equal(
+      written.with.version,
+      `\${{ needs.version.outputs.formula-version }}`,
+    );
+    assert.match(written.with.output, /\/intentional\.rb$/);
+    assert.equal(
+      formula.steps.find(
+        ({ with: w }) => w?.name === "rehearsal-homebrew-formula",
+      ).with["if-no-files-found"],
+      "error",
+      "a formula action that writes nothing fails",
+    );
+    assert.equal(
+      formula.steps.find(({ with: w }) => w?.name === "rehearsal-staged-files")
+        .with.name,
+      collect.steps.find(({ with: w }) => w?.name === "rehearsal-staged-files")
+        .with.name,
+    );
+
+    // The smoke script release.yml's smoke runs, on the runners smoke.yml
+    // tests the formula on, with the archives the rehearsal collected.
+    const smoked = workflow(rendered, "smoke").jobs.homebrew;
+    assert.deepEqual(
+      homebrew.strategy.matrix.runner,
+      smoked.strategy.matrix.runner,
+    );
+    assert.deepEqual(homebrew.needs, ["version", "formula"]);
+    const test = homebrew.steps.at(-1);
+    assert.equal(
+      test.run,
+      smoked.steps.at(-1).run,
+      "the same script as the release's smoke",
+    );
+    assert.deepEqual(test.env, {
+      STAGING_TAG: `\${{ needs.version.outputs.tag }}`,
+      INTENTIONAL_RELEASE_FILES: `\${{ runner.temp }}/staged/github-release`,
+    });
+    assert.deepEqual(
+      homebrew.steps
+        .filter(({ uses }) => uses?.startsWith("actions/download-artifact@"))
+        .map((step) => [step.with.name, step.with.path]),
+      [
+        ["rehearsal-staged-files", `\${{ runner.temp }}/staged`],
+        ["rehearsal-homebrew-formula", `\${{ runner.temp }}/staged`],
+      ],
+    );
+
+    // No secret and no token beyond reading the repository, and no fork's code.
+    assert.equal(homebrew.permissions, undefined);
+    assert.equal(formula.permissions, undefined);
+    assert.ok(
+      !JSON.stringify(rehearse).includes("secrets."),
+      "the rehearsal uses no secret",
+    );
+    assert.equal(version.outputs.tag, `\${{ steps.formula.outputs.tag }}`);
+  });
+
+  test("names the staging tag and the formula's version the release would", () => {
+    const rendered = applied(answers);
+    const named = (model, unit, formulaUnit, versions) => {
+      const root = mkdtempSync(join(scratch, "rehearse-formula-"));
+      mkdirSync(join(root, ".intentional"));
+      writeFileSync(
+        join(root, ".intentional/release-model.json"),
+        JSON.stringify(model),
+      );
+      const bin = mkdtempSync(join(scratch, "rehearse-formula-bin-"));
+      writeFileSync(
+        join(bin, "intentional"),
+        `#!/bin/sh\necho '${JSON.stringify({
+          release_units: Object.entries(versions).map(([id, current]) => ({
+            id,
+            current,
+          })),
+        })}'\n`,
+        { mode: 0o755 },
+      );
+      const output = join(root, "output");
+      writeFileSync(output, "");
+      const step = workflow(rendered, "rehearse").jobs.version.steps.find(
+        ({ id }) => id === "formula",
+      );
+      cpSync(join(rendered.target, ".github"), join(root, ".github"), {
+        recursive: true,
+      });
+      const result = run("bash", ["-e", "-c", step.run], {
+        cwd: root,
+        env: {
+          ...process.env,
+          UNIT: unit,
+          FORMULA_UNIT: formulaUnit,
+          VERSION: versions[unit],
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_OUTPUT: output,
+        },
+      });
+      return { ...result, output: readFileSync(output, "utf8") };
+    };
+    // The unit's own primary tag template, with its id and version.
+    const primary =
+      intentionalModel.release_units["intentional-docs"].tags.primary.template;
+    assert.equal(primary, "{id}@{version}");
+    const docs = named(
+      intentionalModel,
+      "intentional-docs",
+      "intentional-docs",
+      {
+        "intentional-docs": "1.2.3",
+      },
+    );
+    assert.equal(docs.status, 0, docs.stderr);
+    assert.equal(docs.output, "tag=intentional-docs@1.2.3\nversion=1.2.3\n");
+    const bare = named(intentionalModel, "intentional", "intentional", {
+      intentional: "0.6.2",
+    });
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.equal(bare.output, "tag=0.6.2\nversion=0.6.2\n");
+    // A formula for another unit than the GitHub Release's installs that
+    // unit's version.
+    const other = named(intentionalModel, "intentional", "intentional-docs", {
+      intentional: "0.6.2",
+      "intentional-docs": "1.2.3",
+    });
+    assert.equal(other.status, 0, other.stderr);
+    assert.equal(other.output, "tag=0.6.2\nversion=1.2.3\n");
+  });
+
+  test("only writes the formula when the formula does not download from the GitHub Release, and writes none without the Homebrew target", () => {
+    const elsewhere = workflow(
+      applied({ ...answers, homebrew_from_release: false }),
+      "rehearse",
+    );
+    assert.ok(elsewhere.jobs.formula, "the formula action is still rehearsed");
+    assert.equal(
+      elsewhere.jobs.homebrew,
+      undefined,
+      "a formula that does not install the rehearsal's archives has nothing to install",
+    );
+    const without = workflow(
+      applied({
+        ...answers,
+        targets: answers.targets.filter((target) => target !== "homebrew"),
+      }),
+      "rehearse",
+    );
+    assert.equal(without.jobs.formula, undefined);
+    assert.equal(without.jobs.homebrew, undefined);
+    assert.equal(
+      without.jobs.version.steps.find(({ id }) => id === "formula"),
+      undefined,
+    );
+    assert.equal(without.jobs.version.outputs.tag, undefined);
   });
 
   test("is not rendered, and asks nothing of the build action, when the owner declines it", () => {
