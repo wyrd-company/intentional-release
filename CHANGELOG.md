@@ -1,0 +1,22 @@
+# Changelog
+
+This changelog covers the Intentional Release service, the Cloudflare Workers in `src/` that run at release.intentional.foo. The release chain template has its own, in [`templates/CHANGELOG.md`](templates/CHANGELOG.md).
+
+## 0.1.0
+
+The service's first version, written from the repository's history up to 2026-12-12. It follows Tracked releases; a Gated release waits at its approval gate, which nothing opens yet.
+
+### Features
+
+- The service runs at release.intentional.foo as four Cloudflare Workers, ingress, webhook, consumer and state, joined by a queue and Durable Objects. The Deploy workflow deploys it from `main`, the Worker that owns the Durable Objects first, and refuses a run whose commit is no longer the head of the branch.
+- A workflow reports a release event with `POST /v1/events`, signed in with its GitHub Actions OIDC token. The service queues the event only from a repository registered with the Intentional Release GitHub App, checks it against the release messages specification, `docs/specifications/release-messages.yml`, and accepts `ReleaseStarted` only from `version.yml` on the repository's default branch.
+- The GitHub App's webhook, verified by its signature, registers a repository when the App is installed on it or added to it, and drops the registration when the App is removed.
+- Each release runs as a saga that the service starts when it receives `ReleaseStarted` with the release plan. The service sends the first step's workflow dispatch when its gates are open, waits for each step's report, starts the steps that follow it, and reminds itself, at doubling delays, to look at a step that has not reported and at a gate that still waits. A step fails on evidence: the workflow reports a failure, or GitHub shows the run failed, was cancelled or never started. A dispatch whose answer was lost is sent again, up to two more times.
+- An Intentional Release check on the tagged commit shows each step's state. Its Retry button runs a failed step again without starting the release over: it re-runs the failed jobs of the step's run for 30 days after the run, and dispatches the step again when there is no run to re-run. Its Abandon button ends the release. The webhook accepts a button only from a person with write access to the repository. When GitHub cannot run a lost build report again, the check offers only Abandon.
+- `POST /v1/dispatch-verification` answers a job that asks whether it may do its step's work. It says to go only for the run and attempt the service recorded for that step, so a run started by hand, or re-run directly in GitHub, stops before it does anything.
+- The service waits until each publish target serves a release before it starts the steps that follow. It reads crates.io, npm, the GitHub Release, Homebrew and a GitHub Action's major tag, compares a crate's checksum and an npm tarball with the digest staged for the release, and bounds each read in time and bytes. A different crate on crates.io holds the steps that wait on it and the announcement.
+- A repository's releases are ordered in a release index, one Durable Object for each repository. A release supersedes an older open release when it carries every one of that release's release units at a newer version. A release waits behind an earlier release that carries one of its release units and has not ended, and is refused when an earlier release carries the unit at a newer version.
+- A repository's own workflows run as release hooks, steps of the release behind the same gates as a publish step. A hook is settled by its workflow run's latest attempt, and the service adopts a hook's run only from the hook's own workflow at its release unit's tag.
+- A message the service has to send is written to storage with the state that produced it and sent to the queue from there, so what the queue cannot take is sent again later. Messages without a delay go before reminders. When GitHub rate limits a dispatch, the service defers it by the time GitHub names, up to a limit, and logs the deferral.
+- The release messages the workflows and the service exchange are specified in `docs/specifications/release-messages.yml`, with a JSON Schema that the service's validators are built from.
+- The Intentional Release design documents record the service concept, its release orchestration, its repository trust model, the features, the terms and the assumptions the design rests on, with the spikes that checked them.
