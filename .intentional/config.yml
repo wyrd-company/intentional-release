@@ -1,0 +1,36 @@
+$schema: https://intentional.foo/schemas/0.2/config
+contract: contract-2
+settings:
+  internal-dependency-bump: patch
+discovery:
+  managed-paths:
+    - detector: npm-package
+      path: package.json
+      release-unit: service
+release-units:
+  # The Intentional Release service: the Cloudflare Workers in src/. Its version
+  # lives in the root package.json and its changelog is the root CHANGELOG.md.
+  service:
+    path: .
+    # Nothing creates a GitHub Release for a version of this repository yet.
+    release-record: none
+    projections:
+      - adapter: npm
+        file: package.json
+        mode: committed
+    tags:
+      primary:
+        role: primary
+        template: '{id}@{version}'
+  # The release chain template in templates/release-chain/, which adopters pin
+  # by commit. It has no manifest to project into, so its version is its tag
+  # alone. The unit's path is templates/, not the template's own folder,
+  # because the template's tests fingerprint every file in that folder, so its
+  # changelog is templates/CHANGELOG.md.
+  release-chain:
+    path: templates
+    release-record: none
+    tags:
+      primary:
+        role: primary
+        template: '{id}@{version}'

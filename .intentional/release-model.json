@@ -1,0 +1,65 @@
+{
+  "$schema": "https://intentional.foo/schemas/release-model/1",
+  "paths": {
+    "config": ".intentional/config.yml",
+    "intents": ".intentional/intents",
+    "model": ".intentional/release-model.json"
+  },
+  "release_groups": {
+    "fixed": [],
+    "linked": []
+  },
+  "release_units": {
+    "release-chain": {
+      "changelog": "templates/CHANGELOG.md",
+      "depends_on": [],
+      "disposition": "managed",
+      "ecosystems": [],
+      "path": "templates",
+      "projections": [],
+      "release_record": "none",
+      "sources": [],
+      "tags": {
+        "primary": {
+          "role": "primary",
+          "tag_after": [],
+          "template": "{id}@{version}"
+        }
+      }
+    },
+    "service": {
+      "changelog": "CHANGELOG.md",
+      "depends_on": [],
+      "disposition": "managed",
+      "ecosystems": [
+        "npm"
+      ],
+      "path": ".",
+      "projections": [
+        {
+          "adapter": "npm",
+          "file": "package.json",
+          "generic": false,
+          "mode": "committed",
+          "native_identity": "intentional-release",
+          "workspace_file": "package.json"
+        }
+      ],
+      "release_record": "none",
+      "sources": [
+        {
+          "detector": "npm-package",
+          "path": "package.json"
+        }
+      ],
+      "tags": {
+        "primary": {
+          "role": "primary",
+          "tag_after": [],
+          "template": "{id}@{version}"
+        }
+      }
+    }
+  },
+  "workspace_tags": {}
+}
