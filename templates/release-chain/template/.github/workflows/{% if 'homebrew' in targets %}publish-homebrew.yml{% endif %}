@@ -103,7 +103,7 @@ jobs:
         with:{% raw %}
           repository: ${{ needs.download.outputs.tap }}
           path: intentional-release-tap
-          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}{% endraw %}
+          ssh-key: ${{ secrets.FORMULAE_PUBLISH_KEY }}{% endraw %}
       - name: Commit and push the staged formula
         if: steps.verify.outputs.answer == 'run'
         working-directory: intentional-release-tap

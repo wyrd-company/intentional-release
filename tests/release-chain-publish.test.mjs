@@ -714,8 +714,8 @@ test("puts only the formula commit on the new tip when the tap's history was rew
   assert.ok(files.includes("Formula/intentional.rb"), files);
 });
 
-test("isolates draft downloads from npm publishing and the tap deploy key", () => {
-  const secret = "HOMEBREW_TAP_DEPLOY_KEY";
+test("isolates draft downloads from npm publishing and the tap publish key", () => {
+  const secret = "FORMULAE_PUBLISH_KEY";
   for (const file of ["publish-npm", "publish-homebrew"]) {
     const { download, publish, report } = workflow(file).jobs;
     assert.equal(download.permissions.contents, "write");

@@ -620,7 +620,7 @@ messages:
     {%- endif %}
     {%- endif %}
     {%- if 'homebrew' in targets %}
-    - Let publish-homebrew.yml push to {{ homebrew_tap }}: add a deploy key with write access to that repository, and save its private key in this repository as the Actions secret HOMEBREW_TAP_DEPLOY_KEY.
+    - Let publish-homebrew.yml push to {{ homebrew_tap }}: the step needs an SSH key with write access to that repository, saved as the Actions secret FORMULAE_PUBLISH_KEY. It can be an organization secret shared by every product that publishes to the tap.
     {%- endif %}
     {%- for hook in hooks %}
     {%- set parts = hook | split(" ") | list %}
