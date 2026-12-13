@@ -1616,7 +1616,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "e8c6603ba932f1bd580f44d54fd252453ac51301831ae3548de39381dd3c4e09",
+    "09ff67267d2d38a255703f17d90051d8e01082b4fabad5efc26d99c9eaa666fb",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":

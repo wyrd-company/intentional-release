@@ -246,6 +246,64 @@ describe("release chain template", () => {
     );
   });
 
+  describe("a release model without an npm projection", () => {
+    const withoutNpm = structuredClone(intentionalModel);
+    for (const unit of Object.values(withoutNpm.release_units)) {
+      unit.projections = unit.projections.filter(
+        ({ adapter }) => adapter !== "npm",
+      );
+    }
+    const { npm_unit, npm_packages, npm_stand_in, npm_from_release, ...rest } =
+      intentionalAnswers;
+    const answers = {
+      ...rest,
+      targets: ["github-release", "crates-io", "homebrew"],
+    };
+
+    test("applies when npm is not a target", () => {
+      const run = applied(withModel(answers, withoutNpm));
+      const plan = run.read(".github/intentional/plan.json");
+      assertValidPlan(plan, Object.keys(withoutNpm.release_units));
+      assert.deepEqual(Object.keys(plan.targets), answers.targets);
+      assert.equal(
+        filesIn(run.target).includes(".github/workflows/publish-npm.yml"),
+        false,
+      );
+    });
+
+    test("takes the npm packages from the answers when npm is a target", () => {
+      const run = applied(
+        withModel(
+          {
+            ...answers,
+            targets: [...answers.targets, "npm"],
+            npm_unit,
+            npm_packages: ["@example/cli"],
+          },
+          withoutNpm,
+        ),
+      );
+      assert.deepEqual(
+        run.read(".github/intentional/plan.json").targets.npm.consumer_path
+          .packages,
+        ["@example/cli"],
+      );
+    });
+
+    test("stops when npm is a target and no package is named", () => {
+      const run = render(
+        withModel(
+          { ...answers, targets: [...answers.targets, "npm"], npm_unit },
+          withoutNpm,
+        ),
+      );
+      assert.equal(run.result.status, "ended");
+      assert.equal(run.result.kind, "stop");
+      assert.match(run.result.label, /^No package is named for npm\./);
+      assert.deepEqual(filesIn(run.target), []);
+    });
+  });
+
   test("asks no release unit question when the model has one unit", () => {
     const model = structuredClone(intentionalModel);
     delete model.release_units["intentional-docs"];
@@ -297,6 +355,12 @@ describe("release chain template", () => {
       const run = render(withModel({ ...intentionalAnswers, [id]: null }));
       if (run.exit === 4) {
         assert.deepEqual(run.result.errors, { [id]: ["is required"] }, id);
+        assert.deepEqual(filesIn(run.target), [], id);
+        refused.push(id);
+      } else if (run.result.kind === "stop") {
+        // An empty list of npm packages, which the stop on no package names.
+        assert.equal(id, "npm_packages");
+        assert.match(run.result.label, /^No package is named for npm\./);
         assert.deepEqual(filesIn(run.target), [], id);
         refused.push(id);
       } else {
