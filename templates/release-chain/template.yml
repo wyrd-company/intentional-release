@@ -93,7 +93,7 @@ interview:
     type: document
     prompt: Intentional release model
     description: >-
-      Toha reads it from .intentional/release-model.json, which Intentional writes. Each publish target publishes one of its release units. If the file is missing, set up Intentional in the repository first.
+      Toha reads it from .intentional/release-model.json, which Intentional writes. Each publish target publishes one of its release units. If the file is missing from the repository, run intentional model, commit .intentional/release-model.json and .gitattributes, and apply the template again; if intentional check reports release-model-stale, run intentional model again. A repository that does not use Intentional yet needs intentional init first.
     schema: https://intentional.foo/schemas/release-model/1
     input: .intentional/release-model.json
 

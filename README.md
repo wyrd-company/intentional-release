@@ -21,7 +21,7 @@ It is the release half of [Intentional](https://github.com/wyrd-company/intentio
 
 The [release chain template](templates/release-chain/template.yml) is a [Toha](https://wyrd.foo/docs/toha/) template. It interviews you about a repository that versions its releases with the Intentional CLI, then writes the plan Intentional Release follows for each release and the workflows that cut, build and stage each release.
 
-You need Toha 0.5.1 or later, and the release model the Intentional CLI writes, `.intentional/release-model.json`. From the repository's root, run the interview in a terminal:
+You need Toha 0.5.1 or later, and the release model the Intentional CLI writes, `.intentional/release-model.json`. If that file is not in the repository, run `intentional model` and commit it and `.gitattributes` first, because the interview cannot continue without it. From the repository's root, run the interview in a terminal:
 
 ```sh
 toha apply gh:wyrd-company/intentional-release#templates/release-chain .
