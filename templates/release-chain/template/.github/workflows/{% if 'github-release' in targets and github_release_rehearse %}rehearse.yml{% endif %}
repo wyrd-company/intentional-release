@@ -1,10 +1,13 @@
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
 # Rehearses the GitHub Release's builds and their smoke tests, as release.yml
-# and smoke.yml run them, and the Homebrew formula's recipe and its install
-# and test, from this commit and with no version tag. It runs
-# on pull requests and every week, so a change to the repository or to a
-# runner image that breaks a build or its smoke test fails here first. It
-# reports to no one and needs no token beyond reading the repository.
+# and smoke.yml run them, and the Homebrew formula's recipe, from this commit
+# and with no version tag. When the formula downloads its files from the
+# GitHub Release, it also installs and tests the formula; a formula that
+# downloads from elsewhere is only written. It runs on pull requests, on
+# pushes to the default branch, every week and by hand, so a change to the
+# repository or to a runner image that breaks a build or its smoke test fails
+# here first. It reports to no one and needs no token beyond reading the
+# repository.
 {%- set archives = github_release_archives | default([], true) %}
 {%- set paths = github_release_rehearsal_paths | default([], true) %}
 {%- macro path_filter() %}
