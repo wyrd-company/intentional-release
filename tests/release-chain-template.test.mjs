@@ -227,6 +227,25 @@ describe("release chain template", () => {
     assert.deepEqual(filesIn(run.target), []);
   });
 
+  test("tells an adopter to run intentional model when the repository has no release model", () => {
+    const question = JSON.parse(
+      execFileSync(
+        "yq",
+        [
+          "-o=json",
+          '.interview[] | select(.id == "release_model")',
+          join(template, "template.yml"),
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.match(
+      question.description,
+      /run intentional model, commit \.intentional\/release-model\.json and \.gitattributes/,
+    );
+    assert.match(question.description, /release-model-stale/);
+  });
+
   test("takes each target's release unit from the release model", () => {
     const run = render(
       withModel({ ...intentionalAnswers, npm_unit: "intentional-npm" }),
