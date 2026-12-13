@@ -21,6 +21,14 @@ Install [Lefthook](https://lefthook.dev/installation/) and run `task hooks:insta
 
 Create a branch from the branch your pull request will target and use [Conventional Commits](https://www.conventionalcommits.org/). In the pull request, describe the change, link the issue it serves and include the checks you ran.
 
+Every change a user of the service or the template can see needs a Change Intent under `.intentional/intents/`, made with `intentional add`. This repository has two release units: `service`, the Workers in `src/`, and `release-chain`, the template in `templates/release-chain/`. List each unit the change affects, with its bump: `major` breaks compatibility, `minor` adds a capability and `patch` fixes a defect, and before 1.0.0 `major` gives `0.(x+1).0` while `minor` and `patch` give `0.x.(y+1)`. Write the changelog text about what the user sees.
+
+```sh
+intentional add --release-unit release-chain:patch --message "Retry the Homebrew tap push when another product commits first."
+```
+
+A change to tests, design documents or tooling that no user can see needs no intent.
+
 A change users can see, such as a new template question, a changed workflow or a new behaviour of the service, also needs a pull request to the user documentation in [wyrd-company/intentional.foo](https://github.com/wyrd-company/intentional.foo), under `docs/user/`. Product-level documents, such as the Intentional Release concept, the jobs, the personas and the terms shared with the CLI, live in [wyrd-company/intentional](https://github.com/wyrd-company/intentional); change them there.
 
 ## Checking a change
@@ -36,6 +44,18 @@ Run `task check` before pushing. It runs the same project checks as pull request
 | `task dev` | Starts the local Wrangler runtime with the ingress Worker as the HTTP entry point. |
 
 The release saga's rules live in `src/saga/`, apart from the Workers, and reach GitHub, publish targets and the release index only through the ports in `src/saga/ports.ts`. `tests/support/saga-world.ts` drives a saga with a fake clock and a fake of each port. `src/state/ports.ts` builds the saga's ports for the state Worker, wiring the release index Durable Object, GitHub and the publish targets. The release index's rules live in `src/release-index/`, apart from its Durable Object in `src/state/release-index.ts`, and `tests/support/repository-world.ts` drives several releases of one repository with them.
+
+## Versions and changelogs
+
+Intentional versions this repository's two release units. The service's version is in the root `package.json` and its changelog is the root [CHANGELOG.md](CHANGELOG.md); the template has no manifest, so its version is its tag alone and its changelog is [templates/CHANGELOG.md](templates/CHANGELOG.md). Tags are `service@<version>` and `release-chain@<version>`. Adopters still pin the template by commit in their `.toha.json`; its version names the commits that carry a change.
+
+Nothing here runs the release chain yet, so a release is made by hand with the binary pinned under `data.intentional.version` in the [template data](templates/release-chain/template.yml). Tags are never made on a branch: a squash merge would leave them behind.
+
+1. Once, to start the tag streams, on `main` after the Intentional adoption merged: `intentional tag --baseline --version release-chain=0.1.0`, then push `service@0.1.0` and `release-chain@0.1.0`. The explicit version is needed because the template unit has no manifest. Until the baseline tags exist, `intentional check` reports `missing-baseline`.
+2. For each release, fetch the tags and run `intentional status`, then `intentional plan > release-plan.json` and `intentional apply`. Land the version commit through a pull request.
+3. On the commit that lands, run `intentional tag --plan release-plan.json`. It creates annotated tags in your clone only; push the ones it names, for example `git push origin service@0.2.0`.
+
+Merging a version commit deploys the service as every merge to `main` does; the version is a label on that deployment, not a gate on it. Run `intentional check` to see whether the versions, changelogs and release model agree.
 
 ## Deploying the service
 
