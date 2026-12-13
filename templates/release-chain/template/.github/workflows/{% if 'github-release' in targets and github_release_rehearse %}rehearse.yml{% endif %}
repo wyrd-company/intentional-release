@@ -230,7 +230,9 @@ jobs:
       - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
         with:
           name: rehearsal-homebrew-formula{% raw %}
-          path: ${{ runner.temp }}/homebrew-formula/{% endraw %}
+          # The file the action was asked to write, so a run that exits
+          # having written another file does not pass.
+          path: ${{ runner.temp }}/homebrew-formula/{% endraw %}{{ homebrew_formula | split("/") | last }}
           if-no-files-found: error
           retention-days: 3
 {%- if 'github-release' in targets and homebrew_from_release %}

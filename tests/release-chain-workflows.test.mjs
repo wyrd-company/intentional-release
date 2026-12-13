@@ -1690,7 +1690,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "e537585341ea6b408a5800770e757ef9ce78935b126694b005eb8157439b7171",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "b4632d6400408db7a01dc5441cdbf5481bf9111052a99454b12842f30ca37caf",
+    "2ce9d9925411eda0e57c07fb72818de80bfb758c3f5804e1e31b0808d1a3d23c",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
     "87449bdc41c8d2a3ae4654e16b24d94505a76de4b2453b813179ab0909737078",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
