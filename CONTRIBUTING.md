@@ -27,7 +27,7 @@ Every change a user of the service or the template can see needs a Change Intent
 intentional add --release-unit release-chain:patch --message "Retry the Homebrew tap push when another product commits first."
 ```
 
-A change to tests, design documents or tooling that no user can see needs no intent.
+A change to tests, design documents or tooling that no user can see needs no intent. No check enforces this, because whether users can see a change is a judgement: the author adds the intent and the reviewer checks it is there.
 
 A change users can see, such as a new template question, a changed workflow or a new behaviour of the service, also needs a pull request to the user documentation in [wyrd-company/intentional.foo](https://github.com/wyrd-company/intentional.foo), under `docs/user/`. Product-level documents, such as the Intentional Release concept, the jobs, the personas and the terms shared with the CLI, live in [wyrd-company/intentional](https://github.com/wyrd-company/intentional); change them there.
 
