@@ -5,4 +5,4 @@ relationships:
     - repository-trust
 title: Standalone chain
 description: >-
-  The shape of the release chain for a repository whose publish targets all serve a release as soon as it is published, such as a GitHub Release, a Homebrew tap and a GitHub Action's major tag: one workflow run per release calls each step's workflow as a job, with no Intentional Release service, and one release is in flight at a time.
+  The shape of the release chain in which one workflow run per release calls each step's workflow as a job, with no Intentional Release service, and one release is in flight at a time. `chain-shapes` in the release workflow templates design says which repositories it serves.
