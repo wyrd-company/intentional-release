@@ -93,7 +93,8 @@ rules:
         steps:
           - given: A release's run is still in progress.
           - when: The maintainer runs the abandon workflow with the release's version tag.
-          - then: The abandon workflow fails, naming the run to cancel first, and the in-flight mark stays.
+          - then: The abandon workflow waits until the run's attempt has finished.
+          - and: It then deletes the in-flight mark and starts the version workflow.
       abandon-finishes-after-a-failure:
         steps:
           - given: The abandon workflow deleted the in-flight mark, and then failed to start the version workflow.

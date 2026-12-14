@@ -31,6 +31,7 @@ relationships:
     - called-workflow-runs-as-the-dispatched-tag
     - github-token-tags-need-a-matching-branch-tip
     - public-repository-attests-from-a-dispatched-run
+    - release-concurrency-holds-reruns-and-abandon
   mitigates:
     - intentional-release-authority-key-is-compromised
     - forged-webhook-reaches-the-service
@@ -175,7 +176,7 @@ proposed-design:
     - `version.yml`'s `cut` job has the permissions it has on the service chain below the Proven level, and `actions: read` to read the CI runs a dispatched cut checks, as `in-flight-mark` in `release-workflow-templates` describes.
     - Its `start` job has `actions: write`, to dispatch `release.yml`, which GitHub lets the workflow token do because a `workflow_dispatch` always starts a run, and `contents: write`, to delete the cut record.
     - The release run's `claim` job has `contents: write`, to create and delete its claim, as `standalone-claim` in `release-workflow-templates` describes.
-    - The release run's `end` job and `abandon.yml` have `contents: write`, to delete the in-flight mark and the claim, and `actions: write`, to dispatch `version.yml` and, in `abandon.yml`, to read the run a claim names.
+    - The release run's `end` job and `abandon.yml` have `contents: write`, to delete the in-flight mark and the claim, and `actions: write`, to dispatch `version.yml`.
     - The `Stage` job of `build.yml` in a public repository also has `id-token: write` and `attestations: write`, and its OIDC token goes only to GitHub's attestation service, for the build provenance `build-provenance` in `release-workflow-templates` describes.
 
     Destinations outside the repository take their own credentials, which `release.yml` passes by name only to the workflow that reads each, as `standalone-run` in `release-workflow-templates` describes: the tap's SSH key `FORMULAE_PUBLISH_KEY` to the Homebrew publisher, as `package-index-updates` describes; `INTENTIONAL_ANNOUNCEMENT_SECRET` to the announcement, as `announcement` describes; and to each hook the secrets its answer names, as `release-hooks` describes. A hook's workflow, and what it installs, therefore sees only what the owner named for it.

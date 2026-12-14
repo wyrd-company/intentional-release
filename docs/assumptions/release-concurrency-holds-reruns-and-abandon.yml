@@ -1,0 +1,15 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - standalone-chain
+description: >-
+  When `release.yml` and `abandon.yml` both declare the workflow-level concurrency group `intentional-release` with `cancel-in-progress: false` and `queue: max`, GitHub runs at most one of their runs at a time, and holds a run of either pending, in the order the runs arrived, while another is in progress. A re-run attempt of a `release.yml` run, whether of failed jobs or of all jobs, enters the same group as a new run would, so it waits while `abandon.yml` runs, and `abandon.yml` waits while any attempt of the release's run is in progress, including one whose earlier jobs GitHub carried over.
+end-descendant-type: spike
+evidence:
+  - >-
+    GitHub's guide to controlling workflow concurrency says that at most one run in a concurrency group is in progress at a time, and that a group with `cancel-in-progress: false` keeps newer runs pending instead of cancelling the one in progress (read 2026-12-14). https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency
+  - >-
+    `release-hooks` in `release-workflow-templates` relies on `queue: max` keeping up to 100 runs pending in a group, where GitHub otherwise keeps one pending run and cancels it when another arrives.
+  - >-
+    Not yet proven: that a re-run attempt enters the group and waits behind a run of another workflow in it, and that the pending order holds across the two workflows. A spike in a scratch repository proves it: a `release.yml` stand-in fails a job, `abandon.yml` starts and sleeps, the stand-in's failed jobs are re-run while it sleeps, and the run attempts' start times show the re-run waited; then the order is reversed.
