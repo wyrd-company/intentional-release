@@ -75,11 +75,7 @@ design-challenges:
     using the run's identifiers. The signed v1 adapter authenticates
     existing tagged clients with OIDC.
   github-decides-who-acts: >-
-    The service keeps no list of approvers and signs no one in. On the standalone chain whoever has write access to the repository may retry or abandon a release, because GitHub allows only them to re-run a run or start `abandon.yml`, as `standalone-chain` describes. On the
-    release check path, whoever has write access to the repository may
-    approve, retry or abandon a release, and the service checks that access
-    with GitHub at each button press. On the environment reviewers path,
-    GitHub's required reviewers decide who approves.
+    The service keeps no list of approvers and signs no one in. On the standalone chain whoever has write access to the repository may retry or abandon a release, because GitHub allows only them to re-run a run or start `abandon.yml`, as `standalone-chain` describes. On the release check path, whoever has write access to the repository may approve, retry or abandon a release, and the service checks that access with GitHub at each button press. On the environment reviewers path, GitHub's required reviewers decide who approves.
   scope-of-what-the-service-secures: >-
     The owner opts in, and can change any workflow or remove any check. The
     service secures what it runs: its Workers, the Intentional Release GitHub App and
@@ -89,15 +85,7 @@ design-challenges:
     owner's chosen accountability, and the owner can remove it.
 proposed-design:
   high-level-overview: >-
-    A repository on the standalone chain releases with no App and no service: its workflows push and dispatch with their own `GITHUB_TOKEN`, and GitHub's permissions decide who retries or abandons a release, as `standalone-chain` describes. On the service chain, two GitHub Apps split the powers a release needs. The Intentional GitHub
-    App, which every repository on the service chain installs, starts and re-runs workflows and
-    keeps each release's check, and cannot write the repository's code. The
-    release authority, at the Proven level and above, is the only App that
-    pushes commits and tags. The service authenticates workflow reports
-    with GitHub Actions OIDC and verifies GitHub's webhooks with the App's
-    webhook secret. A working job's tokenless dispatch check matches
-    identifiers against the saga's recorded attempt. GitHub's own permissions decide who may approve, retry or abandon
-    a release.
+    A repository on the standalone chain releases with no App and no service: its workflows push and dispatch with their own `GITHUB_TOKEN`, and GitHub's permissions decide who retries or abandons a release, as `standalone-chain` describes. On the service chain, two GitHub Apps split the powers a release needs. The Intentional GitHub App, which every repository on the service chain installs, starts and re-runs workflows and keeps each release's check, and cannot write the repository's code. The release authority, at the Proven level and above, is the only App that pushes commits and tags. The service authenticates workflow reports with GitHub Actions OIDC and verifies GitHub's webhooks with the App's webhook secret. A working job's tokenless dispatch check matches identifiers against the saga's recorded attempt. GitHub's own permissions decide who may approve, retry or abandon a release.
   intentional-github-app: >-
     On GitHub the App is named Intentional Release, with the slug `intentional-release` and the bot account `intentional-release[bot]`. The Intentional Release GitHub App holds the repository permissions Actions
     write, Checks write and Metadata read, and no other. With Actions write
