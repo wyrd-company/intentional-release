@@ -26,6 +26,7 @@ relationships:
     - release-hook
     - supersession
     - release-messages
+    - service-chain
   assumes:
     - queues-delay-a-message-up-to-24-hours
     - queues-and-durable-objects-on-the-chosen-plan
@@ -39,8 +40,7 @@ relationships:
     - service-outage-stalls-releases
     - github-api-limits-slow-follow-ups
 objective: >-
-  Define how Intentional Release carries one release from its tag to its
-  end: the messages the service accepts and sends, how they travel through
+  Define how Intentional Release carries one release from its tag to its end, for a repository on the service chain, as `chain-shapes` in `release-workflow-templates` decides: the messages the service accepts and sends, how they travel through
   Cloudflare Queues to the release's saga, the state each saga holds in its
   Durable Object, the step and gate rules that decide what the saga
   dispatches next, the production approval at the Gated level, the release

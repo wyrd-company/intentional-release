@@ -4,6 +4,4 @@ relationships:
     - release-workflow-templates
 title: Adoption setup
 description: >-
-  What an owner sets up by hand to adopt the release workflows, beyond
-  committing the rendered files, such as installing the Intentional GitHub
-  App and adding each publish target's credentials.
+  What an owner sets up by hand to adopt the release workflows, beyond committing the rendered files, such as adding each publish target's credentials and, on the service chain, installing the Intentional Release GitHub App.

@@ -5,6 +5,8 @@ relationships:
     - repository-trust
     - adoption-setup
     - accountability-ladder
+    - standalone-chain
+    - service-chain
     - intentional-github-app
     - release-authority
     - release-pull-request
@@ -25,9 +27,7 @@ background:
   description: >-
     `repository`: A GitHub repository the maintainer owns, with or without
     release workflows of its own. `interview`: The questions the release
-    template asks about the repository, and the maintainer's answers. `level`:
-    The repository's chosen level on the accountability ladder, one of
-    Versioned, Tracked, Proven and Gated. `rendered-files`: The release
+    template asks about the repository, and the maintainer's answers. `level`: The level on the accountability ladder chosen for a repository on the service chain, one of Versioned, Tracked, Proven and Gated. `rendered-files`: The release
     workflows and records the template writes into the repository from the
     answers. `setup-list`: The setup the answers call for beyond committing the
     rendered files. `registration`: Whether the Intentional Release GitHub App is
@@ -37,9 +37,30 @@ background:
         The maintainer owns a repository on GitHub and has a GitHub account.
     - and: The repository uses Intentional to version its releases.
 rules:
+  - rule: Targets decide the service
+    description: >-
+      The publish targets the maintainer names decide whether the repository releases with the service. A repository whose targets all serve a release as soon as it is published, a GitHub Release, a Homebrew tap and a GitHub Action's major tag, releases on the standalone chain, in one workflow run per release, with no level and no App to install. A repository with any other target, such as npm or crates.io, releases on the service chain. The interview asks nothing else about it.
+    scenarios:
+      adopt-without-the-service:
+        steps:
+          - given: The maintainer runs the release template on a public repository.
+          - when: >-
+              The maintainer names a GitHub Release and a Homebrew tap as publish targets, and a docs workflow as a release hook.
+          - then: The interview asks no reach question and no level.
+          - and: >-
+              The template writes a release workflow that calls the build, the smoke test, each publish and the hook as jobs of one run.
+          - and: >-
+              The setup list names the tap's credential and the prefix `intentional-release/` to reserve, and no GitHub App.
+      adopt-with-a-slow-target:
+        steps:
+          - given: The maintainer runs the release template.
+          - when: The maintainer names a GitHub Release and npm as publish targets.
+          - then: The interview suggests a level and the maintainer picks one.
+          - and: >-
+              The template writes the service chain, and the setup list names the Intentional Release GitHub App.
   - rule: Owner picks the level
     description: >-
-      The interview suggests a level from what a bad release of the repository
+      On the service chain the interview suggests a level from what a bad release of the repository
       can reach, and the maintainer picks any level, above or below the
       suggestion.
     scenarios:
@@ -47,19 +68,19 @@ rules:
         steps:
           - given: >-
               The maintainer runs the release template on a repository that
-              people sign in through.
+              people sign in through and that publishes to npm.
           - when: The interview suggests the Gated level.
           - and: The maintainer picks the Tracked level.
           - then: The repository's records hold the Tracked level.
           - and: The rendered workflows carry the checks of the Tracked level.
   - rule: Installing registers
     description: >-
-      Installing the Intentional Release GitHub App on a repository registers it with
+      On the service chain, installing the Intentional Release GitHub App on a repository registers it with
       Intentional Release. There is no separate registration.
     scenarios:
       registration-by-installation:
         steps:
-          - given: The maintainer has committed the rendered files.
+          - given: The maintainer has committed the rendered files of the service chain.
           - when: >-
               The maintainer installs the Intentional Release GitHub App on the
               repository.
@@ -68,14 +89,13 @@ rules:
               no other registration.
   - rule: Setup follows answers
     description: >-
-      The setup list holds only what the answers call for. A release authority
-      App appears at Proven and above.
+      The setup list holds only what the answers call for. The Intentional Release GitHub App appears on the service chain, and a release authority App at Proven and above.
     scenarios:
       adopt-at-versioned:
         steps:
           - given: The maintainer runs the release template on the repository.
           - when: >-
-              The maintainer names the publish targets and deployment
+              The maintainer names npm among the publish targets, and the deployment
               environments.
           - and: The maintainer picks the Versioned level.
           - then: >-
@@ -152,7 +172,7 @@ rules:
               reviewers, to set in GitHub.
   - rule: Own workflows become release hooks
     description: >-
-      A workflow of the repository's own that starts on a push of a version tag, or on a GitHub Release being published, does not start for the tags the chain pushes below the Proven level, or for the GitHub Releases it publishes. The maintainer names it in the interview as a release hook, and the chain runs it in each release instead.
+      A workflow of the repository's own that starts on a push of a version tag, or on a GitHub Release being published, does not start for the tags the chain pushes on the standalone chain or below the Proven level, or for the GitHub Releases it publishes. The maintainer names it in the interview as a release hook, and the chain runs it in each release instead.
     scenarios:
       adopt-with-a-tag-triggered-workflow:
         steps:

@@ -7,6 +7,7 @@ relationships:
     - intentional-release
     - adopt-a-repository
     - release-through-the-chain
+    - release-without-the-service
     - approve-production
     - run-a-step-by-hand
     - accountability-ladder
