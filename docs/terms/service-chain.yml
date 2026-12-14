@@ -1,0 +1,8 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+    - release-orchestration
+title: Service chain
+description: >-
+  The shape of the release chain for a repository with a publish target that is slow to serve a release, such as npm or crates.io: Intentional Release follows each release and dispatches each of its steps as a workflow run of its own, at the repository's level of the accountability ladder.

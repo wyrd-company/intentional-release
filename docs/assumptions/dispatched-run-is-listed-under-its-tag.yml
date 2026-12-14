@@ -1,0 +1,15 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - standalone-chain
+description: >-
+  A `workflow_dispatch` of `release.yml` that a job sends with its `GITHUB_TOKEN` at a version tag, with the inputs `release` and `plan`, creates one run whose `head_branch` is the tag, and `GET /repos/{owner}/{repo}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=<tag>` lists that run from the moment the dispatch is answered, in every status from `queued` to `completed`. The `plan` input holds a release's whole plan, because a `workflow_dispatch` input string accepts the size of a release's plan data. So the `start` job of `version.yml` finds a run it or an earlier attempt started, and dispatches no second one, and `abandon.yml` finds a release's run while it is queued or in progress.
+end-descendant-type: spike
+evidence:
+  - >-
+    GitHub's `GITHUB_TOKEN` concepts page says events triggered by the `GITHUB_TOKEN` do not create workflow runs, except that `workflow_dispatch` and `repository_dispatch` always do (read 2026-12-05). https://docs.github.com/en/actions/concepts/security/github_token
+  - >-
+    The spike behind `workflow-dispatch-needs-only-actions-write`, on 2026-11-30, found that a dispatch at a version tag answered `200` and named the run in `workflow_run_id`, so the dispatch names its run, but it did not check how the runs list filters by a tag.
+  - >-
+    Not yet proven: that the runs list's `branch` filter matches a run dispatched at a tag by the tag's name, and how soon after the dispatch's answer the run is listed. A spike in a scratch repository proves it: a job dispatches a workflow at a tag with the token, lists the runs with `event=workflow_dispatch&branch=<tag>` at once and every half second until the run is listed, through `queued`, `in_progress` and `completed`, and dispatches once more with a plan of the size of the Intentional CLI's rendered `.github/intentional/plan.json`.

@@ -3,8 +3,7 @@ relationships:
   references:
     - release-workflow-templates
     - repository-trust
+    - service-chain
 title: Accountability ladder
 description: >-
-  The levels of accountability and provenance an owner chooses from for a
-  repository's releases, each adding to the one below: Versioned, Tracked,
-  Proven and Gated.
+  The levels of accountability and provenance an owner chooses from for the releases of a repository on the service chain, each adding to the one below: Versioned, Tracked, Proven and Gated. A repository on the standalone chain has no level.

@@ -1,0 +1,15 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - standalone-chain
+description: >-
+  In a public repository on any GitHub plan, a job of a reusable workflow called by a run that a `workflow_dispatch` at a version tag started, holding `id-token: write` and `attestations: write`, attests build provenance for files with `actions/attest-build-provenance`, and `gh attestation verify <file> --repo <owner>/<repository>` accepts a downloaded copy of each file from the published GitHub Release. In that job `github.event.repository.private` is `false` for a public repository and `true` for a private one.
+end-descendant-type: spike
+evidence:
+  - >-
+    GitHub's concepts page on artifact attestations says public repositories that generate attestations use the Sigstore public-good instance, and wyrd-company/intentional-release#106 records that private repositories need GitHub Enterprise Cloud for GitHub's own attestations (read 2026-12-14). https://docs.github.com/en/actions/concepts/security/artifact-attestations
+  - >-
+    The trial releases recorded on wyrd-company/intentional-release#94 created no build provenance, so `gh attestation verify` found none (404); they did not try to attest. https://github.com/wyrd-company/intentional-release/issues/94
+  - >-
+    Not yet proven: the attestation from a called workflow in a dispatched run, the verification of a file downloaded from the published release, and the value of `github.event.repository.private` in a called workflow. A release of a scratch public repository through the standalone chain, and the same run in a scratch private repository on the Free plan, prove it.
