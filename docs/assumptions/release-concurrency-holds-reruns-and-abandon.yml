@@ -4,7 +4,7 @@ relationships:
     - release-workflow-templates
     - standalone-chain
 description: >-
-  When `release.yml` and `abandon.yml` both declare the workflow-level concurrency group `intentional-release` with `cancel-in-progress: false` and `queue: max`, GitHub runs at most one of their runs at a time, and holds a run of either pending, in the order the runs arrived, while another is in progress. A re-run attempt of a `release.yml` run, whether of failed jobs or of all jobs, enters the same group as a new run would, so it waits while `abandon.yml` runs, and `abandon.yml` waits while any attempt of the release's run is in progress, including one whose earlier jobs GitHub carried over.
+  When `release.yml` and `abandon.yml` both declare the workflow-level concurrency group `intentional-release` with `cancel-in-progress: false` and `queue: max`, GitHub runs at most one of their runs at a time, and holds a run of either pending, in the order the runs started waiting on the group, while another is in progress. GitHub cancels a new entry beyond 100 pending runs in a group, which a repository's releases and abandonments are far below. A re-run attempt of a `release.yml` run, whether of failed jobs or of all jobs, enters the same group as a new run would, so it waits while `abandon.yml` runs, and `abandon.yml` waits while any attempt of the release's run is in progress, including one whose earlier jobs GitHub carried over.
 end-descendant-type: spike
 evidence:
   - >-
