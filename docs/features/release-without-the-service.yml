@@ -41,7 +41,7 @@ rules:
           - given: The version workflow's start job lost the reply to its dispatch, and the maintainer re-ran it.
           - when: Two runs of the release workflow start for one release.
           - then: The first run to claim the release carries it.
-          - and: The other run builds and publishes nothing, and its summary says why, linking the run that holds the claim while that claim still exists.
+          - and: The other run builds and publishes nothing, and its summary says why, and links the run that holds the claim only when it found that run's claim.
   - rule: One release in flight
     description: >-
       While a release is in flight, no new release is cut. Intents that merge meanwhile stay pending, and the next release carries all of them once the release in flight ends or is abandoned. A failed release holds every release behind it.
