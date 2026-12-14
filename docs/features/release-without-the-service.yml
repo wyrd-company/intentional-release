@@ -36,6 +36,12 @@ rules:
           - and: The run builds the tagged commit once and stages its files on the draft GitHub Release.
           - and: The GitHub Release and the Homebrew tap are published only after the smoke test passes.
           - and: The run succeeds once every target is published and every hook has succeeded.
+      start-sent-twice:
+        steps:
+          - given: The version workflow's start job lost the reply to its dispatch, and the maintainer re-ran it.
+          - when: Two runs of the release workflow start for one release.
+          - then: The first run to claim the release carries it.
+          - and: The other run builds and publishes nothing, and its summary links the run that carries the release.
   - rule: One release in flight
     description: >-
       While a release is in flight, no new release is cut. Intents that merge meanwhile stay pending, and the next release carries all of them once the release in flight ends or is abandoned. A failed release holds every release behind it.
@@ -53,7 +59,7 @@ rules:
           - then: No release is cut until the failed release is retried to its end or abandoned.
   - rule: Retry re-runs what failed
     description: >-
-      A maintainer retries a failed release with GitHub's Re-run failed jobs on its run. Only the failed jobs and the jobs after them run again, and the files that were tested are the files published.
+      A maintainer retries a failed release with GitHub's Re-run failed jobs on its run, for as long as GitHub lets the run be re-run and keeps what the re-run needs. Only the failed jobs and the jobs after them run again, and the files that were tested are the files published.
     scenarios:
       retry-a-failed-publish:
         steps:
@@ -62,6 +68,17 @@ rules:
           - then: The build, the smoke test and the GitHub Release publish do not run again.
           - and: The Homebrew publish job runs again with the formula the smoke test tested.
           - and: The hooks that follow the Homebrew tap run after it.
+      draft-changed-before-publishing:
+        steps:
+          - given: Someone replaced an archive on the release's draft GitHub Release after the build.
+          - when: The GitHub Release publish job runs.
+          - then: It fails before publishing, naming the archive and both digests.
+          - and: The maintainer abandons the release, and the next release carries its changes.
+      artifact-expired:
+        steps:
+          - given: The repository keeps artifacts for 30 days, and a release's publish job failed 40 days ago.
+          - when: The maintainer looks for a way to retry it.
+          - then: GitHub no longer offers to re-run the run, and the maintainer abandons the release.
   - rule: Abandon frees the next release
     description: >-
       A maintainer abandons a release that cannot be retried, or that they give up on, by running the abandon workflow with its version tag. Nothing already published is undone, and the release's version is not used again.
@@ -77,6 +94,17 @@ rules:
           - given: A release's run is still in progress.
           - when: The maintainer runs the abandon workflow with the release's version tag.
           - then: The abandon workflow fails, naming the run to cancel first, and the in-flight mark stays.
+      abandon-finishes-after-a-failure:
+        steps:
+          - given: The abandon workflow deleted the in-flight mark, and then failed to start the version workflow.
+          - when: The maintainer re-runs the abandon workflow's failed jobs.
+          - then: It finds the mark already deleted, and starts the version workflow.
+          - and: The pending intents are cut into the next release.
+      abandon-leaves-a-later-release-alone:
+        steps:
+          - given: A release was abandoned, and the next release is in flight.
+          - when: The maintainer runs the abandon workflow again with the first release's tag.
+          - then: The next release's in-flight mark stays, and its run carries on.
   - rule: Public releases carry provenance
     description: >-
       In a public repository every staged file carries build provenance, which a person who downloads it can verify. The interview asks nothing about it.
