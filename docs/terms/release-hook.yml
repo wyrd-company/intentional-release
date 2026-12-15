@@ -5,4 +5,4 @@ relationships:
     - release-orchestration
 title: Release hook
 description: >-
-  A workflow of the repository's own that Intentional Release runs as a step of each release of one release unit, at that unit's version tag.
+  A workflow of the repository's own that the release chain runs as a step of each release that carries its release unit.

@@ -1,0 +1,8 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+    - release-orchestration
+title: Service chain
+description: >-
+  The shape of the release chain in which Intentional Release follows each release, waits for each publish target to serve it, and dispatches each of its steps as a workflow run of its own, at the repository's level of the accountability ladder. `chain-shapes` in the release workflow templates design says which repositories it serves.

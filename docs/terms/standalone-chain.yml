@@ -1,0 +1,8 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+title: Standalone chain
+description: >-
+  The shape of the release chain in which one workflow run per release calls each step's workflow as a job, with no Intentional Release service, and one release is in flight at a time. `chain-shapes` in the release workflow templates design says which repositories it serves.

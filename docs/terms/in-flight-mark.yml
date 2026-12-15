@@ -1,0 +1,7 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-workflow-templates
+title: In-flight mark
+description: >-
+  The branch `intentional-release/in-flight` that a standalone chain's cut pushes with a release's tags, at the release's tagged commit, and that the release's end or its abandonment deletes. While it exists, no new release of the repository is cut.

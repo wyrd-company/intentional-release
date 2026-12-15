@@ -5,6 +5,8 @@ relationships:
     - repository-trust
     - adoption-setup
     - accountability-ladder
+    - standalone-chain
+    - service-chain
     - intentional-github-app
     - release-authority
     - release-pull-request
@@ -23,136 +25,118 @@ world-schema:
   registration: boolean
 background:
   description: >-
-    `repository`: A GitHub repository the maintainer owns, with or without
-    release workflows of its own. `interview`: The questions the release
-    template asks about the repository, and the maintainer's answers. `level`:
-    The repository's chosen level on the accountability ladder, one of
-    Versioned, Tracked, Proven and Gated. `rendered-files`: The release
-    workflows and records the template writes into the repository from the
-    answers. `setup-list`: The setup the answers call for beyond committing the
-    rendered files. `registration`: Whether the Intentional Release GitHub App is
-    installed on the repository.
+    `repository`: A GitHub repository the maintainer owns, with or without release workflows of its own. `interview`: The questions the release template asks about the repository, and the maintainer's answers. `level`: The level on the accountability ladder chosen for a repository on the service chain, one of Versioned, Tracked, Proven and Gated. `rendered-files`: The release workflows and records the template writes into the repository from the answers. `setup-list`: The setup the answers call for beyond committing the rendered files. `registration`: Whether the Intentional Release GitHub App is installed on the repository.
   steps:
     - given: >-
         The maintainer owns a repository on GitHub and has a GitHub account.
     - and: The repository uses Intentional to version its releases.
 rules:
+  - rule: Targets decide the service
+    description: >-
+      The publish targets the maintainer names decide whether the repository releases with the service. A repository whose targets all serve a release as soon as it is published, a GitHub Release, a Homebrew tap and a GitHub Action's major tag, releases on the standalone chain, in one workflow run per release, with no level and no App to install. A repository with any other target, such as npm or crates.io, releases on the service chain. The interview asks nothing else about it.
+    scenarios:
+      adopt-without-the-service:
+        steps:
+          - given: The maintainer runs the release template on a public repository.
+          - when: >-
+              The maintainer names a GitHub Release and a Homebrew tap as publish targets, and a docs workflow as a release hook.
+          - then: The interview asks no reach question and no level.
+          - and: >-
+              The template writes a release workflow that calls the build, the smoke test, each publish and the hook as jobs of one run.
+          - and: >-
+              The setup list names the tap's credential and the prefix `intentional-release/` to reserve, and no GitHub App.
+      adopt-with-a-slow-target:
+        steps:
+          - given: The maintainer runs the release template.
+          - when: The maintainer names a GitHub Release and npm as publish targets.
+          - then: The interview suggests a level and the maintainer picks one.
+          - and: >-
+              The template writes the service chain, and the setup list names the Intentional Release GitHub App.
   - rule: Owner picks the level
     description: >-
-      The interview suggests a level from what a bad release of the repository
-      can reach, and the maintainer picks any level, above or below the
-      suggestion.
+      On the service chain the interview suggests a level from what a bad release of the repository can reach, and the maintainer picks any level, above or below the suggestion.
     scenarios:
       level-is-suggested-and-overridden:
         steps:
           - given: >-
-              The maintainer runs the release template on a repository that
-              people sign in through.
+              The maintainer runs the release template on a repository that people sign in through and that publishes to npm.
           - when: The interview suggests the Gated level.
           - and: The maintainer picks the Tracked level.
           - then: The repository's records hold the Tracked level.
           - and: The rendered workflows carry the checks of the Tracked level.
   - rule: Installing registers
     description: >-
-      Installing the Intentional Release GitHub App on a repository registers it with
-      Intentional Release. There is no separate registration.
+      On the service chain, installing the Intentional Release GitHub App on a repository registers it with Intentional Release. There is no separate registration.
     scenarios:
       registration-by-installation:
         steps:
-          - given: The maintainer has committed the rendered files.
+          - given: The maintainer has committed the rendered files of the service chain.
           - when: >-
-              The maintainer installs the Intentional Release GitHub App on the
-              repository.
+              The maintainer installs the Intentional Release GitHub App on the repository.
           - then: >-
-              Intentional Release accepts the repository's release events, with
-              no other registration.
+              Intentional Release accepts the repository's release events, with no other registration.
   - rule: Setup follows answers
     description: >-
-      The setup list holds only what the answers call for. A release authority
-      App appears at Proven and above.
+      The setup list holds only what the answers call for. The Intentional Release GitHub App appears on the service chain, and a release authority App at Proven and above.
     scenarios:
       adopt-at-versioned:
         steps:
           - given: The maintainer runs the release template on the repository.
           - when: >-
-              The maintainer names the publish targets and deployment
-              environments.
+              The maintainer names npm among the publish targets, and the deployment environments.
           - and: The maintainer picks the Versioned level.
           - then: >-
-              The template writes one workflow for each release step into the
-              repository.
+              The template writes one workflow for each release step into the repository.
           - and: >-
-              The setup list names the Intentional Release GitHub App and the
-              credentials each publish target needs.
+              The setup list names the Intentional Release GitHub App and the credentials each publish target needs.
           - and: The setup list names no release authority App.
   - rule: Paths are answers
     description: >-
-      The maintainer chooses how the repository gets its accountability as well
-      as how much: the approval path at the Gated level, whether the version
-      commit lands directly or through a release pull request, and on that route
-      whether every pull request must be up to date before it merges, and
-      whether a publish target is smoke tested through a stand-in registry.
+      The maintainer chooses how the repository gets its accountability as well as how much: the approval path at the Gated level, whether the version commit lands directly or through a release pull request, and on that route whether every pull request must be up to date before it merges, and whether a publish target is smoke tested through a stand-in registry.
     scenarios:
       adopt-with-required-pull-requests:
         steps:
           - given: The repository's default branch requires pull requests.
           - when: The maintainer answers that it does.
           - then: >-
-              The version workflow lands each version commit through a release
-              pull request instead of committing directly.
+              The version workflow lands each version commit through a release pull request instead of committing directly.
           - and: >-
-              The setup list gives the App that pushes the version commit
-              permission to open pull requests.
+              The setup list gives the App that pushes the version commit permission to open pull requests.
       choose-targets-and-stand-ins:
         steps:
           - given: The maintainer runs the release template.
           - when: >-
-              The maintainer names npm and Homebrew as publish targets, and asks
-              for npm to be smoke tested through a stand-in registry.
+              The maintainer names npm and Homebrew as publish targets, and asks for npm to be smoke tested through a stand-in registry.
           - then: The template writes a publish workflow for each target.
           - and: >-
-              The smoke test installs the npm package from a stand-in registry
-              and the Homebrew formula from a local tap, before either is
-              published.
+              The smoke test installs the npm package from a stand-in registry and the Homebrew formula from a local tap, before either is published.
   - rule: Approval path choice
     description: >-
-      At the Gated level the maintainer chooses to approve production from the
-      release check, on any GitHub plan if a check run's buttons show on a
-      tagged commit, as the assumption check-run-buttons-show-on-a-commit
-      states, or through the production environment's required reviewers,
-      which GitHub offers on Free, Pro and Team plans only for public
-      repositories.
+      At the Gated level the maintainer chooses to approve production from the release check, on any GitHub plan if a check run's buttons show on a tagged commit, as the assumption check-run-buttons-show-on-a-commit states, or through the production environment's required reviewers, which GitHub offers on Free, Pro and Team plans only for public repositories.
     scenarios:
       adopt-at-gated:
         steps:
           - given: >-
-              The maintainer runs the release template on a private repository
-              and picks the Gated level.
+              The maintainer runs the release template on a private repository and picks the Gated level.
           - when: The maintainer names a production environment.
           - and: >-
-              The maintainer chooses to approve production from the release
-              check.
+              The maintainer chooses to approve production from the release check.
           - then: >-
-              The rendered chain holds every production deployment and publish
-              step until a person approves production on the release check.
+              The rendered chain holds every production deployment and publish step until a person approves production on the release check.
           - and: >-
-              The setup list names no list of approvers and no environment to
-              create, because anyone with write access can approve.
+              The setup list names no list of approvers and no environment to create, because anyone with write access can approve.
       adopt-with-environment-reviewers:
         steps:
           - given: >-
-              The maintainer runs the release template on a public repository
-              and picks the Gated level.
+              The maintainer runs the release template on a public repository and picks the Gated level.
           - when: The maintainer chooses the environment reviewers path.
           - then: >-
-              The template writes an approval workflow that names the production
-              environment.
+              The template writes an approval workflow that names the production environment.
           - and: >-
-              The setup list names the production environment and its required
-              reviewers, to set in GitHub.
+              The setup list names the production environment and its required reviewers, to set in GitHub.
   - rule: Own workflows become release hooks
     description: >-
-      A workflow of the repository's own that starts on a push of a version tag, or on a GitHub Release being published, does not start for the tags the chain pushes below the Proven level, or for the GitHub Releases it publishes. The maintainer names it in the interview as a release hook, and the chain runs it in each release instead.
+      A workflow of the repository's own that starts on a push of a version tag, or on a GitHub Release being published, does not start for the tags the chain pushes on the standalone chain or below the Proven level, or for the GitHub Releases it publishes. The maintainer names it in the interview as a release hook, and the chain runs it in each release instead.
     scenarios:
       adopt-with-a-tag-triggered-workflow:
         steps:
@@ -180,22 +164,15 @@ rules:
               The version workflow's summary warns that the workflow does not start for the chain's tags, and that a workflow meant to run for each release is a release hook.
   - rule: Release authority choice
     description: >-
-      At Proven and above the maintainer chooses the Intentional Release Authority or
-      an App they provide, and for their own App where its key is held, in Azure
-      Key Vault, in environment secrets, or in repository or organization
-      secrets.
+      At Proven and above the maintainer chooses the Intentional Release Authority or an App they provide, and for their own App where its key is held, in Azure Key Vault, in environment secrets, or in repository or organization secrets.
     scenarios:
       adopt-at-proven-with-own-app:
         steps:
           - given: >-
-              The maintainer runs the release template and picks the Proven
-              level.
+              The maintainer runs the release template and picks the Proven level.
           - when: >-
-              The maintainer chooses to provide their own release authority App
-              with its key held in Azure Key Vault.
+              The maintainer chooses to provide their own release authority App with its key held in Azure Key Vault.
           - then: >-
-              The release workflow uses that App's credential to create the
-              release commit and tag.
+              The release workflow uses that App's credential to create the release commit and tag.
           - and: >-
-              The setup list names the App, its installation on the repository,
-              and its key in Azure Key Vault.
+              The setup list names the App, its installation on the repository, and its key in Azure Key Vault.

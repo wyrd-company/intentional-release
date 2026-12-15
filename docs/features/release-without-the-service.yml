@@ -1,0 +1,117 @@
+$schema: https://refinery.systems/ontology/feature
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - standalone-chain
+    - in-flight-mark
+    - release-hook
+    - publish-target
+    - staged-file
+    - intentional-release
+    - maintainer
+  addresses:
+    - deliver-changes-users-can-trust
+world-schema:
+  repository: object
+  release: object
+  release-run: object
+  in-flight-mark: object
+background:
+  description: >-
+    `repository`: A GitHub repository on the standalone chain, whose publish targets are a GitHub Release and a Homebrew tap. `release`: One version of the repository's release units, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release, with a job for the build, the smoke test, each publish target, each release hook and the end of the release. `in-flight-mark`: The branch `intentional-release/in-flight`, which exists while a release is in flight.
+  steps:
+    - given: >-
+        The repository has adopted the release workflows, and its publish targets put it on the standalone chain.
+rules:
+  - rule: One run per release
+    description: >-
+      Each release runs in one workflow run, which builds the tagged commit once, smoke tests the staged files, publishes them to each target, runs each release hook after the targets it follows, and ends the release. The run's page in GitHub Actions shows where the release is.
+    scenarios:
+      release-runs-end-to-end:
+        steps:
+          - given: A change with an intent merges to the default branch, and CI passes.
+          - when: The version workflow lands the version commit and tags it.
+          - then: The version workflow starts one run of the release workflow at the release's tag.
+          - and: The run builds the tagged commit once and stages its files on the draft GitHub Release.
+          - and: The GitHub Release and the Homebrew tap are published only after the smoke test passes.
+          - and: The run succeeds once every target is published and every hook has succeeded.
+      start-sent-twice:
+        steps:
+          - given: The version workflow's start job lost the reply to its dispatch, and the maintainer re-ran it.
+          - when: Two runs of the release workflow start for one release.
+          - then: The first run to claim the release carries it.
+          - and: The other run builds and publishes nothing, and its summary says why, and links the run that holds the claim only when it found that run's claim.
+  - rule: One release in flight
+    description: >-
+      While a release is in flight, no new release is cut. Intents that merge meanwhile stay pending, and the next release carries all of them once the release in flight ends or is abandoned. A failed release holds every release behind it.
+    scenarios:
+      merge-during-a-release:
+        steps:
+          - given: A release is in flight.
+          - when: Two changes with intents merge, and CI passes on each.
+          - then: No release is cut, and the version workflow's summary names the release in flight.
+          - and: When the release in flight ends, one release is cut that carries both changes.
+      failed-release-holds-the-next:
+        steps:
+          - given: The Homebrew publish job of a release failed.
+          - when: A change with an intent merges.
+          - then: No release is cut until the failed release is retried to its end or abandoned.
+  - rule: Retry re-runs what failed
+    description: >-
+      A maintainer retries a failed release with GitHub's Re-run failed jobs on its run, for as long as GitHub lets the run be re-run and keeps what the re-run needs. Only the failed jobs and the jobs after them run again, and the files that were tested are the files published.
+    scenarios:
+      retry-a-failed-publish:
+        steps:
+          - given: The GitHub Release was published and the Homebrew publish job failed.
+          - when: The maintainer re-runs the run's failed jobs.
+          - then: The build, the smoke test and the GitHub Release publish do not run again.
+          - and: The Homebrew publish job runs again with the formula the smoke test tested.
+          - and: The hooks that follow the Homebrew tap run after it.
+      draft-changed-before-publishing:
+        steps:
+          - given: Someone replaced an archive on the release's draft GitHub Release after the build.
+          - when: The GitHub Release publish job runs.
+          - then: It fails before publishing, naming the archive and both digests.
+          - and: The maintainer abandons the release, and the next release carries its changes.
+      artifact-expired:
+        steps:
+          - given: The repository keeps artifacts for 30 days, and a release's publish job failed 40 days ago.
+          - when: The maintainer looks for a way to retry it.
+          - then: GitHub no longer offers to re-run the run, and the maintainer abandons the release.
+  - rule: Abandon frees the next release
+    description: >-
+      A maintainer abandons a release that cannot be retried, or that they give up on, by running the abandon workflow with its version tag. Nothing already published is undone, and the release's version is not used again.
+    scenarios:
+      abandon-a-stuck-release:
+        steps:
+          - given: A release's run failed more than 30 days ago, and intents are pending.
+          - when: The maintainer runs the abandon workflow with the release's version tag.
+          - then: The in-flight mark is deleted.
+          - and: The version workflow runs, and cuts the pending intents into a release with a newer version.
+      abandon-a-running-release:
+        steps:
+          - given: A release's run is still in progress.
+          - when: The maintainer runs the abandon workflow with the release's version tag.
+          - then: The abandon workflow waits until the run's attempt has finished.
+          - and: It then deletes the in-flight mark and starts the version workflow.
+      abandon-finishes-after-a-failure:
+        steps:
+          - given: The abandon workflow deleted the in-flight mark, and then failed to start the version workflow.
+          - when: The maintainer re-runs the abandon workflow's failed jobs.
+          - then: It finds the mark already deleted, and starts the version workflow.
+          - and: The pending intents are cut into the next release.
+      abandon-leaves-a-later-release-alone:
+        steps:
+          - given: A release was abandoned, and the next release is in flight.
+          - when: The maintainer runs the abandon workflow again with the first release's tag.
+          - then: The next release's in-flight mark stays, and its run carries on.
+  - rule: Public releases carry provenance
+    description: >-
+      In a public repository every staged file carries build provenance, which a person who downloads it can verify. The interview asks nothing about it.
+    scenarios:
+      verify-a-download:
+        steps:
+          - given: The repository is public, and a release has published its GitHub Release.
+          - when: A user downloads an archive from the GitHub Release and runs `gh attestation verify` on it for the repository.
+          - then: The verification names the release's build workflow and tagged commit.

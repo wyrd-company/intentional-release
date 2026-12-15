@@ -20,7 +20,7 @@ background:
     steps and gates. `level`: The repository's level on the accountability
     ladder.
   steps:
-    - given: The repository has adopted the release workflows.
+    - given: The repository has adopted the release workflows on the service chain.
     - and: A release exists with its version tag.
 rules:
   - rule: Tracked steps use the service's recorded attempt

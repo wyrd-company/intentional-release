@@ -37,8 +37,7 @@ background:
     what the release is waiting on.
   steps:
     - given: >-
-        The repository has adopted the release workflows at any level, and the
-        Intentional Release GitHub App is installed on it.
+        The repository has adopted the release workflows on the service chain, at any level, and the Intentional Release GitHub App is installed on it.
     - and: >-
         The release plan names two publish targets, one of them npm, one staging
         environment and one production environment.
@@ -204,8 +203,7 @@ rules:
       older-release-reports-late:
         steps:
           - given: >-
-              A newer release of a release unit reported Release Started before
-              an older one, because the older one's report was delayed.
+              A newer release of a release unit reported Release Started before an older one, because the older one's report was delayed.
           - when: The older release has been smoke tested.
           - then: >-
               The older release does not deploy or publish, and its release
