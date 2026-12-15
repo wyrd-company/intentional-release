@@ -34,7 +34,7 @@ evidence:
   - >-
     After another workflow change on `main`, only the release's anchor matched the release commit. The existing major tag pointed to different workflow files. The publisher moved the major tag with `git push` and deleted the release's anchor and an older release's anchor with leases. https://github.com/wyrd-company/intentional-release-test/actions/runs/47672194168
   - >-
-    These runs exercise the chain's matching-tip branch writes. `cut-record-verification` in `release-workflow-templates` defines the pending hosted check for a push that includes both the release tags and a branch pointing to an empty-tree cut record, and for deletion of that branch. Open cases also include whether the match is judged for the whole `.github/workflows/` directory or file by file, because the experiment changed one workflow file, and whether an installation token of another GitHub App follows the same rule.
+    These runs exercise the chain's matching-tip branch writes. `cut-record-verification` in `release-workflow-templates` defines the pending hosted check for a push that includes both the release tags and the empty-tree cut record, a branch on the service chain and a custom ref beside the in-flight branch on the standalone chain, and for deletion of that record. Open cases also include whether the match is judged for the whole `.github/workflows/` directory or file by file, because the experiment changed one workflow file, and whether an installation token of another GitHub App follows the same rule.
   - >-
     A custom ref outside `refs/heads/` does not count as a branch tip: a tag at a commit only such a ref held was refused, as `custom-refs-hold-the-standalone-records` records (2026-12-15).
   - >-
