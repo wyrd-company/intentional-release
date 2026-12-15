@@ -12,4 +12,10 @@ evidence:
   - >-
     `release-hooks` in `release-workflow-templates` relies on `queue: max` keeping up to 100 runs pending in a group, where GitHub otherwise keeps one pending run and cancels it when another arrives.
   - >-
-    Not yet proven: that a re-run attempt enters the group and waits behind a run of another workflow in it, and that the pending order holds across the two workflows. A spike in a scratch repository proves it: a `release.yml` stand-in fails a job, `abandon.yml` starts and sleeps, the stand-in's failed jobs are re-run while it sleeps, and the run attempts' start times show the re-run waited; then the order is reversed.
+    Spike, 2026-12-15, on the public scratch repository mmenm/rerun-spike. `st-release.yml`, a `release.yml` stand-in with a called build workflow, and `st-abandon.yml`, which sleeps for its input `hold`, both declared `concurrency` with `group: intentional-release`, `cancel-in-progress: false` and `queue: max`, and GitHub accepted the key `queue`. Times are UTC, from job start and end times and the jobs' own logs.
+  - >-
+    A re-run waits behind an abandonment, and the queue keeps its order across the two workflows. Release run R1 (https://github.com/mmenm/rerun-spike/actions/runs/49667834735) failed its `work` job on attempt 1. Abandonment A1 (https://github.com/mmenm/rerun-spike/actions/runs/49667919937) ran from 22:53:10 to 22:55:10. `rerun-failed-jobs` on R1 at 22:53:12 left attempt 2 `pending`; its re-run jobs ran from 22:55:16 to 22:55:30, carrying `ctx` and `build` over from attempt 1. Abandonment A2 (https://github.com/mmenm/rerun-spike/actions/runs/49667995580), dispatched at 22:53:36 while R1's attempt 2 was pending, stayed `pending` and ran from 22:55:34, after R1's attempt 2.
+  - >-
+    An abandonment waits behind a re-run whose earlier jobs GitHub carried over. Release run R2 (https://github.com/mmenm/rerun-spike/actions/runs/49668437159) failed on attempt 1, and its attempt 2 carried `ctx` and `build` over and ran `work` from 22:56:37 to 22:58:37. Abandonment A3 (https://github.com/mmenm/rerun-spike/actions/runs/49668612828), dispatched at 22:57:08, stayed `pending` and ran from 22:58:53.
+  - >-
+    Not tested: a re-run of all jobs rather than of failed jobs, and more than one run pending behind another; GitHub's documentation and `queue: max` cover them.
