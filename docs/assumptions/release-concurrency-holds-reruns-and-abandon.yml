@@ -18,4 +18,4 @@ evidence:
   - >-
     An abandonment waits behind a re-run whose earlier jobs GitHub carried over. Release run R2 (https://github.com/mmenm/rerun-spike/actions/runs/49668437159) failed on attempt 1, and its attempt 2 carried `ctx` and `build` over and ran `work` from 22:56:37 to 22:58:37. Abandonment A3 (https://github.com/mmenm/rerun-spike/actions/runs/49668612828), dispatched at 22:57:08, stayed `pending` and ran from 22:58:53.
   - >-
-    Not tested: a re-run of all jobs rather than of failed jobs, and more than one run pending behind another; GitHub's documentation and `queue: max` cover them.
+    While A1 ran, two runs were pending in the group at once, R1's attempt 2 and A2, and they started in the order they began waiting. Not tested: a re-run of all jobs rather than of failed jobs, which the description also claims; it rests on GitHub's documentation.
