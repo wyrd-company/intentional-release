@@ -1,0 +1,17 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - standalone-chain
+description: >-
+  A workflow's `GITHUB_TOKEN` with `contents: write` creates, reads and deletes custom refs under `refs/intentional-release/` with `git push`, including in one atomic push with a tag and a branch, and with a lease that requires no ref of that name. GitHub's server refuses a second push of such a ref that races the first, so exactly one wins. Branch rules and rulesets do not apply to these refs. A custom ref is not a branch tip for the rule that the workflow token may tag only a commit whose `.github/workflows/` files match a branch tip, so it cannot replace the in-flight mark.
+end-descendant-type: spike
+evidence:
+  - >-
+    Experiment, 2026-12-15, on the public scratch repository mmenm/rerun-spike, with an active ruleset that refuses creation, deletion and force-push of every branch except `main`, with no bypass. One hosted job with `GITHUB_TOKEN` and `contents: write` pushed, in one `git push --atomic` with must-not-exist leases, a tag at `main`'s tip, `refs/intentional-release/in-flight` at the same commit and `refs/intentional-release/cut/<run ID>` at a parentless empty-tree commit; all three landed. It then created `refs/intentional-release/claim/<sha>` with a must-not-exist lease, saw a second leased push refused, read the claim's recorded run ID back by fetching the ref, listed the refs through `GET /repos/{owner}/{repo}/git/matching-refs/intentional-release/` while `GET /branches` listed only `main`, saw a push of a branch of the same name refused by the ruleset with `GH013` and `Cannot create ref due to creations being restricted`, saw a delete with a wrong lease refused, and deleted every custom ref with leases. https://github.com/mmenm/rerun-spike/actions/runs/49509948527
+  - >-
+    The second-push refusals in that run were git's own lease check against the refs it had just read. A race proved the server's: eight matrix jobs pushed different commits to one `refs/intentional-release/claim/race-<run ID>` with must-not-exist leases, all within 0.72 seconds. One push landed and GitHub refused the other seven with `[remote rejected] … (cannot lock ref '…': reference already exists)`, and the ref held the winner's commit. https://github.com/mmenm/rerun-spike/actions/runs/49515969939
+  - >-
+    A custom ref is no branch tip. A person pushed a commit that adds a workflow file no branch tip has to `refs/spike/x`. A hosted job with `GITHUB_TOKEN` and `contents: write` pushing a tag at that commit was refused with `refusing to allow a GitHub App to create or update workflow .github/workflows/x-only.yml without workflows permission` (https://github.com/mmenm/rerun-spike/actions/runs/49516409064), the same refusal as after the ref was deleted (https://github.com/mmenm/rerun-spike/actions/runs/49516484961). `github-token-tags-need-a-matching-branch-tip` records that a branch at such a commit lets the tag through.
+  - >-
+    Not yet proven: that GitHub keeps a custom ref indefinitely. The first run left `refs/intentional-release/persist/49509948527` in mmenm/rerun-spike to read back later. The chain deletes its custom refs within one release, so this matters only for a record left behind.

@@ -175,7 +175,7 @@ proposed-design:
 
     - `version.yml`'s `cut` job has the permissions it has on the service chain below the Proven level, and `actions: read` to read the CI runs a dispatched cut checks, as `in-flight-mark` in `release-workflow-templates` describes.
     - Its `start` job has `actions: write`, to dispatch `release.yml`, which GitHub lets the workflow token do because a `workflow_dispatch` always starts a run, and `contents: write`, to delete the cut record.
-    - The release run's `claim` job has `contents: write`, to create and delete its claim, as `standalone-claim` in `release-workflow-templates` describes.
+    - The release run's `claim` job has `contents: write`, to create and delete its claim, a custom ref, as `standalone-claim` in `release-workflow-templates` describes. The claim and the cut record are custom refs so that the owner exempts only the in-flight mark, and on the release pull request route the release pull request branch and candidate marker, from the repository's branch rules, as `chain-custom-refs` describes.
     - The release run's `end` job and `abandon.yml` have `contents: write`, to delete the in-flight mark and the claim, and `actions: write`, to dispatch `version.yml`.
     - The `Stage` job of `build.yml` in a public repository also has `id-token: write` and `attestations: write`, and its OIDC token goes only to GitHub's attestation service, for the build provenance `build-provenance` in `release-workflow-templates` describes.
 
