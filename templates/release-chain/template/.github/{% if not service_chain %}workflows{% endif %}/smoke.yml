@@ -56,7 +56,11 @@ jobs:
     name: Download the staged files
     runs-on: ubuntu-latest
     permissions:
+{%- if 'github-release' in targets or 'homebrew' in targets %}
       contents: write # GitHub lists draft releases only to callers with push access.
+{%- else %}
+      contents: read # An Action that installs nothing from the GitHub Release reads no draft.
+{%- endif %}
     outputs:{% raw %}
       target: ${{ steps.select.outputs.target }}
       version: ${{ steps.select.outputs.version }}

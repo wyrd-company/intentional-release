@@ -459,6 +459,26 @@ describe("the standalone release's run", () => {
     );
   });
 
+  test("reads no draft in a render whose only target is the Action's major tag", () => {
+    const rendered = renderStandalone(["github-action-major-tag"]);
+    const smoke = workflowOf(rendered, "smoke.yml");
+    const release = workflowOf(rendered, "release.yml");
+    assert.deepEqual(smoke.jobs.download.permissions, { contents: "read" });
+    assert.deepEqual(
+      release.jobs["smoke-github-action-major-tag"].permissions,
+      {
+        contents: "read",
+      },
+    );
+    for (const targets of [["github-release"], ["homebrew"]]) {
+      assert.deepEqual(
+        workflowOf(renderStandalone(targets), "smoke.yml").jobs.download
+          .permissions,
+        { contents: "write" },
+        `${targets}`,
+      );
+    }
+  });
 });
 
 describe("the standalone Homebrew publisher", () => {
