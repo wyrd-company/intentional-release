@@ -15,7 +15,7 @@ static:
   - .github/actions/intentional-release/release-targets.jq
   - .github/actions/*/*/index.mjs
   - .github/actions/*/*/*.sh
-  - .github/actions/intentional-release/cut/action.yml
+  - .github/actions/*/cut/action.yml
   - .github/actions/intentional-release/describe/action.yml
   - .github/actions/*/stage/action.yml
 
