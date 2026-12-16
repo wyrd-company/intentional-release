@@ -1541,7 +1541,7 @@ describe("the secrets the rendered workflows pass", () => {
     });
   });
 
-  test("on the standalone chain are only the tap's key, passed to the Homebrew publisher", () => {
+  test("on the standalone chain are passed by name to Homebrew and the announcement", () => {
     assert.deepEqual(
       secretsPassed(
         renderIntentional({
@@ -1551,7 +1551,10 @@ describe("the secrets the rendered workflows pass", () => {
       ),
       {
         inherit: [],
-        named: { "release.yml publish-homebrew": ["FORMULAE_PUBLISH_KEY"] },
+        named: {
+          "release.yml publish-homebrew": ["FORMULAE_PUBLISH_KEY"],
+          "release.yml announce": ["INTENTIONAL_ANNOUNCEMENT_SECRET"],
+        },
       },
     );
   });
@@ -1639,7 +1642,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "c3744081f9004f8d531a7beaa301cedd8e1aefad27b8537b39b2e7613e5d6405",
+    "eac1f69f4e471329645c94d1e30ac20680e38798ed1afef9be46be0c805782a2",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1648,8 +1651,8 @@ const reviewedTemplate = {
     "4cf43607319fc3c41011772b570b587a8db97df8572e0c136beb86f34ec1238c",
   "template/.github/actions/intentional-release/builds/version.sh":
     "017a1e06305cf60eed54331d68894650daab0db661b6d4b302804ee79f5f567c",
-  "template/.github/actions/intentional-release/cut/hooks.sh":
-    "d1b085d75cc0a0f479049679fc6df7f297c5d5ec6ff65781c2287c512828b5f7",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/hooks.sh":
+    "d1d9453f743eae13dd864aa781b9022342e0262ee248f3768139387b3a00b264",
   "template/.github/actions/intentional-release/describe/action.yml":
     "89ea20c0953db42ac23336aa057d64555d942e64a3c3e99826934e5a7de270e0",
   "template/.github/actions/intentional-release/describe/describe.sh":
@@ -1674,6 +1677,8 @@ const reviewedTemplate = {
     "8498e3f228884ab26360adec2eb0d603d5cd02d9f125d0ba60831ab7c8f4b5de",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/cut.sh":
     "f51d640c46d0bc4893fc506d2a6b501c62b75e063ca7d7187979e16afdbbcc3f",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/hooks.sh":
+    "79f8926fa24c6ab910b31d2c6dcc7d935960191b3e68f29a09a80ef367807efa",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/standalone-refs.sh":
     "54256d5c55fe957a259b96387dca676f2be27ade1d6c63a56022b47d027feb7d",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/start/start.sh":
@@ -1683,9 +1688,9 @@ const reviewedTemplate = {
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/cut.sh":
     "03e53453a9a48481b2e6a5eec0c433e8175dcae823816669c975206466784fa6",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/claim.sh":
-    "3bc4e673075f095be4cb2eb6a6aabed88e8b2f71e78fef3d6e56af4cb77f251b",
+    "3b96e0774e75416759a6fc4389866cf64a3e19ccb82a61f4da0831bad03eb0e7",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/end.sh":
-    "0abf1147e09af28b196d190e2e5d634f5323b8164bca81ea70522c297b0fc69a",
+    "dace24dab3a69d9442c174c914de039c3cc3f7ad3e3d3bc853c1bf4eff971e37",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/refs.sh":
     "012d4475660058cfe032c70616dd7651808f2f51e1721c2b9a2e27664fda25a6",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/service.mjs":
@@ -1729,7 +1734,11 @@ const reviewedTemplate = {
   "template/.github/{% if not service_chain %}workflows{% endif %}/build.yml":
     "ac4c764e278642542dda4033cdba8dbfad1b3cc03973fe49b3b29c799e6965bd",
   "template/.github/{% if not service_chain %}workflows{% endif %}/release.yml":
-    "a2e4dd92542a033aa879f76e4634ee56d81ed64613823fb4d103183303630453",
+    "59df90d3e1be3d71123a0a692c67ae1aa42014d6ef754fe673513ff9111d6277",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/{% if announce %}announce.yml{% endif %}":
+    "e438f09d812c8dc4bbc6525a27731098045f027d2b13f84e962bca7c6a340e81",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/abandon.yml":
+    "9c8c459392e5ff36353d2e70954f2b930eaa09e2ef77321541aa433313e932cb",
   "template/.github/{% if not service_chain %}workflows{% endif %}/smoke.yml":
     "892a6da75cfe44a585f1297435148368056b2c8ef0c69b9dcebcc0b17a4d57a6",
   "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
@@ -5041,7 +5050,10 @@ describe("the standalone start", () => {
       },
     );
     assert.equal(claimed.status, 0, claimed.stdout + claimed.stderr);
-    assert.equal(readFileSync(output, "utf8"), "claimed=true\n");
+    assert.equal(
+      readFileSync(output, "utf8"),
+      `tags=${JSON.stringify({ app: tag })}\nclaimed=true\n`,
+    );
     assert.ok(hasRef(repo, claimRef(commit)));
     assert.equal(repo.at(inFlightRef), commit);
     // A cut while the release is in flight names the run that claimed it.
@@ -5172,7 +5184,7 @@ const checkHooks = (
     [
       join(
         template,
-        "template/.github/actions/intentional-release/cut/hooks.sh",
+        "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/hooks.sh",
       ),
       directory,
       phase,
@@ -5403,7 +5415,7 @@ describe("the hook check before a release is tagged", () => {
     const unreadablePlan = run("bash", [
       join(
         template,
-        "template/.github/actions/intentional-release/cut/hooks.sh",
+        "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/hooks.sh",
       ),
       directory,
       "direct",
@@ -5425,7 +5437,7 @@ describe("the hook check before a release is tagged", () => {
         const check = run("bash", [
           join(
             template,
-            "template/.github/actions/intentional-release/cut/hooks.sh",
+            "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/hooks.sh",
           ),
           directory,
           phase,

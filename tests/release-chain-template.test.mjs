@@ -502,7 +502,7 @@ describe("release chain template", () => {
       assert.equal("announced" in plan.workflows, announce, `${targets}`);
       assert.equal(
         workflowFiles.includes(".github/workflows/announce.yml"),
-        service && announce,
+        announce,
       );
     }
   });
@@ -583,6 +583,8 @@ describe("release chain template", () => {
       assert.deepEqual(
         paths.filter((path) => path.startsWith(".github/workflows/")),
         [
+          ".github/workflows/abandon.yml",
+          ".github/workflows/announce.yml",
           ".github/workflows/build.yml",
           ".github/workflows/publish-github-release.yml",
           ".github/workflows/publish-homebrew.yml",

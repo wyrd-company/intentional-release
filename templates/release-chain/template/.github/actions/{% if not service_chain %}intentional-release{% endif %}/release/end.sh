@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# The end job of the release's run on the standalone chain. Once every other
-# job of the run has succeeded, it ends the release, in order:
+# Ends or abandons a release on the standalone chain, in order:
 #
 # 1. It deletes the in-flight mark with a lease on the release's commit. A
 #    mark already gone has nothing to delete, and a mark at another commit
@@ -13,10 +12,11 @@
 # re-running the run's failed jobs repeats it: each step finds an earlier
 # attempt's work done and goes on.
 #
-# Runs in a checkout of the release's version tag, with GH_TOKEN holding a
-# token with contents write and actions write.
+# End runs at the dispatch tag. Abandon runs on the default branch and
+# resolves the version tag given by the maintainer to its commit. Both hold
+# a token with contents write and actions write in GH_TOKEN.
 #
-# Usage: end.sh <release> <default branch>
+# Usage: end.sh <release> <default branch> [abandon]
 set -euo pipefail
 
 # shellcheck source=/dev/null
@@ -24,7 +24,23 @@ source "$(dirname "${BASH_SOURCE[0]}")/refs.sh"
 
 release="${1:?the version tag of the release is required}"
 default_branch="${2:?the default branch is required}"
-commit="${GITHUB_SHA:?the release commit is required}"
+outcome=ended
+if [[ "${3:-}" == abandon ]]; then
+  if [[ "${GITHUB_REF:-}" != "refs/heads/$default_branch" ]]; then
+    release_notice error "Run abandon.yml on the default branch $default_branch."
+    exit 1
+  fi
+  tag="refs/tags/$release"
+  if ! git check-ref-format "$tag" ||
+    ! git_remote fetch --quiet --no-tags origin "$tag" ||
+    ! commit="$(git rev-parse --quiet --verify 'FETCH_HEAD^{commit}')"; then
+    release_notice error "Could not read the commit of the version tag $release from the repository."
+    exit 1
+  fi
+  outcome="was abandoned"
+else
+  commit="${GITHUB_SHA:?the release commit is required}"
+fi
 repository="${GITHUB_REPOSITORY:?the repository is required}"
 mark="$(in_flight_mark_ref)"
 claim="$(claim_ref "$commit")"
@@ -61,4 +77,4 @@ if ! dispatched="$(gh api --method POST "repos/$repository/actions/workflows/ver
   exit 1
 fi
 run_url="$(jq --raw-output '.html_url // empty' <<<"${dispatched:-null}" 2>/dev/null || true)"
-summary "The release $release ended. Started version.yml on $default_branch to cut the intents that merged meanwhile${run_url:+: $run_url}."
+summary "The release $release $outcome. Started version.yml on $default_branch to cut the intents that merged meanwhile${run_url:+: $run_url}."
