@@ -5018,6 +5018,63 @@ describe("the standalone start", () => {
     assert.deepEqual(repo.tagsAt(inFlightRef), ["1.0.1"]);
   });
 
+  test("starts a run of release.yml whose claim job takes the release the cut tagged", () => {
+    const { repo, cut } = cutRelease("6010");
+    const gh = fakeGh(repo, { reply: { workflow_run_id: 9130 } });
+    const started = startRelease(repo, cut, "6010", gh);
+    assert.equal(started.status, 0, started.stdout + started.stderr);
+    const dispatch = JSON.parse(readFileSync(gh.files.body, "utf8"));
+    // The dispatch sends exactly the inputs release.yml declares.
+    const declared = readYaml(
+      join(repo.checkout(), ".github/workflows/release.yml"),
+      ".on.workflow_dispatch.inputs",
+    );
+    assert.deepEqual(
+      Object.keys(dispatch.inputs).sort(),
+      Object.keys(declared).sort(),
+    );
+    // The run's claim job, at the ref and commit the dispatch names, with the
+    // inputs it sends.
+    const tag = dispatch.ref.replace(/^refs\/tags\//, "");
+    const commit = repo.at(`${dispatch.ref}^{commit}`);
+    const output = summaryFile(repo, "claim-output");
+    const claimed = run(
+      "bash",
+      [
+        ".github/actions/intentional-release/release/claim.sh",
+        dispatch.inputs.release,
+        dispatch.inputs.plan,
+      ],
+      {
+        cwd: repo.checkout(tag),
+        env: {
+          GITHUB_REF: dispatch.ref,
+          GITHUB_SHA: commit,
+          GITHUB_RUN_ID: "9130",
+          GITHUB_REPOSITORY: "example/app",
+          GITHUB_OUTPUT: output,
+          GITHUB_STEP_SUMMARY: summaryFile(repo, "claim-summary"),
+          GH_TOKEN: "token",
+        },
+      },
+    );
+    assert.equal(claimed.status, 0, claimed.stdout + claimed.stderr);
+    assert.equal(readFileSync(output, "utf8"), "claimed=true\n");
+    assert.ok(hasRef(repo, claimRef(commit)));
+    assert.equal(repo.at(inFlightRef), commit);
+    // A cut while the release is in flight names the run that claimed it.
+    repo.change("app", "minor", "Add a feature.");
+    const held = summaryFile(repo, "held");
+    const again = repo.cut("direct", {
+      env: { GITHUB_REPOSITORY: "example/app", GITHUB_STEP_SUMMARY: held },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.match(
+      readFileSync(held, "utf8"),
+      /Its run is https:\/\/github\.com\/example\/app\/actions\/runs\/9130\./,
+    );
+  });
+
   test("fails and keeps the cut record, naming it, when the dispatch fails", () => {
     const { repo, cut } = cutRelease("6002");
     const gh = fakeGh(repo, { fail: "HTTP 500" });
