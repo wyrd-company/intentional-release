@@ -39,7 +39,8 @@ jobs:
     permissions:
       contents: write # creates and deletes the release's claim, a custom ref
     outputs:{% raw %}
-      claimed: ${{ steps.claim.outputs.claimed }}{% endraw %}
+      claimed: ${{ steps.claim.outputs.claimed }}
+      tags: ${{ steps.claim.outputs.tags }}{% endraw %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -64,7 +65,7 @@ jobs:
       release: ${{ inputs.release }}{% endraw %}
 {#- The calling jobs of the smoke tests and publishers, one of each for each
     publish target, in the plan's order. #}
-{%- set jobs = namespace(smoke=[], publish=[]) %}
+{%- set jobs = namespace(smoke=[], publish=[], hook=[]) %}
 {%- for target in plan_targets %}
 {%- set jobs.smoke = jobs.smoke + ["smoke-" ~ target.name] %}
 {%- set jobs.publish = jobs.publish + ["publish-" ~ target.name] %}
@@ -115,9 +116,60 @@ jobs:
 {%- endif %}
 {%- endfor %}
 
+{%- for hook in hooks %}
+{%- set parts = hook | split(" ") | list %}
+{%- set name = parts[0] %}
+{#- GitHub job IDs allow underscores and hyphens, but not periods. #}
+{%- set id = "hook-" ~ (name | replace("_", "__") | replace(".", "_d")) %}
+{%- set jobs.hook = jobs.hook + [id] %}
+{%- set follows = ((parts | select("startingwith", "follows=") | first) or "follows=")[8:] | split(",") | reject("eq", "") | list %}
+{%- set followed = namespace(jobs=[]) %}
+{%- for target in follows %}
+{%- set followed.jobs = followed.jobs + ["publish-" ~ target] %}
+{%- endfor %}
+{%- set tag_input = ((parts | select("startingwith", "tag-input=") | first) or "tag-input=")[10:] %}
+{%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | split(",") | list %}
+{%- set hook_secrets = ((parts | select("startingwith", "secrets=") | first) or "secrets=")[8:] | split(",") | reject("eq", "") | map("upper") | list %}
+
+  {{ id }}:
+    needs: [{{ (["claim", "build"] + jobs.smoke + followed.jobs) | join(", ") }}]
+    if: >-{% raw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      {% endraw %}fromJSON(inputs.plan).hooks[{{ name | tojson | replace('"', "'") }}].release_unit == {{ parts[2] | tojson | replace('"', "'") }}
+    permissions:
+{%- for permission in permissions %}
+      {{ permission | split(":") | first }}: {{ permission | split(":") | last }}
+{%- endfor %}
+    uses: ./.github/workflows/{{ parts[1] }}
+{%- if tag_input %}
+    with:
+      {{ tag_input | tojson }}: {% raw %}${{ fromJSON(needs.claim.outputs.tags)[{% endraw %}{{ parts[2] | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+{%- endif %}
+{%- if hook_secrets %}
+    secrets:
+{%- for secret in hook_secrets %}
+      {{ secret }}: {% raw %}${{ secrets.{% endraw %}{{ secret }}{% raw %} }}{% endraw %}
+{%- endfor %}
+{%- endif %}
+{%- endfor %}
+{%- if announce %}
+
+  announce:
+    needs: [{{ (["claim", "build"] + jobs.smoke + jobs.publish + jobs.hook) | join(", ") }}]
+    if: >-{% raw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/announce.yml
+    with:{% raw %}
+      release: ${{ inputs.release }}{% endraw %}
+    secrets:{% raw %}
+      INTENTIONAL_ANNOUNCEMENT_SECRET: ${{ secrets.INTENTIONAL_ANNOUNCEMENT_SECRET }}{% endraw %}
+{%- endif %}
+
   end:
     name: End the release
-    needs: [{{ (["claim", "build"] + jobs.smoke + jobs.publish) | join(", ") }}]
+    needs: [{{ (["claim", "build"] + jobs.smoke + jobs.publish + jobs.hook + (["announce"] if announce else [])) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}
     runs-on: ubuntu-latest

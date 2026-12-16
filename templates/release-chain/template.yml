@@ -415,7 +415,7 @@ interview:
     type: confirm
     prompt: Announce each release once every target serves it?
     description: >-
-      announce.yml runs last, once the service has seen the release at every publish target.
+      announce.yml runs after every publish target and release hook has succeeded.
     default: true
 
   - id: announce_recipe
@@ -433,13 +433,16 @@ interview:
     type: text
     prompt: Name a workflow of this repository's own to run in each release as a release hook (empty to finish)
     description: >-
-      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes{% if service_chain %} below the Proven level{% endif %}. Name it here, and {% if service_chain %}Intentional Release runs it as a step of each release instead, at the version tag of its release unit, once publishing may start{% else %}release.yml calls it during each release that carries its release unit{% endif %}. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; {% if not service_chain %}tag-input= and the optional workflow input that takes the hook's own unit tag; {% endif %}and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, each scope once, contents:read when you name none. id-token takes write or none, and models read or none. Then, optionally, secrets= and the repository or organization secrets its workflow reads, separated by commas, each once. {% if service_chain %}run-<hook>.yml{% else %}release.yml{% endif %} passes it those secrets by name and no others, and none when you name none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read secrets=DOCS_DEPLOY_KEY. The setup list then says what to change in each workflow.
+      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes{% if service_chain %} below the Proven level{% endif %}. Name it here, and {% if service_chain %}Intentional Release runs it as a step of each release instead, at the version tag of its release unit, once publishing may start{% else %}release.yml calls it during each release that carries its release unit{% endif %}. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; {% if not service_chain %}tag-input= and the optional workflow input that takes the hook's own unit tag; {% endif %}and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, each scope once, contents:read when you name none. id-token takes write or none, and models read or none. Then, optionally, secrets= and the repository or organization secrets its workflow reads, separated by commas, each once. {% if service_chain %}run-<hook>.yml{% else %}release.yml{% endif %} passes it those secrets by name and no others, and none when you name none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read secrets=DOCS_DEPLOY_KEY. The setup list then says what to change in each workflow.{% if service_chain %} When switching from the standalone chain, remove any tag-input= options. The service dispatches each hook at its own release unit's tag, which it reads from github.ref_name.{% endif %}
     loop:
       min: 0
     default: []
     validate:
       regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
+  - flow: stop
+    label: The standalone chain allows at most 44 release hooks. Start the interview again and name at most 44 hooks.
+    when: not service_chain and hooks | length > 44
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
   - id: hook_workflows

@@ -138,9 +138,8 @@ export const render = (
 
 // Checks the workflows rendered in the folder given with actionlint, which
 // also runs ShellCheck on their run: scripts. actionlint 1.7.12 does not know
-// the concurrency key queue, which the standalone version.yml and release.yml
-// set and GitHub accepts (rhysd/actionlint#654), so that one message is
-// ignored.
+// the concurrency key queue, which standalone workflows set and GitHub
+// accepts (rhysd/actionlint#654), so that one message is ignored.
 export const actionlint = (directory) => {
   const result = spawnSync(
     "actionlint",

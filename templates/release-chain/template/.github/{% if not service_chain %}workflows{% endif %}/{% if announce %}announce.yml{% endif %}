@@ -1,0 +1,61 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+name: Announce release
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: The dispatch tag of the release.
+        required: true
+        type: string
+    secrets:
+      INTENTIONAL_ANNOUNCEMENT_SECRET:
+        description: An optional credential for the announcement action.
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  announce:
+    name: Announce
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - id: announcement
+        name: Prepare announcement inputs
+        env:{% raw %}
+          NOTES: ${{ steps.describe.outputs.notes }}
+          STAGING_TAG: ${{ steps.describe.outputs.staging-tag }}
+          TARGETS: ${{ steps.describe.outputs.targets }}{% endraw %}
+        run: |
+          url=""
+          if jq -e 'index("github-release") != null' <<<"$TARGETS" >/dev/null; then
+            encoded_tag="$(jq -rn --arg tag "$STAGING_TAG" '$tag | @uri')"
+            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$encoded_tag"
+          fi
+          delimiter="$(openssl rand -hex 16)"
+          {
+            printf 'url=%s\nnotes<<%s\n' "$url" "$delimiter"
+            cat -- "$NOTES"
+            printf '\n%s\n' "$delimiter"
+          } >>"$GITHUB_OUTPUT"
+      - name: Send the announcement
+        uses: {{ announce_recipe | tojson }}
+        env:{% raw %}
+          INTENTIONAL_ANNOUNCEMENT_SECRET: ${{ secrets.INTENTIONAL_ANNOUNCEMENT_SECRET }}
+        with:
+          release: ${{ inputs.release }}
+          release-url: ${{ steps.announcement.outputs.url }}
+          notes: ${{ steps.announcement.outputs.notes }}{% endraw %}

@@ -20,8 +20,8 @@
 # token with contents write.
 #
 # Usage: claim.sh <release> <plan>
-# Writes claimed=true or claimed=false to $GITHUB_OUTPUT, and to the job
-# summary why it claimed nothing.
+# Writes claimed=true or claimed=false to $GITHUB_OUTPUT. A claim also
+# outputs each release unit's tag for the hook calls.
 set -euo pipefail
 
 # shellcheck source=/dev/null
@@ -98,5 +98,7 @@ if [[ "$at" != "$commit" ]]; then
   claim_nothing "The release $release at $commit ended or was abandoned while this run claimed it, so this run claims nothing."
 fi
 
+tags="$(jq --compact-output '.units | map({key: .id, value: .tag}) | from_entries' <<<"$plan")"
+printf 'tags=%s\n' "$tags" >>"${GITHUB_OUTPUT:-/dev/null}"
 claimed true
 summary "This run claimed the release $release at $commit."
