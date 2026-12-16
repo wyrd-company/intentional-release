@@ -585,6 +585,7 @@ describe("release chain template", () => {
           ...(requires_pull_requests
             ? [".github/workflows/release-contents.yml"]
             : []),
+          ".github/workflows/version.yml",
         ],
       );
       assert.equal(

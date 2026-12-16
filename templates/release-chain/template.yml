@@ -11,6 +11,7 @@ schemas: schemas
 static:
   - .github/actions/*/service.mjs
   - .github/actions/intentional-release/branch-refs.sh
+  - .github/actions/*/standalone-refs.sh
   - .github/actions/*/publish/older-anchors.mjs
   - .github/actions/intentional-release/release-targets.jq
   - .github/actions/*/*/index.mjs
