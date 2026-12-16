@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
@@ -10,6 +11,7 @@ import {
   intentionalModel,
   render,
   setupList,
+  standaloneActions,
   template,
 } from "./fixtures/release-chain/render.mjs";
 
@@ -486,7 +488,7 @@ describe("release chain template", () => {
       for (const name of offered) {
         assert.equal(
           workflowFiles.includes(`.github/workflows/publish-${name}.yml`),
-          service && targets.includes(name),
+          targets.includes(name),
         );
       }
       for (const name of targets) {
@@ -581,20 +583,28 @@ describe("release chain template", () => {
       assert.deepEqual(
         paths.filter((path) => path.startsWith(".github/workflows/")),
         [
+          ".github/workflows/build.yml",
+          ".github/workflows/publish-github-release.yml",
+          ".github/workflows/publish-homebrew.yml",
           ".github/workflows/rehearse.yml",
           ...(requires_pull_requests
             ? [".github/workflows/release-contents.yml"]
             : []),
+          ".github/workflows/release.yml",
+          ".github/workflows/smoke.yml",
           ".github/workflows/version.yml",
         ],
       );
       assert.equal(
         paths.some((path) =>
-          /\/intentional-release\/(?:report\/|verify\/|service\.mjs)/.test(
-            path,
-          ),
+          /\/intentional-release\/(?:report|verify)\//.test(path),
         ),
         false,
+      );
+      // The stage action's helpers, which call no service.
+      assert.equal(
+        run.text(".github/actions/intentional-release/service.mjs"),
+        readFileSync(join(standaloneActions, "service.mjs"), "utf8"),
       );
 
       const setup = setupList(run.result).join("\n");
