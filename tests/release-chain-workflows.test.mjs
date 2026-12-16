@@ -1701,11 +1701,11 @@ const reviewedTemplate = {
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/cut.sh":
     "03e53453a9a48481b2e6a5eec0c433e8175dcae823816669c975206466784fa6",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/claim.sh":
-    "5d0756816c1d33889587f67ab0ec4910c90df907128ec638515edaa4fe1bdce4",
+    "3bc4e673075f095be4cb2eb6a6aabed88e8b2f71e78fef3d6e56af4cb77f251b",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/end.sh":
     "0abf1147e09af28b196d190e2e5d634f5323b8164bca81ea70522c297b0fc69a",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/refs.sh":
-    "a70a4c6a28a1847c6eca0de9a48e60c415b361d7dc503804a667749379f42673",
+    "012d4475660058cfe032c70616dd7651808f2f51e1721c2b9a2e27664fda25a6",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/service.mjs":
     "dc87b11990621713bceeb576303a22804b33fc6a5e8fe1a67fbbcd13568234b8",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/staged/check-draft.sh":

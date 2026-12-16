@@ -77,7 +77,7 @@ else
     exit 1
   fi
   git_remote fetch --quiet --no-tags origin "$claim"
-  holder="$(git log -1 --format=%s FETCH_HEAD | sed -n 's/^Claim release .* for workflow run \([0-9][0-9]*\)$/\1/p')"
+  holder="$(recorded_run_id FETCH_HEAD)"
   if [[ -z "$holder" ]]; then
     echo "::error::$claim exists and records no workflow run. The refs under refs/intentional-release/ are the release chain's; delete it with git push origin :$claim once no run of the release is in progress, then re-run the failed jobs."
     exit 1
