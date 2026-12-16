@@ -1749,7 +1749,7 @@ const reviewedTemplate = {
   "template/.github/{% if not service_chain %}workflows{% endif %}/release.yml":
     "00c720019eeb90d57602bbdba691b49dac7c69ac5a31ce40363f1f00992e4c89",
   "template/.github/{% if not service_chain %}workflows{% endif %}/smoke.yml":
-    "477b9ee0eba9fe41add0756e68924d8743108346303cae3ea7d73a68778ab397",
+    "e59f7b25c6da92bf3446c42070c1cd00174644ef2335d48787b7e37e5dc58bfe",
   "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
     "ec6a9b6b78508940cd33ff166bb4f03b5e2adcc3f455746b764d8b1cc0274fc2",
   "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":

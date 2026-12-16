@@ -60,6 +60,7 @@ jobs:
     outputs:{% raw %}
       target: ${{ steps.select.outputs.target }}
       version: ${{ steps.select.outputs.version }}
+      archives: ${{ steps.select.outputs.archives }}
       staging-tag: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
@@ -95,7 +96,12 @@ jobs:
             homebrew)
               files="$(jq -c '[.consumer_path.path | split("/") | last]' <<<"$settings")"
 {%- if 'github-release' in targets and homebrew_from_release %}
-              archives=true
+              # The formula installs the GitHub Release's archives: this
+              # release's staged ones when it carries the GitHub Release, and
+              # otherwise those an earlier release published.
+              if jq -e 'index("github-release") != null' <<<"$TARGETS" >/dev/null; then
+                archives=true
+              fi
 {%- endif %}
               ;;
 {%- endif %}
@@ -204,7 +210,7 @@ jobs:
         env:{% raw %}
           STAGING_TAG: ${{ needs.download.outputs.staging-tag }}{% endraw %}
 {%- if 'github-release' in targets and homebrew_from_release %}{% raw %}
-          INTENTIONAL_RELEASE_FILES: ${{ runner.temp }}/staged/github-release{% endraw %}
+          INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
 {%- endif %}
         run: bash .github/actions/intentional-release/download/smoke-homebrew.sh
 {%- endif %}
