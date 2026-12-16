@@ -110,6 +110,17 @@ jobs:
           fi
           install -D -m 0644 -- "$RUNNER_TEMP/homebrew-formula/${FORMULA##*/}" "$FORMULA"
           git add -- "$FORMULA"
+          # The tap's Git attributes can change a file as Git stores it, such
+          # as its line endings, so the formula is pushed only as the blob of
+          # the bytes the smoke test tested and the download job checked.
+          checked="$(git hash-object --no-filters -- "$RUNNER_TEMP/homebrew-formula/${FORMULA##*/}")"
+          holds_checked() {
+            if [[ "$(git rev-parse "$1:$FORMULA")" != "$checked" ]]; then
+              echo "::error::The tap's Git attributes change $FORMULA as Git stores it, so the tap would not hold the formula the smoke test tested. Have the tap store $FORMULA byte for byte, such as with the .gitattributes line '$FORMULA -text', then re-run the failed jobs of the release's run."
+              exit 1
+            fi
+          }
+          holds_checked ""
           if git diff --cached --quiet -- "$FORMULA"; then
             echo "The tap's formula already matches the staged file."
             exit 0
@@ -123,6 +134,7 @@ jobs:
           ref="$(git symbolic-ref HEAD)"
           attempts=5
           for ((attempt = 1; ; attempt++)); do
+            holds_checked HEAD
             if pushed="$(git push --porcelain origin "HEAD:$ref" 2>&1)"; then
               echo "$pushed"
               exit 0
