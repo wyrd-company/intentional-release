@@ -15,9 +15,9 @@ on:
   # Sent by the end of a release and by abandon.yml, on the default branch.
   workflow_dispatch:
 
-# One cut runs at a time. Every run that waits stays pending, in the order it
-# started waiting, so a run for an older commit, whose CI ended later, cannot
-# replace the run for the default branch's tip.
+# One cut runs at a time. GitHub keeps up to 100 waiting runs pending, in the
+# order they started waiting, so a run for an older commit, whose CI ended
+# later, cannot replace the run for the default branch's tip.
 concurrency:
   group: intentional-release-version
   cancel-in-progress: false
