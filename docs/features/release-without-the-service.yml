@@ -114,4 +114,4 @@ rules:
         steps:
           - given: The repository is public, and a release has published its GitHub Release.
           - when: A user downloads an archive from the GitHub Release and runs `gh attestation verify` on it for the repository.
-          - then: The verification names the release's build workflow and tagged commit.
+          - then: The verification names the release workflow and the tagged commit, with the build workflow as the signer.
