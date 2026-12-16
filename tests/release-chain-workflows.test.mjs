@@ -4778,26 +4778,56 @@ describe("the standalone cut", () => {
     ]);
   });
 
-  test("a run for an older commit whose CI ended late cuts nothing, and the run queued behind it cuts the tip", () => {
-    const repo = standaloneRepository();
-    repo.change("app", "patch", "Fix the app.");
-    const older = repo.checkout();
-    repo.change("app", "minor", "Add a feature.");
-    const tip = repo.at("main");
-    // The queue runs the older commit's run first, then the tip's.
-    const stale = repo.cut("direct", { directory: older });
-    assert.equal(stale.status, 0, stale.stdout + stale.stderr);
-    assert.deepEqual(stale.outputs, {});
-    assert.match(
-      stale.stdout,
-      /has moved on from .* to .*; the run for its newer commit cuts instead\./,
-    );
-    assert.equal(repo.at("main"), tip);
-    assert.equal(hasRef(repo, inFlightRef), false);
-    const cut = repo.cut("direct", { directory: repo.checkout(tip) });
-    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
-    assert.equal(cut.outputs.release, "1.1.0");
-    assert.equal(repo.at("main^1"), tip);
+  test("the queued runs for an older commit and the tip cut the tip once, in either order", () => {
+    const setup = () => {
+      const repo = standaloneRepository();
+      repo.change("app", "patch", "Fix the app.");
+      const older = repo.checkout();
+      repo.change("app", "minor", "Add a feature.");
+      return { repo, older, tip: repo.at("main") };
+    };
+
+    // CI for the older commit ended after CI for the tip, so the older
+    // commit's run waits behind the tip's.
+    {
+      const { repo, older, tip } = setup();
+      const cut = repo.cut("direct", { directory: repo.checkout(tip) });
+      assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+      assert.equal(cut.outputs.release, "1.1.0");
+      const released = repo.at("main");
+      assert.equal(repo.at("main^1"), tip);
+      const summary = summaryFile(repo, "late");
+      const late = repo.cut("direct", {
+        directory: older,
+        env: { GITHUB_STEP_SUMMARY: summary },
+      });
+      assert.equal(late.status, 0, late.stdout + late.stderr);
+      assert.deepEqual(late.outputs, {});
+      assert.match(
+        readFileSync(summary, "utf8"),
+        /The release 1\.1\.0 is in flight/,
+      );
+      assert.equal(repo.at("main"), released);
+      assert.deepEqual(repo.tagsAt("main"), ["1.1.0"]);
+    }
+
+    // CI for the older commit ended first, so its run comes first.
+    {
+      const { repo, older, tip } = setup();
+      const stale = repo.cut("direct", { directory: older });
+      assert.equal(stale.status, 0, stale.stdout + stale.stderr);
+      assert.deepEqual(stale.outputs, {});
+      assert.match(
+        stale.stdout,
+        /has moved on from .* to .*; the run for its newer commit cuts instead\./,
+      );
+      assert.equal(repo.at("main"), tip);
+      assert.equal(hasRef(repo, inFlightRef), false);
+      const cut = repo.cut("direct", { directory: repo.checkout(tip) });
+      assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+      assert.equal(cut.outputs.release, "1.1.0");
+      assert.equal(repo.at("main^1"), tip);
+    }
   });
 
   test("tags a release whose dispatch inputs are 65,535 characters, and refuses one of 65,536", () => {
