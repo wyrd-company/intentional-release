@@ -352,16 +352,18 @@ report_in_flight() {
 
 # A dispatched run cuts only once CI's newest run for a push of the commit
 # it checked out has succeeded, as a run CI's success started does, and
-# otherwise exits.
+# otherwise exits. The runs of every workflow for the commit are read, every
+# page of them, and matched by the CI workflow's name.
 cut_after_ci() {
   local commit="$1" runs latest status conclusion url
-  if ! runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" \
+  if ! runs="$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/actions/runs" \
     -f event=push -f branch="$default_branch" -f head_sha="$commit" -F per_page=100)"; then
     echo "Could not read the runs of $CI_WORKFLOW for $commit." >&2
     exit 1
   fi
-  latest="$(jq --compact-output --arg name "$CI_WORKFLOW" \
-    '[.workflow_runs[] | select(.name == $name)] | sort_by(.created_at, .id) | last // empty' <<<"$runs")"
+  # gh writes each page as a JSON object of its own.
+  latest="$(jq --slurp --compact-output --arg name "$CI_WORKFLOW" \
+    '[.[].workflow_runs[] | select(.name == $name)] | sort_by(.created_at, .id) | last // empty' <<<"$runs")"
   if [[ -z "$latest" ]]; then
     echo "$CI_WORKFLOW has no run for a push of $commit, so this run cuts nothing. The cut that follows a passing run of $CI_WORKFLOW cuts."
     exit 0

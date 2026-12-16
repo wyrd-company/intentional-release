@@ -1665,7 +1665,7 @@ const reviewedTemplate = {
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/action.yml":
     "8498e3f228884ab26360adec2eb0d603d5cd02d9f125d0ba60831ab7c8f4b5de",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/cut.sh":
-    "ad58c5cbb9006051cb79d063ae780dc2546f32eeb1fc711811b949139198e2b8",
+    "fe7b1ec6bc6b43ea795deb832aac786f50c68e78e627af038288562d6f36571b",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/standalone-refs.sh":
     "54256d5c55fe957a259b96387dca676f2be27ade1d6c63a56022b47d027feb7d",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/start/start.sh":
@@ -4187,24 +4187,40 @@ const standaloneRepository = (options = {}) =>
   repository({ targets: standaloneTargets, ...options });
 
 // A gh that answers the runs of the repository's workflows and the dispatch
-// of release.yml, and records what it was asked and sent.
-const fakeGh = (repo, { runs = [], reply, fail } = {}) => {
+// of release.yml, and records what it was asked and sent. It gives the pages
+// of runs one after another when asked to --paginate, and the first page
+// otherwise, as gh does; reply is the dispatch's reply, as text or as JSON.
+const fakeGh = (repo, { runs = [], pages = [runs], reply = {}, fail } = {}) => {
   const bin = mkdtempSync(join(repo.root, "gh-"));
   const files = {
     log: join(bin, "log"),
     body: join(bin, "body.json"),
-    runs: join(bin, "runs.json"),
+    pages: mkdtempSync(join(repo.root, "gh-pages-")),
     reply: join(bin, "reply.json"),
   };
   writeFileSync(files.log, "");
-  writeFileSync(files.runs, JSON.stringify({ workflow_runs: runs }));
-  writeFileSync(files.reply, JSON.stringify(reply ?? {}));
+  pages.forEach((page, index) => {
+    writeFileSync(
+      join(files.pages, `page-${index + 1}.json`),
+      JSON.stringify({ workflow_runs: page }),
+    );
+  });
+  writeFileSync(
+    files.reply,
+    typeof reply === "string" ? reply : JSON.stringify(reply),
+  );
   writeFileSync(
     join(bin, "gh"),
     `#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"$GH_LOG"
 case " $* " in
-  *" --method GET "*"/actions/runs "*) cat "$GH_RUNS" ;;
+  *" --method GET "*"/actions/runs "*)
+    if [[ " $* " == *" --paginate "* ]]; then
+      cat "$GH_PAGES"/page-*.json
+    else
+      cat "$GH_PAGES/page-1.json"
+    fi
+    ;;
   *"/actions/workflows/release.yml/dispatches "*)
     cat >"$GH_BODY"
     if [[ -n "\${GH_FAIL:-}" ]]; then
@@ -4219,12 +4235,13 @@ esac
     { mode: 0o755 },
   );
   return {
+    bin,
     files,
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       GH_LOG: files.log,
       GH_BODY: files.body,
-      GH_RUNS: files.runs,
+      GH_PAGES: files.pages,
       GH_REPLY: files.reply,
       GH_FAIL: fail ?? "",
       GITHUB_REPOSITORY: "example/app",
@@ -4619,8 +4636,8 @@ describe("the standalone cut", () => {
     const repo = standaloneRepository();
     repo.change("app", "patch", "Fix the app.");
     const head = repo.at("main");
-    const dispatched = (runs) => {
-      const gh = fakeGh(repo, { runs });
+    const dispatched = (pages) => {
+      const gh = fakeGh(repo, { pages });
       const cut = repo.cut("direct", {
         env: {
           ...gh.env,
@@ -4631,6 +4648,7 @@ describe("the standalone cut", () => {
       assert.equal(cut.status, 0, cut.stdout + cut.stderr);
       const asked = readFileSync(gh.files.log, "utf8");
       for (const field of [
+        "--paginate",
         "event=push",
         "branch=main",
         `head_sha=${head}`,
@@ -4639,33 +4657,53 @@ describe("the standalone cut", () => {
         assert.ok(asked.includes(field), `${field} in ${asked}`);
       return cut;
     };
-    for (const [runs, said] of [
-      [[], /CI has no run for a push of/],
+    // GitHub lists the newest run first; the cut does not rely on the order.
+    for (const [pages, said] of [
+      [[[]], /CI has no run for a push of/],
       [
         [
-          ciRun(1, head, "completed", "success"),
-          ciRun(2, head, "in_progress", null),
+          [
+            ciRun(1, head, "completed", "success"),
+            ciRun(2, head, "in_progress", null),
+          ],
         ],
-        /CI is in_progress for .*The run its success starts cuts\./,
+        /CI is in_progress for .*runs\/2\), so this run cuts nothing\. The run its success starts cuts\./,
       ],
       [
         [
-          ciRun(3, head, "completed", "success"),
-          ciRun(4, head, "completed", "failure"),
-          ciRun(5, head, "completed", "success", "Lint"),
+          [
+            ciRun(9, head, "queued", null),
+            ciRun(8, head, "completed", "success"),
+          ],
+        ],
+        /CI is queued for .*runs\/9\)/,
+      ],
+      [
+        [
+          [
+            ciRun(5, head, "completed", "success", "Lint"),
+            ciRun(4, head, "completed", "failure"),
+            ciRun(3, head, "completed", "success"),
+          ],
         ],
         /CI ended failure for .*runs\/4\)/,
       ],
     ]) {
-      const cut = dispatched(runs);
+      const cut = dispatched(pages);
       assert.deepEqual(cut.outputs, {});
       assert.match(cut.stdout, said);
       assert.equal(repo.at("main"), head);
       assert.equal(hasRef(repo, inFlightRef), false);
     }
+    // A full first page of other workflows' runs, and CI's on the second.
     const cut = dispatched([
-      ciRun(6, head, "completed", "failure"),
-      ciRun(7, head, "completed", "success"),
+      Array.from({ length: 100 }, (_, index) =>
+        ciRun(200 - index, head, "completed", "success", "Lint"),
+      ),
+      [
+        ciRun(7, head, "completed", "success"),
+        ciRun(6, head, "completed", "failure"),
+      ],
     ]);
     assert.match(cut.stdout, /CI succeeded for .*runs\/7/);
     assert.equal(cut.outputs.release, "1.0.1");
