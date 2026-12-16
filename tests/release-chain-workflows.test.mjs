@@ -1669,7 +1669,7 @@ const reviewedTemplate = {
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/standalone-refs.sh":
     "54256d5c55fe957a259b96387dca676f2be27ade1d6c63a56022b47d027feb7d",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/start/start.sh":
-    "0e940a2c8ada54e5b584f89783af0efea722b0e3686e646271069673324d9b1c",
+    "534a04245e03f4615d763e03e100ce44a4c5e37b27a5cf2e91df1036a00a9e43",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/action.yml":
     "7563df803f31221ab236cb4b21c21fcffe16f567e0bb7186ceb26f0ba0be4b2b",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/cut.sh":
@@ -4902,6 +4902,31 @@ describe("the standalone start", () => {
       started.summary,
     );
     assert.equal(repo.at(cutRecordRef("6002")), cut.outputs["cut-record"]);
+  });
+
+  test("fails and keeps the cut record, naming it, when the dispatch's reply names no run", () => {
+    for (const [reply, runId] of [
+      ["", "6101"],
+      ["<html>not JSON</html>", "6102"],
+      ['{"run_url":"https://api.github.com/x"}', "6103"],
+      ['{"workflow_run_id":"9125"}', "6104"],
+    ]) {
+      const { repo, cut } = cutRelease(runId);
+      const started = startRelease(repo, cut, runId, fakeGh(repo, { reply }));
+      assert.equal(started.status, 1, started.stdout + started.stderr);
+      assert.match(
+        started.summary,
+        /The dispatch of release\.yml for 1\.0\.1 returned no run ID/,
+      );
+      assert.match(started.summary, /Re-run failed jobs/);
+      assert.ok(
+        started.summary.includes(
+          `git push origin :refs/intentional-release/cut/${runId}`,
+        ),
+        started.summary,
+      );
+      assert.equal(repo.at(cutRecordRef(runId)), cut.outputs["cut-record"]);
+    }
   });
 
   test("warns and names the cut record it could not delete once the run started", () => {
