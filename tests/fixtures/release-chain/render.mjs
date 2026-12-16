@@ -136,6 +136,29 @@ export const render = (
   return { exit: toha.status, result, root, target, read, text };
 };
 
+// Checks the workflows rendered in the folder given with actionlint, which
+// also runs ShellCheck on their run: scripts. actionlint 1.7.12 does not know
+// the concurrency key queue, which the standalone version.yml and release.yml
+// set and GitHub accepts (rhysd/actionlint#654), so that one message is
+// ignored.
+export const actionlint = (directory) => {
+  const result = spawnSync(
+    "actionlint",
+    [
+      "-no-color",
+      "-ignore",
+      'unexpected key "queue" for "concurrency" section',
+    ],
+    { cwd: directory, encoding: "utf8" },
+  );
+  assert.ifError(result.error);
+  assert.equal(
+    result.status,
+    0,
+    `actionlint: ${result.stdout}${result.stderr}`,
+  );
+};
+
 export const applied = (answers, options) => {
   const run = render(answers, options);
   assert.equal(

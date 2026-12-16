@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
+  actionlint,
   actionsRenderedFor,
   applied,
   intentionalAnswers,
@@ -103,23 +104,6 @@ const permissionsAskedFor = (workflow) => {
     }
   }
   return asked;
-};
-
-const actionlint = (directory) => {
-  const result = run(
-    "actionlint",
-    [
-      "-no-color",
-      "-ignore",
-      'unexpected key "queue" for "concurrency" section',
-    ],
-    { cwd: directory },
-  );
-  assert.equal(
-    result.status,
-    0,
-    `actionlint: ${result.stdout}${result.stderr}`,
-  );
 };
 
 const targetSets = [];

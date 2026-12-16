@@ -15,6 +15,7 @@ import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { RELEASE_JOB_NAMES } from "../src/github/run.ts";
 import {
+  actionlint,
   actionsRenderedFor,
   applied,
   filesIn,
@@ -154,25 +155,6 @@ const stepScript = (workflow, name) => {
     script.push(line.slice(indent));
   }
   return script.join("\n");
-};
-
-// actionlint 1.7.12 does not know the concurrency key queue, which the
-// standalone release.yml sets and GitHub accepts (rhysd/actionlint#654).
-const actionlint = (directory) => {
-  const result = run(
-    "actionlint",
-    [
-      "-no-color",
-      "-ignore",
-      'unexpected key "queue" for "concurrency" section',
-    ],
-    { cwd: directory },
-  );
-  assert.equal(
-    result.status,
-    0,
-    `actionlint: ${result.stdout}${result.stderr}`,
-  );
 };
 
 const assertSagaJobNames = (rendered) => {
