@@ -368,7 +368,7 @@ describe("the standalone release's run", () => {
     });
   });
 
-  test("publishes the formula with the service chain's push, telling the person to re-run failed jobs", () => {
+  test("publishes the formula with the service chain's push, checking the blob it pushes and telling the person to re-run failed jobs", () => {
     const pushStep = (rendered) =>
       workflowOf(rendered, "publish-homebrew.yml").jobs.publish.steps.find(
         (step) => step.name === "Commit and push the staged formula",
@@ -378,19 +378,93 @@ describe("the standalone release's run", () => {
       applied({ release_model: intentionalModel, ...intentionalAnswers }),
     );
     assert.equal(standalone.if, undefined);
-    assert.equal(
-      standalone.run,
-      service.run
-        .replaceAll(
-          ", then press Retry on the release check.",
-          ", then re-run the failed jobs of the release's run.",
-        )
-        .replaceAll(
-          " Press Retry on the release check.",
-          " Re-run the failed jobs of the release's run.",
-        ),
-    );
+    // The service chain's script, which the service chain's tests run
+    // against a tap, with the check of the blob it pushes added.
+    const added = 'git add -- "$FORMULA"\n';
+    const loop = "for ((attempt = 1; ; attempt++)); do\n";
+    const expected = service.run
+      .replaceAll(
+        ", then press Retry on the release check.",
+        ", then re-run the failed jobs of the release's run.",
+      )
+      .replaceAll(
+        " Press Retry on the release check.",
+        " Re-run the failed jobs of the release's run.",
+      )
+      .replace(
+        added,
+        `${added}${standalone.run.split(added)[1].split("if git diff --cached")[0]}`,
+      )
+      .replace(loop, `${loop}  holds_checked HEAD\n`);
+    assert.equal(standalone.run, expected);
     assert.match(standalone.run, /re-run the failed jobs/i);
+    assert.match(standalone.run, /holds_checked ""\n/);
+  });
+
+});
+
+describe("the standalone Homebrew publisher", () => {
+  // A tap, as a bare repository, its checkout and the checked formula, as
+  // the publish job has them.
+  const publisher = (formula) => {
+    const work = temp("tap");
+    const origin = join(work, "origin.git");
+    const tap = join(work, "tap");
+    ok("git", ["init", "--quiet", "--bare", origin]);
+    ok("git", ["clone", "--quiet", origin, tap]);
+    writeFileSync(join(tap, ".gitattributes"), "*.rb text eol=lf\n");
+    ok("git", ["add", ".gitattributes"], { cwd: tap });
+    ok("git", ["commit", "--quiet", "-m", "Bootstrap tap"], { cwd: tap });
+    ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: tap });
+    mkdirSync(join(work, "homebrew-formula"));
+    writeFileSync(join(work, "homebrew-formula", "app.rb"), formula);
+    const script = workflowOf(
+      renderStandalone(offered),
+      "publish-homebrew.yml",
+    ).jobs.publish.steps.find(
+      (step) => step.name === "Commit and push the staged formula",
+    ).run;
+    const push = () =>
+      run("bash", ["-euo", "pipefail", "-c", script], {
+        cwd: tap,
+        env: {
+          FORMULA: "Formula/app.rb",
+          GITHUB_REPOSITORY: "example/app",
+          RELEASE: "app@1.0.0",
+          RUNNER_TEMP: work,
+          TAP_RETRY_SECONDS: "0",
+        },
+      });
+    const published = () =>
+      run("git", ["rev-parse", "--verify", "--quiet", "main:Formula/app.rb"], {
+        cwd: origin,
+      }).stdout.trim();
+    return { push, published, origin };
+  };
+
+  test("pushes the formula as the blob of the checked bytes, and finds it current on a re-run", () => {
+    const formula = "class App < Formula\nend\n";
+    const { push, published } = publisher(formula);
+    const first = push();
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.equal(
+      published(),
+      ok("git", ["hash-object", "--stdin"], { input: formula }),
+    );
+    const again = push();
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.match(again.stdout, /already matches/);
+  });
+
+  test("refuses a tap whose attributes would store other bytes than the checked formula", () => {
+    const { push, published } = publisher("class App < Formula\r\nend\r\n");
+    const result = push();
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stdout,
+      /::error::The tap's Git attributes change Formula\/app\.rb as Git stores it/,
+    );
+    assert.equal(published(), "");
   });
 });
 

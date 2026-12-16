@@ -1755,7 +1755,7 @@ const reviewedTemplate = {
   "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "b833b6d541734ee75c8544d89a82506f5cbdf674036fcba4eed6259ede97980d",
   "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "d30b1b185b6513d7a5660f8dfbe2d7731137175b767ad615877aa300dd4718f7",
+    "8be9253bba95ccc1f2cab707ccf12551ff80357304c89f57a6025c51300be344",
   "template/.github/{% if service_chain %}workflows{% endif %}/abandon.yml":
     "ce4e1572bf4f165e32ff56c90b12c3a98a26ebf74f7ca8ec12c4dd86fdc7044f",
   "template/.github/{% if service_chain %}workflows{% endif %}/release.yml":
