@@ -21,6 +21,10 @@ import Ajv2020 from "ajv/dist/2020.js";
 export const template = fileURLToPath(
   new URL("../../../templates/release-chain", import.meta.url),
 );
+export const serviceActions = join(
+  template,
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}",
+);
 
 export const fixturePath = (name) =>
   fileURLToPath(new URL(name, import.meta.url));

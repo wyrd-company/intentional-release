@@ -204,7 +204,7 @@ describe("release chain template", () => {
     const run = applied(
       withModel({
         ...intentionalAnswers,
-        targets: ["github-release"],
+        targets: ["github-release", "npm"],
         requires_pull_requests: false,
       }),
     );
@@ -451,7 +451,7 @@ describe("release chain template", () => {
     );
   });
 
-  test("renders a valid plan for every set of the offered targets", () => {
+  test("derives the chain shape for every set of the offered targets", () => {
     const offered = [
       "github-release",
       "crates-io",
@@ -469,16 +469,24 @@ describe("release chain template", () => {
     };
     for (let mask = 1; mask < 2 ** offered.length; mask += 1) {
       const targets = offered.filter((_, index) => mask & (2 ** index));
+      const service = targets.includes("npm") || targets.includes("crates-io");
       const announce = mask % 2 === 0;
       const run = applied(withModel({ ...answers, targets, announce }));
       const plan = run.read(".github/intentional/plan.json");
-      assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+      assert.equal(plan.workflows.built, service ? "release.yml" : "build.yml");
+      if (service) {
+        assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+      } else {
+        for (const field of ["level", "gates", "approval"]) {
+          assert.equal(Object.hasOwn(plan, field), false, `${targets}`);
+        }
+      }
       assert.deepEqual(Object.keys(plan.targets), targets, `${targets}`);
       const workflowFiles = filesIn(run.target);
       for (const name of offered) {
         assert.equal(
           workflowFiles.includes(`.github/workflows/publish-${name}.yml`),
-          targets.includes(name),
+          service && targets.includes(name),
         );
       }
       for (const name of targets) {
@@ -492,9 +500,139 @@ describe("release chain template", () => {
       assert.equal("announced" in plan.workflows, announce, `${targets}`);
       assert.equal(
         workflowFiles.includes(".github/workflows/announce.yml"),
-        announce,
+        service && announce,
       );
     }
+  });
+
+  test("renders the standalone plan and setup for a GitHub Release and Homebrew", () => {
+    const answers = withModel({
+      targets: ["github-release", "homebrew"],
+      github_release_archives: [],
+      github_release_builds: ["linux ubuntu-latest"],
+      homebrew_tap: "example/homebrew-tap",
+      announce: true,
+      hooks: [
+        "docs publish-docs.yml intentional-docs follows=homebrew tag-input=ref",
+        "notes release-notes.yml intentional",
+      ],
+    });
+    for (const requires_pull_requests of [false, true]) {
+      const run = applied({
+        ...answers,
+        requires_pull_requests,
+        release_contents_check: requires_pull_requests,
+      });
+      assert.deepEqual(run.read(".github/intentional/plan.json"), {
+        targets: {
+          "github-release": {
+            kind: "github-release",
+            release_unit: "intentional",
+            follows: [],
+            consumer_path: {},
+          },
+          homebrew: {
+            kind: "homebrew",
+            release_unit: "intentional",
+            follows: ["github-release"],
+            consumer_path: {
+              repository: "example/homebrew-tap",
+              path: "Formula/intentional.rb",
+            },
+          },
+        },
+        hooks: {
+          docs: {
+            release_unit: "intentional-docs",
+            follows: ["homebrew"],
+            tag_input: "ref",
+          },
+          notes: { release_unit: "intentional", follows: [] },
+        },
+        environments: [],
+        workflows: {
+          built: "build.yml",
+          "smoked:github-release": "smoke.yml",
+          "smoked:homebrew": "smoke.yml",
+          "published:github-release": "publish-github-release.yml",
+          "published:homebrew": "publish-homebrew.yml",
+          "ran:docs": "publish-docs.yml",
+          "ran:notes": "release-notes.yml",
+          announced: "announce.yml",
+        },
+      });
+
+      const [application] = run.read(".toha.json").applications;
+      for (const key of [
+        "service_chain",
+        "reaches_users",
+        "reaches_pipelines",
+        "reaches_accounts",
+        "level",
+      ]) {
+        assert.equal(Object.hasOwn(application.answers, key), false, key);
+      }
+      assert.doesNotMatch(
+        run.result.messages.join("\n"),
+        /accountability ladder|answers suggest/,
+      );
+
+      const paths = filesIn(run.target);
+      assert.deepEqual(
+        paths.filter((path) => path.startsWith(".github/workflows/")),
+        [
+          ".github/workflows/rehearse.yml",
+          ...(requires_pull_requests
+            ? [".github/workflows/release-contents.yml"]
+            : []),
+        ],
+      );
+      assert.equal(
+        paths.some((path) =>
+          /\/intentional-release\/(?:report\/|verify\/|service\.mjs)/.test(
+            path,
+          ),
+        ),
+        false,
+      );
+
+      const setup = setupList(run.result).join("\n");
+      const exemptions = setupList(run.result).find((line) =>
+        line.includes("branch protection rules and rulesets"),
+      );
+      assert.ok(exemptions);
+      assert.match(exemptions, /intentional-release\/in-flight/);
+      assert.equal(
+        exemptions.includes("intentional-release/next"),
+        requires_pull_requests,
+      );
+      assert.equal(
+        exemptions.includes("intentional-release/candidate"),
+        requires_pull_requests,
+      );
+      assert.match(setup, /artifact and log retention to at least 30 days/);
+      assert.match(
+        setup,
+        /Declare ref as an optional string input and read it for the tag of intentional-docs/,
+      );
+      assert.match(setup, /release\.yml calls it in a workflow_dispatch run/);
+      assert.doesNotMatch(
+        setup,
+        /GitHub App|intentional-release\/\*|intentional-release\/anchor|run-docs\.yml/,
+      );
+    }
+  });
+
+  test("refuses a tag input on a service chain hook", () => {
+    const run = render(
+      withModel({
+        ...intentionalAnswers,
+        hooks: ["docs publish-docs.yml intentional tag-input=ref"],
+      }),
+    );
+    assert.equal(run.result.kind, "stop");
+    assert.match(run.result.label, /tag-input= only on the standalone chain/);
+    assert.deepEqual(filesIn(run.target), []);
   });
 
   test("a package index follows the GitHub Release by default", () => {

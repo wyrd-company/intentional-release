@@ -84,9 +84,9 @@ test("the build and smoke runner answer round-trips through both workflows", () 
       ? `build.${index} ${label}`
       : `build.${index} ${label} ${smoke}`;
   });
-  const githubOnly = { ...answers, targets: ["github-release"] };
+  const binaryAnswers = { ...answers, targets: ["github-release", "npm"] };
   const rendered = applied({
-    ...githubOnly,
+    ...binaryAnswers,
     github_release_archives: [],
     github_release_builds: builds,
   });
@@ -106,7 +106,7 @@ test("the build and smoke runner answer round-trips through both workflows", () 
     }),
   );
   const invalid = render({
-    ...githubOnly,
+    ...binaryAnswers,
     github_release_archives: [],
     github_release_builds: ["build ubuntu-latest ubuntu-24.04-arm extra"],
   });
@@ -143,7 +143,7 @@ const homebrewMatrix = (github_release_builds) =>
   readWorkflow(
     applied({
       ...answers,
-      targets: ["github-release", "homebrew"],
+      targets: ["github-release", "homebrew", "npm"],
       github_release_archives: [],
       github_release_builds,
     }),
@@ -205,7 +205,7 @@ test("the interview refuses Homebrew when the only build is ARM Linux", () => {
 test("the tagged Action runs after the staged build has been installed on its native runner", () => {
   const rendered = applied({
     ...answers,
-    targets: ["github-release", "github-action-major-tag"],
+    targets: ["github-release", "github-action-major-tag", "npm"],
     github_release_archives: [],
     github_release_builds: [
       "mac-arm macos-latest",
@@ -305,7 +305,7 @@ test("the Intentional smoke recipe puts the executable the chain extracted on PA
 test("a self-contained Action needs no draft assets or smoke inputs", () => {
   const rendered = applied({
     ...answers,
-    targets: ["github-action-major-tag"],
+    targets: ["github-action-major-tag", "npm"],
     github_action_unit: "intentional-docs",
     github_action_from_release: false,
     github_action_smoke_inputs: [],
