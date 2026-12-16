@@ -729,7 +729,7 @@ describe("release chain template", () => {
       }),
     );
     const actionsItem =
-      "- In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request.";
+      "- In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request. In an organization, the organization's setting of the same name, under its settings, Actions, General, must allow it first: while the organization turns it off, the repository cannot turn it on, and version.yml cannot open the release pull request.";
     const stricterItem =
       "- In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.";
     const [
