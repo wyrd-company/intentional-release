@@ -401,6 +401,64 @@ describe("the standalone release's run", () => {
     assert.match(standalone.run, /holds_checked ""\n/);
   });
 
+  test("selects the smoke files from the targets of the release being tested", () => {
+    // The GitHub Release and the formula carry different release units, and
+    // the formula downloads from the GitHub Release.
+    const rendered = renderStandalone(["github-release", "homebrew"], {
+      homebrew_unit: "intentional-docs",
+      homebrew_from_release: true,
+    });
+    const smoke = workflowOf(rendered, "smoke.yml");
+    const select = smoke.jobs.download.steps.find(
+      (step) => step.id === "select",
+    ).run;
+    const selected = (targets) => {
+      const output = join(temp("select"), "output");
+      writeFileSync(output, "");
+      const result = run("bash", ["-euo", "pipefail", "-c", select], {
+        cwd: rendered.target,
+        env: {
+          GITHUB_OUTPUT: output,
+          STEP: "smoked:homebrew",
+          TARGETS: JSON.stringify(targets),
+          VERSIONS: JSON.stringify({
+            intentional: "1.2.0",
+            "intentional-docs": "0.4.0",
+          }),
+        },
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      return Object.fromEntries(
+        readFileSync(output, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => line.split("=")),
+      );
+    };
+    // A release of the formula's unit alone stages the formula, and the
+    // formula installs archives an earlier release published.
+    assert.deepEqual(selected(["homebrew"]), {
+      target: "homebrew",
+      version: "0.4.0",
+      files: '["intentional.rb"]',
+      archives: "false",
+    });
+    assert.equal(
+      selected(["github-release", "homebrew"]).archives,
+      "true",
+      "a release of both units stages the archives the formula installs",
+    );
+    const install = smoke.jobs.homebrew.steps.at(-1);
+    assert.equal(
+      install.env.INTENTIONAL_RELEASE_FILES,
+      `\${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}`,
+    );
+    assert.equal(
+      smoke.jobs.download.outputs.archives,
+      `\${{ steps.select.outputs.archives }}`,
+    );
+  });
+
 });
 
 describe("the standalone Homebrew publisher", () => {
