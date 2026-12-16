@@ -12,8 +12,8 @@ import {
 } from "node:fs";
 import { join, posix } from "node:path";
 import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { RELEASE_JOB_NAMES } from "../src/github/run.ts";
-import { stage } from "../templates/release-chain/template/.github/actions/intentional-release/stage/index.mjs";
 import {
   applied,
   filesIn,
@@ -23,6 +23,7 @@ import {
   planProblems,
   render,
   scratch,
+  serviceActions,
   template,
   validator,
 } from "./fixtures/release-chain/render.mjs";
@@ -33,6 +34,9 @@ import { World } from "./support/saga-world.ts";
 // description they run against Git repositories with Intentional.
 
 const validateEvent = validator("event");
+const { stage } = await import(
+  pathToFileURL(join(serviceActions, "stage/index.mjs"))
+);
 
 const run = (command, args, { cwd, env, input } = {}) => {
   const result = spawnSync(command, args, {
@@ -223,7 +227,7 @@ describe("the rendered workflows", () => {
     );
   });
 
-  test("pass actionlint and use the saga's job names for every set of the offered targets", () => {
+  test("pass actionlint and use the saga's job names for every service chain target set", () => {
     const offered = [
       "github-release",
       "crates-io",
@@ -233,6 +237,7 @@ describe("the rendered workflows", () => {
     ];
     for (let mask = 1; mask < 2 ** offered.length; mask += 1) {
       const targets = offered.filter((_, index) => mask & (2 ** index));
+      if (!targets.includes("crates-io") && !targets.includes("npm")) continue;
       const rendered = renderIntentional({
         ...intentionalAnswers,
         targets,
@@ -283,26 +288,33 @@ describe("the rendered workflows", () => {
 
   test("copy the actions' scripts unchanged", () => {
     const rendered = renderIntentional();
-    for (const path of [
-      "service.mjs",
-      "release-targets.jq",
-      "verify/index.mjs",
-      "report/index.mjs",
-      "stage/index.mjs",
-      "cut/cut.sh",
-      "cut/hooks.sh",
-      "describe/describe.sh",
+    for (const [directory, paths] of [
+      [
+        serviceActions,
+        [
+          "service.mjs",
+          "verify/index.mjs",
+          "report/index.mjs",
+          "stage/index.mjs",
+        ],
+      ],
+      [
+        join(template, "template/.github/actions/intentional-release"),
+        [
+          "release-targets.jq",
+          "cut/cut.sh",
+          "cut/hooks.sh",
+          "describe/describe.sh",
+        ],
+      ],
     ]) {
-      const source = join(
-        template,
-        "template/.github/actions/intentional-release",
-        path,
-      );
-      assert.equal(
-        rendered.text(`.github/actions/intentional-release/${path}`),
-        readFileSync(source, "utf8"),
-        path,
-      );
+      for (const path of paths) {
+        assert.equal(
+          rendered.text(`.github/actions/intentional-release/${path}`),
+          readFileSync(join(directory, path), "utf8"),
+          path,
+        );
+      }
     }
   });
 
@@ -1411,6 +1423,7 @@ const notPins = new Set([
   "linux_x64_smoke_runners[]",
   "rendered_levels[]",
   "service_url",
+  "standalone_targets[]",
 ]);
 
 // The values template.yml declares that are neither pins nor named as not
@@ -1616,7 +1629,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "d3a536a8eda02ed7a25617ae70ff79969eedc1de71d10c638b6072db71f7bcf9",
+    "ae560fa3c4627811b8fc38879d37a73b6010f03a15ae63a260bfcf816383abfd",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1637,68 +1650,68 @@ const reviewedTemplate = {
     "89ea20c0953db42ac23336aa057d64555d942e64a3c3e99826934e5a7de270e0",
   "template/.github/actions/intentional-release/describe/describe.sh":
     "e08f30e9ac1bb1e1de2566c89f52653830f3f7586907a788590bca3b88a40356",
-  "template/.github/actions/intentional-release/download/smoke-crates.sh":
-    "d5ba81ebb81f3789bd2d69efca54831aede8829300a39eee43a0fcdf96651229",
   "template/.github/actions/intentional-release/download/smoke-homebrew.sh":
     "b0b9950f413d75d91b18579c0ca12de37055518aeda9602253ed2d1942de682a",
-  "template/.github/actions/intentional-release/download/smoke-npm.sh":
-    "e5432dd295d200fe0f3064d92df0d1449546cf009a14f7adba391afa4586cdaf",
   "template/.github/actions/intentional-release/install/action.yml":
     "51d1c7dd13caf1c385d344f14148835ba7107190e7fe2e4d3ad04cfcbf0c5ec2",
   "template/.github/actions/intentional-release/install/check-pin.sh":
     "2001317c5e1cb3cccb1e248028e87dd668249fef0e0c2567756bc76cca29296f",
-  "template/.github/actions/intentional-release/publish/cargo-config.sh":
-    "358759a634f38d878c2558dcd6f54c1e14118e1b04491725fe8ee08ff9794315",
   "template/.github/actions/intentional-release/publish/download.sh":
     "d1997e4e0e5d45c66bb3f7168af73eeb4b2323008287b4af2025fbbfc3663501",
-  "template/.github/actions/intentional-release/publish/older-anchors.mjs":
-    "cb48d39a3b5e0d14b4faa86bfbeb1d11e902488a0f9fae6dc58d4924193dae68",
   "template/.github/actions/intentional-release/release-targets.jq":
     "fdf5ed18b6b34e521ad80b64ddcd1d7f5b3e7057fcf628db2628943ad8613d4f",
-  "template/.github/actions/intentional-release/report/action.yml":
-    "eaa4bc59cd8b44b111454b246a97cbd95dac6bc67275d023bda66d95b5052edb",
-  "template/.github/actions/intentional-release/report/index.mjs":
-    "51174dc5777eb4e3c61fb9e5099a2c82327d672f36952f71b193ef192b43ab7f",
-  "template/.github/actions/intentional-release/service.mjs":
-    "6b7efed93b8cdd71bfe5f5873a99de65f13ad6937646d18f55c7a739df6c5cf3",
-  "template/.github/actions/intentional-release/stage/action.yml":
-    "468216983dbc8c686756646f3a7f5ff16c0fb5b7537378954dd753082274701f",
-  "template/.github/actions/intentional-release/stage/index.mjs":
-    "e941b158cebe59d6936fee16816405ada38775faa7ce5af912043407ad6d85e0",
-  "template/.github/actions/intentional-release/verify/action.yml":
-    "dc0143bdb643022061bb4f0930fa873e1631f07c5bfae548a7aa67fba4b9b4d7",
-  "template/.github/actions/intentional-release/verify/index.mjs":
-    "5a2ee8367cbe5ab10a2d14e45040a5d3ea0518ea6e6f72422dd7fe18413123e8",
   "template/.github/actions/intentional/action.yml":
     "32a32a0623c677cad0be981af7fa760dd0610b9de74c226879ee62a3f3a59368",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/download/smoke-crates.sh":
+    "cf526929b01f0c48042436205ac0c7b1a15712a9c333b79bc8a05cbff2b52496",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/download/smoke-npm.sh":
+    "a5e85cacabe297bd55b6f79500b583fb3d9d2de7efcbcde43ddea1c5e27585c8",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/publish/cargo-config.sh":
+    "ca687935629c507d31ee0d2d26161cbac58bafabebc28c8e90cbec76cd5dcbde",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/publish/older-anchors.mjs":
+    "6c93f1f79f129a66a989bf79b81b390342f12a06ee82adc9613e733eb0d90a90",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/report/action.yml":
+    "130423caeb0f57a83af152361547eba34123e5b4fa7ccd039a0dbce2bcb49dfe",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/report/index.mjs":
+    "f97ef433587e10973ae4a090eaab5895cae7525d331403efce5a84b4e29df3b2",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/service.mjs":
+    "291b694f3b52e6c62f87017354b9375174564c6914d4223d6c9e4ecf6078e428",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/stage/action.yml":
+    "09eebbc86a10382fd54b266150a624561d89a5ad27402588611679c2ba64e270",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/stage/index.mjs":
+    "cb4084589376a0c21ebfd861da8abe1284d2284bf7e4c9b41883bdeda02dbd83",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/verify/action.yml":
+    "31eff99ee9be390886dffaaffb89bf47a71f0226d8631915e46b8d7b7b40a2f0",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/verify/index.mjs":
+    "d773b8506db40dac16f54f185b47a38d4e14ba2b2a6ad27eec75922526d54874",
   "template/.github/intentional/plan.json":
-    "add7aefd3a48b76a68a4ce025cef90ca5a19ec300f287863f607bf150faad4c2",
+    "ce7b2e2f20de2d2e07b6aff303140ba36c1a90965cb079f77a1f70c4bbfcef38",
   "template/.github/intentional/renovate.json":
     "0a95448e84151ddb9c9d99931891b80ec424e4113075334bda1b9e4925e6e645",
-  "template/.github/workflows/abandon.yml":
-    "e158c0aed3bb2657ab8e27d1750ea481af02964f8f2f8552354cbacb7568e3eb",
-  "template/.github/workflows/release.yml":
-    "8475b3e6a84faf2ff5ec7673369e5d62634911163aa1a74904652c59e462a72e",
-  "template/.github/workflows/smoke.yml":
-    "6d2e5ecc37b91dc4a0f6ff01f9c1e1f749342d397be7b215f92c5577e719dd7e",
-  "template/.github/workflows/version.yml":
-    "8f81a260e2bd2ba8ac18ea34aa8525e2aa62cb0628e8cedb5928655628218517",
-  "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
-    "1deea76e169c2a6ecffa2bfb07bf7758689bcb5b522a8b25be5f372f19ef270e",
-  "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
-    "203bc85bff1ff3e94ed5229d920b51c1ae7b9822a8bbc197a6724c6610f7f034",
-  "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
-    "e537585341ea6b408a5800770e757ef9ce78935b126694b005eb8157439b7171",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
     "94c812cac0f7c1b38984a9fe9d57c53290ef5dcc7a22b850985301a0b030e0da",
-  "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "87449bdc41c8d2a3ae4654e16b24d94505a76de4b2453b813179ab0909737078",
-  "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "5c748c8b365244edfd00e9bca4f6bd55872065f2f4e5237d11e5db345fc055dd",
-  "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
-    "bb9fa49d3c448db1f0f17392674fee5b349d9bce57f55b52771e994081880fae",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
+  "template/.github/{% if service_chain %}workflows{% endif %}/abandon.yml":
+    "ce4e1572bf4f165e32ff56c90b12c3a98a26ebf74f7ca8ec12c4dd86fdc7044f",
+  "template/.github/{% if service_chain %}workflows{% endif %}/release.yml":
+    "8f530384cf5a999cb1a47be8d9bf3eef31940db9237036c3a42fd8b20dd9892c",
+  "template/.github/{% if service_chain %}workflows{% endif %}/smoke.yml":
+    "ff7d912027133abacd6ddcb6ed846ae557956ee839f6702ce354255e8d7af5d1",
+  "template/.github/{% if service_chain %}workflows{% endif %}/version.yml":
+    "b04109aa03c49114cdd8046944b4ea0655ab78df1ee2f0ebea69f78a074d52b6",
+  "template/.github/{% if service_chain %}workflows{% endif %}/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
+    "c46e52d41291ecb46b7e53283fd92ae8403c570bcf52c735879360b2cfa9a43c",
+  "template/.github/{% if service_chain %}workflows{% endif %}/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
+    "07facc36d32624d9c6fc7caa73a3b6a6f8e4b0e5c65aabf7c5771d868fa8a509",
+  "template/.github/{% if service_chain %}workflows{% endif %}/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
+    "5d9e7580d10b98cd72dd74042c1e13b9113a83557d362f0fd12176073da50197",
+  "template/.github/{% if service_chain %}workflows{% endif %}/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
+    "0c0194834b22b1a22a8b7fc55e7ba008f85fceed1e98ca257db473a356801d8b",
+  "template/.github/{% if service_chain %}workflows{% endif %}/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
+    "cb9e117c283e4e55ca9946bbae2a8487a32329ae74121f8ff45f7c574b701a47",
+  "template/.github/{% if service_chain %}workflows{% endif %}/{% if announce %}announce.yml{% endif %}":
+    "00acca67d6327ab458d8e78dea35155611a7ad62f8fa9a3964623c71263260be",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -1936,8 +1949,10 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
 
   // The line in release.yml's source where its describe job, the first to
   // call verify, passes the release, and the name of the source file.
-  const release = "template/.github/workflows/release.yml";
-  const abandon = "template/.github/workflows/abandon.yml";
+  const release =
+    "template/.github/{% if service_chain %}workflows{% endif %}/release.yml";
+  const abandon =
+    "template/.github/{% if service_chain %}workflows{% endif %}/abandon.yml";
   const verifyRelease = `          release: $\{{ inputs.release }}\n`;
   const pathsOf = (unreviewed) => unreviewed.map((what) => what.split(" (")[0]);
 
@@ -1963,7 +1978,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     for (const path of [
       `template/${actions}/publish/download.sh`,
       `template/${actions}/describe/describe.sh`,
-      `template/${actions}/service.mjs`,
+      "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/service.mjs",
       `template/${actions}/release-targets.jq`,
       "support/run-hook.yml",
     ])
@@ -2441,6 +2456,8 @@ const repository = ({
   applied(
     {
       targets,
+      crates_io_unit: "app-docs",
+      crates_io_packages: ["example-docs"],
       github_action_unit: githubActionUnit,
       github_release_archives: [],
       github_release_builds: ["linux ubuntu-latest"],
@@ -2594,6 +2611,8 @@ const releaseStarted = (outputs) => {
 };
 
 const actionTarget = "github-action-major-tag";
+// Keep these renders on the service chain. The crate belongs to the other unit.
+const serviceActionTargets = [actionTarget, "crates-io"];
 const anchorPrefix = "refs/heads/intentional-release/anchor/";
 const markerRef = "refs/heads/intentional-release/candidate";
 const cutRef = (runId) => `refs/heads/intentional-release/cut/${runId}`;
@@ -2661,7 +2680,7 @@ exec "$REAL_GIT" "$@"
 
 test("the landed tag cut keeps a matching anchor and removes the marker after pushing tags", () => {
   const repo = repository({
-    targets: [actionTarget],
+    targets: serviceActionTargets,
     requiresPullRequests: true,
   });
   repo.change("app", "patch", "Fix the app.");
@@ -2678,7 +2697,7 @@ test("the landed tag cut keeps a matching anchor and removes the marker after pu
 
 test("the landed tag cut keeps a marker that changed since it was read", () => {
   const repo = repository({
-    targets: [actionTarget],
+    targets: serviceActionTargets,
     requiresPullRequests: true,
   });
   repo.change("app", "patch", "Fix the app.");
@@ -2724,7 +2743,7 @@ test("the candidate rebuild moves the marker with the branch and refuses a stale
 });
 
 test("an anchor created just before the atomic tag push prevents all release writes", () => {
-  const repo = repository({ targets: [actionTarget] });
+  const repo = repository({ targets: serviceActionTargets });
   repo.change("app", "patch", "Fix the app.");
   const main = repo.at("main");
   const anchor = `${anchorPrefix}1.0.1`;
@@ -2745,7 +2764,7 @@ test("an anchor created just before the atomic tag push prevents all release wri
 test("publishes the Action unit's floating tag at the release commit and refuses a different unit commit", async (t) => {
   const repo = repository({
     githubActionUnit: "app-docs",
-    targets: [actionTarget],
+    targets: serviceActionTargets,
   });
   repo.change("app", "patch", "Fix the app.");
   repo.change("app-docs", "patch", "Fix the docs.");
@@ -2962,7 +2981,7 @@ const olderAnchors = (cwd, version, lines) =>
 
 test("selects a verified older anchor by the Action unit even when a different unit names the release", () => {
   const repo = repository({
-    targets: [actionTarget],
+    targets: serviceActionTargets,
     githubActionUnit: "app-docs",
   });
   repo.change("app", "patch", "Fix the app with the docs.");
@@ -3041,7 +3060,7 @@ exec "$REAL_INTENTIONAL" "$@"
 
 test("omits the floating tag, its steps, and the unused publish gate from a prerelease", () => {
   const repo = repository({
-    targets: [actionTarget],
+    targets: serviceActionTargets,
     hooks: [`page publish-docs.yml app follows=${actionTarget}`],
     workflows: { "publish-docs.yml": callable },
   });
@@ -3093,7 +3112,7 @@ esac
 });
 
 test("a conflicting anchor leaves both the release tags and the default branch untouched", () => {
-  const repo = repository({ targets: [actionTarget] });
+  const repo = repository({ targets: serviceActionTargets });
   repo.change("app", "patch", "Fix the app.");
   const main = repo.at("main");
   const conflict = `${anchorPrefix}1.0.1`;
@@ -3113,7 +3132,7 @@ test("a conflicting anchor leaves both the release tags and the default branch u
 test("a Proven cut writes no workflow-token anchor or candidate marker", () => {
   for (const route of ["direct", "pull-request"]) {
     const repo = repository({
-      targets: [actionTarget],
+      targets: serviceActionTargets,
       requiresPullRequests: route === "pull-request",
     });
     const path = ".github/intentional/plan.json";
@@ -3141,7 +3160,7 @@ test("a Proven cut writes no workflow-token anchor or candidate marker", () => {
 
 test("a GitHub workflow permission refusal identifies the after-apply edit on both cut routes", () => {
   for (const route of ["direct", "pull-request"]) {
-    const repo = repository({ targets: [actionTarget] });
+    const repo = repository({ targets: serviceActionTargets });
     repo.change("app", "patch", "Fix the app.");
     const main = repo.at("main");
     writeFileSync(
@@ -3209,7 +3228,7 @@ test("tag cut ruleset diagnostics name the ref reported by GitHub", () => {
     "refs/tags/1.0.1",
     `${anchorPrefix}1.0.1`,
   ]) {
-    const repo = repository({ targets: [actionTarget] });
+    const repo = repository({ targets: serviceActionTargets });
     repo.change("app", "patch", "Fix the app.");
     rejectCutPush(
       repo,
@@ -3231,7 +3250,7 @@ test("tag cut ruleset diagnostics name the ref reported by GitHub", () => {
 test("a landed workflow permission refusal gives recovery for the selected cut route", () => {
   for (const route of ["direct", "pull-request"]) {
     const repo = repository({
-      targets: [actionTarget],
+      targets: serviceActionTargets,
       requiresPullRequests: true,
     });
     repo.change("app", "patch", "Fix the app.");
@@ -3398,7 +3417,7 @@ describe("the cut on the default branch route", () => {
   });
 
   test("opens a release on rerun after its direct atomic push lost the response", async () => {
-    const repo = repository({ targets: [actionTarget] });
+    const repo = repository({ targets: serviceActionTargets });
     repo.change("app", "patch", "Fix the app.");
     repo.change("app-docs", "minor", "Document the fix.");
     const ciCommit = repo.at("main");
@@ -3465,7 +3484,7 @@ describe("the cut on the default branch route", () => {
   });
 
   test("a normal cut deletes its record after a successful report", () => {
-    const repo = repository({ targets: ["github-release"] });
+    const repo = repository();
     repo.change("app", "patch", "Fix the app.");
     const head = repo.at("main");
     const cut = repo.cut("direct", { env: { GITHUB_RUN_ID: "4001" } });
@@ -3691,7 +3710,7 @@ describe("the cut on the release pull request route", () => {
     test(`recovers a landed pull request after main advances and ${cleanup}`, () => {
       const repo = repository({
         requiresPullRequests: true,
-        targets: [actionTarget],
+        targets: serviceActionTargets,
       });
       repo.change("app", "patch", "Fix the app.");
       assert.equal(repo.cut("pull-request").outputs["pull-request"], "true");

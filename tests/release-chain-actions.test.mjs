@@ -11,16 +11,19 @@ import {
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { stage } from "../templates/release-chain/template/.github/actions/intentional-release/stage/index.mjs";
-import { scratch, validator } from "./fixtures/release-chain/render.mjs";
+import { pathToFileURL } from "node:url";
+import {
+  scratch,
+  serviceActions,
+  validator,
+} from "./fixtures/release-chain/render.mjs";
 
 // Runs the actions the release chain template renders into
 // .github/actions/intentional-release against a fake Intentional Release and
 // a fake GitHub API, as a workflow run would.
 
-const actions = new URL(
-  "../templates/release-chain/template/.github/actions/intentional-release/",
-  import.meta.url,
+const { stage } = await import(
+  pathToFileURL(join(serviceActions, "stage/index.mjs"))
 );
 const validateEvent = validator("event");
 const validateVerificationRequest = validator("dispatch-check");
@@ -163,7 +166,7 @@ const runAction = (
   return new Promise((resolve) => {
     const child = spawn(
       process.execPath,
-      [new URL(`${name}/index.mjs`, actions).pathname],
+      [join(serviceActions, name, "index.mjs")],
       { env },
     );
     let stdout = "";
