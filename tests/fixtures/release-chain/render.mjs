@@ -21,9 +21,20 @@ import Ajv2020 from "ajv/dist/2020.js";
 export const template = fileURLToPath(
   new URL("../../../templates/release-chain", import.meta.url),
 );
+// The folders of the template's actions: those both shapes render, and those
+// only the service chain or only the standalone chain renders, all into
+// .github/actions/intentional-release.
+export const sharedActions = join(
+  template,
+  "template/.github/actions/intentional-release",
+);
 export const serviceActions = join(
   template,
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}",
+);
+export const standaloneActions = join(
+  template,
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}",
 );
 
 export const fixturePath = (name) =>
@@ -134,6 +145,22 @@ export const applied = (answers, options) => {
   );
   assert.equal(run.result.status, "applied");
   return run;
+};
+
+// The actions folder of a repository rendered with the answers given, for the
+// actions that import a module of another folder of the template, such as the
+// stage action, which imports the service.mjs of its repository's shape.
+const renderedActions = new Map();
+export const actionsRenderedFor = (answers) => {
+  const key = JSON.stringify(answers);
+  if (!renderedActions.has(key)) {
+    const { target } = applied({ release_model: intentionalModel, ...answers });
+    renderedActions.set(
+      key,
+      join(target, ".github/actions/intentional-release"),
+    );
+  }
+  return renderedActions.get(key);
 };
 
 export const filesIn = (directory) =>

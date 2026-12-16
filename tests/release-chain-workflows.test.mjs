@@ -15,6 +15,7 @@ import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { RELEASE_JOB_NAMES } from "../src/github/run.ts";
 import {
+  actionsRenderedFor,
   applied,
   filesIn,
   fixturePath,
@@ -35,7 +36,7 @@ import { World } from "./support/saga-world.ts";
 
 const validateEvent = validator("event");
 const { stage } = await import(
-  pathToFileURL(join(serviceActions, "stage/index.mjs"))
+  pathToFileURL(join(actionsRenderedFor(intentionalAnswers), "stage/index.mjs"))
 );
 
 const run = (command, args, { cwd, env, input } = {}) => {
@@ -96,6 +97,13 @@ describe("the tools the workflows are checked with", () => {
     ok("jq", ["--version"]);
   });
 });
+
+// The targets that put a repository on the standalone chain.
+const everyStandaloneTarget = [
+  "github-release",
+  "homebrew",
+  "github-action-major-tag",
+];
 
 // Renders Intentional's answers, with Intentional's own build and formula
 // actions beside them, as adopting the template in wyrd-company/intentional
@@ -301,17 +309,16 @@ describe("the rendered workflows", () => {
     for (const [directory, paths] of [
       [
         serviceActions,
-        [
-          "service.mjs",
-          "verify/index.mjs",
-          "report/index.mjs",
-          "stage/index.mjs",
-          "cut/cut.sh",
-        ],
+        ["service.mjs", "verify/index.mjs", "report/index.mjs", "cut/cut.sh"],
       ],
       [
         join(template, "template/.github/actions/intentional-release"),
-        ["release-targets.jq", "cut/hooks.sh", "describe/describe.sh"],
+        [
+          "stage/index.mjs",
+          "release-targets.jq",
+          "cut/hooks.sh",
+          "describe/describe.sh",
+        ],
       ],
     ]) {
       for (const path of paths) {
@@ -1552,6 +1559,21 @@ describe("the secrets the rendered workflows pass", () => {
     });
   });
 
+  test("on the standalone chain are only the tap's key, passed to the Homebrew publisher", () => {
+    assert.deepEqual(
+      secretsPassed(
+        renderIntentional({
+          ...intentionalAnswers,
+          targets: everyStandaloneTarget,
+        }),
+      ),
+      {
+        inherit: [],
+        named: { "release.yml publish-homebrew": ["FORMULAE_PUBLISH_KEY"] },
+      },
+    );
+  });
+
   test("would be found inherited in a workflow of either extension", () => {
     const rendered = renderedEveryWorkflow();
     for (const file of ["docs-again.yaml", "docs-again"])
@@ -1635,7 +1657,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "5ad0ef38b9a1618bb58a1cbafec846083080187214f991eb923d49a763820e2a",
+    "c3744081f9004f8d531a7beaa301cedd8e1aefad27b8537b39b2e7613e5d6405",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1660,6 +1682,10 @@ const reviewedTemplate = {
     "d1997e4e0e5d45c66bb3f7168af73eeb4b2323008287b4af2025fbbfc3663501",
   "template/.github/actions/intentional-release/release-targets.jq":
     "fdf5ed18b6b34e521ad80b64ddcd1d7f5b3e7057fcf628db2628943ad8613d4f",
+  "template/.github/actions/intentional-release/stage/action.yml":
+    "468216983dbc8c686756646f3a7f5ff16c0fb5b7537378954dd753082274701f",
+  "template/.github/actions/intentional-release/stage/index.mjs":
+    "e941b158cebe59d6936fee16816405ada38775faa7ce5af912043407ad6d85e0",
   "template/.github/actions/intentional/action.yml":
     "32a32a0623c677cad0be981af7fa760dd0610b9de74c226879ee62a3f3a59368",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/action.yml":
@@ -1674,6 +1700,18 @@ const reviewedTemplate = {
     "7563df803f31221ab236cb4b21c21fcffe16f567e0bb7186ceb26f0ba0be4b2b",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/cut.sh":
     "03e53453a9a48481b2e6a5eec0c433e8175dcae823816669c975206466784fa6",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/claim.sh":
+    "5d0756816c1d33889587f67ab0ec4910c90df907128ec638515edaa4fe1bdce4",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/end.sh":
+    "0abf1147e09af28b196d190e2e5d634f5323b8164bca81ea70522c297b0fc69a",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/refs.sh":
+    "a70a4c6a28a1847c6eca0de9a48e60c415b361d7dc503804a667749379f42673",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/service.mjs":
+    "dc87b11990621713bceeb576303a22804b33fc6a5e8fe1a67fbbcd13568234b8",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/staged/check-draft.sh":
+    "130b45db4ecf685d50e94d3095f46b56191a1ac2bc76d6aa20f6ff33fdb46079",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/staged/check-files.sh":
+    "852b3de0879dac91fedfed59a9fc13c36711584cea0074d061cea03db430b817",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/download/smoke-crates.sh":
     "cf526929b01f0c48042436205ac0c7b1a15712a9c333b79bc8a05cbff2b52496",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/download/smoke-npm.sh":
@@ -1692,10 +1730,6 @@ const reviewedTemplate = {
     "f97ef433587e10973ae4a090eaab5895cae7525d331403efce5a84b4e29df3b2",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/service.mjs":
     "291b694f3b52e6c62f87017354b9375174564c6914d4223d6c9e4ecf6078e428",
-  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/stage/action.yml":
-    "09eebbc86a10382fd54b266150a624561d89a5ad27402588611679c2ba64e270",
-  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/stage/index.mjs":
-    "cb4084589376a0c21ebfd861da8abe1284d2284bf7e4c9b41883bdeda02dbd83",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/verify/action.yml":
     "31eff99ee9be390886dffaaffb89bf47a71f0226d8631915e46b8d7b7b40a2f0",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/verify/index.mjs":
@@ -1710,6 +1744,18 @@ const reviewedTemplate = {
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/{% if not service_chain %}workflows{% endif %}/version.yml":
     "c0adc55d1f6812b03c7ceaf39641b49338303c75a2edd1aaa24fe69b9614357c",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/build.yml":
+    "ac4c764e278642542dda4033cdba8dbfad1b3cc03973fe49b3b29c799e6965bd",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/release.yml":
+    "00c720019eeb90d57602bbdba691b49dac7c69ac5a31ce40363f1f00992e4c89",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/smoke.yml":
+    "477b9ee0eba9fe41add0756e68924d8743108346303cae3ea7d73a68778ab397",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
+    "ec6a9b6b78508940cd33ff166bb4f03b5e2adcc3f455746b764d8b1cc0274fc2",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
+    "b833b6d541734ee75c8544d89a82506f5cbdf674036fcba4eed6259ede97980d",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
+    "d30b1b185b6513d7a5660f8dfbe2d7731137175b767ad615877aa300dd4718f7",
   "template/.github/{% if service_chain %}workflows{% endif %}/abandon.yml":
     "ce4e1572bf4f165e32ff56c90b12c3a98a26ebf74f7ca8ec12c4dd86fdc7044f",
   "template/.github/{% if service_chain %}workflows{% endif %}/release.yml":
@@ -1822,6 +1868,11 @@ const listedInventory = {
   outside: {},
 };
 
+// On the standalone chain only the build's Stage job mints a token, which it
+// sends only to GitHub's attestation service for build provenance, and the
+// job of the release's run that calls the build grants it.
+const standaloneTokenJobs = ["build.yml stage", "release.yml build"];
+
 // The inventory of a copy of the render, from the template or the copy of
 // it given, after change.
 const inventoryAfter = (change, templateCopy = template) => {
@@ -1922,12 +1973,24 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     assert.deepEqual(tokenInventory(renderedEveryWorkflow()), listedInventory);
   });
 
+  test("are held on the standalone chain only by the build provenance jobs, which run nothing from outside the template", () => {
+    assert.deepEqual(
+      tokenInventory(
+        renderIntentional({
+          ...intentionalAnswers,
+          targets: everyStandaloneTarget,
+        }),
+      ),
+      { jobs: standaloneTokenJobs, outside: {} },
+    );
+  });
+
   test("come only from files of the template whose fingerprints are reviewed", () => {
     const unreviewed = unreviewedTemplate();
     assert.deepEqual(
       unreviewed,
       [],
-      `Files of the template changed:\n${unreviewed.join("\n")}\nRead each change. Check that each OIDC grant is still limited to reporting or registry publishing, then update the file's digest in reviewedTemplate.`,
+      `Files of the template changed:\n${unreviewed.join("\n")}\nRead each change. Check that each OIDC grant is still limited to reporting, registry publishing or build provenance, then update the file's digest in reviewedTemplate.`,
     );
   });
 

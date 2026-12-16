@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import {
+  actionsRenderedFor,
+  intentionalAnswers,
   scratch,
   serviceActions,
   validator,
@@ -22,8 +24,10 @@ import {
 // .github/actions/intentional-release against a fake Intentional Release and
 // a fake GitHub API, as a workflow run would.
 
+// The stage action imports its shape's service.mjs, so it runs from a
+// rendered repository.
 const { stage } = await import(
-  pathToFileURL(join(serviceActions, "stage/index.mjs"))
+  pathToFileURL(join(actionsRenderedFor(intentionalAnswers), "stage/index.mjs"))
 );
 const validateEvent = validator("event");
 const validateVerificationRequest = validator("dispatch-check");

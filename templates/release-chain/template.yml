@@ -18,7 +18,7 @@ static:
   - .github/actions/*/*/*.sh
   - .github/actions/*/cut/action.yml
   - .github/actions/intentional-release/describe/action.yml
-  - .github/actions/*/stage/action.yml
+  - .github/actions/intentional-release/stage/action.yml
 
 data:
   # The targets in chain-shapes that serve a release as soon as it is published.
@@ -61,6 +61,7 @@ data:
     setup-node: "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0"
     crates-io-auth: "3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6"
     rust-toolchain: "df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-15"
+    attest-build-provenance: "4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2"
   # The yq that version.yml reads workflow files with when it checks the
   # release hooks before it tags, with the SHA-256 digest of each of its
   # Linux binaries.
