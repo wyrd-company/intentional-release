@@ -148,8 +148,18 @@ const stepScript = (workflow, name) => {
   return script.join("\n");
 };
 
+// actionlint 1.7.12 does not know the concurrency key queue, which the
+// standalone release.yml sets and GitHub accepts (rhysd/actionlint#654).
 const actionlint = (directory) => {
-  const result = run("actionlint", ["-no-color"], { cwd: directory });
+  const result = run(
+    "actionlint",
+    [
+      "-no-color",
+      "-ignore",
+      'unexpected key "queue" for "concurrency" section',
+    ],
+    { cwd: directory },
+  );
   assert.equal(
     result.status,
     0,
@@ -1699,7 +1709,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/{% if not service_chain %}workflows{% endif %}/version.yml":
-    "0e26ddc9f51c0cb61b8acaa3c744bae3a47230a8c9fdd04c837b24686dd452a6",
+    "3f3ee446376145f9aa71ba3fc1dfbbfb1dd0ec483db94377beee63d2503b36f4",
   "template/.github/{% if service_chain %}workflows{% endif %}/abandon.yml":
     "ce4e1572bf4f165e32ff56c90b12c3a98a26ebf74f7ca8ec12c4dd86fdc7044f",
   "template/.github/{% if service_chain %}workflows{% endif %}/release.yml":
@@ -4311,6 +4321,13 @@ describe("the standalone chain's version.yml", () => {
       ]);
       assert.deepEqual(workflow.on.workflow_run.workflows, ["CI"]);
       assert.deepEqual(workflow.permissions, { contents: "read" });
+      // A run for an older commit whose CI ended late waits behind the run
+      // for the tip instead of replacing it.
+      assert.deepEqual(workflow.concurrency, {
+        group: "intentional-release-version",
+        "cancel-in-progress": false,
+        queue: "max",
+      });
       assert.deepEqual(Object.keys(workflow.jobs), ["cut", "start"]);
       const { cut, start } = workflow.jobs;
       assert.deepEqual(cut.permissions, {
@@ -4654,6 +4671,28 @@ describe("the standalone cut", () => {
     assert.equal(cut.outputs.release, "1.0.1");
     assert.equal(repo.at("main^1"), head);
     assert.equal(repo.at(inFlightRef), repo.at("main"));
+  });
+
+  test("a run for an older commit whose CI ended late cuts nothing, and the run queued behind it cuts the tip", () => {
+    const repo = standaloneRepository();
+    repo.change("app", "patch", "Fix the app.");
+    const older = repo.checkout();
+    repo.change("app", "minor", "Add a feature.");
+    const tip = repo.at("main");
+    // The queue runs the older commit's run first, then the tip's.
+    const stale = repo.cut("direct", { directory: older });
+    assert.equal(stale.status, 0, stale.stdout + stale.stderr);
+    assert.deepEqual(stale.outputs, {});
+    assert.match(
+      stale.stdout,
+      /has moved on from .* to .*; the run for its newer commit cuts instead\./,
+    );
+    assert.equal(repo.at("main"), tip);
+    assert.equal(hasRef(repo, inFlightRef), false);
+    const cut = repo.cut("direct", { directory: repo.checkout(tip) });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    assert.equal(cut.outputs.release, "1.1.0");
+    assert.equal(repo.at("main^1"), tip);
   });
 
   test("refuses to tag a release whose dispatch inputs GitHub would refuse", () => {
