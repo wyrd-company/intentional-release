@@ -1644,8 +1644,6 @@ const reviewedTemplate = {
     "8c4a9e2803c6181367369a207f9b17dc070c411213c3069412fc3a24dc6a621b",
   "template/.github/actions/intentional-release/cut/hooks.sh":
     "d1b085d75cc0a0f479049679fc6df7f297c5d5ec6ff65781c2287c512828b5f7",
-  "template/.github/actions/intentional-release/cut/release-contents.sh":
-    "28d6388978760b0871a0d758170031c248813313bdbc4daeeab4fa939dfcbf36",
   "template/.github/actions/intentional-release/describe/action.yml":
     "89ea20c0953db42ac23336aa057d64555d942e64a3c3e99826934e5a7de270e0",
   "template/.github/actions/intentional-release/describe/describe.sh":
@@ -1666,6 +1664,10 @@ const reviewedTemplate = {
     "cf526929b01f0c48042436205ac0c7b1a15712a9c333b79bc8a05cbff2b52496",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/download/smoke-npm.sh":
     "a5e85cacabe297bd55b6f79500b583fb3d9d2de7efcbcde43ddea1c5e27585c8",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/release-contents.sh":
+    "5ec0d58cdf6349128fb5a0cba998fbf4519828f0573fa87f1bec92c45645062f",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/release-contents.sh":
+    "f322d28e64ee71345c75c485a05f5490ee2e61628f254f0dae3cfd21d9290680",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/publish/cargo-config.sh":
     "ca687935629c507d31ee0d2d26161cbac58bafabebc28c8e90cbec76cd5dcbde",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/publish/older-anchors.mjs":
@@ -2433,6 +2435,7 @@ const repository = ({
   githubActionUnit,
   targets = ["github-release", "npm"],
   requiresPullRequests = false,
+  releaseContentsCheck = false,
   hooks = [],
   workflows = {},
 } = {}) => {
@@ -2465,6 +2468,7 @@ const repository = ({
       npm_from_release: true,
       ci_workflow: "CI",
       requires_pull_requests: requiresPullRequests,
+      release_contents_check: releaseContentsCheck,
       reaches_users: true,
       hooks,
     },
@@ -3382,6 +3386,65 @@ test("Release contents compares workflow trees and chooses recovery from the def
   assert.match(
     pendingInPreview.stdout,
     /Update the release pull request to include the pending intents listed for the merge preview/,
+  );
+});
+
+test("standalone Release contents requires the candidate's workflow tree", () => {
+  const repo = repository({
+    targets: ["github-release"],
+    requiresPullRequests: true,
+    releaseContentsCheck: true,
+  });
+  repo.change("app", "patch", "Fix the app.");
+  const candidate = repo.checkout();
+  ok("intentional", ["apply"], { cwd: candidate });
+  ok("git", ["add", "--all"], { cwd: candidate });
+  ok("git", ["commit", "--quiet", "--message", "Prepare the release"], {
+    cwd: candidate,
+  });
+  ok("git", ["push", "origin", `HEAD:${nextRef}`, `HEAD:${markerRef}`], {
+    cwd: candidate,
+  });
+  const plan = JSON.parse(
+    readFileSync(join(candidate, ".github/intentional/plan.json"), "utf8"),
+  );
+  assert.ok(!Object.hasOwn(plan, "level"));
+  const checkStep = readYaml(
+    join(candidate, ".github/workflows/release-contents.yml"),
+    '.jobs.release-contents.steps[] | select(.name == "Check the merge preview and candidate marker")',
+  );
+  const check = () => {
+    const preview = repo.checkout("origin/intentional-release/next");
+    ok("git", ["merge", "--quiet", "--no-edit", "--no-ff", "origin/main"], {
+      cwd: preview,
+    });
+    return run("bash", ["-c", checkStep.run], {
+      cwd: preview,
+      env: { DEFAULT_BRANCH: "main", RUNNER_TEMP: repo.root },
+    });
+  };
+  repo.change(null, null, "Change a file outside workflows.", {
+    "README.md": "A different readme.\n",
+  });
+  const matching = check();
+  assert.equal(matching.status, 0, matching.stdout + matching.stderr);
+
+  repo.change(null, null, "Change a workflow after the cut.", {
+    ".github/workflows/probe.yml": "name: Changed workflow\n",
+  });
+  const different = check();
+  assert.equal(different.status, 1, different.stdout + different.stderr);
+  assert.match(
+    different.stdout,
+    /tree differs from intentional-release\/candidate/,
+  );
+
+  ok("git", ["update-ref", "-d", markerRef], { cwd: repo.origin });
+  const missing = check();
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(
+    missing.stdout,
+    /Branch intentional-release\/candidate is missing/,
   );
 });
 
