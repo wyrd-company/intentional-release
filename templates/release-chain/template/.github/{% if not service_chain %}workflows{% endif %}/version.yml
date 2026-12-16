@@ -52,10 +52,10 @@ jobs:
       cut-record: ${{ steps.cut.outputs.cut-record }}{% endraw %}
     steps:
       # The commit CI tested, or for a dispatch the default branch's tip when
-      # it was sent; the cut checks that CI succeeded for it.
+      # the job starts; the cut checks that CI succeeded for it.
       - uses: actions/checkout@{{ actions.checkout }}
         with:{% raw %}
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}{% endraw %}
+          ref: ${{ github.event.workflow_run.head_sha || github.event.repository.default_branch }}{% endraw %}
           fetch-depth: 0
       - name: Commit as GitHub Actions
         run: |

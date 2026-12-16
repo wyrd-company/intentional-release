@@ -5,8 +5,9 @@
 # land in one atomic push with the in-flight mark, intentional-release/in-flight,
 # and the run's cut record, refs/intentional-release/cut/<run ID>, so one
 # release is in flight at a time. Runs in a checkout of the commit CI tested,
-# with its full history and tags, Intentional on PATH and Git signed in to push
-# to origin.
+# or, in a run a dispatch started, of the default branch's tip when the job
+# started, with its full history and tags, Intentional on PATH and Git signed
+# in to push to origin.
 #
 # Usage: cut.sh <direct|pull-request> <default branch> <work directory>
 #
@@ -214,16 +215,18 @@ summary() {
   jq --raw-output '[.release_units | sort_by(.id)[] | "\(.id) \(.new_version)"] | join(", ")' "$1"
 }
 
-# The newest commit on the default branch's first-parent history that
+# The newest commit on the first-parent history of the commit given that
 # applied a release: it deletes intents and changes a changelog. Its first
-# parent is the commit the release was planned from.
+# parent is the commit the release was planned from. The release model comes
+# from the commit given.
 version_commit() {
-  local intents commit
+  local intents commit model_json
   local changelogs=()
-  intents="$(jq --raw-output '.paths.intents' "$model")"
+  model_json="$(git show "$1:$model")"
+  intents="$(jq --raw-output '.paths.intents' <<<"$model_json")"
   while IFS= read -r changelog; do
     changelogs+=("$changelog")
-  done < <(jq --raw-output '.release_units[].changelog // empty' "$model")
+  done < <(jq --raw-output '.release_units[].changelog // empty' <<<"$model_json")
   while IFS= read -r commit; do
     if ! git rev-parse --quiet --verify "$commit^1" >/dev/null; then
       continue
@@ -243,22 +246,24 @@ plan_from_parent() {
   git worktree remove --force "$work/planned-from"
 }
 
+# The intents pending in the checkout in the directory given.
 pending_intents() {
-  intentional status --json | jq '.intents | length'
+  intentional --directory "$1" status --json | jq '.intents | length'
 }
 
 # With pending intents, only the direct route tags, and its version commit
 # is a child of the run's checkout. With no intents, both routes tag the
-# version commit found in that checkout's history.
+# version commit found in that checkout's history. The checkout is the commit
+# given, checked out in the directory given.
 record_matches_checkout() {
-  local commit="$1" pending expected
-  pending="$(pending_intents)" || return 1
+  local commit="$1" checkout="$2" directory="$3" pending expected
+  pending="$(pending_intents "$directory")" || return 1
   if ((pending > 0)); then
     [[ "$route" == direct ]] || return 1
     expected="$(git rev-parse --verify "$commit^1" 2>/dev/null)" || return 1
-    [[ "$expected" == "$head" ]]
+    [[ "$expected" == "$checkout" ]]
   else
-    expected="$(version_commit "$head")" || return 1
+    expected="$(version_commit "$checkout")" || return 1
     [[ "$commit" == "$expected" ]]
   fi
 }
@@ -272,12 +277,12 @@ decline_record() {
 # A rerun looks up the record of its own atomic push first. If the push never
 # landed, the rerun cuts as a first run does. A run CI's success started
 # checks the record against the commit it checked out from its event. A
-# dispatched run checks it against the commit the record names, before it
-# reads the default branch's tip or CI, because its own landed push has moved
-# the tip and started no CI; every attempt of the run checks out that commit
-# again, as github.sha.
+# dispatched run checks out the default branch's tip when its job starts,
+# which its own landed push has moved without starting CI, so it checks the
+# record against the commit CI tested that the record names, before it reads
+# the tip or CI.
 recover_cut() {
-  local tip="$1" record metadata commit checkout marker tag tags found units release release_plan_json mark
+  local tip="$1" record metadata commit checkout marker directory tag tags found units release release_plan_json mark
   if [[ -z "$run_id" ]]; then
     echo "No workflow run ID is available to recover a cut."
     return 0
@@ -296,11 +301,20 @@ recover_cut() {
   if [[ -z "$commit" || -z "$checkout" ]]; then
     decline_record "The cut record $record_ref does not name the commit it tagged and the commit its run checked out."
   fi
-  if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "$checkout" != "$head" ]]; then
-    decline_record "The cut record $record_ref names $checkout as the commit CI tested, and this run checked out $head."
+  if [[ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ]]; then
+    checkout="$head"
   fi
-  if ! record_matches_checkout "$commit"; then
-    decline_record "The recorded cut at $commit does not match the release this run would tag from $head."
+  if ! git rev-parse --quiet --verify "$checkout^{commit}" >/dev/null; then
+    decline_record "The cut record $record_ref names $checkout as the commit CI tested, which this checkout does not have."
+  fi
+  directory="."
+  if [[ "$checkout" != "$head" ]]; then
+    directory="$work/recorded-checkout"
+    rm -rf "$directory"
+    git worktree add --quiet --detach "$directory" "$checkout"
+  fi
+  if ! record_matches_checkout "$commit" "$checkout" "$directory"; then
+    decline_record "The recorded cut at $commit does not match the release this run would tag from $checkout."
   fi
   if ! git merge-base --is-ancestor "$commit" "$tip"; then
     decline_record "The recorded cut at $commit is no longer on $default_branch."
@@ -416,7 +430,7 @@ if [[ "$route" == pull-request ]]; then
   marker_was="$(remote_oid git "$candidate_ref")"
 fi
 
-pending="$(pending_intents)"
+pending="$(pending_intents .)"
 
 if ((pending > 0)); then
   echo "Applying $pending pending intents."

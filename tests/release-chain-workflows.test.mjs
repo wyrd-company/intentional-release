@@ -1665,7 +1665,7 @@ const reviewedTemplate = {
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/action.yml":
     "8498e3f228884ab26360adec2eb0d603d5cd02d9f125d0ba60831ab7c8f4b5de",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/cut.sh":
-    "fe7b1ec6bc6b43ea795deb832aac786f50c68e78e627af038288562d6f36571b",
+    "f51d640c46d0bc4893fc506d2a6b501c62b75e063ca7d7187979e16afdbbcc3f",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/standalone-refs.sh":
     "54256d5c55fe957a259b96387dca676f2be27ade1d6c63a56022b47d027feb7d",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/start/start.sh":
@@ -1709,7 +1709,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/{% if not service_chain %}workflows{% endif %}/version.yml":
-    "3f3ee446376145f9aa71ba3fc1dfbbfb1dd0ec483db94377beee63d2503b36f4",
+    "e6a2e7c224b99648e7745d65a15219d259d6ec0eedbd2088b2a064549cdbd0e8",
   "template/.github/{% if service_chain %}workflows{% endif %}/abandon.yml":
     "ce4e1572bf4f165e32ff56c90b12c3a98a26ebf74f7ca8ec12c4dd86fdc7044f",
   "template/.github/{% if service_chain %}workflows{% endif %}/release.yml":
@@ -4347,6 +4347,16 @@ describe("the standalone chain's version.yml", () => {
       });
       assert.deepEqual(Object.keys(workflow.jobs), ["cut", "start"]);
       const { cut, start } = workflow.jobs;
+      // A dispatch checks out the default branch's tip when its job starts,
+      // not the commit the dispatch was sent at.
+      const checkout = cut.steps.find(({ uses }) =>
+        uses?.startsWith("actions/checkout@"),
+      );
+      assert.equal(
+        checkout.with.ref,
+        "$" +
+          "{{ github.event.workflow_run.head_sha || github.event.repository.default_branch }}",
+      );
       assert.deepEqual(cut.permissions, {
         actions: "read",
         contents: "write",
@@ -4601,25 +4611,6 @@ describe("the standalone cut", () => {
     );
     assert.equal(repo.at("main"), tip);
 
-    // A dispatched run recovers against the commit its record names.
-    const elsewhere = summaryFile(repo, "elsewhere");
-    const moved = repo.cut("direct", {
-      directory: repo.checkout(tip),
-      env: {
-        GITHUB_RUN_ID: "5005",
-        GITHUB_RUN_ATTEMPT: "2",
-        GITHUB_EVENT_NAME: "workflow_dispatch",
-        GITHUB_STEP_SUMMARY: elsewhere,
-      },
-    });
-    assert.equal(moved.status, 0, moved.stdout + moved.stderr);
-    assert.deepEqual(moved.outputs, {});
-    assert.ok(
-      readFileSync(elsewhere, "utf8").includes(
-        `names ${checkout} as the commit CI tested, and this run checked out ${tip}`,
-      ),
-    );
-
     // Once the release ends, its record starts nothing.
     ok("git", ["update-ref", "-d", inFlightRef], { cwd: repo.origin });
     const ended = summaryFile(repo, "ended");
@@ -4709,6 +4700,82 @@ describe("the standalone cut", () => {
     assert.equal(cut.outputs.release, "1.0.1");
     assert.equal(repo.at("main^1"), head);
     assert.equal(repo.at(inFlightRef), repo.at("main"));
+  });
+
+  test("a dispatch sent before the default branch moved cuts the tip its job checks out", () => {
+    const repo = standaloneRepository();
+    repo.change("app", "patch", "Fix the app.");
+    // The tip when the release before it ended and sent the dispatch.
+    const sent = repo.at("main");
+    repo.change("app", "minor", "Add a feature.");
+    const tip = repo.at("main");
+    // The job checks out the default branch when it starts, as the rendered
+    // checkout's ref says, and only the tip's CI run is listed.
+    const gh = fakeGh(repo, { runs: [ciRun(21, tip, "completed", "success")] });
+    const cut = repo.cut("direct", {
+      directory: repo.checkout("main"),
+      env: {
+        ...gh.env,
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        CI_WORKFLOW: "CI",
+      },
+    });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    const asked = readFileSync(gh.files.log, "utf8");
+    assert.ok(asked.includes(`head_sha=${tip}`), asked);
+    assert.equal(asked.includes(sent), false, asked);
+    assert.equal(cut.outputs.release, "1.1.0");
+    assert.equal(repo.at("main^1"), tip);
+  });
+
+  test("a dispatched rerun recovers its cut from the commit its record names, before it reads CI", () => {
+    const repo = standaloneRepository();
+    repo.change("app", "patch", "Fix the app.");
+    const checkout = repo.at("main");
+    const lost = loseAtomicPushResponse(repo);
+    const dispatched = (directory, env, runs) => {
+      const gh = fakeGh(repo, { runs });
+      const cut = repo.cut("direct", {
+        directory,
+        env: {
+          ...env,
+          ...gh.env,
+          PATH: `${gh.bin}:${env.PATH ?? process.env.PATH}`,
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          CI_WORKFLOW: "CI",
+          GITHUB_RUN_ID: "5008",
+        },
+      });
+      return { cut, asked: readFileSync(gh.files.log, "utf8") };
+    };
+    const first = dispatched(repo.checkout(), lost, [
+      ciRun(31, checkout, "completed", "success"),
+    ]);
+    assert.equal(first.cut.status, 1, first.cut.stdout + first.cut.stderr);
+    const landed = repo.at("main");
+    assert.equal(repo.at("main^1"), checkout);
+    assert.equal(repo.at(inFlightRef), landed);
+    const record = cutRecordRef("5008");
+    assert.equal(
+      recordMessage(repo, record).split("\n").at(-1),
+      `${landed} ${checkout}`,
+    );
+
+    // Its own landed push moved the tip and started no CI, and a change with
+    // an intent landed after it, so only the recorded checkout validates.
+    repo.change("app", "minor", "Add a feature.");
+    const again = dispatched(
+      repo.checkout("main"),
+      { GITHUB_RUN_ATTEMPT: "2", AFTER_APPLY: "exit 99" },
+      [],
+    );
+    assert.equal(again.cut.status, 0, again.cut.stdout + again.cut.stderr);
+    assert.equal(again.asked, "");
+    assert.equal(again.cut.outputs.release, "1.0.1");
+    assert.equal(again.cut.outputs["cut-record"], repo.at(record));
+    assert.deepEqual(JSON.parse(again.cut.outputs.plan).units, [
+      { id: "app", version: "1.0.1", tag: "1.0.1" },
+    ]);
   });
 
   test("a run for an older commit whose CI ended late cuts nothing, and the run queued behind it cuts the tip", () => {
