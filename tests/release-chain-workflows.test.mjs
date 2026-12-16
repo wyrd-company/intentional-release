@@ -296,13 +296,13 @@ describe("the rendered workflows", () => {
           "verify/index.mjs",
           "report/index.mjs",
           "stage/index.mjs",
+          "cut/cut.sh",
         ],
       ],
       [
         join(template, "template/.github/actions/intentional-release"),
         [
           "release-targets.jq",
-          "cut/cut.sh",
           "cut/hooks.sh",
           "describe/describe.sh",
         ],
@@ -1629,7 +1629,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "ae560fa3c4627811b8fc38879d37a73b6010f03a15ae63a260bfcf816383abfd",
+    "a08dc18c1f3c1a9e48239fcccd293539a3501bd39786047f0bedc7c36b220882",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1638,10 +1638,6 @@ const reviewedTemplate = {
     "4cf43607319fc3c41011772b570b587a8db97df8572e0c136beb86f34ec1238c",
   "template/.github/actions/intentional-release/builds/version.sh":
     "017a1e06305cf60eed54331d68894650daab0db661b6d4b302804ee79f5f567c",
-  "template/.github/actions/intentional-release/cut/action.yml":
-    "41bf9c9aeebff7926f34582643784d77bfc3a83def7f95476780900a825b67f4",
-  "template/.github/actions/intentional-release/cut/cut.sh":
-    "8c4a9e2803c6181367369a207f9b17dc070c411213c3069412fc3a24dc6a621b",
   "template/.github/actions/intentional-release/cut/hooks.sh":
     "d1b085d75cc0a0f479049679fc6df7f297c5d5ec6ff65781c2287c512828b5f7",
   "template/.github/actions/intentional-release/describe/action.yml":
@@ -1660,6 +1656,10 @@ const reviewedTemplate = {
     "fdf5ed18b6b34e521ad80b64ddcd1d7f5b3e7057fcf628db2628943ad8613d4f",
   "template/.github/actions/intentional/action.yml":
     "32a32a0623c677cad0be981af7fa760dd0610b9de74c226879ee62a3f3a59368",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/action.yml":
+    "7563df803f31221ab236cb4b21c21fcffe16f567e0bb7186ceb26f0ba0be4b2b",
+  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/cut.sh":
+    "03e53453a9a48481b2e6a5eec0c433e8175dcae823816669c975206466784fa6",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/download/smoke-crates.sh":
     "cf526929b01f0c48042436205ac0c7b1a15712a9c333b79bc8a05cbff2b52496",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/download/smoke-npm.sh":
