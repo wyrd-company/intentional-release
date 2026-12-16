@@ -301,11 +301,7 @@ describe("the rendered workflows", () => {
       ],
       [
         join(template, "template/.github/actions/intentional-release"),
-        [
-          "release-targets.jq",
-          "cut/hooks.sh",
-          "describe/describe.sh",
-        ],
+        ["release-targets.jq", "cut/hooks.sh", "describe/describe.sh"],
       ],
     ]) {
       for (const path of paths) {
@@ -1629,7 +1625,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "a08dc18c1f3c1a9e48239fcccd293539a3501bd39786047f0bedc7c36b220882",
+    "5ad0ef38b9a1618bb58a1cbafec846083080187214f991eb923d49a763820e2a",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1656,6 +1652,14 @@ const reviewedTemplate = {
     "fdf5ed18b6b34e521ad80b64ddcd1d7f5b3e7057fcf628db2628943ad8613d4f",
   "template/.github/actions/intentional/action.yml":
     "32a32a0623c677cad0be981af7fa760dd0610b9de74c226879ee62a3f3a59368",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/action.yml":
+    "8498e3f228884ab26360adec2eb0d603d5cd02d9f125d0ba60831ab7c8f4b5de",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/cut.sh":
+    "ad58c5cbb9006051cb79d063ae780dc2546f32eeb1fc711811b949139198e2b8",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/standalone-refs.sh":
+    "54256d5c55fe957a259b96387dca676f2be27ade1d6c63a56022b47d027feb7d",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/start/start.sh":
+    "0e940a2c8ada54e5b584f89783af0efea722b0e3686e646271069673324d9b1c",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/action.yml":
     "7563df803f31221ab236cb4b21c21fcffe16f567e0bb7186ceb26f0ba0be4b2b",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/cut.sh":
@@ -1694,6 +1698,8 @@ const reviewedTemplate = {
     "94c812cac0f7c1b38984a9fe9d57c53290ef5dcc7a22b850985301a0b030e0da",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/version.yml":
+    "0e26ddc9f51c0cb61b8acaa3c744bae3a47230a8c9fdd04c837b24686dd452a6",
   "template/.github/{% if service_chain %}workflows{% endif %}/abandon.yml":
     "ce4e1572bf4f165e32ff56c90b12c3a98a26ebf74f7ca8ec12c4dd86fdc7044f",
   "template/.github/{% if service_chain %}workflows{% endif %}/release.yml":
@@ -4154,6 +4160,626 @@ describe("the cut on the release pull request route", () => {
     const notes = readFileSync(described.outputs.notes, "utf8");
     assert.match(notes, /- Add a feature\./);
     assert.match(notes, /- Fix the app\./);
+  });
+});
+
+// The standalone chain's cut and start. Its records are custom refs, and the
+// in-flight mark keeps one release in flight at a time.
+const inFlightRef = "refs/heads/intentional-release/in-flight";
+const cutRecordRef = (runId) => `refs/intentional-release/cut/${runId}`;
+const claimRef = (sha) => `refs/intentional-release/claim/${sha}`;
+const standaloneTargets = ["github-release"];
+const standaloneActions = join(
+  template,
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}",
+);
+const standaloneRepository = (options = {}) =>
+  repository({ targets: standaloneTargets, ...options });
+
+// A gh that answers the runs of the repository's workflows and the dispatch
+// of release.yml, and records what it was asked and sent.
+const fakeGh = (repo, { runs = [], reply, fail } = {}) => {
+  const bin = mkdtempSync(join(repo.root, "gh-"));
+  const files = {
+    log: join(bin, "log"),
+    body: join(bin, "body.json"),
+    runs: join(bin, "runs.json"),
+    reply: join(bin, "reply.json"),
+  };
+  writeFileSync(files.log, "");
+  writeFileSync(files.runs, JSON.stringify({ workflow_runs: runs }));
+  writeFileSync(files.reply, JSON.stringify(reply ?? {}));
+  writeFileSync(
+    join(bin, "gh"),
+    `#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"$GH_LOG"
+case " $* " in
+  *" --method GET "*"/actions/runs "*) cat "$GH_RUNS" ;;
+  *"/actions/workflows/release.yml/dispatches "*)
+    cat >"$GH_BODY"
+    if [[ -n "\${GH_FAIL:-}" ]]; then
+      echo "gh: $GH_FAIL" >&2
+      exit 1
+    fi
+    cat "$GH_REPLY"
+    ;;
+  *) echo "unexpected gh $*" >&2; exit 2 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  return {
+    files,
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      GH_LOG: files.log,
+      GH_BODY: files.body,
+      GH_RUNS: files.runs,
+      GH_REPLY: files.reply,
+      GH_FAIL: fail ?? "",
+      GITHUB_REPOSITORY: "example/app",
+    },
+  };
+};
+
+// A run of the CI workflow, as GitHub lists it.
+const ciRun = (id, head, status, conclusion, name = "CI") => ({
+  id,
+  name,
+  head_sha: head,
+  status,
+  conclusion,
+  created_at: `2026-12-15T10:00:${String(id % 60).padStart(2, "0")}Z`,
+  html_url: `https://github.com/example/app/actions/runs/${id}`,
+});
+
+// A git that records the arguments of every push.
+const logPushes = (repo) => {
+  const bin = mkdtempSync(join(repo.root, "push-log-"));
+  const log = join(bin, "pushes");
+  writeFileSync(log, "");
+  writeFileSync(
+    join(bin, "git"),
+    `#!/usr/bin/env bash
+if [[ "$1" == push ]]; then
+  printf '%s\\n' "$*" >>"$PUSH_LOG"
+fi
+exec "$REAL_GIT" "$@"
+`,
+    { mode: 0o755 },
+  );
+  return {
+    log,
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      REAL_GIT: ok("bash", ["-c", "command -v git"]),
+      PUSH_LOG: log,
+    },
+  };
+};
+
+const recordMessage = (repo, ref) =>
+  ok("git", ["show", "--no-patch", "--format=%B", ref], { cwd: repo.origin });
+
+// Runs version.yml's start job's script in a checkout of the repository.
+const startRelease = (repo, cut, runId, gh, env = {}) => {
+  const summary = join(repo.root, `start-${runId}-${Math.random()}.md`);
+  writeFileSync(summary, "");
+  const result = run(
+    "bash",
+    [".github/actions/intentional-release/start/start.sh"],
+    {
+      cwd: repo.checkout(),
+      env: {
+        ...gh.env,
+        GITHUB_RUN_ID: runId,
+        GITHUB_STEP_SUMMARY: summary,
+        RELEASE: cut.outputs.release,
+        PLAN: cut.outputs.plan,
+        CUT_RECORD: cut.outputs["cut-record"] ?? "",
+        ...env,
+      },
+    },
+  );
+  return { ...result, summary: readFileSync(summary, "utf8") };
+};
+
+const summaryFile = (repo, name) => {
+  const file = join(repo.root, `${name}.md`);
+  writeFileSync(file, "");
+  return file;
+};
+
+describe("the standalone chain's version.yml", () => {
+  test("has the jobs cut and start, with exactly the permissions the design gives", () => {
+    for (const requires_pull_requests of [false, true]) {
+      const rendered = applied({
+        release_model: intentionalModel,
+        targets: ["github-release", "homebrew"],
+        github_release_archives: [],
+        github_release_builds: ["linux ubuntu-latest"],
+        homebrew_tap: "example/homebrew-tap",
+        requires_pull_requests,
+      });
+      actionlint(rendered.target);
+      const workflow = readYamlFile(
+        join(rendered.target, ".github/workflows/version.yml"),
+      );
+      assert.deepEqual(Object.keys(workflow.on).sort(), [
+        "workflow_dispatch",
+        "workflow_run",
+      ]);
+      assert.deepEqual(workflow.on.workflow_run.workflows, ["CI"]);
+      assert.deepEqual(workflow.permissions, { contents: "read" });
+      assert.deepEqual(Object.keys(workflow.jobs), ["cut", "start"]);
+      const { cut, start } = workflow.jobs;
+      assert.deepEqual(cut.permissions, {
+        actions: "read",
+        contents: "write",
+        ...(requires_pull_requests ? { "pull-requests": "write" } : {}),
+      });
+      assert.deepEqual(start.permissions, {
+        actions: "write",
+        contents: "write",
+      });
+      assert.match(cut.if, /github\.event_name == 'workflow_dispatch'/);
+      assert.match(
+        cut.if,
+        /github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/,
+      );
+      const step = cut.steps.find(({ id }) => id === "cut");
+      assert.equal(step.uses, "./.github/actions/intentional-release/cut");
+      assert.equal(step.with["ci-workflow"], "CI");
+      assert.equal(
+        step.with.route,
+        requires_pull_requests ? "pull-request" : "direct",
+      );
+      assert.deepEqual(Object.keys(cut.outputs).sort(), [
+        "cut-record",
+        "plan",
+        "release",
+      ]);
+      assert.equal(start.needs, "cut");
+      assert.equal(start.if, "always() && needs.cut.outputs.release != ''");
+      const starting = start.steps.at(-1);
+      assert.equal(
+        starting.run,
+        "bash .github/actions/intentional-release/start/start.sh",
+      );
+      assert.deepEqual(Object.keys(starting.env).sort(), [
+        "CUT_RECORD",
+        "GH_TOKEN",
+        "PLAN",
+        "RELEASE",
+      ]);
+      const files = filesIn(rendered.target);
+      for (const path of [
+        "cut/cut.sh",
+        "cut/action.yml",
+        "start/start.sh",
+        "standalone-refs.sh",
+      ]) {
+        assert.equal(
+          rendered.text(`.github/actions/intentional-release/${path}`),
+          readFileSync(join(standaloneActions, path), "utf8"),
+          path,
+        );
+      }
+      ok(
+        "shellcheck",
+        files.filter(
+          (path) =>
+            path.startsWith(".github/actions/intentional-release/") &&
+            path.endsWith(".sh"),
+        ),
+        { cwd: rendered.target },
+      );
+    }
+  });
+});
+
+describe("the standalone cut", () => {
+  test("pushes the version commit, its tags, the in-flight mark and its cut record in one atomic push", () => {
+    const repo = standaloneRepository();
+    repo.change("app", "minor", "Add a feature.");
+    const checkout = repo.at("main");
+    const pushes = logPushes(repo);
+    const cut = repo.cut("direct", {
+      env: { ...pushes.env, GITHUB_RUN_ID: "5001" },
+    });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    const landed = repo.at("main");
+    assert.equal(repo.at("main^1"), checkout);
+    assert.equal(repo.subject("main"), "chore(release): app 1.1.0");
+    assert.deepEqual(repo.tagsAt(landed), ["1.1.0"]);
+    assert.equal(repo.at(inFlightRef), landed);
+    const record = cutRecordRef("5001");
+    assert.equal(cut.outputs["cut-record"], repo.at(record));
+    assert.equal(ok("git", ["ls-tree", record], { cwd: repo.origin }), "");
+    assert.equal(
+      ok("git", ["rev-list", "--parents", "-n", "1", record], {
+        cwd: repo.origin,
+      }),
+      repo.at(record),
+    );
+    assert.equal(
+      recordMessage(repo, record),
+      `Record release cut for workflow run 5001\n\n${landed} ${checkout}`,
+    );
+    const [push, ...others] = readFileSync(pushes.log, "utf8")
+      .trim()
+      .split("\n");
+    assert.deepEqual(others, []);
+    assert.match(push, /^push --atomic /);
+    for (const ref of [
+      "HEAD:refs/heads/main",
+      `${landed}:${inFlightRef}`,
+      `${repo.at(record)}:${record}`,
+      "refs/tags/1.1.0",
+      `--force-with-lease=${inFlightRef}:`,
+      `--force-with-lease=${record}:`,
+    ])
+      assert.ok(push.split(" ").includes(ref), `${ref} in ${push}`);
+    // The chain keeps no branch records and no anchors.
+    assert.equal(
+      ok("git", ["for-each-ref", "refs/heads/intentional-release/"], {
+        cwd: repo.origin,
+      }),
+      `${landed} commit\t${inFlightRef}`,
+    );
+
+    assert.equal(cut.outputs.release, "1.1.0");
+    const plan = JSON.parse(cut.outputs.plan);
+    assert.equal(cut.outputs.plan, JSON.stringify(plan));
+    assert.deepEqual(plan.units, [
+      { id: "app", version: "1.1.0", tag: "1.1.0" },
+    ]);
+    assert.deepEqual(Object.keys(plan.targets), ["github-release"]);
+    assert.equal(plan.workflows.built, "build.yml");
+    for (const field of ["level", "gates", "approval"])
+      assert.equal(Object.hasOwn(plan, field), false, field);
+    assert.equal(cut.outputs.units, undefined);
+    assert.equal(cut.outputs["event-body"], undefined);
+  });
+
+  test("tags nothing while a release is in flight, and names it and the run that claimed it", () => {
+    const repo = standaloneRepository();
+    repo.change("app", "patch", "Fix the app.");
+    const first = repo.cut("direct", { env: { GITHUB_RUN_ID: "5002" } });
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    const released = repo.at("main");
+    repo.change("app", "minor", "Add a feature.");
+    const pending = repo.at("main");
+
+    const unclaimed = summaryFile(repo, "unclaimed");
+    const held = repo.cut("direct", {
+      env: {
+        GITHUB_RUN_ID: "5003",
+        GITHUB_REPOSITORY: "example/app",
+        GITHUB_STEP_SUMMARY: unclaimed,
+      },
+    });
+    assert.equal(held.status, 0, held.stdout + held.stderr);
+    assert.deepEqual(held.outputs, {});
+    const said = readFileSync(unclaimed, "utf8");
+    assert.match(said, /The release 1\.0\.1 is in flight/);
+    assert.ok(said.includes(released), said);
+    assert.match(
+      said,
+      /No run of release\.yml has claimed it yet: https:\/\/github\.com\/example\/app\/actions\/workflows\/release\.yml/,
+    );
+    assert.match(said, /tags nothing and leaves the pending intents/);
+    assert.equal(repo.at("main"), pending);
+    assert.deepEqual(repo.tagsAt("main"), []);
+    assert.equal(repo.at(inFlightRef), released);
+    assert.equal(hasRef(repo, cutRecordRef("5003")), false);
+    const status = JSON.parse(
+      ok("intentional", ["status", "--json"], { cwd: repo.checkout() }),
+    );
+    assert.equal(status.intents.length, 1);
+
+    // The claim records its run's ID in its message, as the cut record does.
+    const claimed = ok(
+      "git",
+      [
+        "commit-tree",
+        ok("git", ["mktree"], { cwd: repo.origin, input: "" }),
+        "-m",
+        "Claim the release for workflow run 777",
+      ],
+      { cwd: repo.origin },
+    );
+    ok("git", ["update-ref", claimRef(released), claimed], {
+      cwd: repo.origin,
+    });
+    const claimedSummary = summaryFile(repo, "claimed");
+    const again = repo.cut("direct", {
+      env: {
+        GITHUB_REPOSITORY: "example/app",
+        GITHUB_STEP_SUMMARY: claimedSummary,
+      },
+    });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.deepEqual(again.outputs, {});
+    assert.match(
+      readFileSync(claimedSummary, "utf8"),
+      /Its run is https:\/\/github\.com\/example\/app\/actions\/runs\/777\./,
+    );
+    assert.equal(repo.at("main"), pending);
+  });
+
+  test("lands nothing when the in-flight mark appears before its atomic push", () => {
+    const repo = standaloneRepository();
+    repo.change("app", "patch", "Fix the app.");
+    const main = repo.at("main");
+    const summary = summaryFile(repo, "raced");
+    const cut = repo.cut("direct", {
+      env: {
+        ...raceCutPush(repo, "--atomic", inFlightRef, main),
+        GITHUB_RUN_ID: "5004",
+        GITHUB_STEP_SUMMARY: summary,
+      },
+    });
+    assert.equal(cut.status, 1, cut.stdout + cut.stderr);
+    assert.deepEqual(cut.outputs, {});
+    assert.equal(repo.at("main"), main);
+    assert.deepEqual(repo.tagsAt("main"), []);
+    assert.equal(hasRef(repo, cutRecordRef("5004")), false);
+    assert.match(
+      readFileSync(summary, "utf8"),
+      /conflicting branch in the Git error for intentional-release\/in-flight/,
+    );
+  });
+
+  test("a rerun starts the release its lost push tagged, even after the default branch moved, and only while it is in flight", () => {
+    const repo = standaloneRepository();
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "minor", "Document the fix.");
+    const checkout = repo.at("main");
+    const first = repo.cut("direct", {
+      env: { ...loseAtomicPushResponse(repo), GITHUB_RUN_ID: "5005" },
+    });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    assert.deepEqual(first.outputs, {});
+    const landed = repo.at("main");
+    assert.equal(repo.at(inFlightRef), landed);
+    const record = cutRecordRef("5005");
+
+    repo.change(null, null, "docs: say more", { "README.md": "More.\n" });
+    const tip = repo.at("main");
+    const rerun = (env = {}) =>
+      repo.cut("direct", {
+        directory: repo.checkout(checkout),
+        env: {
+          GITHUB_RUN_ID: "5005",
+          GITHUB_RUN_ATTEMPT: "2",
+          AFTER_APPLY: "exit 99",
+          ...env,
+        },
+      });
+    const again = rerun();
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(again.outputs.release, "1.0.1");
+    assert.equal(again.outputs["cut-record"], repo.at(record));
+    assert.deepEqual(
+      JSON.parse(again.outputs.plan).units.map(({ tag }) => tag),
+      ["1.0.1", "app-docs@0.1.1"],
+    );
+    assert.equal(repo.at("main"), tip);
+
+    // A dispatched run recovers against the commit its record names.
+    const elsewhere = summaryFile(repo, "elsewhere");
+    const moved = repo.cut("direct", {
+      directory: repo.checkout(tip),
+      env: {
+        GITHUB_RUN_ID: "5005",
+        GITHUB_RUN_ATTEMPT: "2",
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_STEP_SUMMARY: elsewhere,
+      },
+    });
+    assert.equal(moved.status, 0, moved.stdout + moved.stderr);
+    assert.deepEqual(moved.outputs, {});
+    assert.ok(
+      readFileSync(elsewhere, "utf8").includes(
+        `names ${checkout} as the commit CI tested, and this run checked out ${tip}`,
+      ),
+    );
+
+    // Once the release ends, its record starts nothing.
+    ok("git", ["update-ref", "-d", inFlightRef], { cwd: repo.origin });
+    const ended = summaryFile(repo, "ended");
+    const late = rerun({ GITHUB_STEP_SUMMARY: ended });
+    assert.equal(late.status, 0, late.stdout + late.stderr);
+    assert.deepEqual(late.outputs, {});
+    const said = readFileSync(ended, "utf8");
+    assert.match(said, /intentional-release\/in-flight points to nothing/);
+    assert.ok(said.includes(`git push origin :${record}`), said);
+    assert.equal(hasRef(repo, record), true);
+  });
+
+  test("a dispatched run cuts only once CI's newest run for its commit succeeded", () => {
+    const repo = standaloneRepository();
+    repo.change("app", "patch", "Fix the app.");
+    const head = repo.at("main");
+    const dispatched = (runs) => {
+      const gh = fakeGh(repo, { runs });
+      const cut = repo.cut("direct", {
+        env: {
+          ...gh.env,
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          CI_WORKFLOW: "CI",
+        },
+      });
+      assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+      const asked = readFileSync(gh.files.log, "utf8");
+      for (const field of [
+        "event=push",
+        "branch=main",
+        `head_sha=${head}`,
+        "repos/example/app/actions/runs",
+      ])
+        assert.ok(asked.includes(field), `${field} in ${asked}`);
+      return cut;
+    };
+    for (const [runs, said] of [
+      [[], /CI has no run for a push of/],
+      [
+        [
+          ciRun(1, head, "completed", "success"),
+          ciRun(2, head, "in_progress", null),
+        ],
+        /CI is in_progress for .*The run its success starts cuts\./,
+      ],
+      [
+        [
+          ciRun(3, head, "completed", "success"),
+          ciRun(4, head, "completed", "failure"),
+          ciRun(5, head, "completed", "success", "Lint"),
+        ],
+        /CI ended failure for .*runs\/4\)/,
+      ],
+    ]) {
+      const cut = dispatched(runs);
+      assert.deepEqual(cut.outputs, {});
+      assert.match(cut.stdout, said);
+      assert.equal(repo.at("main"), head);
+      assert.equal(hasRef(repo, inFlightRef), false);
+    }
+    const cut = dispatched([
+      ciRun(6, head, "completed", "failure"),
+      ciRun(7, head, "completed", "success"),
+    ]);
+    assert.match(cut.stdout, /CI succeeded for .*runs\/7/);
+    assert.equal(cut.outputs.release, "1.0.1");
+    assert.equal(repo.at("main^1"), head);
+    assert.equal(repo.at(inFlightRef), repo.at("main"));
+  });
+
+  test("refuses to tag a release whose dispatch inputs GitHub would refuse", () => {
+    const repo = standaloneRepository();
+    const planPath = join(repo.seed, ".github/intentional/plan.json");
+    const data = JSON.parse(readFileSync(planPath, "utf8"));
+    data.targets["github-release"].consumer_path = {
+      note: "x".repeat(66000),
+    };
+    repo.change("app", "patch", "Fix the app.", {
+      ".github/intentional/plan.json": `${JSON.stringify(data, null, 2)}\n`,
+    });
+    const main = repo.at("main");
+    const summary = summaryFile(repo, "too-long");
+    const cut = repo.cut("direct", {
+      env: { GITHUB_RUN_ID: "5006", GITHUB_STEP_SUMMARY: summary },
+    });
+    assert.equal(cut.status, 1, cut.stdout + cut.stderr);
+    assert.deepEqual(cut.outputs, {});
+    assert.match(
+      readFileSync(summary, "utf8"),
+      /The inputs of release\.yml's dispatch for 1\.0\.1 would be 66\d{3} characters, and GitHub accepts at most 65535\. This cut tags nothing/,
+    );
+    assert.equal(repo.at("main"), main);
+    assert.deepEqual(repo.tagsAt("main"), []);
+    assert.equal(hasRef(repo, inFlightRef), false);
+    assert.equal(hasRef(repo, cutRecordRef("5006")), false);
+  });
+
+  test("on the release pull request route, keeps the candidate marker and tags the landed commit with the mark", () => {
+    const repo = standaloneRepository({ requiresPullRequests: true });
+    repo.change("app", "patch", "Fix the app.");
+    const candidate = repo.cut("pull-request");
+    assert.equal(candidate.status, 0, candidate.stdout + candidate.stderr);
+    assert.equal(candidate.outputs["pull-request"], "true");
+    const marker = repo.at(markerRef);
+    assert.equal(marker, repo.at(nextRef));
+    const landed = landCandidate(repo);
+    const checkout = repo.at("main");
+    const cut = repo.cut("pull-request", { env: { GITHUB_RUN_ID: "5007" } });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    const tagged = repo.at("refs/tags/1.0.1^{}");
+    assert.equal(landed, checkout);
+    assert.equal(repo.at(inFlightRef), tagged);
+    assert.equal(hasRef(repo, markerRef), false);
+    assert.equal(cut.outputs.release, "1.0.1");
+    assert.equal(
+      recordMessage(repo, cutRecordRef("5007")).split("\n").at(-1),
+      `${tagged} ${checkout} ${marker}`,
+    );
+  });
+});
+
+describe("the standalone start", () => {
+  const cutRelease = (runId) => {
+    const repo = standaloneRepository();
+    repo.change("app", "patch", "Fix the app.");
+    const cut = repo.cut("direct", { env: { GITHUB_RUN_ID: runId } });
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    return { repo, cut };
+  };
+
+  test("dispatches release.yml at the dispatch tag with release and plan, links the run and deletes the cut record", () => {
+    const { repo, cut } = cutRelease("6001");
+    const gh = fakeGh(repo, {
+      reply: {
+        workflow_run_id: 9123,
+        run_url: "https://api.github.com/repos/example/app/actions/runs/9123",
+        html_url: "https://github.com/example/app/actions/runs/9123",
+      },
+    });
+    const started = startRelease(repo, cut, "6001", gh);
+    assert.equal(started.status, 0, started.stdout + started.stderr);
+    assert.match(
+      readFileSync(gh.files.log, "utf8"),
+      /^api --method POST --header X-GitHub-Api-Version: 2026-03-10 repos\/example\/app\/actions\/workflows\/release\.yml\/dispatches --input -$/m,
+    );
+    assert.deepEqual(JSON.parse(readFileSync(gh.files.body, "utf8")), {
+      ref: "refs/tags/1.0.1",
+      inputs: { release: "1.0.1", plan: cut.outputs.plan },
+      return_run_details: true,
+    });
+    assert.match(
+      started.summary,
+      /Started the release 1\.0\.1: https:\/\/github\.com\/example\/app\/actions\/runs\/9123/,
+    );
+    assert.equal(hasRef(repo, cutRecordRef("6001")), false);
+    assert.deepEqual(repo.tagsAt(inFlightRef), ["1.0.1"]);
+  });
+
+  test("fails and keeps the cut record, naming it, when the dispatch fails", () => {
+    const { repo, cut } = cutRelease("6002");
+    const gh = fakeGh(repo, { fail: "HTTP 500" });
+    const started = startRelease(repo, cut, "6002", gh);
+    assert.equal(started.status, 1, started.stdout + started.stderr);
+    assert.match(started.summary, /Could not start release\.yml for 1\.0\.1/);
+    assert.match(started.summary, /Re-run failed jobs/);
+    assert.ok(
+      started.summary.includes(
+        "git push origin :refs/intentional-release/cut/6002",
+      ),
+      started.summary,
+    );
+    assert.equal(repo.at(cutRecordRef("6002")), cut.outputs["cut-record"]);
+  });
+
+  test("warns and names the cut record it could not delete once the run started", () => {
+    const { repo, cut } = cutRelease("6003");
+    // Another write moved the record since the cut, so the lease refuses.
+    ok("git", ["update-ref", cutRecordRef("6003"), repo.at(inFlightRef)], {
+      cwd: repo.origin,
+    });
+    const gh = fakeGh(repo, { reply: { workflow_run_id: 9124 } });
+    const started = startRelease(repo, cut, "6003", gh);
+    assert.equal(started.status, 0, started.stdout + started.stderr);
+    assert.match(
+      started.stdout,
+      /::warning::Could not delete refs\/intentional-release\/cut\/6003\./,
+    );
+    assert.ok(
+      started.summary.includes(
+        "remove it with: git push origin :refs/intentional-release/cut/6003",
+      ),
+      started.summary,
+    );
+    assert.equal(hasRef(repo, cutRecordRef("6003")), true);
   });
 });
 
