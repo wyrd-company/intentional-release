@@ -4800,31 +4800,68 @@ describe("the standalone cut", () => {
     assert.equal(repo.at("main^1"), tip);
   });
 
-  test("refuses to tag a release whose dispatch inputs GitHub would refuse", () => {
+  test("tags a release whose dispatch inputs are 65,535 characters, and refuses one of 65,536", () => {
     const repo = standaloneRepository();
-    const planPath = join(repo.seed, ".github/intentional/plan.json");
-    const data = JSON.parse(readFileSync(planPath, "utf8"));
-    data.targets["github-release"].consumer_path = {
-      note: "x".repeat(66000),
+    const planPath = ".github/intentional/plan.json";
+    const data = JSON.parse(readFileSync(join(repo.seed, planPath), "utf8"));
+    // Each character of the note adds one character to the inputs.
+    const padded = (length) => {
+      data.targets["github-release"].consumer_path = {
+        note: "x".repeat(length),
+      };
+      return { [planPath]: `${JSON.stringify(data, null, 2)}\n` };
     };
-    repo.change("app", "patch", "Fix the app.", {
-      ".github/intentional/plan.json": `${JSON.stringify(data, null, 2)}\n`,
-    });
+    let cuts = 0;
+    const cut = () => {
+      cuts += 1;
+      const summary = summaryFile(repo, `inputs-${cuts}`);
+      const result = repo.cut("direct", {
+        env: { GITHUB_RUN_ID: `600${cuts}`, GITHUB_STEP_SUMMARY: summary },
+      });
+      return { ...result, summary: readFileSync(summary, "utf8") };
+    };
+    const refusedAt = (result) => {
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.deepEqual(result.outputs, {});
+      assert.match(result.summary, /This cut tags nothing/);
+      return Number(
+        result.summary.match(
+          /The inputs of release\.yml's dispatch for 1\.0\.1 would be (\d+) characters, and GitHub accepts at most 65535\./,
+        )[1],
+      );
+    };
+    repo.change("app", "patch", "Fix the app.", padded(70000));
     const main = repo.at("main");
-    const summary = summaryFile(repo, "too-long");
-    const cut = repo.cut("direct", {
-      env: { GITHUB_RUN_ID: "5006", GITHUB_STEP_SUMMARY: summary },
-    });
-    assert.equal(cut.status, 1, cut.stdout + cut.stderr);
-    assert.deepEqual(cut.outputs, {});
-    assert.match(
-      readFileSync(summary, "utf8"),
-      /The inputs of release\.yml's dispatch for 1\.0\.1 would be 66\d{3} characters, and GitHub accepts at most 65535\. This cut tags nothing/,
-    );
+    const probe = refusedAt(cut());
     assert.equal(repo.at("main"), main);
     assert.deepEqual(repo.tagsAt("main"), []);
     assert.equal(hasRef(repo, inFlightRef), false);
-    assert.equal(hasRef(repo, cutRecordRef("5006")), false);
+    assert.equal(hasRef(repo, cutRecordRef("6001")), false);
+
+    repo.change(
+      null,
+      null,
+      "Pad the plan one past.",
+      padded(70000 - (probe - 65536)),
+    );
+    assert.equal(refusedAt(cut()), 65536);
+    assert.deepEqual(repo.tagsAt("main"), []);
+
+    repo.change(
+      null,
+      null,
+      "Pad the plan to the limit.",
+      padded(70000 - (probe - 65535)),
+    );
+    const accepted = cut();
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+    assert.equal(accepted.outputs.release, "1.0.1");
+    const { release, plan } = accepted.outputs;
+    assert.equal(JSON.stringify({ release, plan }).length, 65535);
+    // The plan is far shorter than the limit even one character longer, so
+    // only the escaped inputs reach it.
+    assert.ok(plan.length + 1 < 65535 - 50, `${plan.length}`);
+    assert.deepEqual(repo.tagsAt(inFlightRef), ["1.0.1"]);
   });
 
   test("on the release pull request route, keeps the candidate marker and tags the landed commit with the mark", () => {
