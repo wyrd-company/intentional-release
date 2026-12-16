@@ -1679,7 +1679,7 @@ const reviewedTemplate = {
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/cut.sh":
     "f51d640c46d0bc4893fc506d2a6b501c62b75e063ca7d7187979e16afdbbcc3f",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/hooks.sh":
-    "79f8926fa24c6ab910b31d2c6dcc7d935960191b3e68f29a09a80ef367807efa",
+    "827bd3a08c8c0ac581e1b2559075a8a7825c339fd61b3b05a5ba3184e6762376",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/standalone-refs.sh":
     "54256d5c55fe957a259b96387dca676f2be27ade1d6c63a56022b47d027feb7d",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/start/start.sh":
@@ -1691,7 +1691,7 @@ const reviewedTemplate = {
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/claim.sh":
     "3b96e0774e75416759a6fc4389866cf64a3e19ccb82a61f4da0831bad03eb0e7",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/end.sh":
-    "dace24dab3a69d9442c174c914de039c3cc3f7ad3e3d3bc853c1bf4eff971e37",
+    "dadf7b1d8acb5223b7ca2e3d66c00dabd667579902b520d7c37e5fea8fb31bfb",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/release/refs.sh":
     "012d4475660058cfe032c70616dd7651808f2f51e1721c2b9a2e27664fda25a6",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/service.mjs":

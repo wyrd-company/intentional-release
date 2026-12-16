@@ -111,7 +111,7 @@ proposed-design:
     2. `build` calls `build.yml`, which has the jobs and does the work this design gives `release.yml` on the service chain: it runs `intentional verify`, builds the release once from the tagged commit, stages its files on the draft GitHub Release, and outputs the commit it built and each staged file with its SHA-256 digest, as `builds` describes. Where another section names `release.yml` as the build, on the standalone chain it means `build.yml`.
     3. `smoke-<target>` calls `smoke.yml` with the input `step` set to `smoked:<target>`, once for each target in the plan, after `build`. Each call tests one target, as `smoke.yml` does on the service chain, as `publish-target-plans` describes. A release whose plan keeps no target has no smoke job.
     4. `publish-<target>` calls `publish-<target>.yml` for each target, after every smoke job and the targets it follows, so the targets that follow no other publish in parallel.
-    5. `hook-<hook>` calls each release hook's workflow, after every smoke job and the targets the hook follows, as `standalone-hooks` describes.
+    5. A job calls each release hook's workflow after every smoke job and the targets the hook follows, as `standalone-hooks` describes.
     6. `announce` calls `announce.yml`, after every publish and hook job, when the interview enables announcements, as `announcement` describes.
     7. `end` ends the release, after every other job, as `in-flight-mark` describes.
 
@@ -161,7 +161,7 @@ proposed-design:
     A release that cannot be retried is abandoned with `abandon.yml`: its run is older than 30 days, has been re-run 50 times, ended in `startup_failure`, lost an artifact it needs, or found the draft changed. So is a release a person gives up on. A person with write access runs `abandon.yml` by hand on the default branch, with the input `release`, any version tag of the release. It has `contents: write` and `actions: write`, and no other permission. It runs in the release's concurrency group, as `standalone-claim` describes, so it starts only once no attempt of the release's run is running, and does this in order:
 
     1. It reads the commit the tag names, the release's commit.
-    2. It deletes the in-flight mark, with a lease on the release's commit, when the mark points there. A missing mark it takes as already deleted. A mark at another commit belongs to a later release, and it leaves it.
+    2. It deletes the in-flight mark, with a lease on the release's commit, when the mark points there. A missing mark it takes as already deleted. A mark at another commit stays in place. In either case the summary says that nothing was abandoned and names the commit the mark points at when there is one. The claim cleanup and dispatch still run so a retry can finish after an earlier attempt deleted the mark.
     3. It deletes the release's claim, `refs/intentional-release/claim/<release commit SHA>`, with a lease, when there is one.
     4. It dispatches `version.yml` on the default branch, as `end` does.
 
@@ -169,7 +169,7 @@ proposed-design:
 
     The chain guards what its own workflows do, not what a person does to a release by hand, as [the decision to drop dispatch verification on wyrd-company/intentional-release#106](https://github.com/wyrd-company/intentional-release/issues/106#issuecomment-7699287937) settles. A person who re-runs the run of a release that ended or was abandoned acts against their own release, outside what the chain guards: the re-run's jobs carry `claim` over and do their work again. The shared concurrency group keeps that re-run and an abandonment from running at the same time.
   standalone-hooks: |-
-    On the standalone chain the release's run calls each hook's workflow directly, from its job `hook-<hook>`, with `uses: ./.github/workflows/<file>`, the hook's permissions as the job's own and the secrets the hook names, passed by name. The hook's workflow keeps the contract `hook-triggers` sets, and the owner changes it as `hook-migration` describes.
+    On the standalone chain the release's run calls each hook's workflow directly, from its job `hook-<hook>`, with `uses: ./.github/workflows/<file>`, the hook's permissions as the job's own and the secrets the hook names, passed by name. The job ID is `hook-` followed by the hook name with each underscore replaced by `__` and then each period replaced by `_d`. For example, the hook `docs.site` runs as `hook-docs_dsite` and `docs_dsite` runs as `hook-docs__dsite`. The hook's workflow keeps the contract `hook-triggers` sets, and the owner changes it as `hook-migration` describes. Before tagging, the cut checks the names the job passes against `on.workflow_call.secrets`. It refuses a call that passes an undeclared name or omits a required name, and names the hook and the affected secrets.
 
     It runs in the run's `github` context, as the assumption `called-workflow-runs-as-the-dispatched-tag` states: `github.sha` is the release commit, `github.event_name` is `workflow_dispatch`, `github.workflow` is the name of `release.yml`, and `github.event.inputs` holds `release` and `plan`. `github.ref` and `github.ref_name` are the run's dispatch tag, the version tag of the release unit named first in the plan. That is the hook's unit's tag whenever the release carries that unit alone or names it first.
 

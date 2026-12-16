@@ -15,6 +15,7 @@
 # declares any input it takes for its release unit's tag as a string. It
 # starts on no tag push, tag creation or GitHub Release. The check walks
 # local reusable-workflow calls to check GitHub's count and depth limits.
+# The hook call must pass each required secret and use declared names.
 # A refusal writes an error and exits 1.
 # When HOOKS_REFUSALS names a file, it also writes each problem there as a
 # line of Markdown. For every other workflow that starts on a tag push, a
@@ -59,6 +60,7 @@ triggers() {
         release: ($on | has("release")),
         call: ($on | has("workflow_call")),
         inputs: ($on.workflow_call.inputs // {}),
+        secrets: ($on.workflow_call.secrets // {}),
         required_inputs: [
           ($on.workflow_call | if type == "object" then (.inputs // {}) else {} end)
           | to_entries[] | select(.value | type == "object" and .required == true) | .key]
@@ -91,9 +93,12 @@ fi
 
 declare -A hooked_files=()
 declare -A call_depth=()
+workflow_jobs() {
+  yq --output-format=json '.jobs' "$1" 2>/dev/null
+}
+
 called_jobs() {
-  yq --output-format=json '.jobs' "$1" 2>/dev/null |
-    jq --raw-output 'to_entries[] | select(.value.uses != null) | [.key, .value.uses] | @tsv'
+  jq --raw-output 'to_entries[] | select(.value.uses != null) | [.key, .value.uses] | @tsv'
 }
 
 # The caller is level one. Charge each distinct called workflow once, but
@@ -115,7 +120,7 @@ check_call() {
   fi
   call_depth["$uses"]="$depth"
   if [[ "$uses" == ./.github/workflows/* ]]; then
-    if ! child_calls="$(called_jobs "$directory/${uses#./}")"; then
+    if ! child_calls="$(workflow_jobs "$directory/${uses#./}" | called_jobs)"; then
       refuse "$path" "$caller calls $uses, whose jobs version.yml cannot read. Fix the workflow path or its YAML."
       return
     fi
@@ -126,13 +131,15 @@ check_call() {
   fi
 }
 
-if release_calls="$(called_jobs "$workflows/release.yml")"; then
+if release_jobs="$(workflow_jobs "$workflows/release.yml")" &&
+  release_calls="$(called_jobs <<<"$release_jobs")"; then
   while IFS=$'\t' read -r job uses; do
     [[ -n "$job" && "$job" != hook-* ]] || continue
     check_call "$uses" 2 ".github/workflows/release.yml" "The release job $job"
   done <<<"$release_calls"
 else
   refuse ".github/workflows/release.yml" "version.yml cannot read release.yml's jobs. Apply the release chain template again."
+  exit 1
 fi
 
 while IFS= read -r name; do
@@ -163,6 +170,23 @@ while IFS= read -r name; do
   if [[ -n "$tag_input" ]] && ! jq --exit-status --arg input "$tag_input" '.inputs[$input].type == "string"' <<<"$on" >/dev/null; then
     refuse "$path" "The release hook $name passes its tag to $tag_input. Declare that input as an optional string under on.workflow_call.inputs in $path."
   fi
+  # Match release.yml's job ID encoding and check the keys actually passed by
+  # that call. Different hooks can call the same workflow with different keys.
+  job="hook-${name//_/__}"
+  job="${job//./_d}"
+  mismatch="$(jq --raw-output --argjson jobs "$release_jobs" --arg job "$job" '
+    ($jobs[$job].secrets // {} | keys | map(ascii_upcase)) as $passed
+    | (.secrets | keys | map(ascii_upcase)) as $declared
+    | [.secrets | to_entries[] | select(.value | type == "object" and .required == true) | .key | ascii_upcase] as $required
+    | (($passed - $declared) | select(length > 0) |
+        "passes undeclared secrets: \(join(", ")). Declare them under on.workflow_call.secrets or remove them from secrets=."),
+      (($required - $passed) | select(length > 0) |
+        "omits required secrets: \(join(", ")). Name them in secrets= or make them optional under on.workflow_call.secrets.")
+  ' <<<"$on")"
+  while IFS= read -r problem; do
+    [[ -n "$problem" ]] || continue
+    refuse "$path" "The release hook $name $problem"
+  done <<<"$mismatch"
   check_call "./$path" 2 "$path" "The release hook $name"
   if [[ "$(jq '.tag_push' <<<"$on")" == true ]]; then
     refuse "$path" "$path, the workflow of the release hook $name, starts on a tag push. Remove its push trigger, or give push a branches filter and no tags, so it runs once for each release, inside it."
