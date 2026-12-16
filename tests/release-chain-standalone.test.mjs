@@ -766,6 +766,57 @@ describe("the standalone cut's hook check", () => {
     assert.match(JSON.stringify(refused.result), /at most 44 release hooks/);
   });
 
+  test("refuses undeclared or omitted required hook secrets before tagging", () => {
+    const rendered = applied(
+      answers([
+        "docs.site docs.yml intentional secrets=Docs_Key",
+        "docs_dsite docs.yml intentional secrets=PAGE_KEY",
+      ]),
+    );
+    const docs = join(rendered.target, ".github/workflows/docs.yml");
+    const check = (secrets) => {
+      writeFileSync(
+        docs,
+        `on:
+  workflow_call:
+    secrets:
+${secrets}
+jobs:
+  docs: {runs-on: ubuntu-latest, steps: [{run: echo docs}]}
+`,
+      );
+      return run("bash", [script("cut/hooks.sh"), rendered.target, "direct"]);
+    };
+    const valid = check(
+      "      docs_key: {}\n      PAGE_KEY: {}\n      UNUSED: {}",
+    );
+    assert.equal(valid.status, 0, valid.stdout + valid.stderr);
+
+    const undeclared = check("      DOCS_KEY: {}");
+    assert.equal(undeclared.status, 1);
+    assert.match(
+      undeclared.stdout,
+      /hook docs_dsite passes undeclared secrets: PAGE_KEY/,
+    );
+    assert.doesNotMatch(
+      undeclared.stdout,
+      /hook docs\.site passes undeclared secrets/,
+    );
+
+    const required = check(
+      "      DOCS_KEY: {required: true}\n      PAGE_KEY: {}",
+    );
+    assert.equal(required.status, 1);
+    assert.match(
+      required.stdout,
+      /hook docs_dsite omits required secrets: DOCS_KEY/,
+    );
+    assert.doesNotMatch(
+      required.stdout,
+      /hook docs\.site omits required secrets/,
+    );
+  });
+
   test("checks the declared tag input and names the hook that exceeds a reusable-workflow limit", () => {
     const rendered = applied(
       answers(["docs docs.yml intentional tag-input=ref"]),
@@ -1320,6 +1371,37 @@ describe("the end job", () => {
       assert.equal(repository.ref(repository.mark), repository.commit);
       assert.notEqual(repository.ref(repository.claim), "");
       assert.equal(result.gh, "");
+    }
+  });
+
+  test("reports a successful abandonment no-op when the mark is absent or belongs to another release", () => {
+    for (const marked of [false, true]) {
+      const repository = inFlight();
+      if (marked) {
+        repository.remote(["update-ref", repository.mark, repository.earlier]);
+      } else {
+        repository.remote(["update-ref", "-d", repository.mark]);
+      }
+      const result = end(repository, { GITHUB_REF: "refs/heads/main" }, [
+        "app@1.0.0",
+        "main",
+        "abandon",
+      ]);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(
+        repository.ref(repository.mark),
+        marked ? repository.earlier : "",
+      );
+      assert.equal(repository.ref(repository.claim), "");
+      assert.equal(result.gh, dispatch);
+      const { summary } = repository.read();
+      assert.match(summary, /Nothing was abandoned/);
+      assert.doesNotMatch(summary, /The release app@1\.0\.0 was abandoned/);
+      assert.ok(
+        summary.includes(
+          marked ? repository.earlier : "There was no in-flight mark",
+        ),
+      );
     }
   });
 

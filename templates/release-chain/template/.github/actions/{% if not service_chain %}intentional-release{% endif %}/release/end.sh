@@ -24,8 +24,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/refs.sh"
 
 release="${1:?the version tag of the release is required}"
 default_branch="${2:?the default branch is required}"
-outcome=ended
-if [[ "${3:-}" == abandon ]]; then
+mode="${3:-end}"
+if [[ "$mode" == abandon ]]; then
   if [[ "${GITHUB_REF:-}" != "refs/heads/$default_branch" ]]; then
     release_notice error "Run abandon.yml on the default branch $default_branch."
     exit 1
@@ -37,7 +37,6 @@ if [[ "${3:-}" == abandon ]]; then
     release_notice error "Could not read the commit of the version tag $release from the repository."
     exit 1
   fi
-  outcome="was abandoned"
 else
   commit="${GITHUB_SHA:?the release commit is required}"
 fi
@@ -46,6 +45,14 @@ mark="$(in_flight_mark_ref)"
 claim="$(claim_ref "$commit")"
 
 at="$(remote_oid git_remote "$mark")"
+outcome="The release $release ended."
+if [[ "$mode" == abandon ]]; then
+  case "$at" in
+    "$commit") outcome="The release $release was abandoned." ;;
+    "") outcome="Nothing was abandoned. There was no in-flight mark for $release." ;;
+    *) outcome="Nothing was abandoned. The in-flight mark points at $at and $release points at $commit." ;;
+  esac
+fi
 if [[ -z "$at" ]]; then
   echo "${mark#refs/heads/} is already deleted."
 elif [[ "$at" != "$commit" ]]; then
@@ -77,4 +84,4 @@ if ! dispatched="$(gh api --method POST "repos/$repository/actions/workflows/ver
   exit 1
 fi
 run_url="$(jq --raw-output '.html_url // empty' <<<"${dispatched:-null}" 2>/dev/null || true)"
-summary "The release $release $outcome. Started version.yml on $default_branch to cut the intents that merged meanwhile${run_url:+: $run_url}."
+summary "$outcome Started version.yml on $default_branch to cut the intents that merged meanwhile${run_url:+: $run_url}."
