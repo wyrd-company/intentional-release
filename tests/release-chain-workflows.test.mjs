@@ -291,16 +291,17 @@ describe("the rendered workflows", () => {
     for (const [directory, paths] of [
       [
         serviceActions,
-        ["service.mjs", "verify/index.mjs", "report/index.mjs", "cut/cut.sh"],
+        [
+          "service.mjs",
+          "verify/index.mjs",
+          "report/index.mjs",
+          "cut/cut.sh",
+          "cut/hooks.sh",
+        ],
       ],
       [
         join(template, "template/.github/actions/intentional-release"),
-        [
-          "stage/index.mjs",
-          "release-targets.jq",
-          "cut/hooks.sh",
-          "describe/describe.sh",
-        ],
+        ["stage/index.mjs", "release-targets.jq", "describe/describe.sh"],
       ],
     ]) {
       for (const path of paths) {
@@ -4454,6 +4455,7 @@ describe("the standalone chain's version.yml", () => {
       for (const path of [
         "cut/cut.sh",
         "cut/action.yml",
+        "cut/hooks.sh",
         "start/start.sh",
         "standalone-refs.sh",
       ]) {
