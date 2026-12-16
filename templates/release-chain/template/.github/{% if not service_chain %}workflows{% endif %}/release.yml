@@ -23,7 +23,8 @@ on:
         type: string
 
 # One run of this workflow or of abandon.yml at a time, every re-run attempt
-# included. The others wait, in the order they arrived, and none is cancelled.
+# included. GitHub keeps up to 100 others waiting, in the order they arrived,
+# and cancels a new run beyond that.
 concurrency:
   group: intentional-release
   cancel-in-progress: false
