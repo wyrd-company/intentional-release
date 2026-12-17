@@ -126,3 +126,9 @@ rules:
           - when: The npm job asks npm for a publish token.
           - then: npm refuses, and the job fails before it publishes.
           - and: Once the maintainer adds `release.yml` as a trusted publisher, re-running the run's failed jobs publishes the version.
+      trusted-publisher-expired:
+        steps:
+          - given: The npm package's trusted publisher naming `release.yml` was created more than two days before any publish used it.
+          - when: The npm job asks npm for a publish token.
+          - then: npm refuses, because the configuration has expired, and the job fails before it publishes.
+          - and: Once the maintainer deletes the expired configuration and creates a new one, re-running the run's failed jobs within two days publishes the version.
