@@ -82,7 +82,7 @@ rules:
               The smoke test installs the npm package from a stand-in registry and the Homebrew formula from a local tap, before either is published.
   - rule: Own workflows become release hooks
     description: >-
-      A workflow of the repository's own that starts on a push of a version tag, or on a GitHub Release being published, does not start for the tags the chain pushes or the GitHub Releases it publishes. The maintainer names it in the interview as a release hook, and the release's run calls it in each release instead.
+      A workflow of the repository's own that starts on a push of a version tag, or on a GitHub Release being published, does not start for the tags the chain pushes with the workflow token, as the template renders it, or for the GitHub Releases it publishes; a tag that a release authority the owner set up pushes does start it, as `release-authority` in the repository trust design describes. The maintainer names it in the interview as a release hook, and the release's run calls it in each release instead.
     scenarios:
       adopt-with-a-tag-triggered-workflow:
         steps:
