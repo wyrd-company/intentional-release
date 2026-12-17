@@ -51,6 +51,12 @@ rules:
           - when: The npm job's wait reaches its bound.
           - then: The job fails, naming the version and what npm last returned, and no later job runs.
           - and: When the maintainer re-runs the run's failed jobs, only the wait runs again, and the release ends once npm lists the version.
+      npm-lists-before-it-serves:
+        steps:
+          - given: npm lists the version with a tarball URL, and the tarball download still fails.
+          - when: The npm job's wait reads the listing.
+          - then: It reads the listing and the tarball again every five seconds within its bound.
+          - and: Once the tarball is served, it checks the tarball against the staged digest, and the release goes on.
       dependency-not-listed-yet:
         steps:
           - given: crates.io has accepted `intentional-core`, and its index does not list it yet.
@@ -71,7 +77,7 @@ rules:
         steps:
           - given: npm accepted the upload, the npm publish job failed before it finished, and npm does not list the version yet.
           - when: The maintainer re-runs the run's failed jobs.
-          - then: npm refuses the job's upload because it already holds the version.
+          - then: npm, its client or its registry, refuses the job's upload because it already holds the version.
           - and: The job takes the refusal as published, and the wait finds the version with the staged tarball's integrity once npm lists it.
       rerun-while-a-crate-is-unlisted:
         steps:
