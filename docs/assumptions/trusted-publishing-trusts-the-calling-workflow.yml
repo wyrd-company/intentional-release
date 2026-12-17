@@ -1,0 +1,18 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - standalone-chain
+description: >-
+  npm and crates.io trusted publishing match a trusted publisher's workflow file against the workflow named in the GitHub Actions OIDC token's `workflow_ref` claim, which for a job of a called workflow names the caller, `release.yml`, and not the called `publish-npm.yml` or `publish-crates-io.yml`, so a registry trusts the release's run when its trusted publisher names the repository and `release.yml`; neither restricts the ref the run is at; and npm needs `id-token: write` in both the calling job and the called job.
+end-descendant-type: spike
+evidence:
+  - >-
+    npm's "Trusted publishing for npm packages" page says that when workflows "use workflow_call to invoke other workflows that run npm publish", "validation checks the calling workflow's name instead of the workflow that actually contains the publish command", and that "The id-token: write permission must also be given to both parent and child workflows". It asks for the workflow's filename only, with its `.yml` or `.yaml` extension, under `.github/workflows/`, an optional environment, and the allowed actions, of which direct `npm publish` is one the owner chooses; it has no setting for the ref. "Each package can have up to 10 trusted publishers configured at the same time", and an existing one is changed by deleting it and creating another (read 2026-12-17). https://docs.npmjs.com/trusted-publishers
+  - >-
+    crates.io's token exchange, at rust-lang/crates.io commit b17b930ea753fde039bcaf71bffac06f29301b69, takes the workflow filename from the `workflow_ref` claim only (`crates/crates_io_trustpub/src/github/claims.rs`, lines 25–28 and 49–52, and `workflows.rs`, line 7), refuses `pull_request_target` and `workflow_run` events, and then requires the configured repository owner and name, the owner's numeric ID, the workflow filename and, when the configuration names one, the environment (`src/controllers/trustpub/tokens/exchange/mod.rs`, lines 118–200). It reads no `job_workflow_ref` and no `ref`. https://github.com/rust-lang/crates.io/blob/b17b930ea753fde039bcaf71bffac06f29301b69/src/controllers/trustpub/tokens/exchange/mod.rs
+  - >-
+    Spike, 2026-12-17, run 50148586088 of mmenm/registry-wait-spike at commit bcc83ae: OIDC tokens requested in jobs of the called `publish-npm.yml` and `publish-crates-io.yml`, with the audiences `npm:registry.npmjs.org` and `crates.io`, carried `workflow_ref` `mmenm/registry-wait-spike/.github/workflows/release.yml@refs/heads/main`, `job_workflow_ref` naming the called file, `event_name` `workflow_dispatch` and no `environment`. The run printed the claims only, and exchanged no token. https://github.com/mmenm/registry-wait-spike/actions/runs/50148586088
+  - >-
+    Not tested: an exchange with npmjs or crates.io from a called workflow, which needs a package whose trusted publisher names the scratch repository. A refused exchange fails the publish job before anything is published, so the Intentional CLI's first release on the standalone chain proves it, and recovers with Re-run failed jobs once the trusted publisher is corrected.
