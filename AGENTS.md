@@ -1,6 +1,6 @@
 # Intentional Release
 
-The release system of Intentional: the Cloudflare Workers service that follows each release from its version tag through a repository's release workflows, and the release chain template that writes those workflows. The service runs at release.intentional.foo.
+The release system of Intentional: the release chain template that writes a repository's release workflows, which carry each release in one run, and the Cloudflare Workers service that follows each release of a repository still on the service chain. The service runs at release.intentional.foo.
 
 ## Glossary
 

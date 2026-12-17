@@ -4,7 +4,6 @@ relationships:
     - repository-trust
     - release-workflow-templates
     - dispatch-verification
-    - accountability-ladder
     - gate
     - intentional-release
     - maintainer
@@ -17,8 +16,8 @@ background:
     `step-workflow`: One of the repository's release workflows, which a person
     can start by hand on GitHub, naming the release it is for. `release`: The
     release the run names, identified by its version tag, and the state of its
-    steps and gates. `level`: The repository's level on the accountability
-    ladder.
+    steps and gates. `level`: The level the release's plan names, which the
+    repository's records hold.
   steps:
     - given: The repository has adopted the release workflows on the service chain.
     - and: A release exists with its version tag.
@@ -34,10 +33,10 @@ rules:
           - when: The maintainer starts the smoke test workflow by hand for that release.
           - then: The working job stops before the smoke test.
           - and: The log and the job's summary link the current release check and direct the maintainer to Retry there.
-      run-by-hand-after-approval:
+      run-by-hand-after-a-failed-deployment:
         steps:
-          - given: The repository is at the Gated level.
-          - and: Production was approved, and the production deployment failed.
+          - given: The repository is at the Tracked level.
+          - and: The production deployment failed.
           - when: The maintainer starts the deployment workflow by hand for that release.
           - then: The working job stops before deployment.
           - and: The release remains held at the failed deployment.

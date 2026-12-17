@@ -6,7 +6,6 @@ relationships:
   references:
     - intentional-release
     - adopt-a-repository
-    - approve-production
     - run-a-step-by-hand
     - intentional-github-app
     - intentional-release-authority
@@ -16,7 +15,6 @@ relationships:
     - release-hook
     - release-pull-request
     - release-check
-    - accountability-ladder
     - release-messages
     - standalone-chain
     - service-chain
@@ -37,7 +35,7 @@ relationships:
     - forged-webhook-reaches-the-service
     - button-pressed-without-write-access
 objective: >-
-  Define how Intentional Release and a repository know each other: how a repository registers, how the service authenticates the events a workflow sends and the webhooks GitHub sends, how a workflow checks the recorded dispatch, who may approve, retry or abandon a release, which GitHub Apps hold which permissions, what the workflow token pushes below the Proven level, how the release workflow gets a credential for the release authority, and what a repository on the standalone chain, which releases without the service, trusts in its place.
+  Define how Intentional Release and a repository know each other: how a repository registers, how the service authenticates the events a workflow sends and the webhooks GitHub sends, how a workflow checks the recorded dispatch, who may retry or abandon a release, which GitHub Apps hold which permissions, what the workflow token pushes, how the release workflow gets a credential for the release authority, and what a repository on the standalone chain, which releases without the service, trusts in its place.
 background:
   current-design: >-
     Intentional 0.5.1 holds no credential and calls no service. The
@@ -58,10 +56,6 @@ background:
       An owner who wants a release authority either has an App of their own
       or wants one provided, and keeps its key in the place they already
       use.
-    - >-
-      At the Gated level a person approves production, and someone has to
-      decide who may. GitHub already knows who has write access to a
-      repository, and on some plans can require an environment's reviewers.
 design-challenges:
   separate-the-dispatching-app-from-the-tagging-app: >-
     A `repository_dispatch` needs write access to a repository's contents,
@@ -75,17 +69,16 @@ design-challenges:
     using the run's identifiers. The signed v1 adapter authenticates
     existing tagged clients with OIDC.
   github-decides-who-acts: >-
-    The service keeps no list of approvers and signs no one in. On the standalone chain whoever has write access to the repository may retry or abandon a release, because GitHub allows only them to re-run a run or start `abandon.yml`, as `standalone-chain` describes. On the release check path, whoever has write access to the repository may approve, retry or abandon a release, and the service checks that access with GitHub at each button press. On the environment reviewers path, GitHub's required reviewers decide who approves.
+    The service keeps no list of people and signs no one in. On the standalone chain whoever has write access to the repository may retry or abandon a release, because GitHub allows only them to re-run a run or start `abandon.yml`, as `standalone-chain` describes. On the service chain, whoever has write access to the repository may retry or abandon a release from its release check, and the service checks that access with GitHub at each button press.
   scope-of-what-the-service-secures: >-
     The owner opts in, and can change any workflow or remove any check. The
     service secures what it runs: its Workers, the Intentional Release GitHub App and
     the Intentional Release Authority with their keys and webhook secret, the
-    actions its templates use, the release state it holds, and the
-    approvals it accepts. A check in a repository's workflow serves the
-    owner's chosen accountability, and the owner can remove it.
+    actions its templates use, and the release state it holds. A check in a
+    repository's workflow serves the owner, and the owner can remove it.
 proposed-design:
   high-level-overview: >-
-    A repository on the standalone chain releases with no App and no service: its workflows push and dispatch with their own `GITHUB_TOKEN`, and GitHub's permissions decide who retries or abandons a release, as `standalone-chain` describes. On the service chain, two GitHub Apps split the powers a release needs. The Intentional GitHub App, which every repository on the service chain installs, starts and re-runs workflows and keeps each release's check, and cannot write the repository's code. The release authority, at the Proven level and above, is the only App that pushes commits and tags. The service authenticates workflow reports with GitHub Actions OIDC and verifies GitHub's webhooks with the App's webhook secret. A working job's tokenless dispatch check matches identifiers against the saga's recorded attempt. GitHub's own permissions decide who may approve, retry or abandon a release.
+    A repository on the standalone chain releases with no App and no service: its workflows push and dispatch with their own `GITHUB_TOKEN`, and GitHub's permissions decide who retries or abandons a release, as `standalone-chain` describes. On the service chain, two GitHub Apps split the powers a release needs. The Intentional GitHub App, which every repository on the service chain installs, starts and re-runs workflows and keeps each release's check, and cannot write the repository's code. The release authority, at the Proven level and above, is the only App that pushes commits and tags. The service authenticates workflow reports with GitHub Actions OIDC and verifies GitHub's webhooks with the App's webhook secret. A working job's tokenless dispatch check matches identifiers against the saga's recorded attempt. GitHub's own permissions decide who may retry or abandon a release.
   intentional-github-app: >-
     On GitHub the App is named Intentional Release, with the slug `intentional-release` and the bot account `intentional-release[bot]`. The Intentional Release GitHub App holds the repository permissions Actions
     write, Checks write and Metadata read, and no other. With Actions write
@@ -125,10 +118,8 @@ proposed-design:
     provenance. Some calls check which workflow sent them. A
     `ReleaseStarted` counts only when `workflow_ref` names
     `.github/workflows/version.yml` on the repository's default branch, so
-    no other workflow can open a release. A `ReleaseApproved` from a
-    workflow counts only when `workflow_ref` names `approve.yml` at the
-    release's tag and GitHub's review history for the run names who
-    approved, so no other workflow can approve a release. The signed v1
+    no other workflow can open a release. The service refuses a
+    `ReleaseApproved` from any workflow. The signed v1
     verification adapter derives the workflow file and tag from `workflow_ref`.
     The token endpoint checks `workflow_ref` and `ref` as
     `intentional-release-authority` describes.
@@ -143,17 +134,14 @@ proposed-design:
     from that repository's record of the check run, and accepts the press
     only from a GitHub user the next section allows.
   button-presses: >-
-    A press of Approve production, Retry or Abandon on the release check
+    A press of Retry or Abandon on the release check
     counts only when the user who pressed it has write access to the
     repository. The webhook Worker asks GitHub for the user's permission on
     the repository at each press. GitHub reports `admin` or `write` for such
     a user, and reports the maintain role as `write`. The Worker refuses a
     press by anyone else, and a press whose sender GitHub reports as its
-    deleted-user account `ghost`, without changing the release. The saga
-    accepts Approve production only from a release whose plan names the
-    release check path, because on the environment reviewers path GitHub's
-    required reviewers decide who approves. The user who pressed is recorded
-    with the release.
+    deleted-user account `ghost`, without changing the release. The user who
+    pressed is recorded with the release.
   dispatch-verification: >-
     At the Tracked level and above, a working job sends the repository ID, workflow file, run ID, run attempt, release and step to `POST /v2/dispatch-verification`. The rendered job checks before executing repository code or downloading another job's files. GitHub supplies the run attempt to that job, and the check reads the release and step from the dispatch inputs. The request names the candidate pair and the saga compares it with the pair recorded for the step. It answers `run` while the release is open, its gates are open and the recorded attempt can do the work. The public route caps request bodies at 4 KiB, reads the registration directory and the saga, and replies with the same opaque `stop` for every refusal. Workflow reports require OIDC and apply only when their authenticated run and attempt match the pair.
 
@@ -186,7 +174,7 @@ proposed-design:
 
     GitHub decides who acts on a release: re-running a run and starting `abandon.yml` by hand both need write access to the repository, and GitHub records who did each. A person with that access can also start `release.yml` or `version.yml` by hand, as they can change any workflow. A run of `release.yml` started that way claims nothing while another run holds the release, or when no release is in flight at its tag, and the chain checks nothing more about who started a run, because the owner opts in and can remove any check, as `scope-of-what-the-service-secures` says.
   release-authority: >-
-    At the Proven level and above the version workflow creates the version commit and tag with the credential of the release authority the interview names, and the publish workflow of a GitHub Action's major tag moves that tag with the same credential. On the release pull request route it also pushes the release branch and opens the release pull request, which needs Pull requests write. The release authority is the only App on the repository with Contents write.
+    At the Proven level and above the version workflow creates the version commit and tag with the credential of the release authority the repository names, and the publish workflow of a GitHub Action's major tag moves that tag with the same credential. On the release pull request route it also pushes the release branch and opens the release pull request, which needs Pull requests write. The release authority is the only App on the repository with Contents write.
   intentional-release-authority: >-
     The Intentional Release Authority holds the repository permissions Contents write, Pull requests write and Metadata read, and no other. Pull requests write is used only on the release pull request route. The service holds its private key, as the risk `intentional-release-authority-key-is-compromised` describes. The version workflow's job calls the service's token endpoint with its OIDC token, and names whether it needs Pull requests write, and the publish job of a GitHub Action's major tag calls it the same way. The service authenticates the token as for an event, and issues a token to those two jobs only. For the version workflow, the token's `workflow_ref` must name `.github/workflows/version.yml` of the token's repository, and its `ref` the repository's default branch, which the service reads from GitHub at each request. For the major tag's publish job, the token's `workflow_ref` must name the workflow file the release's plan gives that step, at the version tag of an open release of the token's repository, and the run and attempt must match the step's recorded dispatch, which the service asks the release's saga. It finds the Intentional Release Authority's installation on the repository in its registrations, and returns an installation token restricted to that one repository and to Contents write, with Pull requests write added only when the version workflow asks for it. The token expires within an hour, as GitHub's installation tokens do, and the jobs use it only to push the version commit, the release branch and the tag, to open the release pull request, and to move the major tag.
   owner-provided-app: >-
