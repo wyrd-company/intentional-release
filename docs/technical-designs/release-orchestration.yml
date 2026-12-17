@@ -55,8 +55,7 @@ background:
       step. Nothing records which steps a release expects, which have
       finished, and what runs next.
     - >-
-      Registries and package indexes show a new version some time after it
-      is published, and a release is complete only once each serves it.
+      Registries and package indexes show a new version some time after it is published, and a release is complete only once each serves it.
     - >-
       A workflow run can end without reporting, when its runner stops or
       GitHub never starts it, and nothing notices.
@@ -79,8 +78,7 @@ background:
       Every step recovers. A failure holds the release where it can be seen,
       and the step can be retried.
     - >-
-      A level adds checks and gates, not a different flow. The flow is the
-      same at every level a plan names.
+      A level adds checks and gates, not a different flow. The flow is the same at every level a plan names.
     - >-
       No workarounds for platform quirks. A piece that exists only to get
       round GitHub's behaviour means the design is wrong.
@@ -104,28 +102,10 @@ design-challenges:
     reports as failed or never started. A run that GitHub holds for an
     environment's reviewers is waiting, not failed.
   waits-without-limit: >-
-    A publish target that is slow holds the release open. Reminders recheck
-    a publish target with a growing delay and keep checking. A person ends a
-    release that is not to continue by abandoning it, or a newer release
-    supersedes it.
+    A publish target that is slow holds the release open. Reminders recheck a publish target with a growing delay and keep checking. A person ends a release that is not to continue by abandoning it, or a newer release supersedes it.
 proposed-design:
   high-level-overview: >-
-    Four Workers make up the orchestration. The ingress Worker receives
-    events from workflows over HTTPS and verifies each with the run's GitHub
-    Actions OIDC token, as `repository-trust` defines. The webhook Worker
-    receives the Intentional Release GitHub App's webhooks from GitHub and verifies
-    each with the App's webhook secret. Both wrap accepted events in an envelope and forward them through the per-repository Durable Object described in `event-queue` to the `release-messages` queue. The consumer
-    Worker reads batches from the queue and forwards each message to the
-    Durable Object named by its release id. The saga Durable Object applies
-    the message to the release's state, and sends the commands its rules
-    produce: dispatches and re-runs to GitHub through the Intentional GitHub
-    App, updates to the release check, and reminders back to the queue with
-    a delay. The saga starts when `version.yml` reports the release it has
-    tagged, and dispatches the build first. A person acts on a release from
-    its release check in GitHub: they retry a failed
-    step or abandon the release with the check's buttons. The abandon
-    workflow can also run by hand. The Versioned level also accepts direct
-    workflow runs and re-runs.
+    Four Workers make up the orchestration. The ingress Worker receives events from workflows over HTTPS and verifies each with the run's GitHub Actions OIDC token, as `repository-trust` defines. The webhook Worker receives the Intentional Release GitHub App's webhooks from GitHub and verifies each with the App's webhook secret. Both wrap accepted events in an envelope and forward them through the per-repository Durable Object described in `event-queue` to the `release-messages` queue. The consumer Worker reads batches from the queue and forwards each message to the Durable Object named by its release id. The saga Durable Object applies the message to the release's state, and sends the commands its rules produce: dispatches and re-runs to GitHub through the Intentional GitHub App, updates to the release check, and reminders back to the queue with a delay. The saga starts when `version.yml` reports the release it has tagged, and dispatches the build first. A person acts on a release from its release check in GitHub: they retry a failed step or abandon the release with the check's buttons. The abandon workflow can also run by hand. The Versioned level also accepts direct workflow runs and re-runs.
   hosting: >-
     The service is written in TypeScript and runs on Cloudflare Workers, with Cloudflare Queues and Durable Objects, on the company's Cloudflare account. Its Workers serve HTTPS at `release.intentional.foo`: workflows send their events and calls there and request their OIDC tokens with it as the audience, and the Intentional Release GitHub App's webhooks are delivered there. Its code lives in `wyrd-company/intentional-release`.
   flow: >-
@@ -162,14 +142,7 @@ proposed-design:
   release-plan: >-
     `ReleaseStarted.body.plan` holds the release units with their versions and tags; the publish targets, each with the consumer path the service checks it through and the targets it follows; the deployment environments, each staging or production, in their chain order; the release hooks, each with its release unit and the targets it follows; the gates the release uses; the release's level, `versioned`, `tracked`, `proven` or `gated`, which decides the checks this design gives each; and the workflow file that runs each step. The saga stores the plan once and derives from it the set of expected steps. The result of `built` adds the commit it built and each target's staged file or candidate image with its digest, and the plan does not change otherwise.
   saga-state: >-
-    The saga's storage holds the plan; one record per expected step with its
-    state, the runs its dispatches started, the run that is the step's run,
-    its attempt count, its last result and its cause when it failed, and the
-    time it last changed; one record per gate with its state; the idempotency keys it has applied; the release
-    state, one of `open`, `completed`, `abandoned` or `superseded`; the time
-    of the next reminder for each step that has one; and the id of the
-    release's current check run. Anything that shows a release's status
-    reads it by asking its saga, and the saga answers from this storage.
+    The saga's storage holds the plan; one record per expected step with its state, the runs its dispatches started, the run that is the step's run, its attempt count, its last result and its cause when it failed, and the time it last changed; one record per gate with its state; the idempotency keys it has applied; the release state, one of `open`, `completed`, `abandoned` or `superseded`; the time of the next reminder for each step that has one; and the id of the release's current check run. Anything that shows a release's status reads it by asking its saga, and the saga answers from this storage.
   step-states: >-
     A step is `expected` when the plan names it, `dispatched` once the saga queues its `DispatchStep` or `RerunStep`, `succeeded` when its run succeeds, and `failed` when its run fails, never starts or exhausts dispatch retries. At the Tracked level and above, the saga accepts work and reports only for the run ID and attempt it authorized. A fresh dispatch records the ID returned by GitHub and attempt one. Retry authorizes a later attempt only after the service correlates its own GitHub request. Follow-ups read the authorized attempt. A job whose verification refuses to run fails, so GitHub cannot carry it forward as successful work. The saga applies authenticated reports for the current pair. At the Versioned level the run from the latest dispatch reply counts, or, when no run was recorded or the step failed, the first eligible run to report. The saga records reports from other runs without applying their result. A step, other than a release hook, succeeds on the run's `StepSucceeded` or GitHub's report of successful work. `built` succeeds on its event, which carries the staged files. A run's `StepFailed`, failed or cancelled work, or failure to start fails the step. A release hook settles as `hook-settlement` describes. A succeeded step stays succeeded. An in-flight legacy claim supplies its previously authorized run and stored attempt until that work settles.
   hook-settlement: >-
@@ -195,25 +168,6 @@ proposed-design:
   dispatching: >-
     `DispatchStep` calls GitHub's `workflow_dispatch` for the step's workflow file at the release's version tag, with the inputs `release`, the release's version tag, and `step`, so each step runs the workflow files of the tagged commit, and a template update merged while the release is under way does not change it. A `DispatchStep` for `ran:<hook>` names the version tag of the hook's release unit as its ref instead, and the same `release` input; every tag of a release is on its one tagged commit, so the hook runs the same files, and its workflow sees the tag it starts on as a push of that tag would show it. The call uses version `2026-03-10` of GitHub's REST API, whose response names the run the dispatch started, and the saga records that run with the step. GitHub dispatches a workflow at a tag only when a file of the same path is on the default branch, so a response that the workflow is not found fails the step with that cause, so a template update that moves the repository to the standalone chain merges only once every release the service follows has ended, as `template-updates` in `release-workflow-templates` describes. `RerunStep` asks GitHub to re-run the failed jobs of the step's run, with `POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs`, which re-runs a cancelled job as well, as the spike behind `workflow-dispatch-needs-only-actions-write` showed. For `ran:<hook>` it re-runs the whole run instead, with `POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun`, which the same Actions write allows, so the run's `verify` job asks again. That holds after an attempt that GitHub concluded `success` with `hook` skipped, which has no failed job to re-run. GitHub re-runs a completed run, either way, for 30 days after it; for an older run, and in the other cases `failure-and-retry` names, the saga dispatches the step again instead. The saga records the dispatch before it calls GitHub. When the call fails with no response, or its response is lost, whether a run started is unknown. At the Tracked level and above a run without a recorded reply stops at verification. The saga tries the dispatch up to three times in total, with double the delay on each retry, starting at one minute. If all three replies are unconfirmed, the step fails and Retry on the release check begins a new series. At the Versioned level, where a run does its work without asking, the saga does not dispatch again: it makes the step `failed` with the cause that GitHub did not confirm the dispatch, and the release check asks the person to look for the step's run in GitHub. If the run did start, its report applies as the step's result. If it did not, the person starts the step's workflow by hand for the release, and that run's report applies. For `ran:<hook>` a report does not apply as the result: its provenance names its run and attempt, from the run's `run_id` and `run_attempt`, so the saga makes that run the step's run, as `step-states` defines at the Versioned level, moves the step back to `dispatched`, follows the run up again, and settles the step from its completed attempt as `hook-settlement` describes. This holds for the run the unconfirmed dispatch started and for a run a person starts by hand. Retry leaves such a step alone, so retrying another failed step never starts a second run of it. A GitHub rate-limit response delays the dispatch with a reminder. At both Tracked and Versioned, a temporary failure preparing the GitHub call, such as a failed installation-token request, retries the command after one minute when the mutation request was never sent. The GitHub adapter gives each dispatch or re-run request a ten-second deadline after preparation. Before re-running a Tracked step, it reads the run's current attempt. The re-run response does not identify an attempt. The service polls GitHub with backoff and reads each newer attempt by number. It records a single match to the service App's numeric triggering actor ID. If the scan returns zero or multiple matches, or GitHub's data cannot be read, the step stays failed and the check offers Retry again.
   notifications: >-
-    The service sends no notifications of its own. In the spike behind
-    `check-run-buttons-show-on-a-commit`, the repository's owner, watching
-    it, received no web notification when the check completed with
-    `action_required`, so a person should expect to find a release that
-    waits on them on its check. The spike did not check email.
+    The service sends no notifications of its own. In the spike behind `check-run-buttons-show-on-a-commit`, the repository's owner, watching it, received no web notification when the check completed with `action_required`, so a person should expect to find a release that waits on them on its check. The spike did not check email.
   release-status: >-
-    The saga shows each release's status in GitHub as a check run named
-    `Intentional Release` on the tagged commit, which it creates and updates
-    through the Intentional Release GitHub App after each message that changes a
-    step or gate. To create a check, the App uses Metadata read and the paginated list-tags endpoint to find the exact tag and its commit SHA. The check run lists each expected step and gate with its
-    state, for a failed step its cause and the link to its workflow run, and
-    for `release-order` the release it waits for. It is in progress while
-    the release moves. GitHub shows a check run's buttons only once it has
-    completed, so the check run completes where a person acts: with
-    `failure`, the cause and the Abandon button at a failed step or a
-    `refused` gate, with the Retry
-    button beside it when the release has a failed step that Retry can
-    retry, as `failure-and-retry` describes. The GitHub action identifiers for the two buttons are `retry` and `abandon`. When the release moves on after a press, the saga
-    creates a new check run of the same name on the commit, and records it
-    in the repository's release index. The last check run concludes
-    `success` when the release completes, and `neutral` when it is abandoned
-    or superseded.
+    The saga shows each release's status in GitHub as a check run named `Intentional Release` on the tagged commit, which it creates and updates through the Intentional Release GitHub App after each message that changes a step or gate. To create a check, the App uses Metadata read and the paginated list-tags endpoint to find the exact tag and its commit SHA. The check run lists each expected step and gate with its state, for a failed step its cause and the link to its workflow run, and for `release-order` the release it waits for. It is in progress while the release moves. GitHub shows a check run's buttons only once it has completed, so the check run completes where a person acts: with `failure`, the cause and the Abandon button at a failed step or a `refused` gate, with the Retry button beside it when the release has a failed step that Retry can retry, as `failure-and-retry` describes. The GitHub action identifiers for the two buttons are `retry` and `abandon`. When the release moves on after a press, the saga creates a new check run of the same name on the commit, and records it in the repository's release index. The last check run concludes `success` when the release completes, and `neutral` when it is abandoned or superseded.

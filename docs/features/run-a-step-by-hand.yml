@@ -13,11 +13,7 @@ world-schema:
   level: string
 background:
   description: >-
-    `step-workflow`: One of the repository's release workflows, which a person
-    can start by hand on GitHub, naming the release it is for. `release`: The
-    release the run names, identified by its version tag, and the state of its
-    steps and gates. `level`: The level the release's plan names, which the
-    repository's records hold.
+    `step-workflow`: One of the repository's release workflows, which a person can start by hand on GitHub, naming the release it is for. `release`: The release the run names, identified by its version tag, and the state of its steps and gates. `level`: The level the release's plan names, which the repository's records hold.
   steps:
     - given: The repository has adopted the release workflows on the service chain.
     - and: A release exists with its version tag.

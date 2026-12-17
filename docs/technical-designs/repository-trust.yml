@@ -64,17 +64,11 @@ design-challenges:
     `workflow_dispatch` and holds no access to contents, so the only App
     with write access to contents is the release authority the owner chose.
   workflow-calls: >-
-    Workflow reports authenticate with the job's GitHub Actions OIDC token. The dispatch check reads saga state
-    using the run's identifiers. The signed v1 adapter authenticates
-    existing tagged clients with OIDC.
+    Workflow reports authenticate with the job's GitHub Actions OIDC token. The dispatch check reads saga state using the run's identifiers. The signed v1 adapter authenticates existing tagged clients with OIDC.
   github-decides-who-acts: >-
     The service keeps no list of people and signs no one in. On the standalone chain whoever has write access to the repository may retry or abandon a release, because GitHub allows only them to re-run a run or start `abandon.yml`, as `standalone-chain` describes. On the service chain, whoever has write access to the repository may retry or abandon a release from its release check, and the service checks that access with GitHub at each button press.
   scope-of-what-the-service-secures: >-
-    The owner opts in, and can change any workflow or remove any check. The
-    service secures what it runs: its Workers, the Intentional Release GitHub App and
-    the Intentional Release Authority with their keys and webhook secret, the
-    actions its templates use, and the release state it holds. A check in a
-    repository's workflow serves the owner, and the owner can remove it.
+    The owner opts in, and can change any workflow or remove any check. The service secures what it runs: its Workers, the Intentional Release GitHub App and the Intentional Release Authority with their keys and webhook secret, the actions its templates use, and the release state it holds. A check in a repository's workflow serves the owner, and the owner can remove it.
 proposed-design:
   high-level-overview: >-
     A repository on the standalone chain releases with no App and no service: its workflows push and dispatch with their own `GITHUB_TOKEN`, and GitHub's permissions decide who retries or abandons a release, as `standalone-chain` describes. An owner can give pushing the version commit and tags to a release authority App of their own, outside the interview, as `release-authority` describes. The service chain is legacy: a repository whose `.toha.json` records a `level` has it until its next template update moves it to the standalone chain, as `template-updates` in `release-workflow-templates` describes, and the service keeps serving it, unchanged, while any repository does. The sections from `intentional-github-app` to `dispatch-verification`, and `intentional-release-authority`, describe that legacy chain. On it, the Intentional GitHub App, which every repository on the service chain installs, starts and re-runs workflows and keeps each release's check, and cannot write the repository's code. The service authenticates workflow reports with GitHub Actions OIDC and verifies GitHub's webhooks with the App's webhook secret. A working job's tokenless dispatch check matches identifiers against the saga's recorded attempt. GitHub's own permissions decide who may retry or abandon a release.
@@ -102,24 +96,7 @@ proposed-design:
     from that App's own installation webhooks. The service accepts events
     and webhooks only for repositories it holds a record for.
   inbound-events: >-
-    A workflow sends an event to the ingress Worker over HTTPS with its
-    GitHub Actions OIDC token as a bearer token, requested with the
-    service's URL as its audience. The Worker verifies the token's signature
-    against GitHub's published keys, its issuer
-    `https://token.actions.githubusercontent.com`, its audience and its
-    expiry, then looks up `repository_id` and `repository_owner_id` in the
-    registrations. A token whose numeric IDs match no registration is
-    refused. The Worker sets the message's `repository_id` and
-    `repository_owner_id` from the token, and builds the release id from the
-    token's `repository_id` and the tag the event names, so a workflow
-    reaches only its own repository's releases. It copies `workflow_ref`,
-    `ref`, `sha`, `run_id`, `run_attempt` and `actor` into the message's
-    provenance. Some calls check which workflow sent them. A
-    `ReleaseStarted` counts only when `workflow_ref` names
-    `.github/workflows/version.yml` on the repository's default branch, so
-    no other workflow can open a release. The service refuses a
-    `ReleaseApproved` from any workflow. The signed v1
-    verification adapter derives the workflow file and tag from `workflow_ref`.
+    A workflow sends an event to the ingress Worker over HTTPS with its GitHub Actions OIDC token as a bearer token, requested with the service's URL as its audience. The Worker verifies the token's signature against GitHub's published keys, its issuer `https://token.actions.githubusercontent.com`, its audience and its expiry, then looks up `repository_id` and `repository_owner_id` in the registrations. A token whose numeric IDs match no registration is refused. The Worker sets the message's `repository_id` and `repository_owner_id` from the token, and builds the release id from the token's `repository_id` and the tag the event names, so a workflow reaches only its own repository's releases. It copies `workflow_ref`, `ref`, `sha`, `run_id`, `run_attempt` and `actor` into the message's provenance. Some calls check which workflow sent them. A `ReleaseStarted` counts only when `workflow_ref` names `.github/workflows/version.yml` on the repository's default branch, so no other workflow can open a release. The service refuses a `ReleaseApproved` from any workflow. The signed v1 verification adapter derives the workflow file and tag from `workflow_ref`.
   inbound-webhooks: >-
     GitHub sends the Intentional Release GitHub App's webhooks to the webhook
     Worker. The Worker verifies each delivery's `X-Hub-Signature-256` header
@@ -131,14 +108,7 @@ proposed-design:
     from that repository's record of the check run, and accepts the press
     only from a GitHub user the next section allows.
   button-presses: >-
-    A press of Retry or Abandon on the release check
-    counts only when the user who pressed it has write access to the
-    repository. The webhook Worker asks GitHub for the user's permission on
-    the repository at each press. GitHub reports `admin` or `write` for such
-    a user, and reports the maintain role as `write`. The Worker refuses a
-    press by anyone else, and a press whose sender GitHub reports as its
-    deleted-user account `ghost`, without changing the release. The user who
-    pressed is recorded with the release.
+    A press of Retry or Abandon on the release check counts only when the user who pressed it has write access to the repository. The webhook Worker asks GitHub for the user's permission on the repository at each press. GitHub reports `admin` or `write` for such a user, and reports the maintain role as `write`. The Worker refuses a press by anyone else, and a press whose sender GitHub reports as its deleted-user account `ghost`, without changing the release. The user who pressed is recorded with the release.
   dispatch-verification: >-
     At the Tracked level and above, a working job sends the repository ID, workflow file, run ID, run attempt, release and step to `POST /v2/dispatch-verification`. The rendered job checks before executing repository code or downloading another job's files. GitHub supplies the run attempt to that job, and the check reads the release and step from the dispatch inputs. The request names the candidate pair and the saga compares it with the pair recorded for the step. It answers `run` while the release is open, its gates are open and the recorded attempt can do the work. The public route caps request bodies at 4 KiB, reads the registration directory and the saga, and replies with the same opaque `stop` for every refusal. Workflow reports require OIDC and apply only when their authenticated run and attempt match the pair.
 
