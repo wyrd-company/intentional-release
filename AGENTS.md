@@ -13,7 +13,7 @@ The terms an agent most often gets wrong here. Every term only Intentional Relea
 - [Release saga](docs/terms/release-saga.yml): the service's long-running record of one release, from which it decides the next step. It reacts to [release events](docs/terms/release-event.yml) that workflows send.
 - [Dispatch verification](docs/terms/dispatch-verification.yml): the check a workflow makes with the service, at Tracked and above, that a step may run, before it does the step's work.
 - [Gate](docs/terms/gate.yml): a condition a release waits on before its next steps can start.
-- [Release authority](docs/terms/release-authority.yml): the GitHub App that creates version commits and tags at Proven and above. It is not the [Intentional Release GitHub App](docs/terms/intentional-github-app.yml), which connects a repository to the service; the [Intentional Release Authority](docs/terms/intentional-release-authority.yml) is the release authority the service provides.
+- [Release authority](docs/terms/release-authority.yml): a GitHub App an owner sets up, outside the interview, to push version commits and tags in place of the workflow token. It is not the [Intentional Release GitHub App](docs/terms/intentional-github-app.yml), which connects a repository to the service; the [Intentional Release Authority](docs/terms/intentional-release-authority.yml) is the release authority the service provides.
 
 ## Orient
 

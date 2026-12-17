@@ -5,5 +5,4 @@ relationships:
     - release-workflow-templates
 title: Release authority
 description: >-
-  The GitHub App that creates a repository's version commits and tags at the
-  Proven level and above.
+  A GitHub App an owner sets up, outside the interview, to push a repository's version commits and tags in place of the workflow token, as `release-authority` in the repository trust design describes.
