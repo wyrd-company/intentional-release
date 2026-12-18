@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
@@ -10,9 +16,11 @@ import {
   intentionalAnswers,
   intentionalModel,
   render,
+  scratch,
   setupList,
   template,
   templateActions,
+  updatedAsPerson,
 } from "./fixtures/release-chain/render.mjs";
 
 // Renders templates/release-chain with Toha, as a maintainer adopting a
@@ -764,6 +772,166 @@ describe("release chain template", () => {
       const [application] = run.read(".toha.json").applications;
       assert.equal(application.answers.requires_pull_requests, true);
     }
+  });
+
+  test("asks no level and lists no move for an answer that names one", () => {
+    const run = applied(withModel({ ...intentionalAnswers, level: "tracked" }));
+    assert.ok(
+      run.result.messages.includes(
+        'warning: answer for "level" was not used: the question was skipped',
+      ),
+    );
+    const [application] = run.read(".toha.json").applications;
+    assert.equal(Object.hasOwn(application.answers, "level"), false);
+    assert.deepEqual(setupList(run.result), intentionalSetup);
+    assert.doesNotMatch(run.result.messages.at(-1), /service chain/);
+  });
+});
+
+// A repository an earlier version of the template rendered on the service
+// chain, whose record holds the level that version asked, as the Intentional
+// CLI's does. The test adopts with this template, records the level as the
+// earlier version would have, and updates to a later revision of this
+// template, as a maintainer updates from their record. Toha updates from a
+// template's recorded revision, so the template is a Git repository here, as
+// it is when adopters apply it from GitHub.
+describe("a repository the service chain released", () => {
+  const git = (...args) =>
+    execFileSync("git", args, {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    });
+  const revise = (copy) => {
+    appendFileSync(join(copy, "template.yml"), "# A later revision.\n");
+    git("-C", copy, "commit", "-qam", "revise");
+  };
+  const moved = (answers) => {
+    const copy = mkdtempSync(join(scratch, "template-repository-"));
+    cpSync(template, copy, { recursive: true });
+    git("init", "--quiet", copy);
+    git("-C", copy, "add", "-A");
+    git("-C", copy, "commit", "-qm", "template");
+    const templateCopy = `file://${copy}`;
+    const adopted = applied(answers, { templateCopy, modelFile: true });
+    const record = join(adopted.target, ".toha.json");
+    const applications = JSON.parse(readFileSync(record, "utf8"));
+    Object.assign(applications.applications[0].answers, {
+      reaches_users: true,
+      reaches_pipelines: true,
+      reaches_accounts: false,
+      level: "tracked",
+    });
+    writeFileSync(record, `${JSON.stringify(applications, null, 2)}\n`);
+    git("-C", adopted.target, "add", "-A");
+    git("-C", adopted.target, "commit", "-qm", "adopt on the service chain");
+    revise(copy);
+    const update = updatedAsPerson(adopted.target, {
+      templateCopy,
+      root: adopted.root,
+    });
+    assert.equal(update.exit, 0, update.output);
+    const lines = update.output.split("\n");
+    return {
+      ...adopted,
+      copy,
+      templateCopy,
+      output: update.output,
+      steps: lines.filter((line) => /^\d+\. /.test(line)),
+      setup: lines.filter((line) => line.startsWith("- ")),
+    };
+  };
+
+  test("lists the move in the design's order when the record holds a level", () => {
+    const run = moved({
+      ...intentionalAnswers,
+      hooks: ["docs publish-docs.yml intentional-docs follows=github-release"],
+    });
+    assert.match(
+      run.output,
+      /This update moves this repository from the service chain, which Intentional Release follows, to the standalone chain, which releases in one run of release\.yml\. The two chains must not both publish, so do these in order:/,
+    );
+    assert.deepEqual(run.steps, [
+      "1. On crates.io, add a trusted publisher for this repository and the workflow release.yml to each crate, beside the one that names publish-crates-io.yml, so a release on either chain can publish: intentional-core, intentional-cli.",
+      "2. Disable version.yml, in the Actions tab or with gh workflow disable version.yml, and wait until no run of it is queued or in progress.",
+      "3. Confirm by hand that the service chain has no release active or queued for this repository: every release Intentional Release follows for it has ended, as its Intentional Release check shows, any release held at a failed step has been retried or abandoned, and no run of release.yml, smoke.yml, publish-github-release.yml, publish-crates-io.yml, publish-npm.yml, publish-homebrew.yml, publish-github-action-major-tag.yml, run-docs.yml, announce.yml or abandon.yml is queued or in progress. The release chain does not check this for you.",
+      "4. Merge this update. It deletes the service chain's files you never changed; remove any of these it leaves: .github/workflows/run-docs.yml, .github/actions/intentional-release/report/, .github/actions/intentional-release/verify/ and .github/actions/intentional-release/publish/older-anchors.mjs.",
+      "5. Reserve intentional-release/ for the release chain. In your branch protection rules and rulesets, allow GitHub Actions to create, force-push and delete intentional-release/in-flight. A rule blocking creation of intentional-release/in-flight also refuses the release tags pushed with it. Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.",
+      "6. On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, beside the one that names publish-npm.yml, which stays until the last step, and let it publish with npm publish: @wyrd-company/intentional. npm trusts the workflow that calls publish-npm.yml, and keeps up to ten trusted publishers for a package. Do this last before the first release on the standalone chain, which has to reach npm within two days: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.",
+      "7. Enable version.yml again, and make sure a successful run of CI on a push to the current tip of the default branch completes while it is enabled. Re-run that run if it finished while version.yml was disabled, so the first release on the standalone chain is cut only once this setup is done.",
+      "8. Once that first release has published, remove what only the service chain used: uninstall the Intentional Release GitHub App from this repository, delete the branches under intentional-release/cut/ and intentional-release/anchor/, and delete the trusted publishers that name publish-npm.yml and publish-crates-io.yml.",
+    ]);
+    // The rest of the setup leaves out what the steps give.
+    const given = [
+      "- Reserve intentional-release/",
+      "- Set the repository's artifact and log retention",
+      "- On crates.io, add a trusted publisher",
+      "- On npmjs.com, add a trusted publisher",
+    ];
+    const rest = intentionalSetup.filter(
+      (line) => !given.some((start) => line.startsWith(start)),
+    );
+    assert.deepEqual(run.setup, [
+      ...rest.slice(0, -1),
+      "- Add workflow_call to .github/workflows/publish-docs.yml with no required inputs. Remove triggers for tag pushes, tag creation and GitHub Releases. Make its event checks and payload reads work when release.yml calls it in a workflow_dispatch run. Use github.ref_name for the run's dispatch tag and github.sha for the release commit. The call grants contents:read.",
+      rest.at(-1),
+    ]);
+  });
+
+  test("numbers only the steps a repository's targets call for", () => {
+    const run = moved({
+      ...intentionalAnswers,
+      targets: ["github-release", "github-action-major-tag"],
+      announce: false,
+      requires_pull_requests: true,
+    });
+    assert.deepEqual(
+      // The first sentence of each step.
+      run.steps.map((step) => step.match(/^\d+\. .*?\.(?= |$)/)[0]),
+      [
+        "1. Disable version.yml, in the Actions tab or with gh workflow disable version.yml, and wait until no run of it is queued or in progress.",
+        "2. Confirm by hand that the service chain has no release active or queued for this repository: every release Intentional Release follows for it has ended, as its Intentional Release check shows, any release held at a failed step has been retried or abandoned, and no run of release.yml, smoke.yml, publish-github-release.yml, publish-github-action-major-tag.yml or abandon.yml is queued or in progress.",
+        "3. Merge this update.",
+        "4. Reserve intentional-release/ for the release chain.",
+        "5. Enable version.yml again, and make sure a successful run of CI on a push to the current tip of the default branch completes while it is enabled.",
+        "6. Once that first release has published, remove what only the service chain used: uninstall the Intentional Release GitHub App from this repository, and delete the branches under intentional-release/cut/ and intentional-release/anchor/.",
+      ],
+    );
+    assert.match(
+      run.steps[3],
+      /delete intentional-release\/in-flight, intentional-release\/next and intentional-release\/candidate\./,
+    );
+    assert.match(
+      run.steps[2],
+      /remove any of these it leaves: \.github\/actions\/intentional-release\/report\/,/,
+    );
+  });
+
+  test("records no level or reach answer, so the next update lists no move", () => {
+    const run = moved(intentionalAnswers);
+    const [application] = run.read(".toha.json").applications;
+    for (const id of [
+      "reaches_users",
+      "reaches_pipelines",
+      "reaches_accounts",
+      "level",
+    ]) {
+      assert.equal(Object.hasOwn(application.answers, id), false, id);
+    }
+    git("-C", run.target, "add", "-A");
+    git("-C", run.target, "commit", "-qm", "move");
+    revise(run.copy);
+    const next = updatedAsPerson(run.target, {
+      templateCopy: run.templateCopy,
+      root: run.root,
+    });
+    assert.equal(next.exit, 0, next.output);
+    assert.doesNotMatch(next.output, /service chain/);
   });
 });
 
