@@ -548,25 +548,26 @@ describe("the npm publisher, against a registry that lists a version after it ac
   });
 
   test("served waits within one bound for all the packages and all their requests", async () => {
-    // The first package is listed after two seconds; every read of the
-    // second hangs. One bound of four seconds covers both.
-    const registry = await startRegistry({ delay: 2 });
+    // The first package is listed after four seconds; every read of the
+    // second hangs. One bound of five seconds covers both, where a bound
+    // for each package would take nine.
+    const registry = await startRegistry({ delay: 4 });
     try {
       const release = await npmRelease(registry);
       succeeded(await release.publish());
       registry.slow["@fixture/two"] = 60;
-      const late = failed(await release.served({ WAIT_SECONDS: "4" }));
+      const late = failed(await release.served({ WAIT_SECONDS: "5" }));
       assert.match(
         late.output,
         /npm serves @fixture\/one@0\.1\.0 with the staged tarball/,
       );
       assert.match(
         late.output,
-        /::error::npm did not serve @fixture\/two@0\.1\.0 within 4 seconds of the first read: http:\/\/\S+\/npm\/%40fixture%2Ftwo gave no answer\. Re-run the failed jobs of the release's run to wait again\./,
+        /::error::npm did not serve @fixture\/two@0\.1\.0 within 5 seconds of the first read: http:\/\/\S+\/npm\/%40fixture%2Ftwo gave no answer\. Re-run the failed jobs of the release's run to wait again\./,
       );
       // The second package had what the first left of the bound, and its
       // hanging request was cut off at the bound.
-      assert.ok(late.seconds >= 4 && late.seconds < 6, `${late.seconds}`);
+      assert.ok(late.seconds >= 5 && late.seconds < 7.5, `${late.seconds}`);
     } finally {
       await registry.close();
     }
@@ -861,19 +862,21 @@ describe("the crates.io publisher, against a registry that lists a version after
     try {
       const release = await cratesRelease(registry);
       registry.slow["fixture-cli"] = 60;
-      // Both crates held already, and fixture-core listed after two seconds.
+      // Both crates held already, and fixture-core listed after four seconds.
+      // One bound of five seconds covers both, where a bound for each crate
+      // would take nine.
       registry.seedCrate(
         "fixture-core",
         "0.1.0",
         readFileSync(join(release.crates, "fixture-core-0.1.0.crate")),
-        { at: Date.now() / 1000 + 2 },
+        { at: Date.now() / 1000 + 4 },
       );
       registry.seedCrate(
         "fixture-cli",
         "0.1.0",
         readFileSync(join(release.crates, "fixture-cli-0.1.0.crate")),
       );
-      const late = failed(await release.served({ WAIT_SECONDS: "4" }));
+      const late = failed(await release.served({ WAIT_SECONDS: "5" }));
       assert.match(
         late.output,
         /The index does not list fixture-core 0\.1\.0 yet/,
@@ -884,9 +887,9 @@ describe("the crates.io publisher, against a registry that lists a version after
       );
       assert.match(
         late.output,
-        /::error::The index did not list fixture-cli 0\.1\.0 within 4 seconds of the first read: http:\/\/\S+\/crates\/index\/fi\/xt\/fixture-cli gave no answer\. Re-run the failed jobs of the release's run to wait again\./,
+        /::error::The index did not list fixture-cli 0\.1\.0 within 5 seconds of the first read: http:\/\/\S+\/crates\/index\/fi\/xt\/fixture-cli gave no answer\. Re-run the failed jobs of the release's run to wait again\./,
       );
-      assert.ok(late.seconds >= 4 && late.seconds < 6, `${late.seconds}`);
+      assert.ok(late.seconds >= 5 && late.seconds < 7.5, `${late.seconds}`);
     } finally {
       await registry.close();
     }
