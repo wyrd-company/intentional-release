@@ -571,6 +571,28 @@ describe("the npm publisher, against a registry that lists a version after it ac
     }
   });
 
+  test("served fails at once when npm lists an integrity other than its tarball's, though the tarball is the staged one", async () => {
+    const registry = await startRegistry();
+    try {
+      const release = await npmRelease(registry);
+      const one = readFileSync(join(release.tarballs, "fixture-one-0.1.0.tgz"));
+      const other = `sha512-${createHash("sha512").update("other bytes").digest("base64")}`;
+      registry.seedNpm("@fixture/one", "0.1.0", one, { integrity: other });
+      const refused = failed(await release.served());
+      const actual = `sha512-${createHash("sha512").update(one).digest("base64")}`;
+      const pattern = (text) => text.replace(/[+/.]/g, "\\$&");
+      assert.match(
+        refused.output,
+        new RegExp(
+          `::error::npm lists @fixture/one@0\\.1\\.0 with the integrity ${pattern(other)}, not its tarball's ${pattern(actual)}\\.`,
+        ),
+      );
+      assert.ok(refused.seconds < 5, `${refused.seconds}`);
+    } finally {
+      await registry.close();
+    }
+  });
+
   test("served waits within one bound for all the packages and all their requests", async () => {
     // The first package is listed after four seconds; every read of the
     // second hangs. One bound of five seconds covers both, where a bound
@@ -901,6 +923,30 @@ describe("the crates.io publisher, against a registry that lists a version after
         /crates\.io serves fixture-cli 0\.1\.0 with the staged bytes/,
       );
       assert.equal(served.output.includes("::error::"), false, served.output);
+    } finally {
+      await registry.close();
+    }
+  });
+
+  test("served fails at once when the index lists a checksum other than the staged crate's, though the download is the staged one", async () => {
+    const registry = await startRegistry();
+    try {
+      const release = await cratesRelease(registry);
+      registry.seedCrate(
+        "fixture-core",
+        "0.1.0",
+        readFileSync(join(release.crates, "fixture-core-0.1.0.crate")),
+        { cksum: "0".repeat(64) },
+      );
+      const refused = failed(await release.served());
+      assert.match(
+        refused.output,
+        new RegExp(
+          `::error::crates\\.io lists fixture-core 0\\.1\\.0 as listed with the checksum ${"0".repeat(64)}, not the staged ${release.staged("fixture-core")}\\.`,
+        ),
+      );
+      assert.equal(refused.output.includes("/crates/dl/"), false);
+      assert.ok(refused.seconds < 5, `${refused.seconds}`);
     } finally {
       await registry.close();
     }
