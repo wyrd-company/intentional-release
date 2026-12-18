@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Sourced by npm.sh and crates.sh. A registry accepts a version and serves it
 # a little later, so a job that waits for a registry reads it again every
 # POLL_SECONDS until it serves the version, within one bound of WAIT_SECONDS
