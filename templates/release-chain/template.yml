@@ -16,6 +16,8 @@ static:
   - .github/actions/intentional-release/release-targets.jq
   - .github/actions/*/*/index.mjs
   - .github/actions/*/*/*.sh
+  # A script only some targets render, whose file name holds the condition.
+  - ".github/actions/*/*/*.sh[{]% endif %[}]"
   - .github/actions/*/cut/action.yml
   - .github/actions/intentional-release/describe/action.yml
   - .github/actions/intentional-release/stage/action.yml

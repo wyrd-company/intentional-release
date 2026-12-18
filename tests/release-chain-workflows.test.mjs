@@ -1643,7 +1643,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "4795613491f54120586d1eb58f8ca7fb1c7b4a587089b547cb020e4c9f9b11b1",
+    "3468268fec31f7d6686392aec11e9bd88e6dcf9dd4351a3f4253cb918f813b33",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1700,16 +1700,10 @@ const reviewedTemplate = {
     "130b45db4ecf685d50e94d3095f46b56191a1ac2bc76d6aa20f6ff33fdb46079",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/staged/check-files.sh":
     "852b3de0879dac91fedfed59a9fc13c36711584cea0074d061cea03db430b817",
-  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/download/smoke-crates.sh":
-    "cf526929b01f0c48042436205ac0c7b1a15712a9c333b79bc8a05cbff2b52496",
-  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/download/smoke-npm.sh":
-    "a5e85cacabe297bd55b6f79500b583fb3d9d2de7efcbcde43ddea1c5e27585c8",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/cut/release-contents.sh":
     "5ec0d58cdf6349128fb5a0cba998fbf4519828f0573fa87f1bec92c45645062f",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/cut/release-contents.sh":
     "f322d28e64ee71345c75c485a05f5490ee2e61628f254f0dae3cfd21d9290680",
-  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/publish/cargo-config.sh":
-    "ca687935629c507d31ee0d2d26161cbac58bafabebc28c8e90cbec76cd5dcbde",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/publish/older-anchors.mjs":
     "6c93f1f79f129a66a989bf79b81b390342f12a06ee82adc9613e733eb0d90a90",
   "template/.github/actions/{% if service_chain %}intentional-release{% endif %}/report/action.yml":
@@ -1768,6 +1762,12 @@ const reviewedTemplate = {
     "cb9e117c283e4e55ca9946bbae2a8487a32329ae74121f8ff45f7c574b701a47",
   "template/.github/{% if service_chain %}workflows{% endif %}/{% if announce %}announce.yml{% endif %}":
     "00acca67d6327ab458d8e78dea35155611a7ad62f8fa9a3964623c71263260be",
+  "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
+    "2a62dcce3e97b30677309676fec8314c9b6843f030af856273eca1fbd91eab17",
+  "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
+    "8861cdc10eb8f41a0e200aa11b10f11ff38efb8613e3e1b6a5185b715d916cea",
+  "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
+    "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
