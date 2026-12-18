@@ -906,6 +906,26 @@ describe("the crates.io publisher, against a registry that lists a version after
     }
   });
 
+  test("served names the crate and the re-run when the index's config.json is not served within the bound", async () => {
+    const registry = await startRegistry();
+    try {
+      const release = await cratesRelease(registry);
+      registry.faults.configFails = true;
+      registry.seedCrate(
+        "fixture-core",
+        "0.1.0",
+        readFileSync(join(release.crates, "fixture-core-0.1.0.crate")),
+      );
+      const late = failed(await release.served({ WAIT_SECONDS: "3" }));
+      assert.match(
+        late.output,
+        /::error::crates\.io did not serve fixture-core 0\.1\.0 within 3 seconds of the first read: the index's http:\/\/\S+\/crates\/index\/config\.json, which names where Cargo downloads it, answered HTTP 503\. Re-run the failed jobs of the release's run to wait again\./,
+      );
+    } finally {
+      await registry.close();
+    }
+  });
+
   test("served waits within one bound for all the crates and all their requests", async () => {
     const registry = await startRegistry();
     try {

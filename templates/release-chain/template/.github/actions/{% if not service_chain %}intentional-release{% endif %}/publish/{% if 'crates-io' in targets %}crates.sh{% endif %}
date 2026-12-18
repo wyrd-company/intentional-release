@@ -192,8 +192,11 @@ served() {
       fetch status "$index/config.json" "$config"
       if [[ "$status" == 200 ]]; then
         dl="$(jq -er '.dl' "$config")"
-      elif ! pause; then
-        echo "::error::The index's config.json was not served within $WAIT_SECONDS seconds of the first read: $index/config.json $(answered "$status")."
+        continue
+      fi
+      echo "The index's $index/config.json $(answered "$status")."
+      if ! pause; then
+        echo "::error::crates.io did not serve $crate $VERSION within $WAIT_SECONDS seconds of the first read: the index's $index/config.json, which names where Cargo downloads it, $(answered "$status"). Re-run the failed jobs of the release's run to wait again."
         exit 1
       fi
     done

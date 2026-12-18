@@ -1787,7 +1787,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
-    "d715f2cd566b4d5b286349a1f8bbee7604ac7d41c8f91bb3e30854a8a5c02df5",
+    "131ee5bdab82f8a94a3e82fcde7230b6e8e4c936cc633ceecfad4de135e49c36",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/publish/{% if 'npm' in targets %}npm.sh{% endif %}":
     "5926bee410e37a06dfe95003053be752ca9a38801be6f6716d07af8faf088c04",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}":

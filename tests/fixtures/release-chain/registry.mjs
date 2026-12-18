@@ -74,6 +74,9 @@ export const startRegistry = async ({
     return undefined;
   };
   // A held reply keeps no test process waiting once the registry closes.
+  // Faults a test turns on once it has set the registry up: configFails
+  // answers the sparse index's config.json 503.
+  const faults = { configFails: false };
   const downloads = new Map();
   // An archive's bytes as this download serves them, and whether to cut the
   // transfer short.
@@ -186,6 +189,7 @@ export const startRegistry = async ({
       return [201, { ok: true }];
     }
     if (request.method === "GET" && path === "/crates/index/config.json") {
+      if (faults.configFails) return [503, { error: "injected unavailable" }];
       return [200, { dl: `${base}/crates/dl`, api: `${base}/crates` }];
     }
     if (request.method === "GET" && path.startsWith("/crates/index/")) {
@@ -277,6 +281,7 @@ export const startRegistry = async ({
     // Seconds to hold each read of a package's or crate's files, by name,
     // which a test can change.
     slow,
+    faults,
     // What the registry holds for an npm package or a crate.
     npmVersion: (name, version) => npm.get(name)?.get(version),
     crateVersion: (name, version) =>
