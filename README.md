@@ -7,7 +7,7 @@ It is the release half of [Intentional](https://github.com/wyrd-company/intentio
 ## Features
 
 - The release chain stages the build's files with their SHA-256 digests and smoke tests them before publishing. For a public repository, it adds GitHub build attestations to the staged files.
-- The release run publishes to npm and crates.io, then waits until each configured registry serves the staged bytes before that target's dependent hooks and the announcement can run.
+- When a release publishes to npm or crates.io, the run waits until each of those registries serves the staged bytes before its dependent hooks and the announcement can run.
 - Your own workflows, such as one that publishes your documentation, run as release hooks inside the same run. The announcement, when enabled, follows publication and hooks.
 - One release runs at a time. Use **Re-run failed jobs** in GitHub Actions to retry from the failure. [Recover a release](https://intentional.foo/docs/release/recover-standalone/)
 - If you enable rehearsal, the chain builds and smoke tests each GitHub Release build on pull requests, on pushes to the default branch and every week. [Rehearsal](https://intentional.foo/docs/release/release-chain/#rehearsal)
@@ -58,4 +58,5 @@ To take a newer version of the template, or to change your answers, see [Update 
 
 ## Credits
 
+- [Cloudflare Workers](https://developers.cloudflare.com/workers/), with Queues and Durable Objects, run the deployed service.
 - [Toha](https://wyrd.foo/docs/toha/) renders the release chain template.
