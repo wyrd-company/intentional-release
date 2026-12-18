@@ -360,25 +360,11 @@ proposed-design:
   template-updates: |-
     A template update arrives as a Toha pull request of changed workflow files. A release's run calls the workflow files of its tagged commit, so an update merged while a release is in flight changes nothing in that release, and only `version.yml`, `release.yml` and `abandon.yml`, which are dispatched, need to stay on the default branch at their paths. A workflow the interview's answers no longer call for stays on the default branch until a person removes it.
 
-    A repository that an earlier version of the template rendered on the service chain, whose `.toha.json` records a `level`, moves to the standalone chain in the update that brings this version, as the Intentional CLI does. Its re-answered interview drops the level and the reach questions, which this version does not ask. A run of the old chain that is still working can publish after the first standalone release, and the service follows each of its releases until every run the release dispatched has finished, so the update's setup list says, in order:
+    A repository that an earlier version of the template rendered on the service chain, whose `.toha.json` records a `level`, moves to the standalone chain in the update that brings this version, as the Intentional CLI does. Its re-answered interview drops the level and the reach questions, which this version does not ask. The old chain and the standalone chain must not both publish, so the update's setup list says, in order:
 
     1. On crates.io, add a trusted publisher naming `release.yml` to each crate, beside the one naming `publish-crates-io.yml`, so a release on either chain can publish.
     2. Disable `version.yml`, in the Actions tab or with `gh workflow disable version.yml`, and wait until no run of it is queued or in progress.
-    3. Wait until every release the old chain cut in this repository has ended in the service. Those are the annotated version tags of every release unit dated no earlier than the repository's first run of the service chain's `version.yml`, those a run pushed while step 2 drained it included; tags cut in another repository whose history this one carries are that repository's. The newest Intentional Release check run on each tag's commit must conclude `success`, for a completed release, or `neutral`, for an abandoned or superseded one. A tag with no check has not ended: the service answers `ReleaseStarted` once it has queued the event and opens the release later, and can open and end a later cut's release first. A tag whose `version.yml` run failed before its report job sent `ReleaseStarted` has that run's failed jobs re-run, so the service opens and ends its release too, and a release whose check concluded `failure` is retried or abandoned. In a clone of the repository, this lists each such tag with its check's conclusion, and every line ends in `success` or `neutral` before the update merges:
-
-       ```bash
-       git fetch --quiet --tags --prune --prune-tags origin
-       first="$(gh api --paginate 'repos/{owner}/{repo}/actions/workflows/version.yml/runs?per_page=100' --jq '.workflow_runs[].created_at' | sort | head -n 1)"
-       first="$(date -u -d "$first" +%s)"
-       git for-each-ref --format='%(objecttype) %(taggerdate:unix) %(refname:short)' refs/tags |
-         awk -v first="$first" '$1 == "tag" && $2 >= first { print $3 }' |
-         while read -r tag; do
-           printf '%s %s\n' "$tag" "$(gh api "repos/{owner}/{repo}/commits/$tag/check-runs?check_name=Intentional%20Release&filter=all" \
-             --jq '.check_runs | sort_by(.started_at) | last | .conclusion // "none"')"
-         done
-       ```
-
-       Then wait until no run of `release.yml`, `smoke.yml`, `publish-<target>.yml`, `run-<hook>.yml`, `announce.yml` or `abandon.yml` is queued or in progress.
+    3. The operator confirms by hand that the old chain has no release active or queued for the repository: every release the service follows for it has ended, as its Intentional Release check shows, any release held at a failed step has been retried or abandoned, and no run of `release.yml`, `smoke.yml`, `publish-<target>.yml`, `run-<hook>.yml`, `announce.yml` or `abandon.yml` is queued or in progress. The move is made once, for each repository the old chain serves, and this confirmation is a person's act outside the chain's workflows, which the chain does not check.
     4. Merge the update, and remove each `run-<hook>.yml` and the actions under `.github/actions/intentional-release/` that the update no longer renders.
     5. Do the setup `adoption-setup` gives: the branch rule for the in-flight mark, and artifact and log retention of at least 30 days.
     6. On npm, add a trusted publisher naming `release.yml` to each package, beside the one naming `publish-npm.yml`, which stays until the last step; npm keeps up to ten trusted publishers for a package. npm expires a new trusted publisher that no publish has used within two days of its creation, as [npm's trusted publishing page](https://docs.npmjs.com/trusted-publishers#trusted-publisher-configuration-expiry) gives, so this step comes last before the first standalone release, which has to reach npm within those two days.
