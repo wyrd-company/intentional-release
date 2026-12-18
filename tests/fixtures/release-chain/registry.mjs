@@ -73,10 +73,10 @@ export const startRegistry = async ({
     if (refuseFirst.includes(name)) return "refuse";
     return undefined;
   };
-  // A held reply keeps no test process waiting once the registry closes.
   // Faults a test turns on once it has set the registry up: configFails
-  // answers the sparse index's config.json 503.
-  const faults = { configFails: false };
+  // answers the sparse index's config.json 503, and redirectDocument answers
+  // each npm package document 302 to a path that is not found.
+  const faults = { configFails: false, redirectDocument: false };
   const downloads = new Map();
   // An archive's bytes as this download serves them, and whether to cut the
   // transfer short.
@@ -88,6 +88,7 @@ export const startRegistry = async ({
       : bytes;
     return cut ? [200, sent, "truncate"] : [200, sent];
   };
+  // A held reply keeps no test process waiting once the registry closes.
   const hold = (name) =>
     new Promise((resolve) =>
       setTimeout(resolve, (slow[name] ?? 0) * 1000).unref(),
@@ -157,6 +158,8 @@ export const startRegistry = async ({
         }
         return [404, { error: "not found" }];
       }
+      if (faults.redirectDocument)
+        return [302, "", { location: `${base}/moved` }];
       const document = npmDocument(request, name);
       return document ? [200, document] : [404, { error: "Not found" }];
     }
@@ -250,15 +253,21 @@ export const startRegistry = async ({
     const chunks = [];
     request.on("data", (chunk) => chunks.push(chunk));
     request.on("end", async () => {
-      const [status, reply, cut] = await handle(request, Buffer.concat(chunks));
+      const [status, reply, extra] = await handle(
+        request,
+        Buffer.concat(chunks),
+      );
       const bytes = Buffer.isBuffer(reply)
         ? reply
         : Buffer.from(
             typeof reply === "string" ? reply : JSON.stringify(reply),
           );
       if (response.destroyed) return;
-      response.writeHead(status, { "Content-Length": bytes.length });
-      if (cut === "truncate") {
+      response.writeHead(status, {
+        "Content-Length": bytes.length,
+        ...(extra?.location ? { Location: extra.location } : {}),
+      });
+      if (extra === "truncate") {
         note(`cut short a download of ${request.url}`);
         response.write(bytes.subarray(0, 7), () => response.destroy());
         return;

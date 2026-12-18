@@ -510,6 +510,24 @@ describe("the npm publisher, against a registry that lists a version after it ac
     );
   });
 
+  test("stops before any upload when npm answers the package document with a redirect", async () => {
+    // The redirect leads to a path that is not found, which a check that
+    // followed it would take for a version npm does not list.
+    const registry = await startRegistry();
+    try {
+      const release = await npmRelease(registry);
+      registry.faults.redirectDocument = true;
+      const refused = failed(await release.publish());
+      assert.match(
+        refused.output,
+        /::error::npm's package document for @fixture\/one answered HTTP 302, so the job cannot tell whether @fixture\/one@0\.1\.0 is published\./,
+      );
+      assert.deepEqual(registry.log, []);
+    } finally {
+      await registry.close();
+    }
+  });
+
   test("served waits for a tarball npm lists and does not serve yet", async () => {
     const registry = await startRegistry({ tarballDelay: 3 });
     try {

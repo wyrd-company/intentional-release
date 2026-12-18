@@ -42,12 +42,13 @@ answered() {
 # Reads the URL $2 into the file $3 once, with any further curl options, and
 # sets the variable named $1 to the HTTP status, followed by ! and curl's exit
 # status when the transfer failed, such as 200!18 for a body cut short. Only a
-# complete 200 is the status 200. 000 means no answer came.
+# complete 200 is the status 200. 000 means no answer came. It follows no
+# redirect, so a check that takes only 200 or 404 stops on one.
 read_once() {
   # Named so that no caller's variable it sets is one of its own.
   local read_into="$1" read_url="$2" read_output="$3" read_status="" read_exit=0
   shift 3
-  read_status="$(curl --silent --show-error --location \
+  read_status="$(curl --silent --show-error \
     --header 'Cache-Control: no-cache' "$@" \
     --output "$read_output" --write-out '%{http_code}' -- "$read_url")" || read_exit=$?
   read_status="${read_status:-000}"
@@ -57,10 +58,10 @@ read_once() {
   printf -v "$read_into" '%s' "$read_status"
 }
 
-# Reads as read_once does, within the job's bound: the request's limit is the
-# time left, at most request_seconds, and no request starts after the bound.
-# It runs in the job's shell, not a subshell, so the bound its first read sets
-# holds for all the job's reads.
+# Reads as read_once does, following redirects, as installers do, within the
+# job's bound: the request's limit is the time left, at most request_seconds,
+# and no request starts after the bound. It runs in the job's shell, not a
+# subshell, so the bound its first read sets holds for all the job's reads.
 fetch() {
   local fetch_into="$1" fetch_url="$2" fetch_output="$3" fetch_left
   shift 3
@@ -73,7 +74,7 @@ fetch() {
     printf -v "$fetch_into" '%s' 000
     return
   fi
-  read_once "$fetch_into" "$fetch_url" "$fetch_output" "$@" \
+  read_once "$fetch_into" "$fetch_url" "$fetch_output" "$@" --location \
     --max-time "$(printf '%d.%06d' $((fetch_left / 1000000)) $((fetch_left % 1000000)))"
 }
 
