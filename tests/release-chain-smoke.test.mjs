@@ -4,16 +4,25 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import {
-  applied,
+  applied as appliedTemplate,
   fixturePath,
   intentionalAnswers,
   intentionalModel,
-  render,
+  render as renderTemplate,
   scratch,
+  serviceChainTemplate,
   setupList,
   template,
   validator,
 } from "./fixtures/release-chain/render.mjs";
+
+// These tests cover the service chain's smoke.yml, which the template keeps
+// until it is removed, so they render the copy of the template that still
+// renders it.
+const applied = (answers, options) =>
+  appliedTemplate(answers, { templateCopy: serviceChainTemplate, ...options });
+const render = (answers, options) =>
+  renderTemplate(answers, { templateCopy: serviceChainTemplate, ...options });
 
 const answers = { release_model: intentionalModel, ...intentionalAnswers };
 const readWorkflow = (rendered, workflow) => {

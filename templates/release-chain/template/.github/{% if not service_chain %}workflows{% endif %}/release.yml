@@ -78,7 +78,7 @@ jobs:
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       {% endraw %}fromJSON(inputs.plan).targets[{{ target.name | tojson | replace('"', "'") }}].kind == {{ target.kind | tojson | replace('"', "'") }}
     permissions:
-{%- if 'github-release' in targets or 'homebrew' in targets %}
+{%- if targets | reject('eq', 'github-action-major-tag') | list %}
       contents: write # GitHub lists draft releases only to callers with push access.
 {%- else %}
       contents: read # An Action that installs nothing from the GitHub Release reads no draft.
@@ -101,7 +101,14 @@ jobs:
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       {% endraw %}fromJSON(inputs.plan).targets[{{ target.name | tojson | replace('"', "'") }}].kind == {{ target.kind | tojson | replace('"', "'") }}
     permissions:
+{%- if target.kind == "crates-io" %}
+      contents: read
+{%- else %}
       contents: write
+{%- endif %}
+{%- if target.kind in ["npm", "crates-io"] %}
+      id-token: write # the registry trusts the run's OIDC token through trusted publishing
+{%- endif %}
     uses: ./.github/workflows/publish-{{ target.name }}.yml
     with:{% raw %}
       release: ${{ inputs.release }}{% endraw %}

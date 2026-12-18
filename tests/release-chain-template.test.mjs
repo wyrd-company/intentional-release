@@ -4,16 +4,26 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
-  applied,
+  applied as appliedTemplate,
   assertValidPlan,
   filesIn,
   intentionalAnswers,
   intentionalModel,
-  render,
+  render as renderTemplate,
+  serviceChainTemplate,
   setupList,
   standaloneActions,
   template,
 } from "./fixtures/release-chain/render.mjs";
+
+// Most of these tests cover the interview and the service chain it renders
+// for Intentional's answers, which the template keeps until the service
+// chain is removed, so they render the copy of the template that still
+// renders it. A test of the template's own chain shape passes the template.
+const applied = (answers, options) =>
+  appliedTemplate(answers, { templateCopy: serviceChainTemplate, ...options });
+const render = (answers, options) =>
+  renderTemplate(answers, { templateCopy: serviceChainTemplate, ...options });
 
 // Renders templates/release-chain with Toha, as a maintainer adopting a
 // repository would, and checks the plan data it writes against the message
@@ -191,7 +201,7 @@ describe("release chain template", () => {
   test("records the answers, the Tracked level included, in .toha.json", () => {
     const run = applied(withModel(intentionalAnswers));
     const [application] = run.read(".toha.json").applications;
-    assert.equal(application.template, template);
+    assert.equal(application.template, serviceChainTemplate);
     for (const [id, answer] of Object.entries(intentionalAnswers)) {
       assert.deepEqual(application.answers[id], answer, id);
     }
@@ -453,7 +463,7 @@ describe("release chain template", () => {
     );
   });
 
-  test("derives the chain shape for every set of the offered targets", () => {
+  test("renders the standalone chain for every set of the offered targets", () => {
     const offered = [
       "github-release",
       "crates-io",
@@ -471,24 +481,49 @@ describe("release chain template", () => {
     };
     for (let mask = 1; mask < 2 ** offered.length; mask += 1) {
       const targets = offered.filter((_, index) => mask & (2 ** index));
-      const service = targets.includes("npm") || targets.includes("crates-io");
       const announce = mask % 2 === 0;
-      const run = applied(withModel({ ...answers, targets, announce }));
+      const run = applied(withModel({ ...answers, targets, announce }), {
+        templateCopy: template,
+      });
       const plan = run.read(".github/intentional/plan.json");
-      assert.equal(plan.workflows.built, service ? "release.yml" : "build.yml");
-      if (service) {
-        assertValidPlan(plan, Object.keys(intentionalModel.release_units));
-      } else {
-        for (const field of ["level", "gates", "approval"]) {
-          assert.equal(Object.hasOwn(plan, field), false, `${targets}`);
-        }
+      assert.equal(plan.workflows.built, "build.yml", `${targets}`);
+      for (const field of ["level", "gates", "approval"]) {
+        assert.equal(Object.hasOwn(plan, field), false, `${targets}`);
+      }
+      const [application] = run.read(".toha.json").applications;
+      for (const key of ["reaches_users", "level"]) {
+        assert.equal(Object.hasOwn(application.answers, key), false, key);
       }
       assert.deepEqual(Object.keys(plan.targets), targets, `${targets}`);
       const workflowFiles = filesIn(run.target);
+      assert.equal(
+        workflowFiles.some((path) => /^\.github\/workflows\/run-/.test(path)),
+        false,
+        `${targets}`,
+      );
       for (const name of offered) {
         assert.equal(
           workflowFiles.includes(`.github/workflows/publish-${name}.yml`),
           targets.includes(name),
+        );
+      }
+      // The scripts only the registries use come with their targets.
+      const registryScripts = {
+        "download/smoke-npm.sh": targets.includes("npm"),
+        "publish/npm.sh": targets.includes("npm"),
+        "download/smoke-crates.sh": targets.includes("crates-io"),
+        "publish/crates.sh": targets.includes("crates-io"),
+        "publish/cargo-config.sh": targets.includes("crates-io"),
+        "publish/registry-wait.sh":
+          targets.includes("npm") || targets.includes("crates-io"),
+      };
+      for (const [script, rendered] of Object.entries(registryScripts)) {
+        assert.equal(
+          workflowFiles.includes(
+            `.github/actions/intentional-release/${script}`,
+          ),
+          rendered,
+          `${targets}: ${script}`,
         );
       }
       for (const name of targets) {

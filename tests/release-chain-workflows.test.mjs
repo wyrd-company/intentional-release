@@ -17,19 +17,31 @@ import { RELEASE_JOB_NAMES } from "../src/github/run.ts";
 import {
   actionlint,
   actionsRenderedFor,
-  applied,
+  applied as appliedTemplate,
   filesIn,
   fixturePath,
   intentionalAnswers,
   intentionalModel,
   planProblems,
-  render,
+  render as renderTemplate,
   scratch,
   serviceActions,
+  serviceChainCopyOf,
+  serviceChainTemplate,
   template,
   validator,
 } from "./fixtures/release-chain/render.mjs";
 import { World } from "./support/saga-world.ts";
+
+// Most of these tests cover the service chain the template rendered for
+// Intentional's answers, which the template keeps until the service chain is
+// removed, so they render the copy of the template that still renders it.
+// A test of the template's own files, or of what it renders now, passes the
+// template.
+const applied = (answers, options) =>
+  appliedTemplate(answers, { templateCopy: serviceChainTemplate, ...options });
+const render = (answers, options) =>
+  renderTemplate(answers, { templateCopy: serviceChainTemplate, ...options });
 
 // Renders the version, release and abandon workflows and the actions they
 // use, checks them with actionlint, and runs the cut and the release's
@@ -99,9 +111,12 @@ describe("the tools the workflows are checked with", () => {
   });
 });
 
-// The targets that put a repository on the standalone chain.
+// Every target the template offers, each of which it renders on the
+// standalone chain.
 const everyStandaloneTarget = [
   "github-release",
+  "crates-io",
+  "npm",
   "homebrew",
   "github-action-major-tag",
 ];
@@ -1320,12 +1335,12 @@ const jobsOf = (rendered, workflow) =>
     ]),
   );
 
-// A copy of the template that also offers the Versioned level, which this
-// version of the template does not, so the Versioned job graph of
-// run-<hook>.yml can be rendered.
+// A copy of the service chain's template that also offers the Versioned
+// level, which this version of the template does not, so the Versioned job
+// graph of run-<hook>.yml can be rendered.
 const versionedTemplate = () => {
   const copy = mkdtempSync(join(scratch, "template-versioned-"));
-  cpSync(template, copy, { recursive: true });
+  cpSync(serviceChainTemplate, copy, { recursive: true });
   const file = join(copy, "template.yml");
   const text = readFileSync(file, "utf8");
   assert.match(text, /rendered_levels: \[tracked\]/);
@@ -1351,12 +1366,15 @@ const everyWorkflowAnswers = {
 const everyWorkflowRenders = new Map();
 
 // A copy of that render, from the template or the copy of it given, which
-// the caller may change. Each template is rendered once.
+// the caller may change. Each template is rendered once, as the service chain
+// it still holds, from a copy of it that renders the service chain.
 const renderedEveryWorkflow = (templateCopy = template) => {
   if (!everyWorkflowRenders.has(templateCopy))
     everyWorkflowRenders.set(
       templateCopy,
-      renderIntentional(everyWorkflowAnswers, { templateCopy }),
+      renderIntentional(everyWorkflowAnswers, {
+        templateCopy: serviceChainCopyOf(templateCopy),
+      }),
     );
   const rendered = everyWorkflowRenders.get(templateCopy);
   const target = mkdtempSync(join(scratch, "every-workflow-"));
@@ -1545,10 +1563,10 @@ describe("the secrets the rendered workflows pass", () => {
   test("on the standalone chain are passed by name to Homebrew and the announcement", () => {
     assert.deepEqual(
       secretsPassed(
-        renderIntentional({
-          ...intentionalAnswers,
-          targets: everyStandaloneTarget,
-        }),
+        renderIntentional(
+          { ...intentionalAnswers, targets: everyStandaloneTarget },
+          { templateCopy: template },
+        ),
       ),
       {
         inherit: [],
@@ -1643,7 +1661,7 @@ const reviewedTemplate = {
   "support/run-hook.yml":
     "8695748cce9d49083275d5ed2c1c1bfc94eaf7d658dea17f055a182f370f59da",
   "template.yml":
-    "3468268fec31f7d6686392aec11e9bd88e6dcf9dd4351a3f4253cb918f813b33",
+    "f00460b9646b6af80126739490cd851202396d64921caedc92689785dc9c96d6",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1727,15 +1745,15 @@ const reviewedTemplate = {
   "template/.github/{% if not service_chain %}workflows{% endif %}/version.yml":
     "c0adc55d1f6812b03c7ceaf39641b49338303c75a2edd1aaa24fe69b9614357c",
   "template/.github/{% if not service_chain %}workflows{% endif %}/build.yml":
-    "ac4c764e278642542dda4033cdba8dbfad1b3cc03973fe49b3b29c799e6965bd",
+    "20a2b53d329c9197a3c8749fb643ac77f89ff8926eff503642fc641bc84dde74",
   "template/.github/{% if not service_chain %}workflows{% endif %}/release.yml":
-    "59df90d3e1be3d71123a0a692c67ae1aa42014d6ef754fe673513ff9111d6277",
+    "54dece238668817e2ab42cb58ebcdbb2317ac3945361ee31f516ab6b84c55950",
   "template/.github/{% if not service_chain %}workflows{% endif %}/{% if announce %}announce.yml{% endif %}":
     "e438f09d812c8dc4bbc6525a27731098045f027d2b13f84e962bca7c6a340e81",
   "template/.github/{% if not service_chain %}workflows{% endif %}/abandon.yml":
     "9c8c459392e5ff36353d2e70954f2b930eaa09e2ef77321541aa433313e932cb",
   "template/.github/{% if not service_chain %}workflows{% endif %}/smoke.yml":
-    "892a6da75cfe44a585f1297435148368056b2c8ef0c69b9dcebcc0b17a4d57a6",
+    "7a0553af330f2a28cd1c22a2bb2fdc00a05e6da8eacee64411d5f242716a4579",
   "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
     "ec6a9b6b78508940cd33ff166bb4f03b5e2adcc3f455746b764d8b1cc0274fc2",
   "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
@@ -1765,9 +1783,19 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
     "2a62dcce3e97b30677309676fec8314c9b6843f030af856273eca1fbd91eab17",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
-    "8861cdc10eb8f41a0e200aa11b10f11ff38efb8613e3e1b6a5185b715d916cea",
+    "7abaa7e7d6d33c43bd7b5e9b8cb38462e502a63a0d54149931d45bdf04cb0d3d",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
+    "ee85e52223a399049da2de5ebcde1bc45655db09624f7b65011fb22920828ce0",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/publish/{% if 'npm' in targets %}npm.sh{% endif %}":
+    "1cd1a63cf45e85c88981da5f9abb5944278981649a1f1a8971409d468cf0b0c3",
+  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}":
+    "62f685738f1433a0910e1faa3c6a364ac3f516a6065e195e21a80b7f458347d4",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
+    "d6264fd646ae87524db6946c6c84c536dab3794100ebedc71317f6fad800e7bd",
+  "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
+    "57ac0412a20a2f1a398771f52e18e0d2c7c6a0a746d90a9b087e352fa344bbd2",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -1860,10 +1888,18 @@ const listedInventory = {
   outside: {},
 };
 
-// On the standalone chain only the build's Stage job mints a token, which it
-// sends only to GitHub's attestation service for build provenance, and the
-// job of the release's run that calls the build grants it.
-const standaloneTokenJobs = ["build.yml stage", "release.yml build"];
+// On the standalone chain the build's Stage job mints a token, which it sends
+// only to GitHub's attestation service for build provenance, and each
+// registry's publish job mints one, which it sends only to its registry for
+// trusted publishing. The jobs of the release's run that call them grant it.
+const standaloneTokenJobs = [
+  "build.yml stage",
+  "publish-crates-io.yml publish",
+  "publish-npm.yml publish",
+  "release.yml build",
+  "release.yml publish-crates-io",
+  "release.yml publish-npm",
+];
 
 // The inventory of a copy of the render, from the template or the copy of
 // it given, after change.
@@ -1965,13 +2001,13 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
     assert.deepEqual(tokenInventory(renderedEveryWorkflow()), listedInventory);
   });
 
-  test("are held on the standalone chain only by the build provenance jobs, which run nothing from outside the template", () => {
+  test("are held on the standalone chain only by the build provenance and registry publish jobs, which run nothing from outside the template", () => {
     assert.deepEqual(
       tokenInventory(
-        renderIntentional({
-          ...intentionalAnswers,
-          targets: everyStandaloneTarget,
-        }),
+        renderIntentional(
+          { ...intentionalAnswers, targets: everyStandaloneTarget },
+          { templateCopy: template },
+        ),
       ),
       { jobs: standaloneTokenJobs, outside: {} },
     );

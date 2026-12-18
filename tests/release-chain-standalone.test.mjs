@@ -20,6 +20,7 @@ import {
   render,
   scratch,
   serviceActions,
+  serviceChainTemplate,
   standaloneActions,
 } from "./fixtures/release-chain/render.mjs";
 
@@ -533,7 +534,10 @@ jobs:
       );
     const standalone = pushStep(renderStandalone(offered));
     const service = pushStep(
-      applied({ release_model: intentionalModel, ...intentionalAnswers }),
+      applied(
+        { release_model: intentionalModel, ...intentionalAnswers },
+        { templateCopy: serviceChainTemplate },
+      ),
     );
     assert.equal(standalone.if, undefined);
     // The service chain's script, which the service chain's tests run

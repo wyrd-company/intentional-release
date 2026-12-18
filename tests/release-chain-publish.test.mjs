@@ -18,12 +18,19 @@ import {
   intentionalAnswers,
   intentionalModel,
   scratch,
+  serviceChainTemplate,
 } from "./fixtures/release-chain/render.mjs";
 
 const rendered = applied({
   release_model: intentionalModel,
   ...intentionalAnswers,
 });
+// The service chain's publish workflows, which the template keeps until they
+// are removed.
+const service = applied(
+  { release_model: intentionalModel, ...intentionalAnswers },
+  { templateCopy: serviceChainTemplate },
+);
 
 const run = (command, args, { cwd = rendered.target, env } = {}) => {
   const result = spawnSync(command, args, {
@@ -40,13 +47,17 @@ const passed = (result) => {
   return result.stdout;
 };
 
-const workflow = (name) =>
+const workflow = (name, from = rendered) =>
   JSON.parse(
-    passed(run("yq", ["-o=json", ".", `.github/workflows/${name}.yml`])),
+    passed(
+      run("yq", ["-o=json", ".", `.github/workflows/${name}.yml`], {
+        cwd: from.target,
+      }),
+    ),
   );
 
-const script = (workflowName, job, name) => {
-  const step = workflow(workflowName).jobs[job].steps.find(
+const script = (workflowName, job, name, from = rendered) => {
+  const step = workflow(workflowName, from).jobs[job].steps.find(
     (item) => item.name === name,
   );
   assert.ok(step?.run, name);
@@ -96,7 +107,7 @@ test("publishes the existing GitHub Release draft and skips a public one", () =>
 });
 
 test("refuses a Cargo config in the checkout before crates.io signs in", () => {
-  const steps = workflow("publish-crates-io").jobs.publish.steps;
+  const steps = workflow("publish-crates-io", service).jobs.publish.steps;
   const index = (name) => steps.findIndex((step) => step.name === name);
   const guard = index("Refuse a Cargo config in the checkout");
   assert.notEqual(guard, -1);
@@ -119,7 +130,7 @@ test("refuses a Cargo config in the checkout before crates.io signs in", () => {
   assert.ok(index("Publish crates in dependency order") > auth);
 
   const guardScript = join(
-    rendered.target,
+    service.target,
     ".github/actions/intentional-release/publish/cargo-config.sh",
   );
   // A checkout, its runner's Cargo home, and the job's working directory,
@@ -190,6 +201,7 @@ test("passes Cargo the pinned toolchain and dependencies first, and skips an alr
     "publish-crates-io",
     "publish",
     "Publish crates in dependency order",
+    service,
   );
   const mock = [
     "cargo() {",
@@ -341,6 +353,7 @@ test("uploads the npm tarball as staged, skips a matching version, and refuses a
     "publish-npm",
     "publish",
     "Publish the staged tarballs with trusted publishing",
+    service,
   );
   const mock = [
     "curl() {",
@@ -717,7 +730,7 @@ test("puts only the formula commit on the new tip when the tap's history was rew
 test("isolates draft downloads from npm publishing and the tap publish key", () => {
   const secret = "FORMULAE_PUBLISH_KEY";
   for (const file of ["publish-npm", "publish-homebrew"]) {
-    const { download, publish, report } = workflow(file).jobs;
+    const { download, publish, report } = workflow(file, service).jobs;
     assert.equal(download.permissions.contents, "write");
     assert.equal(publish.permissions.contents, "read");
     assert.equal(report.permissions.contents, "read");
@@ -741,7 +754,7 @@ test("isolates draft downloads from npm publishing and the tap publish key", () 
 });
 
 test("passes the tag, public release link and notes to the announcement recipe with its own secret", () => {
-  const parsed = workflow("announce");
+  const parsed = workflow("announce", service);
   const { announce, report } = parsed.jobs;
   assert.equal(announce.permissions.contents, "read");
   assert.equal(report.permissions.contents, "read");

@@ -142,6 +142,59 @@ jobs:
           files-directory: ${{ env.STAGED }}/github-release
           output: ${{ env.STAGED }}/homebrew/{% endraw %}{{ homebrew_formula | split("/") | last }}
 {%- endif %}
+{%- if 'crates-io' in targets %}
+      - name: Set up Cargo {{ cargo_version }}
+        if: contains(fromJSON(env.TARGETS), 'crates-io')
+        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
+        with:
+          toolchain: {{ cargo_version | tojson }}
+      - name: Package the crates
+        # The pinned Cargo packages them, as publish-crates-io.yml does, so
+        # the crate crates.io records can match the staged one.
+        if: contains(fromJSON(env.TARGETS), 'crates-io')
+        env:
+          CARGO_VERSION: {{ cargo_version | tojson }}
+          CRATES: {{ crates_io_packages | join(" ") | tojson }}
+        run: |{% raw %}
+          read -r -a crates <<<"$CRATES"
+          packages=()
+          for crate in "${crates[@]}"; do
+            packages+=(--package "$crate")
+          done
+          cargo "+$CARGO_VERSION" package --locked --no-verify "${packages[@]}"
+          mkdir -p "$STAGED/crates-io"
+          for crate in "${crates[@]}"; do
+            mapfile -t files < <(find target/package -maxdepth 1 -name "$crate-[0-9]*.crate")
+            if [[ "${#files[@]}" -ne 1 ]]; then
+              echo "::error::cargo package wrote ${#files[@]} crate files for $crate."
+              exit 1
+            fi
+            cp "${files[0]}" "$STAGED/crates-io/"
+          done{% endraw %}
+{%- endif %}
+{%- if 'npm' in targets %}
+      - uses: actions/setup-node@{{ actions["setup-node"] }}
+        if: contains(fromJSON(env.TARGETS), 'npm')
+        with:
+          node-version: {{ node_version | tojson }}
+      - name: Pack the npm packages
+        # Each package's folder is the folder of its package.json, which the
+        # release model's npm projection names.
+        if: contains(fromJSON(env.TARGETS), 'npm')
+        env:
+          PACKAGES: {{ npm_packages | tojson | tojson }}
+        run: |
+          mkdir -p "$STAGED/npm"
+          while IFS= read -r package; do
+            folder="$(jq --raw-output --arg name "$package" '
+              [.release_units[].projections[] | select(.adapter == "npm" and .native_identity == $name) | .workspace_file]
+              | unique
+              | if length == 1 then .[0] | sub("/?package\\.json$"; "") | if . == "" then "." else . end
+                else error("the release model names \(length) package.json files for \($name)") end
+            ' .intentional/release-model.json)"
+            npm pack "./$folder" --pack-destination "$STAGED/npm"
+          done < <(jq --raw-output '.[]' <<<"$PACKAGES")
+{%- endif %}
       - name: Save the prepared files for the staging job
         uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
         with:{% raw %}

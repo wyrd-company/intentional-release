@@ -6,11 +6,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -67,6 +69,33 @@ export const validator = (definition) => {
 
 export const scratch = mkdtempSync(join(tmpdir(), "release-chain-template-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
+
+// A copy of the template, or of the copy of it given, whose standalone
+// targets leave out npm and crates.io, as before they joined the standalone
+// chain, so answers that name either still render the service chain. The
+// template keeps the service chain's files until they are removed, and its
+// tests render them from such a copy until then.
+export const serviceChainCopyOf = (base) => {
+  const copy = mkdtempSync(join(scratch, "service-chain-template-"));
+  cpSync(base, copy, { recursive: true });
+  const file = join(copy, "template.yml");
+  const text = readFileSync(file, "utf8");
+  const targets =
+    "standalone_targets: [github-release, crates-io, npm, homebrew, github-action-major-tag]";
+  assert.ok(
+    text.includes(targets),
+    "template.yml names the standalone targets",
+  );
+  writeFileSync(
+    file,
+    text.replace(
+      targets,
+      "standalone_targets: [github-release, homebrew, github-action-major-tag]",
+    ),
+  );
+  return copy;
+};
+export const serviceChainTemplate = serviceChainCopyOf(template);
 
 // Toha reads its configuration, registry and staged interviews from these,
 // so a run never sees the caller's.

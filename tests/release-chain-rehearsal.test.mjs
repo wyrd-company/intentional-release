@@ -18,6 +18,7 @@ import {
   intentionalModel,
   render,
   scratch,
+  serviceChainTemplate,
   setupList,
   template,
 } from "./fixtures/release-chain/render.mjs";
@@ -90,8 +91,8 @@ describe("the rehearsal", () => {
       rehearsal: "true",
     });
 
-    // Collects as release.yml does, with the same script.
-    const release = workflow(rendered, "release").jobs.prepare.steps.find(
+    // Collects as build.yml does, with the same script.
+    const release = workflow(rendered, "build").jobs.prepare.steps.find(
       ({ name }) =>
         name === "Collect the GitHub Release's files and write SHA256SUMS",
     );
@@ -451,9 +452,9 @@ describe("the rehearsal", () => {
     const rehearse = workflow(rendered, "rehearse");
     const { version, collect, formula, homebrew } = rehearse.jobs;
 
-    // The formula action gets the inputs release.yml gives it, with the
-    // files the rehearsal collected, and runs on the runner release.yml does.
-    const release = workflow(rendered, "release").jobs.prepare;
+    // The formula action gets the inputs build.yml gives it, with the
+    // files the rehearsal collected, and runs on the runner build.yml does.
+    const release = workflow(rendered, "build").jobs.prepare;
     const released = release.steps.find(
       ({ name }) => name === "Write the Homebrew formula",
     );
@@ -661,11 +662,12 @@ describe("the rehearsal", () => {
 
   test("stops on a release hook that names rehearse.yml only when the template writes it", () => {
     const hooks = ["notes rehearse.yml intentional"];
-    const stopped = render({
-      ...answers,
-      github_release_rehearse: true,
-      hooks,
-    });
+    // The service chain writes run-<hook>.yml for a hook, which shows it
+    // was kept.
+    const stopped = render(
+      { ...answers, github_release_rehearse: true, hooks },
+      { templateCopy: serviceChainTemplate },
+    );
     assert.equal(stopped.result.kind, "stop");
     assert.match(
       stopped.result.label,
@@ -677,7 +679,10 @@ describe("the rehearsal", () => {
       { github_release_rehearse: false },
       { targets: ["crates-io"] },
     ]) {
-      const kept = applied({ ...answers, ...declined, hooks });
+      const kept = applied(
+        { ...answers, ...declined, hooks },
+        { templateCopy: serviceChainTemplate },
+      );
       assert.ok(
         existsSync(join(kept.target, ".github/workflows/run-notes.yml")),
         JSON.stringify(declined),

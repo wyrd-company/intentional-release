@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# An installer uses its usual download path when INTENTIONAL_RELEASE_FILES is
+# unset. A release that does not carry the GitHub Release passes it empty.
+if [[ -z "${INTENTIONAL_RELEASE_FILES:-}" ]]; then
+  unset INTENTIONAL_RELEASE_FILES
+fi
+
 runner_files="$RUNNER_TEMP"
 if [[ "${RUNNER_OS:-}" == Windows ]]; then
   runner_files="$(cygpath -u "$runner_files")"

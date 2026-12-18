@@ -23,8 +23,9 @@ static:
   - .github/actions/intentional-release/stage/action.yml
 
 data:
-  # The targets in chain-shapes that serve a release as soon as it is published.
-  standalone_targets: [github-release, homebrew, github-action-major-tag]
+  # The targets the standalone chain publishes to: every target the interview
+  # offers, so no answers render the service chain.
+  standalone_targets: [github-release, crates-io, npm, homebrew, github-action-major-tag]
   # The accountability levels this version of the template renders.
   rendered_levels: [tracked]
   # Intentional Release's URL, which is also the audience of the OIDC token
@@ -639,11 +640,19 @@ messages:
     - Reserve intentional-release/ for the release chain on either route. Let GitHub Actions create, force-push and delete branches matching intentional-release/**/* in your branch protection rules and rulesets. Every tagging cut pushes a branch under intentional-release/cut/ atomically with its tags, so a rule blocking that branch also refuses the tags. The report job deletes the branch after the service accepts the release. Leave an unreported cut record in place while its run can be rerun. The release pull request uses intentional-release/next and intentional-release/candidate. You can delete the candidate marker once no release pull request is open and the latest release on the default branch is tagged. You can delete a branch under intentional-release/anchor/ once its release has ended and no major-tag publish run for it is queued or in progress in GitHub.
     {%- endif %}
     {%- if 'crates-io' in targets %}
+    {%- if service_chain %}
     - On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: {{ crates_io_packages | join(', ') }}.
+    {%- else %}
+    - On crates.io, add a trusted publisher for this repository and the workflow release.yml to each crate: {{ crates_io_packages | join(', ') }}. crates.io trusts the workflow that calls publish-crates-io.yml.
+    {%- endif %}
     - Keep .cargo/config.toml and .cargo/config out of the repository's root. publish-crates-io.yml runs Cargo there with the crates.io token and refuses to publish when the tagged commit has either, because a Cargo config can choose a credential provider, proxy or registry that receives the token.
     {%- endif %}
     {%- if 'npm' in targets %}
+    {%- if service_chain %}
     - On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: {{ npm_packages | join(', ') }}.
+    {%- else %}
+    - On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this repository's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
+    {%- endif %}
     {%- if npm_from_release %}
     - Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.
     {%- endif %}
