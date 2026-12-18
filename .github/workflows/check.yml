@@ -61,6 +61,9 @@ jobs:
           yq: "true"
       - name: Check the release units against their tags and intents
         run: intentional check
+      - name: Install the Cargo the release chain template pins
+        # The registry publisher tests package and publish crates with it.
+        run: rustup toolchain install "$(yq '.data.cargo_version' templates/release-chain/template.yml)" --profile minimal
       - name: Install the tools the release chain workflow tests run
         env:
           ACTIONLINT_VERSION: "1.7.12"

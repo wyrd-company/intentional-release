@@ -1,0 +1,7 @@
+{
+  "name": "@fixture/two",
+  "version": "0.1.0",
+  "description": "A package the registry publisher tests publish to the fixture registry.",
+  "license": "Apache-2.0",
+  "main": "index.js"
+}
