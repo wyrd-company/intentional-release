@@ -2,6 +2,28 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.2.0
+
+### Breaking
+
+- Every repository renders the standalone chain, and the interview asks no accountability level and no reach question: an answers document that names reaches_users, reaches_pipelines or reaches_accounts is refused, and an update drops them from the record. A repository an earlier version rendered on the service chain moves to the standalone chain in its next update, and the update's setup list gives the move in order: add release.yml as each crate's trusted publisher, disable version.yml, confirm by hand that the service chain has no release active or queued and no run of its workflows waiting, merge and remove any run-<hook>.yml and service-chain action the update leaves, set up the in-flight mark's branch rule and retention, add release.yml as each npm package's trusted publisher, enable version.yml again, and once the first release has published, uninstall the Intentional Release GitHub App and remove what only the service chain used.
+- The interview allows at most 42 release hooks for every repository, whatever its targets, and refuses a 43rd: a release's run can call at most 50 reusable workflows, and its build, smoke test, five publishers and announcement take eight of them. A repository with 43 or 44 hooks names fewer when it applies the template again.
+- The Homebrew tap push now authenticates with an Actions secret named FORMULAE_PUBLISH_KEY instead of HOMEBREW_TAP_DEPLOY_KEY. Before the next release, set FORMULAE_PUBLISH_KEY in the repository or share it from the organization; HOMEBREW_TAP_DEPLOY_KEY is no longer used.
+
+### Features
+
+- On the standalone chain, version.yml cuts a release after CI succeeds, or when the release before it ends, and starts its run: the release's tags, the in-flight mark intentional-release/in-flight and the run's cut record refs/intentional-release/cut/<run ID> land in one atomic push, and the start job dispatches release.yml at the release's tag with its plan, links the run and deletes the record. While a release is in flight, a cut tags nothing and names the release and its run; intents that merge meanwhile go into the next release.
+- Run release hooks and announcements on the standalone chain, and let a maintainer abandon a release so the next one can start.
+- On the standalone chain, carry each release in one run of release.yml: it claims the release, builds it once in build.yml with build provenance in a public repository, smoke tests and publishes each target in called workflows that check their files against the build's digests, and ends the release. Retry a failed release with Re-run failed jobs.
+- On the standalone chain, publish to npm and crates.io in the release's run: build.yml stages the npm tarballs and crates, smoke.yml tests them, and publish-npm.yml and publish-crates-io.yml publish them through trusted publishers that name release.yml. Each registry's publish ends only once the registry serves the version with the staged bytes, read every five seconds for up to ten minutes, so release hooks, the announcement and the end of the release can install what was published. Crates publish in dependency order, each served before the next. Re-run failed jobs never publishes a version twice: a version the registry lists with the staged bytes, or refuses as already published, counts as published.
+- A release chain that publishes to Homebrew now rehearses the formula on pull requests and weekly: it writes the formula from the rehearsal's own archives, then installs and tests it with brew on the runners the release's smoke test uses, so a broken formula fails before a release publishes it. A formula that downloads from outside the GitHub Release is written but not installed or tested.
+- Derive the release chain from the publish targets and render a standalone plan and setup for GitHub Releases, Homebrew taps and GitHub Action major tags.
+
+### Fixes
+
+- Check that the candidate branch exists and its workflow files match the merge preview in the standalone Release contents check.
+- On the release pull request route, the setup list says that in an organization the organization's Actions setting Allow GitHub Actions to create and approve pull requests must allow it before the repository can turn it on.
+
 ## 0.1.0
 
 The template's first version, written from the repository's history up to 2026-12-12. It renders the Tracked level of the accountability ladder, and needs Toha 0.5.1 or later.
