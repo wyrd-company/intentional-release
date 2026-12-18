@@ -35,7 +35,7 @@ data:
     version: "0.6.3"
     line: "0.6"
     minimum: "0.6.3"
-  # The Cargo that packages the crates in release.yml, which
+  # The Cargo that packages the crates in build.yml, which
   # publish-crates-io.yml pins too. Cargo 1.88.0 cannot package a crate before
   # the workspace crates it depends on are published; 1.90.0 packages them
   # together.
@@ -123,7 +123,7 @@ interview:
         type: text
         prompt: Name a build, its build runner and optionally a different smoke runner (empty to finish)
         description: >-
-          For example linux-x86_64 ubuntu-latest, or linux-arm64 ubuntu-latest ubuntu-24.04-arm to build on x86-64 and smoke test on ARM. release.yml runs each build once and attaches what it writes to the draft GitHub Release, with a SHA256SUMS file. smoke.yml tests it on the smoke runner, or the build runner if no separate smoke runner is given.
+          For example linux-x86_64 ubuntu-latest, or linux-arm64 ubuntu-latest ubuntu-24.04-arm to build on x86-64 and smoke test on ARM. build.yml runs each build once and attaches what it writes to the draft GitHub Release, with a SHA256SUMS file. smoke.yml tests it on the smoke runner, or the build runner if no separate smoke runner is given.
         required: true
         loop:
           min: 1
@@ -144,7 +144,7 @@ interview:
         type: text
         prompt: Which action builds the GitHub Release's files for one build?
         description: >-
-          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository@ref or owner/repository/folder@ref, where ref is any tag, branch or commit Git accepts as a ref name. It is your code, used at the ref you choose. release.yml runs it in a checkout of the tagged commit with the inputs target, the build's name, and output-directory, the folder to write the build's files to.
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository@ref or owner/repository/folder@ref, where ref is any tag, branch or commit Git accepts as a ref name. It is your code, used at the ref you choose. build.yml runs it in a checkout of the tagged commit with the inputs target, the build's name, and output-directory, the folder to write the build's files to.
         default: ./.github/actions/build-release
         required: true
         validate:
@@ -326,7 +326,7 @@ interview:
         type: text
         prompt: Which action writes the Homebrew formula?
         description: >-
-          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository@ref or owner/repository/folder@ref, where ref is any tag, branch or commit Git accepts as a ref name. It is your code, used at the ref you choose. release.yml runs it in a checkout of the tagged commit, after the builds, with the inputs release, the staging GitHub Release tag (for example package@1.2.3), version, the release unit's bare version (for example 1.2.3), files-directory, the folder that holds the GitHub Release's files, and output, the file to write the formula to. Use release in archive download URLs and version for the formula version. The formula is staged on the draft GitHub Release, smoke tested and pushed to the tap as it is. rehearse.yml, when you choose it, runs the action too, in a checkout of the commit under test, with release the tag a release of that commit's version would carry and files-directory the folder of the rehearsal's own archives.
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository@ref or owner/repository/folder@ref, where ref is any tag, branch or commit Git accepts as a ref name. It is your code, used at the ref you choose. build.yml runs it in a checkout of the tagged commit, after the builds, with the inputs release, the staging GitHub Release tag (for example package@1.2.3), version, the release unit's bare version (for example 1.2.3), files-directory, the folder that holds the GitHub Release's files, and output, the file to write the formula to. Use release in archive download URLs and version for the formula version. The formula is staged on the draft GitHub Release, smoke tested and pushed to the tap as it is. rehearse.yml, when you choose it, runs the action too, in a checkout of the commit under test, with release the tag a release of that commit's version would carry and files-directory the folder of the rehearsal's own archives.
         default: ./.github/actions/homebrew-formula
         required: true
         validate:
