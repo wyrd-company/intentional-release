@@ -203,10 +203,7 @@ describe("the archives in the interview", () => {
     const step = binaries.steps.find(
       ({ name }) => name === "Extract the build's archive",
     );
-    assert.equal(
-      step.if,
-      "steps.verify.outputs.answer == 'run' && matrix.archive != ''",
-    );
+    assert.equal(step.if, "matrix.archive != ''");
     assert.equal(step.shell, "bash");
     assert.equal(step.env.VERSION, `\${{ needs.download.outputs.version }}`);
     const recipe = binaries.steps.at(-1);

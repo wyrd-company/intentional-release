@@ -1,7 +1,4 @@
 {
-{%- if service_chain %}
-  "level": {{ level | tojson }},
-{%- endif %}
   "targets": {
 {%- for target in plan_targets %}{% if not loop.first %},{% endif %}
     {{ target.name | tojson }}: {
@@ -20,18 +17,15 @@
 {%- set tag_input = ((parts | select("startingwith", "tag-input=") | first) or "tag-input=")[10:] %}
     {{ parts[0] | tojson }}: {
       "release_unit": {{ parts[2] | tojson }},
-      "follows": {{ follows | tojson(indent=2) | indent(6) }}{% if not service_chain and tag_input %},
+      "follows": {{ follows | tojson(indent=2) | indent(6) }}{% if tag_input %},
       "tag_input": {{ tag_input | tojson }}{% endif %}
     }
 {%- endfor %}
   },
 {%- endif %}
   "environments": {{ environments | tojson }},
-{%- if service_chain %}
-  "gates": {{ gates | tojson(indent=2) | indent(2) }},
-{%- endif %}
   "workflows": {
-    "built": {{ ("release.yml" if service_chain else "build.yml") | tojson }}
+    "built": "build.yml"
 {%- for target in plan_targets %},
     {{ ("smoked:" ~ target.name) | tojson }}: "smoke.yml"
 {%- endfor %}
@@ -40,7 +34,7 @@
 {%- endfor %}
 {%- for hook in hooks %},
 {%- set parts = hook | split(" ") | list %}
-    {{ ("ran:" ~ parts[0]) | tojson }}: {{ (("run-" ~ parts[0] ~ ".yml") if service_chain else parts[1]) | tojson }}
+    {{ ("ran:" ~ parts[0]) | tojson }}: {{ parts[1] | tojson }}
 {%- endfor %}
 {%- if announce %},
     "announced": "announce.yml"

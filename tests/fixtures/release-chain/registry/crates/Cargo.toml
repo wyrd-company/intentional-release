@@ -1,0 +1,10 @@
+[workspace]
+members = ["core", "cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "A crate the registry publisher tests publish to the fixture registry."
+repository = "https://github.com/wyrd-company/intentional-release"

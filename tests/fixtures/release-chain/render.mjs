@@ -21,20 +21,11 @@ import Ajv2020 from "ajv/dist/2020.js";
 export const template = fileURLToPath(
   new URL("../../../templates/release-chain", import.meta.url),
 );
-// The folders of the template's actions: those both shapes render, and those
-// only the service chain or only the standalone chain renders, all into
+// The folder of the template's actions, which it renders into
 // .github/actions/intentional-release.
-export const sharedActions = join(
+export const templateActions = join(
   template,
   "template/.github/actions/intentional-release",
-);
-export const serviceActions = join(
-  template,
-  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}",
-);
-export const standaloneActions = join(
-  template,
-  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}",
 );
 
 export const fixturePath = (name) =>
@@ -136,6 +127,57 @@ export const render = (
   return { exit: toha.status, result, root, target, read, text };
 };
 
+// Updates the repository given from its record of an earlier run, on Toha's
+// person route, from the template, or the copy of it given, and returns Toha's
+// exit status and what it printed. Toha 0.5.1's scripted update returns no
+// after-apply message (wyrd-company/toha#115), so a test of the setup an
+// update lists reads it here. root holds the earlier run's record.
+export const updatedAsPerson = (target, { templateCopy = template, root }) => {
+  const toha = spawnSync("toha", ["apply", templateCopy, target, "--update"], {
+    input: "",
+    env: isolated(root),
+    encoding: "utf8",
+  });
+  assert.ifError(toha.error);
+  return { exit: toha.status, output: `${toha.stdout}${toha.stderr}` };
+};
+
+// Updates the repository given as updatedAsPerson does, but answers the
+// interview again with the answers given, on Toha's staged route: stage the
+// update with --reanswer, continue with the answers, then apply on the person
+// route, which prints the after-apply message.
+export const reansweredAsPerson = (
+  target,
+  answers,
+  { templateCopy = template, root },
+) => {
+  const toha = (args, input = "") => {
+    const result = spawnSync("toha", args, {
+      input,
+      env: isolated(root),
+      encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    return result;
+  };
+  const staged = toha([
+    "stage",
+    templateCopy,
+    target,
+    "--update",
+    "--reanswer",
+    "--async",
+  ]);
+  assert.equal(staged.status, 4, `${staged.stdout}${staged.stderr}`);
+  const answered = toha(
+    ["continue", target, "-"],
+    JSON.stringify({ template: templateCopy, answers }),
+  );
+  assert.equal(answered.status, 0, `${answered.stdout}${answered.stderr}`);
+  const applied = toha(["apply", target]);
+  return { exit: applied.status, output: `${applied.stdout}${applied.stderr}` };
+};
+
 // Checks the workflows rendered in the folder given with actionlint, which
 // also runs ShellCheck on their run: scripts. actionlint 1.7.12 does not know
 // the concurrency key queue, which standalone workflows set and GitHub
@@ -171,7 +213,7 @@ export const applied = (answers, options) => {
 
 // The actions folder of a repository rendered with the answers given, for the
 // actions that import a module of another folder of the template, such as the
-// stage action, which imports the service.mjs of its repository's shape.
+// stage action, which imports service.mjs.
 const renderedActions = new Map();
 export const actionsRenderedFor = (answers) => {
   const key = JSON.stringify(answers);
@@ -193,8 +235,9 @@ export const filesIn = (directory) =>
     .sort();
 
 // The rules of the specification's validation-criteria that the plan-data
-// schema cannot state. Plan data names release units of the repository's
-// release model, where a plan names the units it carries.
+// schema cannot state, for the plan data the standalone chain renders, which
+// carries no gates or approval. Plan data names release units of the
+// repository's release model, where a plan names the units it carries.
 export const planProblems = (plan, releaseUnits) => {
   const problems = [];
   const targets = Object.entries(plan.targets);
@@ -223,9 +266,6 @@ export const planProblems = (plan, releaseUnits) => {
   for (const [name] of targets) {
     if (followsItself(name)) problems.push(`${name} follows itself`);
   }
-  if (plan.gates.includes("publish-verification") !== targets.length > 0) {
-    problems.push("publish-verification is not exactly where a target is");
-  }
   const steps = ["built"];
   for (const { name, kind } of plan.environments) {
     steps.push(
@@ -246,7 +286,6 @@ export const planProblems = (plan, releaseUnits) => {
     }
     steps.push(`ran:${name}`);
   }
-  if (plan.approval === "environment-reviewers") steps.push("approved");
   const named = Object.keys(plan.workflows).filter(
     (step) => step !== "announced",
   );
@@ -256,9 +295,31 @@ export const planProblems = (plan, releaseUnits) => {
   return problems;
 };
 
-const validatePlanData = validator("plan-data");
+// The standalone chain's plan data is the specification's plan data without
+// level, gates and approval, which only the service's messages carry
+// (standalone-plan in the release workflow templates design). It is checked
+// against a copy of the plan-data schema that refuses those three fields.
+const standaloneSchema = structuredClone(schema);
+standaloneSchema.$id = `${schema.$id}/standalone-plan-data`;
+const standalonePlanData = standaloneSchema.$defs["plan-data"];
+standalonePlanData.required = standalonePlanData.required.filter(
+  (field) => !["level", "gates"].includes(field),
+);
+for (const field of ["level", "gates", "approval"]) {
+  standalonePlanData.properties[field] = false;
+}
+delete standalonePlanData.if;
+delete standalonePlanData.then;
+delete standalonePlanData.else;
+ajv.addSchema(standaloneSchema);
+const validateStandalonePlanData = ajv.getSchema(
+  `${standaloneSchema.$id}#/$defs/plan-data`,
+);
 export const assertValidPlan = (plan, releaseUnits) => {
-  validatePlanData(plan);
+  assert.ok(
+    validateStandalonePlanData(plan),
+    ajv.errorsText(validateStandalonePlanData.errors),
+  );
   assert.deepEqual(planProblems(plan, releaseUnits), []);
 };
 

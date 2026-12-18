@@ -40,13 +40,17 @@ const passed = (result) => {
   return result.stdout;
 };
 
-const workflow = (name) =>
+const workflow = (name, from = rendered) =>
   JSON.parse(
-    passed(run("yq", ["-o=json", ".", `.github/workflows/${name}.yml`])),
+    passed(
+      run("yq", ["-o=json", ".", `.github/workflows/${name}.yml`], {
+        cwd: from.target,
+      }),
+    ),
   );
 
-const script = (workflowName, job, name) => {
-  const step = workflow(workflowName).jobs[job].steps.find(
+const script = (workflowName, job, name, from = rendered) => {
+  const step = workflow(workflowName, from).jobs[job].steps.find(
     (item) => item.name === name,
   );
   assert.ok(step?.run, name);
@@ -95,28 +99,16 @@ test("publishes the existing GitHub Release draft and skips a public one", () =>
   assert.equal(readFileSync(log, "utf8").split("edit").length, 2);
 });
 
-test("refuses a Cargo config in the checkout before crates.io signs in", () => {
+// The registry tests check that the guard runs before the job signs in.
+test("refuses a Cargo config that Cargo would read in the checkout", () => {
   const steps = workflow("publish-crates-io").jobs.publish.steps;
-  const index = (name) => steps.findIndex((step) => step.name === name);
-  const guard = index("Refuse a Cargo config in the checkout");
-  assert.notEqual(guard, -1);
+  const guard = steps.find(
+    (step) => step.name === "Refuse a Cargo config in the checkout",
+  );
   assert.equal(
-    steps[guard].run,
+    guard.run,
     "bash .github/actions/intentional-release/publish/cargo-config.sh",
   );
-  assert.equal(steps[guard].if, "steps.verify.outputs.answer == 'run'");
-  // Before the job can hold the crates.io token, and before any Cargo runs.
-  const auth = steps.findIndex((step) => step.id === "crates-auth");
-  assert.notEqual(auth, -1);
-  assert.ok(guard < auth, "the guard precedes the sign-in");
-  assert.ok(guard < index("Set up Cargo 1.90.0"), "and the toolchain");
-  assert.ok(
-    steps.slice(0, guard).every((step) => !/\bcargo\b/.test(step.run ?? "")),
-    "no step before the guard runs Cargo",
-  );
-  // Only the sign-in's steps after it hold the token, and only the publish
-  // step reads it.
-  assert.ok(index("Publish crates in dependency order") > auth);
 
   const guardScript = join(
     rendered.target,
@@ -181,54 +173,6 @@ test("refuses a Cargo config in the checkout before crates.io signs in", () => {
     runner.stdout,
     /^::warning::Cargo reads .*cargo-home\/config\.toml, which this runner provides/m,
   );
-});
-
-test("passes Cargo the pinned toolchain and dependencies first, and skips an already published dependency", () => {
-  const work = temp("cargo");
-  const log = join(work, "uploads");
-  const publish = script(
-    "publish-crates-io",
-    "publish",
-    "Publish crates in dependency order",
-  );
-  const mock = [
-    "cargo() {",
-    '  if [[ $2 == metadata ]]; then printf \'%s\' "$WORKSPACE"; else printf \'%s\\n\' "$*" >>"$LOG"; fi',
-    "}",
-    "curl() {",
-    "  local output=",
-    "  while [[ $1 != --output ]]; do shift; done",
-    "  output=$2",
-    "  if [[ $5 == https://index.crates.io/in/te/intentional-core && $PUBLISHED == yes ]]; then",
-    '    printf \'%s\\n\' \'{"name":"intentional-core","vers":"1.2.3","cksum":"different","yanked":false}\' >"$output"',
-    "    printf 200",
-    "  else printf 404; fi",
-    "}",
-  ].join("\n");
-  const env = {
-    CARGO_VERSION: "1.90.0",
-    VERSIONS: '{"intentional":"1.2.3"}',
-    WORKSPACE: JSON.stringify({
-      packages: ["intentional-core", "intentional-cli"].map((name) => ({
-        name,
-        version: "1.2.3",
-      })),
-    }),
-    LOG: log,
-  };
-  const command =
-    "+1.90.0 publish --registry crates-io --locked --no-verify --package ";
-  passed(bash(`${mock}\n${publish}`, { env: { ...env, PUBLISHED: "no" } }));
-  assert.equal(
-    readFileSync(log, "utf8"),
-    `${command}intentional-core\n${command}intentional-cli\n`,
-  );
-  writeFileSync(log, "");
-  const retried = passed(
-    bash(`${mock}\n${publish}`, { env: { ...env, PUBLISHED: "yes" } }),
-  );
-  assert.equal(readFileSync(log, "utf8"), `${command}intentional-cli\n`);
-  assert.match(retried, /Intentional Release verifies its checksum/);
 });
 
 test("downloads the exact staged asset and refuses a missing asset or mismatching bytes", () => {
@@ -324,70 +268,6 @@ test("downloads the exact staged asset and refuses a missing asset or mismatchin
     readFileSync(join(archivesDirectory, "github-release", archive), "utf8"),
     archiveBytes,
   );
-});
-
-test("uploads the npm tarball as staged, skips a matching version, and refuses a mismatch", () => {
-  const work = temp("npm");
-  const archive = join(
-    work,
-    "npm-tarballs",
-    "wyrd-company-intentional-1.2.3-beta.1.tgz",
-  );
-  mkdirSync(join(work, "npm-tarballs"));
-  const bytes = "the staged tarball\n";
-  writeFileSync(archive, bytes);
-  const log = join(work, "npm-publish");
-  const publish = script(
-    "publish-npm",
-    "publish",
-    "Publish the staged tarballs with trusted publishing",
-  );
-  const mock = [
-    "curl() {",
-    "  while [[ $1 != --output ]]; do shift; done",
-    "  [[ $5 == https://registry.npmjs.org/%40wyrd-company%2Fintentional/1.2.3-beta.1 ]] || exit 7",
-    '  printf \'%s\' "$METADATA" >"$2"',
-    "  printf '%s' \"$STATUS\"",
-    "}",
-    'npm() { printf \'%s\\n\' "$@" >"$LOG"; for arg; do :; done; cat -- "$arg" >>"$LOG"; }',
-  ].join("\n");
-  const integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
-  const env = {
-    RUNNER_TEMP: work,
-    VERSION: "1.2.3-beta.1",
-    PACKAGES: '["@wyrd-company/intentional"]',
-    LOG: log,
-    METADATA: JSON.stringify({ dist: { integrity } }),
-  };
-  passed(bash(`${mock}\n${publish}`, { env: { ...env, STATUS: "404" } }));
-  assert.equal(
-    readFileSync(log, "utf8"),
-    [
-      "publish",
-      "--ignore-scripts",
-      "--access",
-      "public",
-      "--registry=https://registry.npmjs.org",
-      "--tag=next",
-      "--",
-      archive,
-      bytes,
-    ].join("\n"),
-  );
-  writeFileSync(log, "");
-  passed(bash(`${mock}\n${publish}`, { env: { ...env, STATUS: "200" } }));
-  assert.equal(readFileSync(log, "utf8"), "");
-
-  const different = bash(`${mock}\n${publish}`, {
-    env: {
-      ...env,
-      STATUS: "200",
-      METADATA: '{"dist":{"integrity":"sha512-other"}}',
-    },
-  });
-  assert.notEqual(different.status, 0);
-  assert.match(different.stdout, /different integrity/);
-  assert.equal(readFileSync(log, "utf8"), "");
 });
 
 // A tap's bare origin with one commit, the job's checkout of it, the staged
@@ -717,12 +597,10 @@ test("puts only the formula commit on the new tip when the tap's history was rew
 test("isolates draft downloads from npm publishing and the tap publish key", () => {
   const secret = "FORMULAE_PUBLISH_KEY";
   for (const file of ["publish-npm", "publish-homebrew"]) {
-    const { download, publish, report } = workflow(file).jobs;
+    const { download, publish } = workflow(file).jobs;
     assert.equal(download.permissions.contents, "write");
     assert.equal(publish.permissions.contents, "read");
-    assert.equal(report.permissions.contents, "read");
     assert.ok(!JSON.stringify(download).includes(secret));
-    assert.ok(!JSON.stringify(report).includes(secret));
     const upload = download.steps.find((step) =>
       step.uses?.startsWith("actions/upload-artifact@"),
     );
@@ -735,21 +613,21 @@ test("isolates draft downloads from npm publishing and the tap publish key", () 
     );
     assert.deepEqual(
       withSecret.map((step) => step.name),
-      file === "publish-homebrew" ? ["Checkout the tap's default branch"] : [],
+      file === "publish-homebrew"
+        ? ["Check for the tap's key", "Checkout the tap's default branch"]
+        : [],
     );
   }
 });
 
 test("passes the tag, public release link and notes to the announcement recipe with its own secret", () => {
   const parsed = workflow("announce");
-  const { announce, report } = parsed.jobs;
+  const { announce } = parsed.jobs;
   assert.equal(announce.permissions.contents, "read");
-  assert.equal(report.permissions.contents, "read");
   const recipe = announce.steps.find(
     (step) => step.name === "Send the announcement",
   );
   assert.equal(recipe.uses, intentionalAnswers.announce_recipe);
-  assert.equal(recipe.if, "steps.verify.outputs.answer == 'run'");
   assert.deepEqual(Object.keys(recipe.with).sort(), [
     "notes",
     "release",
@@ -760,8 +638,6 @@ test("passes the tag, public release link and notes to the announcement recipe w
     job.steps.filter((step) => JSON.stringify(step).includes(secret)),
   );
   assert.deepEqual(holders, [recipe]);
-  delete recipe.env;
-  assert.ok(!JSON.stringify(parsed).includes(secret));
 });
 
 test("prepares multiline notes and omits the GitHub Release link on a target-free release", () => {

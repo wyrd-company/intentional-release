@@ -269,7 +269,7 @@ const renderIntentional = (answers) => {
 const usesValues = (target) =>
   [
     [
-      "release.yml",
+      "build.yml",
       '[(.jobs.build.steps[] | select(.name == "Build") | .uses), (.jobs.prepare.steps[] | select(.name == "Write the Homebrew formula") | .uses)]',
     ],
     [
@@ -307,7 +307,7 @@ const actionlint = (target) => {
     "actionlint",
     [
       "-no-color",
-      ".github/workflows/release.yml",
+      ".github/workflows/build.yml",
       ".github/workflows/smoke.yml",
       ".github/workflows/announce.yml",
     ],
@@ -489,15 +489,22 @@ describe("recipe action answers", () => {
       `${answer}-announce`,
     ]);
     // The step goes on as before: its with: follows the uses: line.
-    const lines = rendered.text(".github/workflows/release.yml").split("\n");
+    const lines = rendered.text(".github/workflows/build.yml").split("\n");
     const index = lines.findIndex(
       (line) => line.trim() === `uses: ${JSON.stringify(answer)}`,
     );
     assert.equal(lines[index + 1], "        with:");
-    const lint = spawnSync("actionlint", ["-no-color"], {
-      cwd: rendered.target,
-      encoding: "utf8",
-    });
+    // actionlint 1.7.12 does not know the concurrency key queue, which the
+    // standalone chain sets and GitHub accepts (rhysd/actionlint#654).
+    const lint = spawnSync(
+      "actionlint",
+      [
+        "-no-color",
+        "-ignore",
+        'unexpected key "queue" for "concurrency" section',
+      ],
+      { cwd: rendered.target, encoding: "utf8" },
+    );
     assert.equal(lint.status, 0, lint.stdout + lint.stderr);
     // A colon or a newline, which could start a key or a line, is refused.
     for (const unsafe of [

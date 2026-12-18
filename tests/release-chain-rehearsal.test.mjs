@@ -90,8 +90,8 @@ describe("the rehearsal", () => {
       rehearsal: "true",
     });
 
-    // Collects as release.yml does, with the same script.
-    const release = workflow(rendered, "release").jobs.prepare.steps.find(
+    // Collects as build.yml does, with the same script.
+    const release = workflow(rendered, "build").jobs.prepare.steps.find(
       ({ name }) =>
         name === "Collect the GitHub Release's files and write SHA256SUMS",
     );
@@ -451,9 +451,9 @@ describe("the rehearsal", () => {
     const rehearse = workflow(rendered, "rehearse");
     const { version, collect, formula, homebrew } = rehearse.jobs;
 
-    // The formula action gets the inputs release.yml gives it, with the
-    // files the rehearsal collected, and runs on the runner release.yml does.
-    const release = workflow(rendered, "release").jobs.prepare;
+    // The formula action gets the inputs build.yml gives it, with the
+    // files the rehearsal collected, and runs on the runner build.yml does.
+    const release = workflow(rendered, "build").jobs.prepare;
     const released = release.steps.find(
       ({ name }) => name === "Write the Homebrew formula",
     );
@@ -678,8 +678,9 @@ describe("the rehearsal", () => {
       { targets: ["crates-io"] },
     ]) {
       const kept = applied({ ...answers, ...declined, hooks });
-      assert.ok(
-        existsSync(join(kept.target, ".github/workflows/run-notes.yml")),
+      assert.equal(
+        kept.read(".github/intentional/plan.json").workflows["ran:notes"],
+        "rehearse.yml",
         JSON.stringify(declined),
       );
       assert.equal(

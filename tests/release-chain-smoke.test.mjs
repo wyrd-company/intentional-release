@@ -12,7 +12,6 @@ import {
   scratch,
   setupList,
   template,
-  validator,
 } from "./fixtures/release-chain/render.mjs";
 
 const answers = { release_model: intentionalModel, ...intentionalAnswers };
@@ -30,17 +29,11 @@ const readWorkflow = (rendered, workflow) => {
   return JSON.parse(parsed.stdout);
 };
 
-test("only the verified draft downloader holds a write token", () => {
+test("only the draft downloader holds a write token", () => {
   const { jobs } = readWorkflow(applied(answers), "smoke");
   assert.equal(jobs.download.permissions.contents, "write");
-  const isVerify = ({ uses }) => uses?.endsWith("/intentional-release/verify");
   for (const [name, job] of Object.entries(jobs)) {
-    assert.equal(job.steps.findIndex(isVerify), 1, name);
-    assert.equal(
-      job.permissions["id-token"],
-      name === "report" ? "write" : undefined,
-      name,
-    );
+    assert.equal(job.permissions["id-token"], undefined, name);
     assert.equal(job.steps[0].with["persist-credentials"], false, name);
     if (name !== "download") {
       assert.equal(job.permissions.contents, "read", name);
@@ -55,12 +48,21 @@ test("only the verified draft downloader holds a write token", () => {
   const upload = jobs.download.steps.find(({ uses }) =>
     uses?.startsWith("actions/upload-artifact@"),
   );
-  for (const name of ["binaries", "crates", "npm", "homebrew", "action"]) {
+  assert.equal(
+    upload.with.name,
+    `smoke-files-\${{ steps.select.outputs.target }}`,
+  );
+  for (const [name, target] of [
+    ["binaries", "github-release"],
+    ["crates", "crates-io"],
+    ["npm", "npm"],
+    ["homebrew", "homebrew"],
+    ["action", "github-action-major-tag"],
+  ]) {
     const download = jobs[name].steps.find(({ uses }) =>
       uses?.startsWith("actions/download-artifact@"),
     );
-    assert.equal(download.with.name, upload.with.name, name);
-    assert.equal(download.if, "steps.verify.outputs.answer == 'run'", name);
+    assert.equal(download.with.name, `smoke-files-${target}`, name);
   }
 });
 
@@ -90,7 +92,7 @@ test("the build and smoke runner answer round-trips through both workflows", () 
     github_release_archives: [],
     github_release_builds: builds,
   });
-  const release = readWorkflow(rendered, "release").jobs.build.strategy.matrix
+  const release = readWorkflow(rendered, "build").jobs.build.strategy.matrix
     .include;
   const smoke = readWorkflow(rendered, "smoke").jobs.binaries.strategy.matrix
     .include;
@@ -116,7 +118,7 @@ test("the build and smoke runner answer round-trips through both workflows", () 
 
 test("npm downloaders receive the staged file convention only when selected", () => {
   const guidance = /Have each npm installer honour INTENTIONAL_RELEASE_FILES/;
-  const token = `\${{ runner.temp }}/staged/github-release`;
+  const token = `\${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}`;
   for (const fromRelease of [true, false]) {
     const rendered = applied({
       ...answers,
@@ -218,11 +220,10 @@ test("the tagged Action runs after the staged build has been installed on its na
       "true=",
     ],
   });
-  const { action, report } = readWorkflow(rendered, "smoke").jobs;
+  const { action } = readWorkflow(rendered, "smoke").jobs;
   assert.match(action.steps[0].uses, /^actions\/checkout@/);
   assert.equal(action.steps[0].with["fetch-depth"], 0);
   assert.equal(action["runs-on"], "ubuntu-24.04-arm");
-  assert.ok(report.needs.includes("action"));
   assert.equal(action.steps.at(-3).with.path, `\${{ runner.temp }}/staged`);
   assert.equal(action.steps.at(-2).uses, answers.github_release_smoke_recipe);
   assert.deepEqual(action.steps.at(-2).with, {
@@ -236,9 +237,6 @@ test("the tagged Action runs after the staged build has been installed on its na
     "working-directory": './a=b "c"',
     true: "",
   });
-  for (const entry of action.steps.slice(-3)) {
-    assert.equal(entry.if, "steps.verify.outputs.answer == 'run'");
-  }
 });
 
 test("the Intentional smoke recipe puts the executable the chain extracted on PATH", () => {
@@ -332,13 +330,11 @@ test("a self-contained Action needs no draft assets or smoke inputs", () => {
   });
   assert.equal(action.steps.at(-1).uses, "./");
   assert.equal(action.steps.at(-1).with, undefined);
-  assert.equal(action.steps.length, 3);
-  assert.equal(action.steps[1].id, "verify");
-  assert.equal(action.steps.at(-1).if, "steps.verify.outputs.answer == 'run'");
+  assert.equal(action.steps.length, 2);
   for (const entry of download.steps.slice(-2)) {
     assert.equal(
       entry.if,
-      "steps.verify.outputs.answer == 'run' && (steps.select.outputs.archives == 'true' || steps.select.outputs.files != '[]')",
+      "steps.select.outputs.archives == 'true' || steps.select.outputs.files != '[]'",
     );
   }
 });
@@ -504,40 +500,5 @@ test("file selection uses the target unit's version and requires the named step"
     const run = step(script, rendered.target, { ...env, STEP });
     assert.equal(run.status, 1);
     assert.match(run.stdout, /No smoke test for/);
-  }
-});
-
-test("a passing working job is required for a successful report", () => {
-  const rendered = applied(answers);
-  const { report } = readWorkflow(rendered, "smoke").jobs;
-  const script = report.steps.find(({ id }) => id === "event").run;
-  const validateEvent = validator("event");
-  for (const result of ["success", "failure", "cancelled", "skipped"]) {
-    const run = step(script, rendered.target, {
-      DOWNLOAD: "success",
-      RESULTS: JSON.stringify([
-        "success",
-        "skipped",
-        result,
-        "skipped",
-        "skipped",
-      ]),
-    });
-    assert.equal(run.status, 0, run.stderr);
-    validateEvent({
-      type: run.outputs.type,
-      release: "1.2.3",
-      step: "smoked:npm",
-      body: JSON.parse(run.outputs.body),
-    });
-    assert.deepEqual(
-      run.outputs,
-      result === "success"
-        ? { type: "StepSucceeded", body: JSON.stringify({ result: {} }) }
-        : {
-            type: "StepFailed",
-            body: JSON.stringify({ result: { job_result: result } }),
-          },
-    );
   }
 });

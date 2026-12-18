@@ -1,0 +1,247 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+#
+# The step built, on the standalone chain. release.yml calls it once in each
+# release's run, at the release's version tag. It verifies the release with
+# `intentional verify`, builds the tagged commit once, stages the files each
+# publish target ships on the release's draft GitHub Release, attests their
+# build provenance when the repository is public, and outputs the commit it
+# built and each staged file with its SHA-256 digest, which the smoke tests and
+# publishers check their files against. To retry a failed build, re-run the
+# failed jobs of the release's run.
+name: Release build
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: The release's version tag, at which the release's run runs.
+        required: true
+        type: string
+    outputs:
+      commit:
+        description: The commit the release's version tag names, which this workflow built.
+        value: {% raw %}${{ jobs.describe.outputs.commit }}{% endraw %}
+      staged:
+        description: The files staged on the draft GitHub Release, by publish target, with their SHA-256 digests, as JSON.
+        value: {% raw %}${{ jobs.stage.outputs.staged }}{% endraw %}
+
+permissions: {}
+
+jobs:
+  describe:
+    name: Verify the release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:{% raw %}
+      commit: ${{ steps.describe.outputs.commit }}
+      targets: ${{ steps.describe.outputs.targets }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+{%- if 'github-release' in targets %}
+
+  build:
+    # The GitHub Release's files, from this repository's build action.{% raw %}
+    name: Build ${{ matrix.name }}
+    needs: describe
+    if: contains(fromJSON(needs.describe.outputs.targets), 'github-release'){% endraw %}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+{%- for build in github_release_builds %}
+          - name: {{ build | split(" ") | first | tojson }}
+            runner: {{ (build | split(" "))[1] | tojson }}
+{%- endfor %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - name: Build
+        uses: {{ github_release_recipe | tojson }}
+        with:{% raw %}
+          target: ${{ matrix.name }}
+          output-directory: ${{ runner.temp }}/release-files{% endraw %}
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: release-files-${{ matrix.name }}
+          path: ${{ runner.temp }}/release-files/{% endraw %}
+          if-no-files-found: error
+          # A re-run of a failed build uploads its files again, and the
+          # prepare job downloads them again when failed jobs are re-run.
+          overwrite: true
+          retention-days: 30
+{%- endif %}
+
+  prepare:
+    name: Prepare the staged files
+{%- if 'github-release' in targets %}
+    needs: [describe, build]
+    if: >-{% raw %}
+      !cancelled() && needs.describe.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped'){% endraw %}
+{%- else %}
+    needs: describe
+{%- endif %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:{% raw %}
+      staging-tag: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+    env:{% raw %}
+      TARGETS: ${{ needs.describe.outputs.targets }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - name: Prepare the staging folder and release notes
+        env:{% raw %}
+          NOTES: ${{ steps.describe.outputs.notes }}{% endraw %}
+        run: |
+          mkdir -p "$RUNNER_TEMP/prepared-release/files"
+          echo "STAGED=$RUNNER_TEMP/prepared-release/files" >>"$GITHUB_ENV"
+          cp -- "$NOTES" "$RUNNER_TEMP/prepared-release/release-notes.md"
+{%- if 'github-release' in targets %}
+{%- for build in github_release_builds %}
+{%- set name = build | split(" ") | first %}
+      - name: Download the {{ name }} build
+        if: contains(fromJSON(env.TARGETS), 'github-release')
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: release-files-{{ name }}
+          path: {% raw %}${{ runner.temp }}{% endraw %}/builds/{{ name }}
+{%- endfor %}
+      - name: Collect the GitHub Release's files and write SHA256SUMS
+        if: contains(fromJSON(env.TARGETS), 'github-release')
+        env:
+          BUILDS: {{ github_release_builds | map('split', ' ') | map('first') | join(' ') | tojson }}
+        run: bash .github/actions/intentional-release/builds/collect.sh
+{%- endif %}
+{%- if 'homebrew' in targets %}
+      - name: Write the Homebrew formula
+        if: contains(fromJSON(env.TARGETS), 'homebrew')
+        uses: {{ homebrew_formula_recipe | tojson }}
+        with:{% raw %}
+          release: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+          version: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ homebrew_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          files-directory: ${{ env.STAGED }}/github-release
+          output: ${{ env.STAGED }}/homebrew/{% endraw %}{{ homebrew_formula | split("/") | last }}
+{%- endif %}
+{%- if 'crates-io' in targets %}
+      - name: Set up Cargo {{ cargo_version }}
+        if: contains(fromJSON(env.TARGETS), 'crates-io')
+        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
+        with:
+          toolchain: {{ cargo_version | tojson }}
+      - name: Package the crates
+        # The pinned Cargo packages them, as publish-crates-io.yml does, so
+        # the crate crates.io records can match the staged one.
+        if: contains(fromJSON(env.TARGETS), 'crates-io')
+        env:
+          CARGO_VERSION: {{ cargo_version | tojson }}
+          CRATES: {{ crates_io_packages | join(" ") | tojson }}
+        run: |{% raw %}
+          read -r -a crates <<<"$CRATES"
+          packages=()
+          for crate in "${crates[@]}"; do
+            packages+=(--package "$crate")
+          done
+          cargo "+$CARGO_VERSION" package --locked --no-verify "${packages[@]}"
+          mkdir -p "$STAGED/crates-io"
+          for crate in "${crates[@]}"; do
+            mapfile -t files < <(find target/package -maxdepth 1 -name "$crate-[0-9]*.crate")
+            if [[ "${#files[@]}" -ne 1 ]]; then
+              echo "::error::cargo package wrote ${#files[@]} crate files for $crate."
+              exit 1
+            fi
+            cp "${files[0]}" "$STAGED/crates-io/"
+          done{% endraw %}
+{%- endif %}
+{%- if 'npm' in targets %}
+      - uses: actions/setup-node@{{ actions["setup-node"] }}
+        if: contains(fromJSON(env.TARGETS), 'npm')
+        with:
+          node-version: {{ node_version | tojson }}
+      - name: Pack the npm packages
+        # Each package's folder is the folder of its package.json, which the
+        # release model's npm projection names.
+        if: contains(fromJSON(env.TARGETS), 'npm')
+        env:
+          PACKAGES: {{ npm_packages | tojson | tojson }}
+        run: |
+          mkdir -p "$STAGED/npm"
+          while IFS= read -r package; do
+            folder="$(jq --raw-output --arg name "$package" '
+              [.release_units[].projections[] | select(.adapter == "npm" and .native_identity == $name) | .workspace_file]
+              | unique
+              | if length == 1 then .[0] | sub("/?package\\.json$"; "") | if . == "" then "." else . end
+                else error("the release model names \(length) package.json files for \($name)") end
+            ' .intentional/release-model.json)"
+            npm pack "./$folder" --pack-destination "$STAGED/npm"
+          done < <(jq --raw-output '.[]' <<<"$PACKAGES")
+{%- endif %}
+      - name: Save the prepared files for the staging job
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: prepared-release-files
+          path: ${{ runner.temp }}/prepared-release/{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  stage:
+    name: Stage
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # For the build provenance of a public repository's staged files. The
+      # OIDC token goes only to GitHub's attestation service.
+      id-token: write
+      attestations: write
+    outputs:{% raw %}
+      staged: ${{ steps.stage.outputs.result }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - name: Download the prepared files
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: prepared-release-files
+          path: ${{ runner.temp }}/prepared-release{% endraw %}
+      - name: Ensure the staging folder exists for target-free releases
+        run: mkdir -p "$RUNNER_TEMP/prepared-release/files"
+      - id: stage
+        name: Stage the files on the draft GitHub Release
+        uses: ./.github/actions/intentional-release/stage
+        with:{% raw %}
+          release: ${{ needs.prepare.outputs.staging-tag }}
+          directory: ${{ runner.temp }}/prepared-release/files
+          notes: ${{ runner.temp }}/prepared-release/release-notes.md{% endraw %}
+      - name: Attest the staged files' build provenance
+        # Decided at release time, so a repository that turns public attests
+        # its next release. A private repository's attestations need GitHub
+        # Enterprise Cloud. A release with no staged file has nothing to attest.
+        if: >-{% raw %}
+          github.event.repository.private == false &&
+          steps.stage.outputs.result != '{"targets":{}}'{% endraw %}
+        uses: actions/attest-build-provenance@{{ actions["attest-build-provenance"] }}
+        with:{% raw %}
+          subject-path: ${{ runner.temp }}/prepared-release/files/*/*{% endraw %}
