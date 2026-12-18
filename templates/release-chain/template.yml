@@ -12,7 +12,6 @@ static:
   - .github/actions/*/service.mjs
   - .github/actions/intentional-release/branch-refs.sh
   - .github/actions/*/standalone-refs.sh
-  - .github/actions/*/publish/older-anchors.mjs
   - .github/actions/intentional-release/release-targets.jq
   - .github/actions/*/*/index.mjs
   - .github/actions/*/*/*.sh
@@ -23,14 +22,6 @@ static:
   - .github/actions/intentional-release/stage/action.yml
 
 data:
-  # The targets the standalone chain publishes to: every target the interview
-  # offers, so no answers render the service chain.
-  standalone_targets: [github-release, crates-io, npm, homebrew, github-action-major-tag]
-  # The accountability levels this version of the template renders.
-  rendered_levels: [tracked]
-  # Intentional Release's URL, which is also the audience of the OIDC token
-  # each workflow signs in with.
-  service_url: https://release.intentional.foo
   # The Intentional CLI. action_sha and version are the first value a new
   # repository records in .github/actions/intentional/action.yml, the
   # commit of the CLI's Action and its release tag, which this repository's
@@ -77,6 +68,7 @@ data:
   chain_workflows:
     - version.yml
     - release.yml
+    - build.yml
     - abandon.yml
     - smoke.yml
     - announce.yml
@@ -85,13 +77,7 @@ data:
     - publish-crates-io.yml
     - publish-npm.yml
     - publish-homebrew.yml
-
-# One run-<hook>.yml for each release hook the interview names.
-files:
-  - each: hooks as hook
-    when: service_chain
-    source: support/run-hook.yml
-    path: ".github/workflows/run-{{ hook | split(' ') | first }}.yml"
+    - publish-github-action-major-tag.yml
 
 interview:
   - message: >-
@@ -119,8 +105,6 @@ interview:
     required: true
     validate:
       min: 1
-  - id: service_chain
-    computed: targets | reject('in', standalone_targets) | list | length > 0
 
   # Each target's group ends with a computed node that holds the target's
   # entry in the plan, with the consumer path its kind calls for.
@@ -436,7 +420,7 @@ interview:
     type: text
     prompt: Name a workflow of this repository's own to run in each release as a release hook (empty to finish)
     description: >-
-      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes{% if service_chain %} below the Proven level{% endif %}. Name it here, and {% if service_chain %}Intentional Release runs it as a step of each release instead, at the version tag of its release unit, once publishing may start{% else %}release.yml calls it during each release that carries its release unit{% endif %}. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; {% if not service_chain %}tag-input= and the optional workflow input that takes the hook's own unit tag; {% endif %}and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, each scope once, contents:read when you name none. id-token takes write or none, and models read or none. Then, optionally, secrets= and the repository or organization secrets its workflow reads, separated by commas, each once. {% if service_chain %}run-<hook>.yml{% else %}release.yml{% endif %} passes it those secrets by name and no others, and none when you name none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read secrets=DOCS_DEPLOY_KEY. The setup list then says what to change in each workflow.{% if service_chain %} When switching from the standalone chain, remove any tag-input= options. The service dispatches each hook at its own release unit's tag, which it reads from github.ref_name.{% endif %}
+      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes. Name it here, and release.yml calls it during each release that carries its release unit. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; tag-input= and the optional workflow input that takes the hook's own unit tag; and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, each scope once, contents:read when you name none. id-token takes write or none, and models read or none. Then, optionally, secrets= and the repository or organization secrets its workflow reads, separated by commas, each once. release.yml passes it those secrets by name and no others, and none when you name none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read secrets=DOCS_DEPLOY_KEY. The setup list then says what to change in each workflow.
     loop:
       min: 0
     default: []
@@ -471,13 +455,6 @@ interview:
   - id: hook_secret_lists
     computed: >-
       hooks | map('split', 'secrets=') | map('last') | map('split', ' ') | map('first') | map('upper') | map('split', ',') | map('list') | list
-  # The run-<hook>.yml workflow the template writes for each hook.
-  - id: hook_wrappers
-    computed: >-
-      ('run-' ~ (hook_names | join('.yml run-')) ~ '.yml') | split(' ') | list
-  - flow: stop
-    label: A release hook can name tag-input= only on the standalone chain. Start the interview again and remove tag-input=.
-    when: service_chain and hooks | join(' ') | split(' ') | select('startingwith', 'tag-input=') | list | length > 0
   - flow: stop
     label: A release hook is named more than once. Start the interview again and name each hook once.
     when: hook_names | unique | list | length != hook_names | length
@@ -503,11 +480,11 @@ interview:
     label: Git refuses a branch named HEAD or beginning with -. Start the interview again and name the repository's default branch.
     when: "'github-release' in targets and github_release_rehearse and ((default_branch | default('')) == 'HEAD' or (default_branch | default('')) is startingwith('-'))"
   - flow: stop
-    label: A release hook names a workflow the template writes, either a workflow of the release chain or the run-<hook>.yml it writes for a hook. Start the interview again and name the repository's own workflow.
+    label: A release hook names a workflow the template writes. Start the interview again and name the repository's own workflow.
     # rehearse.yml is the chain's only when the template writes it, so an
     # owner's own rehearse.yml stays a valid hook until the rehearsal is
     # chosen.
-    when: hook_workflows | select('in', chain_workflows + (hook_wrappers if service_chain else ['build.yml', 'publish-github-action-major-tag.yml']) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else [])) | list | length > 0
+    when: hook_workflows | select('in', chain_workflows + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else [])) | list | length > 0
 
   - id: ci_workflow
     type: text
@@ -542,58 +519,9 @@ interview:
     default: false
     when: requires_pull_requests
 
-  - message: >-
-      Next, what could a bad release of this repository reach? Your answers suggest a level on the accountability ladder.
-    when: service_chain
-
-  - id: reaches_users
-    type: confirm
-    prompt: Do people outside this repository's maintainers install or use what it releases?
-    default: true
-    when: service_chain
-
-  - id: reaches_pipelines
-    type: confirm
-    prompt: >-
-      Does what this repository releases run inside other projects' builds, CI or release workflows?
-    description: >-
-      A bad release there can change what those projects ship, so they need to check what they run.
-    default: false
-    when: service_chain
-
-  - id: reaches_accounts
-    type: confirm
-    prompt: >-
-      Do people sign in through what this repository releases, or trust it with their data, money or secrets?
-    default: false
-    when: service_chain
-
-  - id: suggested_level
-    computed: >-
-      'gated' if reaches_accounts else 'proven' if reaches_pipelines else 'tracked' if reaches_users else 'versioned'
-
-  - message: >-
-      Your answers suggest the {{ suggested_level | title }} level. Tracked is the level this version of the template renders: every release runs through the chain. A working job checks its run and attempt with the service. To retry a failed step, use Retry on the Intentional Release check. Versioned, Proven and Gated are not offered yet.
-    when: service_chain
-
-  - id: level
-    type: select
-    prompt: Which accountability level should this repository's releases carry?
-    description: >-
-      You can pick any offered level, above or below the suggestion. To change it later, answer the interview again; the change arrives as changed workflow files.
-    options: rendered_levels
-    required: true
-    default: >-
-      {{ suggested_level if suggested_level in rendered_levels else rendered_levels[0] }}
-    when: service_chain
-
   # This version of the template asks for no deployment environments.
   - id: environments
     computed: "[]"
-
-  - id: gates
-    computed: >-
-      ['all-smoked', 'release-order'] + (['publish-verification'] if plan_targets else []) + ['release-complete']
 
 messages:
   after-apply: |-
@@ -601,11 +529,8 @@ messages:
 
     - Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the release hooks guide at https://intentional.foo/docs/release/hooks/ describes.
     - If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.
-    {%- if service_chain %}
-    - Install the Intentional Release GitHub App on this repository. Installing it registers the repository with Intentional Release.
-    {%- endif %}
     {%- if 'github-release' in targets %}
-    - Add the action {{ github_release_recipe }}, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. {{ 'release.yml' if service_chain else 'build.yml' }} runs it for each of {{ github_release_builds | map('split', ' ') | map('first') | join(', ') }}.
+    - Add the action {{ github_release_recipe }}, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. build.yml runs it for each of {{ github_release_builds | map('split', ' ') | map('first') | join(', ') }}.
     {%- if github_release_rehearse %}
     - Have {{ github_release_recipe }} take the input rehearsal, false by default. rehearse.yml sets it to true when it builds a commit that has no version tag, so the action must then skip any check that needs one.
     {%- endif %}
@@ -630,29 +555,17 @@ messages:
     {%- if release_contents_check %}
     - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
     {%- endif %}
-    {%- if not service_chain %}
     - Reserve intentional-release/ for the release chain. In your branch protection rules and rulesets, allow GitHub Actions to create, force-push and delete intentional-release/in-flight{% if requires_pull_requests %}, intentional-release/next and intentional-release/candidate{% endif %}. A rule blocking creation of intentional-release/in-flight also refuses the release tags pushed with it.
     {%- if requires_pull_requests %}
     - You can delete intentional-release/candidate once no release pull request is open and the latest release on the default branch is tagged.
     {%- endif %}
     - Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.
-    {%- elif level in ['versioned', 'tracked'] %}
-    - Reserve intentional-release/ for the release chain on either route. Let GitHub Actions create, force-push and delete branches matching intentional-release/**/* in your branch protection rules and rulesets. Every tagging cut pushes a branch under intentional-release/cut/ atomically with its tags, so a rule blocking that branch also refuses the tags. The report job deletes the branch after the service accepts the release. Leave an unreported cut record in place while its run can be rerun. The release pull request uses intentional-release/next and intentional-release/candidate. You can delete the candidate marker once no release pull request is open and the latest release on the default branch is tagged. You can delete a branch under intentional-release/anchor/ once its release has ended and no major-tag publish run for it is queued or in progress in GitHub.
-    {%- endif %}
     {%- if 'crates-io' in targets %}
-    {%- if service_chain %}
-    - On crates.io, add a trusted publisher for this repository and the workflow publish-crates-io.yml to each crate: {{ crates_io_packages | join(', ') }}.
-    {%- else %}
     - On crates.io, add a trusted publisher for this repository and the workflow release.yml to each crate: {{ crates_io_packages | join(', ') }}. crates.io trusts the workflow that calls publish-crates-io.yml.
-    {%- endif %}
     - Keep .cargo/config.toml and .cargo/config out of the repository's root. publish-crates-io.yml runs Cargo there with the crates.io token and refuses to publish when the tagged commit has either, because a Cargo config can choose a credential provider, proxy or registry that receives the token.
     {%- endif %}
     {%- if 'npm' in targets %}
-    {%- if service_chain %}
-    - On npmjs.com, add a trusted publisher for this repository and the workflow publish-npm.yml to each package: {{ npm_packages | join(', ') }}.
-    {%- else %}
     - On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this repository's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
-    {%- endif %}
     {%- if npm_from_release %}
     - Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.
     {%- endif %}
@@ -664,12 +577,8 @@ messages:
     {%- set parts = hook | split(" ") | list %}
     {%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | replace(",", ", ") %}
     {%- set hook_secrets = ((parts | select("startingwith", "secrets=") | first) or "secrets=")[8:] | replace(",", ", ") %}
-    {%- if service_chain %}
-    - Change .github/workflows/{{ parts[1] }} into the workflow of the release hook {{ parts[0] }}, which run-{{ parts[0] }}.yml calls at the version tag of {{ parts[2] }} in each release of it: add workflow_call to its on: key, with no required input; remove every trigger that starts it on a tag push, a tag's creation or a GitHub Release, because version.yml refuses to tag a release while one is there; and make each check of github.event_name or github.event.action, and each read of the tag or GitHub Release from github.event, work for a run whose event is workflow_dispatch at that tag, as the release hooks guide at https://intentional.foo/docs/release/hooks/ shows. run-{{ parts[0] }}.yml grants it {{ permissions }} and {% if hook_secrets %}passes it only the secrets {{ hook_secrets }}: declare each of them under workflow_call's secrets: key, because GitHub documents a call that passes a secret the workflow does not declare as an error.{% else %}passes it no secret, so any secret it reads is empty until the hook names it in secrets=.{% endif %}
-    {%- else %}
     {%- set tag_input = ((parts | select("startingwith", "tag-input=") | first) or "tag-input=")[10:] %}
     - Add workflow_call to .github/workflows/{{ parts[1] }} with no required inputs.{% if tag_input %} Declare {{ tag_input }} as an optional string input and read it for the tag of {{ parts[2] }}.{% endif %} Remove triggers for tag pushes, tag creation and GitHub Releases. Make its event checks and payload reads work when release.yml calls it in a workflow_dispatch run. Use github.ref_name for the run's dispatch tag and github.sha for the release commit. The call grants {{ permissions }}.{% if hook_secrets %} Declare {{ hook_secrets }} under workflow_call.secrets so release.yml can pass them by name.{% endif %}
-    {%- endif %}
     {%- endfor %}
     {%- if announce %}
     - Add the action {{ announce_recipe }}. It takes release (the release's tag), release-url (the public GitHub Release URL, or empty when there is no GitHub Release target), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.

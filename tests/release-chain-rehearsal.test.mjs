@@ -18,7 +18,6 @@ import {
   intentionalModel,
   render,
   scratch,
-  serviceChainTemplate,
   setupList,
   template,
 } from "./fixtures/release-chain/render.mjs";
@@ -662,12 +661,11 @@ describe("the rehearsal", () => {
 
   test("stops on a release hook that names rehearse.yml only when the template writes it", () => {
     const hooks = ["notes rehearse.yml intentional"];
-    // The service chain writes run-<hook>.yml for a hook, which shows it
-    // was kept.
-    const stopped = render(
-      { ...answers, github_release_rehearse: true, hooks },
-      { templateCopy: serviceChainTemplate },
-    );
+    const stopped = render({
+      ...answers,
+      github_release_rehearse: true,
+      hooks,
+    });
     assert.equal(stopped.result.kind, "stop");
     assert.match(
       stopped.result.label,
@@ -679,12 +677,10 @@ describe("the rehearsal", () => {
       { github_release_rehearse: false },
       { targets: ["crates-io"] },
     ]) {
-      const kept = applied(
-        { ...answers, ...declined, hooks },
-        { templateCopy: serviceChainTemplate },
-      );
-      assert.ok(
-        existsSync(join(kept.target, ".github/workflows/run-notes.yml")),
+      const kept = applied({ ...answers, ...declined, hooks });
+      assert.equal(
+        kept.read(".github/intentional/plan.json").workflows["ran:notes"],
+        "rehearse.yml",
         JSON.stringify(declined),
       );
       assert.equal(

@@ -19,9 +19,7 @@ import {
   intentionalModel,
   render,
   scratch,
-  serviceActions,
-  serviceChainTemplate,
-  standaloneActions,
+  templateActions,
 } from "./fixtures/release-chain/render.mjs";
 
 // Renders the standalone chain, checks the job graph and permissions of the
@@ -527,38 +525,16 @@ jobs:
     });
   });
 
-  test("publishes the formula with the service chain's push, checking the blob it pushes and telling the person to re-run failed jobs", () => {
-    const pushStep = (rendered) =>
-      workflowOf(rendered, "publish-homebrew.yml").jobs.publish.steps.find(
-        (step) => step.name === "Commit and push the staged formula",
-      );
-    const standalone = pushStep(renderStandalone(offered));
-    const service = pushStep(
-      applied(
-        { release_model: intentionalModel, ...intentionalAnswers },
-        { templateCopy: serviceChainTemplate },
-      ),
+  // The publish tests run this script against a tap.
+  test("publishes the formula, checking the blob it pushes and telling the person to re-run failed jobs", () => {
+    const standalone = workflowOf(
+      renderStandalone(offered),
+      "publish-homebrew.yml",
+    ).jobs.publish.steps.find(
+      (step) => step.name === "Commit and push the staged formula",
     );
     assert.equal(standalone.if, undefined);
-    // The service chain's script, which the service chain's tests run
-    // against a tap, with the check of the blob it pushes added.
-    const added = 'git add -- "$FORMULA"\n';
-    const loop = "for ((attempt = 1; ; attempt++)); do\n";
-    const expected = service.run
-      .replaceAll(
-        ", then press Retry on the release check.",
-        ", then re-run the failed jobs of the release's run.",
-      )
-      .replaceAll(
-        " Press Retry on the release check.",
-        " Re-run the failed jobs of the release's run.",
-      )
-      .replace(
-        added,
-        `${added}${standalone.run.split(added)[1].split("if git diff --cached")[0]}`,
-      )
-      .replace(loop, `${loop}  holds_checked HEAD\n`);
-    assert.equal(standalone.run, expected);
+    assert.doesNotMatch(standalone.run, /Retry on the release check/);
     assert.match(standalone.run, /re-run the failed jobs/i);
     assert.match(standalone.run, /holds_checked ""\n/);
   });
@@ -709,18 +685,8 @@ describe("the standalone Homebrew publisher", () => {
 });
 
 describe("the standalone stage action's helpers", () => {
-  test("are the service chain's own definitions, and call no service", () => {
-    const helpers = readFileSync(
-      join(standaloneActions, "service.mjs"),
-      "utf8",
-    );
-    const service = readFileSync(join(serviceActions, "service.mjs"), "utf8");
-    const blocks = helpers
-      .split("\n\n")
-      .filter((block) => !/^(?:\/\/.*\n?)*$/.test(block))
-      .filter((block) => !block.startsWith("import "));
-    assert.ok(blocks.length >= 4);
-    for (const block of blocks) assert.ok(service.includes(block), block);
+  test("call no service", () => {
+    const helpers = readFileSync(join(templateActions, "service.mjs"), "utf8");
     assert.doesNotMatch(helpers, /fetch|oidc|OIDC|https?:/);
   });
 

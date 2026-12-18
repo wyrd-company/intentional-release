@@ -6,13 +6,11 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
-  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -23,20 +21,11 @@ import Ajv2020 from "ajv/dist/2020.js";
 export const template = fileURLToPath(
   new URL("../../../templates/release-chain", import.meta.url),
 );
-// The folders of the template's actions: those both shapes render, and those
-// only the service chain or only the standalone chain renders, all into
+// The folder of the template's actions, which it renders into
 // .github/actions/intentional-release.
-export const sharedActions = join(
+export const templateActions = join(
   template,
   "template/.github/actions/intentional-release",
-);
-export const serviceActions = join(
-  template,
-  "template/.github/actions/{% if service_chain %}intentional-release{% endif %}",
-);
-export const standaloneActions = join(
-  template,
-  "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}",
 );
 
 export const fixturePath = (name) =>
@@ -69,33 +58,6 @@ export const validator = (definition) => {
 
 export const scratch = mkdtempSync(join(tmpdir(), "release-chain-template-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
-
-// A copy of the template, or of the copy of it given, whose standalone
-// targets leave out npm and crates.io, as before they joined the standalone
-// chain, so answers that name either still render the service chain. The
-// template keeps the service chain's files until they are removed, and its
-// tests render them from such a copy until then.
-export const serviceChainCopyOf = (base) => {
-  const copy = mkdtempSync(join(scratch, "service-chain-template-"));
-  cpSync(base, copy, { recursive: true });
-  const file = join(copy, "template.yml");
-  const text = readFileSync(file, "utf8");
-  const targets =
-    "standalone_targets: [github-release, crates-io, npm, homebrew, github-action-major-tag]";
-  assert.ok(
-    text.includes(targets),
-    "template.yml names the standalone targets",
-  );
-  writeFileSync(
-    file,
-    text.replace(
-      targets,
-      "standalone_targets: [github-release, homebrew, github-action-major-tag]",
-    ),
-  );
-  return copy;
-};
-export const serviceChainTemplate = serviceChainCopyOf(template);
 
 // Toha reads its configuration, registry and staged interviews from these,
 // so a run never sees the caller's.
@@ -200,7 +162,7 @@ export const applied = (answers, options) => {
 
 // The actions folder of a repository rendered with the answers given, for the
 // actions that import a module of another folder of the template, such as the
-// stage action, which imports the service.mjs of its repository's shape.
+// stage action, which imports service.mjs.
 const renderedActions = new Map();
 export const actionsRenderedFor = (answers) => {
   const key = JSON.stringify(answers);
@@ -222,8 +184,9 @@ export const filesIn = (directory) =>
     .sort();
 
 // The rules of the specification's validation-criteria that the plan-data
-// schema cannot state. Plan data names release units of the repository's
-// release model, where a plan names the units it carries.
+// schema cannot state, for the plan data the standalone chain renders, which
+// carries no gates or approval. Plan data names release units of the
+// repository's release model, where a plan names the units it carries.
 export const planProblems = (plan, releaseUnits) => {
   const problems = [];
   const targets = Object.entries(plan.targets);
@@ -252,9 +215,6 @@ export const planProblems = (plan, releaseUnits) => {
   for (const [name] of targets) {
     if (followsItself(name)) problems.push(`${name} follows itself`);
   }
-  if (plan.gates.includes("publish-verification") !== targets.length > 0) {
-    problems.push("publish-verification is not exactly where a target is");
-  }
   const steps = ["built"];
   for (const { name, kind } of plan.environments) {
     steps.push(
@@ -275,7 +235,6 @@ export const planProblems = (plan, releaseUnits) => {
     }
     steps.push(`ran:${name}`);
   }
-  if (plan.approval === "environment-reviewers") steps.push("approved");
   const named = Object.keys(plan.workflows).filter(
     (step) => step !== "announced",
   );
@@ -285,9 +244,31 @@ export const planProblems = (plan, releaseUnits) => {
   return problems;
 };
 
-const validatePlanData = validator("plan-data");
+// The standalone chain's plan data is the specification's plan data without
+// level, gates and approval, which only the service's messages carry
+// (standalone-plan in the release workflow templates design). It is checked
+// against a copy of the plan-data schema that refuses those three fields.
+const standaloneSchema = structuredClone(schema);
+standaloneSchema.$id = `${schema.$id}/standalone-plan-data`;
+const standalonePlanData = standaloneSchema.$defs["plan-data"];
+standalonePlanData.required = standalonePlanData.required.filter(
+  (field) => !["level", "gates"].includes(field),
+);
+for (const field of ["level", "gates", "approval"]) {
+  standalonePlanData.properties[field] = false;
+}
+delete standalonePlanData.if;
+delete standalonePlanData.then;
+delete standalonePlanData.else;
+ajv.addSchema(standaloneSchema);
+const validateStandalonePlanData = ajv.getSchema(
+  `${standaloneSchema.$id}#/$defs/plan-data`,
+);
 export const assertValidPlan = (plan, releaseUnits) => {
-  validatePlanData(plan);
+  assert.ok(
+    validateStandalonePlanData(plan),
+    ajv.errorsText(validateStandalonePlanData.errors),
+  );
   assert.deepEqual(planProblems(plan, releaseUnits), []);
 };
 
