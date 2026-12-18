@@ -4,5 +4,4 @@ relationships:
     - release-orchestration
 title: Gate
 description: >-
-  A condition a release waits on before its next steps can start, such as a
-  person approving production.
+  A condition a release on the service chain waits on before its next steps can start, such as every smoke test of its build having passed.

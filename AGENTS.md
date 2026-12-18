@@ -1,20 +1,19 @@
 # Intentional Release
 
-The release system of Intentional: the Cloudflare Workers service that follows each release from its version tag through a repository's release workflows, and the release chain template that writes those workflows. The service runs at release.intentional.foo.
+The release system of Intentional: the release chain template that writes a repository's release workflows, which carry each release in one run, and the Cloudflare Workers service that follows each release of a repository still on the service chain. The service runs at release.intentional.foo.
 
 ## Glossary
 
 The terms an agent most often gets wrong here. Every term only Intentional Release uses is defined in [`docs/terms/`](docs/terms/); read it before naming a new concept. Terms the CLI shares, such as [release](https://github.com/wyrd-company/intentional/blob/main/terms/release.yml) and [release unit](https://github.com/wyrd-company/intentional/blob/main/terms/release-unit.yml), are defined in the product repository, [wyrd-company/intentional](https://github.com/wyrd-company/intentional).
 
-- [Standalone chain](docs/terms/standalone-chain.yml) and [service chain](docs/terms/service-chain.yml): the two shapes of the release chain: one workflow run per release with no service, or the service dispatching each step. The template derives the shape from the publish targets, by the list in `chain-shapes` in the [release workflow templates design](docs/technical-designs/release-workflow-templates.yml), and does not ask.
-- [Accountability ladder](docs/terms/accountability-ladder.yml): the levels an owner chooses for the releases of a repository on the service chain: Versioned, Tracked, Proven and Gated. The template offers Tracked only. The standalone chain has no level.
+- [Standalone chain](docs/terms/standalone-chain.yml): the release chain the template renders into every repository: one workflow run per release with no service, which waits inside the run for npm or crates.io to serve what it published. The [release workflow templates design](docs/technical-designs/release-workflow-templates.yml) defines it. The [service chain](docs/terms/service-chain.yml), in which the service dispatches each step at a level of accountability, is what a repository rendered by an earlier template version has until its next template update moves it.
 - [In-flight mark](docs/terms/in-flight-mark.yml): the branch `intentional-release/in-flight` that keeps one release in flight at a time on the standalone chain.
 - [Release plan](docs/terms/release-plan.yml): what a release contains and where it goes: its release units, publish targets, deployment environments and gates.
 - [Step](docs/terms/step.yml): one unit of a release's work that one workflow performs. A [release hook](docs/terms/release-hook.yml) is a step that runs a workflow of the repository's own.
 - [Release saga](docs/terms/release-saga.yml): the service's long-running record of one release, from which it decides the next step. It reacts to [release events](docs/terms/release-event.yml) that workflows send.
 - [Dispatch verification](docs/terms/dispatch-verification.yml): the check a workflow makes with the service, at Tracked and above, that a step may run, before it does the step's work.
 - [Gate](docs/terms/gate.yml): a condition a release waits on before its next steps can start.
-- [Release authority](docs/terms/release-authority.yml): the GitHub App that creates version commits and tags at Proven and above. It is not the [Intentional Release GitHub App](docs/terms/intentional-github-app.yml), which connects a repository to the service; the [Intentional Release Authority](docs/terms/intentional-release-authority.yml) is the release authority the service provides.
+- [Release authority](docs/terms/release-authority.yml): a GitHub App an owner sets up, outside the interview, to push version commits and tags in place of the workflow token. It is not the [Intentional Release GitHub App](docs/terms/intentional-github-app.yml), which connects a repository to the service; the [Intentional Release Authority](docs/terms/intentional-release-authority.yml) is the release authority the service provides.
 
 ## Orient
 

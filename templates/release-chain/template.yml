@@ -441,8 +441,8 @@ interview:
       regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
   - flow: stop
-    label: The standalone chain allows at most 44 release hooks. Start the interview again and name at most 44 hooks.
-    when: not service_chain and hooks | length > 44
+    label: The release chain allows at most 42 release hooks, for every repository whatever its targets. A release's run can call at most 50 reusable workflows, and its build, smoke test, five publishers and announcement take eight of them. Start the interview again and name at most 42 hooks.
+    when: hooks | length > 42
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
   - id: hook_workflows

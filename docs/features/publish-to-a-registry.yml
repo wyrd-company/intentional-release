@@ -1,0 +1,134 @@
+$schema: https://refinery.systems/ontology/feature
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - standalone-chain
+    - in-flight-mark
+    - publish-target
+    - staged-file
+    - release-hook
+    - intentional-release
+    - maintainer
+  addresses:
+    - deliver-changes-users-can-trust
+world-schema:
+  repository: object
+  release: object
+  release-run: object
+  registry: object
+background:
+  description: >-
+    `repository`: A GitHub repository on the standalone chain whose publish targets are a GitHub Release, a Homebrew tap, a GitHub Action's major tag, crates.io and npm, as the Intentional CLI's are. `release`: One version of the repository's release units, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release. `registry`: npm or crates.io, which accepts a published version and serves it to installers a few seconds to minutes later.
+  steps:
+    - given: >-
+        The repository has adopted the release workflows, and each registry's trusted publisher names the repository and its `release.yml`.
+rules:
+  - rule: One run reaches every target
+    description: >-
+      A release that publishes to npm and crates.io runs in one workflow run, as every release does, with no Intentional Release service. The run ends only once each registry serves the version with the bytes the smoke tests tested.
+    scenarios:
+      release-reaches-the-registries:
+        steps:
+          - given: A change with an intent merges to the default branch, and CI passes.
+          - when: The version workflow tags the release and starts its run.
+          - then: The run builds the tagged commit once, smoke tests the staged files, and publishes them to the GitHub Release, the Homebrew tap, the Action's major tag, crates.io and npm.
+          - and: The crates.io and npm jobs each succeed only once their registry serves the release's version with the staged bytes.
+          - and: The run ends the release, and the next release can be cut.
+  - rule: The run waits for the registry
+    description: >-
+      A registry serves a version a few seconds, and at worst minutes, after it accepts it. The publish job for a registry waits inside the run until the registry serves the version through the path installers read, so every job after it, a release hook that follows the registry, the announcement and the end of the release, can install what was published.
+    scenarios:
+      hook-follows-a-registry:
+        steps:
+          - given: A release hook follows npm, and installs the release's package from npm.
+          - when: npm has accepted the upload, and does not yet list the version.
+          - then: The npm job keeps checking every five seconds.
+          - and: The hook starts only once npm lists the version, and installs it.
+      registry-slower-than-the-bound:
+        steps:
+          - given: npm still does not list the version ten minutes after it accepted the upload.
+          - when: The npm job's wait reaches its bound.
+          - then: The job fails, naming the version and what npm last returned, and no later job runs.
+          - and: When the maintainer re-runs the run's failed jobs, only the wait runs again, and the release ends once npm lists the version.
+      npm-lists-before-it-serves:
+        steps:
+          - given: npm lists the version with a tarball URL, and the tarball download still fails.
+          - when: The npm job's wait reads the listing.
+          - then: It reads the listing and the tarball again every five seconds within its bound.
+          - and: Once the tarball is served, it checks the tarball against the staged digest, and the release goes on.
+      dependency-not-listed-yet:
+        steps:
+          - given: crates.io has accepted `intentional-core`, and its index does not list it yet.
+          - when: The crates.io job goes on to `intentional-cli`, which depends on it.
+          - then: The job waits until the index lists `intentional-core` with the staged checksum.
+          - and: It then publishes `intentional-cli`, and the release ends once both are served.
+  - rule: Retry never publishes twice
+    description: >-
+      Re-run failed jobs repeats only the jobs that failed and those after them. A publish job that runs again finds a version the registry already has with the staged bytes, and publishes nothing.
+    scenarios:
+      rerun-after-the-upload:
+        steps:
+          - given: The npm publish job uploaded the version, and then failed before it finished.
+          - when: The maintainer re-runs the run's failed jobs.
+          - then: The job finds the version on npm with the staged tarball's integrity, and publishes nothing.
+          - and: The wait finds the version served, and the release ends.
+      rerun-in-the-propagation-window:
+        steps:
+          - given: npm accepted the upload, the npm publish job failed before it finished, and npm does not list the version yet.
+          - when: The maintainer re-runs the run's failed jobs.
+          - then: npm, its client or its registry, refuses the job's upload because it already holds the version.
+          - and: The job takes the refusal as published, and the wait finds the version with the staged tarball's integrity once npm lists it.
+      rerun-while-a-crate-is-unlisted:
+        steps:
+          - given: crates.io accepted `intentional-core`, the reply was lost, and its index does not list the crate yet.
+          - when: The maintainer re-runs the run's failed jobs.
+          - then: crates.io refuses the job's upload of `intentional-core` because it is already uploaded.
+          - and: The job takes the refusal as published, waits until the index lists it with the staged checksum, and publishes `intentional-cli`.
+      rerun-after-one-crate:
+        steps:
+          - given: The crates.io job published the first crate in dependency order, and failed publishing the second.
+          - when: The maintainer re-runs the run's failed jobs.
+          - then: The job finds the first crate in the index with the staged checksum, and publishes only the second.
+      rerun-after-a-later-failure:
+        steps:
+          - given: Both registries serve the release, and a release hook failed.
+          - when: The maintainer re-runs the run's failed jobs.
+          - then: Neither registry's publish job runs again, and the hook runs again.
+  - rule: The registry serves what was tested
+    description: >-
+      What a registry serves is the bytes the smoke tests tested. A publish job checks before it publishes, and its wait checks what the registry serves. A registry keeps a version once it has it, so a mismatch found after publishing ends with the maintainer abandoning the release and fixing forward.
+    scenarios:
+      cargo-would-package-other-bytes:
+        steps:
+          - given: Cargo, packaging a crate from the tagged commit, gives a file other than the staged crate.
+          - when: The crates.io job runs.
+          - then: It fails before it signs in to crates.io, naming the crate and both digests, and nothing is published.
+          - and: The maintainer abandons the release.
+      crate-download-differs:
+        steps:
+          - given: The index lists the crate with the staged checksum, and its download serves other bytes.
+          - when: The crates.io wait downloads the crate.
+          - then: It fails, naming the crate and both digests, and no later job runs.
+      registry-already-has-other-bytes:
+        steps:
+          - given: npm already has the release's version with an integrity other than the staged tarball's.
+          - when: The npm job runs.
+          - then: It fails without publishing, naming the version and both integrities.
+          - and: The maintainer abandons the release, and the next release carries its changes under a newer version.
+  - rule: Trusted publishing names the release workflow
+    description: >-
+      Each registry trusts the release's run through the workflow `release.yml`, which calls the publish workflow. A registry that trusts another workflow refuses the run before anything is published, and the release is retried once the trusted publisher names `release.yml`.
+    scenarios:
+      trusted-publisher-names-another-workflow:
+        steps:
+          - given: The npm package's trusted publisher names `publish-npm.yml` and not `release.yml`.
+          - when: The npm job asks npm for a publish token.
+          - then: npm refuses, and the job fails before it publishes.
+          - and: Once the maintainer adds `release.yml` as a trusted publisher, re-running the run's failed jobs publishes the version.
+      trusted-publisher-expired:
+        steps:
+          - given: The npm package's trusted publisher naming `release.yml` was created more than two days before any publish used it.
+          - when: The npm job asks npm for a publish token.
+          - then: npm refuses, because the configuration has expired, and the job fails before it publishes.
+          - and: Once the maintainer deletes the expired configuration and creates a new one, re-running the run's failed jobs within two days publishes the version.
