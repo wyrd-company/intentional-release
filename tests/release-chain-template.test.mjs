@@ -15,6 +15,7 @@ import {
   filesIn,
   intentionalAnswers,
   intentionalModel,
+  reansweredAsPerson,
   render,
   scratch,
   setupList,
@@ -811,7 +812,8 @@ describe("a repository the service chain released", () => {
     appendFileSync(join(copy, "template.yml"), "# A later revision.\n");
     git("-C", copy, "commit", "-qam", "revise");
   };
-  const moved = (answers) => {
+  // With reanswered, the update answers the interview again with them.
+  const moved = (answers, reanswered) => {
     const copy = mkdtempSync(join(scratch, "template-repository-"));
     cpSync(template, copy, { recursive: true });
     git("init", "--quiet", copy);
@@ -831,10 +833,10 @@ describe("a repository the service chain released", () => {
     git("-C", adopted.target, "add", "-A");
     git("-C", adopted.target, "commit", "-qm", "adopt on the service chain");
     revise(copy);
-    const update = updatedAsPerson(adopted.target, {
-      templateCopy,
-      root: adopted.root,
-    });
+    const options = { templateCopy, root: adopted.root };
+    const update = reanswered
+      ? reansweredAsPerson(adopted.target, reanswered, options)
+      : updatedAsPerson(adopted.target, options);
     assert.equal(update.exit, 0, update.output);
     const lines = update.output.split("\n");
     return {
@@ -859,12 +861,12 @@ describe("a repository the service chain released", () => {
     assert.deepEqual(run.steps, [
       "1. On crates.io, add a trusted publisher for this repository and the workflow release.yml to each crate, beside the one that names publish-crates-io.yml, so a release on either chain can publish: intentional-core, intentional-cli.",
       "2. Disable version.yml, in the Actions tab or with gh workflow disable version.yml, and wait until no run of it is queued or in progress.",
-      "3. Confirm by hand that the service chain has no release active or queued for this repository: every release Intentional Release follows for it has ended, as its Intentional Release check shows, any release held at a failed step has been retried or abandoned, and no run of release.yml, smoke.yml, publish-github-release.yml, publish-crates-io.yml, publish-npm.yml, publish-homebrew.yml, publish-github-action-major-tag.yml, run-docs.yml, announce.yml or abandon.yml is queued or in progress. The release chain does not check this for you.",
-      "4. Merge this update. It deletes the service chain's files you never changed; remove any of these it leaves: .github/workflows/run-docs.yml, .github/actions/intentional-release/report/, .github/actions/intentional-release/verify/ and .github/actions/intentional-release/publish/older-anchors.mjs.",
+      "3. Confirm by hand that the service chain has no release active or queued for this repository: every release Intentional Release follows for it has ended, as its Intentional Release check shows, any release held at a failed step has been retried or abandoned, and no run is queued or in progress of release.yml, smoke.yml, announce.yml or abandon.yml, or of any publish-<target>.yml or run-<hook>.yml the service chain had: publish-github-release.yml, publish-crates-io.yml, publish-npm.yml, publish-homebrew.yml, publish-github-action-major-tag.yml and run-docs.yml for the targets and hooks these answers name, and any for a target or hook they no longer name. The release chain does not check this for you.",
+      "4. Merge this update. It deletes the service chain's files you never changed; remove any of these it leaves: every .github/workflows/run-<hook>.yml (run-docs.yml for the hooks these answers name), the .github/workflows/publish-<target>.yml of any target these answers no longer name, .github/actions/intentional-release/report/, .github/actions/intentional-release/verify/ and .github/actions/intentional-release/publish/older-anchors.mjs.",
       "5. Reserve intentional-release/ for the release chain. In your branch protection rules and rulesets, allow GitHub Actions to create, force-push and delete intentional-release/in-flight. A rule blocking creation of intentional-release/in-flight also refuses the release tags pushed with it. Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.",
       "6. On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, beside the one that names publish-npm.yml, which stays until the last step, and let it publish with npm publish: @wyrd-company/intentional. npm trusts the workflow that calls publish-npm.yml, and keeps up to ten trusted publishers for a package. Do this last before the first release on the standalone chain, which has to reach npm within two days: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.",
       "7. Enable version.yml again, and make sure a successful run of CI on a push to the current tip of the default branch completes while it is enabled. Re-run that run if it finished while version.yml was disabled, so the first release on the standalone chain is cut only once this setup is done.",
-      "8. Once that first release has published, remove what only the service chain used: uninstall the Intentional Release GitHub App from this repository, delete the branches under intentional-release/cut/ and intentional-release/anchor/, and delete the trusted publishers that name publish-npm.yml and publish-crates-io.yml.",
+      "8. Once that first release has published, remove what only the service chain used: uninstall the Intentional Release GitHub App from this repository, delete the branches under intentional-release/cut/ and intentional-release/anchor/, and delete every trusted publisher on npm or crates.io that names publish-npm.yml or publish-crates-io.yml, including those of a package or crate these answers no longer name.",
     ]);
     // The rest of the setup leaves out what the steps give.
     const given = [
@@ -895,11 +897,11 @@ describe("a repository the service chain released", () => {
       run.steps.map((step) => step.match(/^\d+\. .*?\.(?= |$)/)[0]),
       [
         "1. Disable version.yml, in the Actions tab or with gh workflow disable version.yml, and wait until no run of it is queued or in progress.",
-        "2. Confirm by hand that the service chain has no release active or queued for this repository: every release Intentional Release follows for it has ended, as its Intentional Release check shows, any release held at a failed step has been retried or abandoned, and no run of release.yml, smoke.yml, publish-github-release.yml, publish-github-action-major-tag.yml or abandon.yml is queued or in progress.",
+        "2. Confirm by hand that the service chain has no release active or queued for this repository: every release Intentional Release follows for it has ended, as its Intentional Release check shows, any release held at a failed step has been retried or abandoned, and no run is queued or in progress of release.yml, smoke.yml, announce.yml or abandon.yml, or of any publish-<target>.yml or run-<hook>.yml the service chain had: publish-github-release.yml and publish-github-action-major-tag.yml for the targets and hooks these answers name, and any for a target or hook they no longer name.",
         "3. Merge this update.",
         "4. Reserve intentional-release/ for the release chain.",
         "5. Enable version.yml again, and make sure a successful run of CI on a push to the current tip of the default branch completes while it is enabled.",
-        "6. Once that first release has published, remove what only the service chain used: uninstall the Intentional Release GitHub App from this repository, and delete the branches under intentional-release/cut/ and intentional-release/anchor/.",
+        "6. Once that first release has published, remove what only the service chain used: uninstall the Intentional Release GitHub App from this repository, delete the branches under intentional-release/cut/ and intentional-release/anchor/, and delete every trusted publisher on npm or crates.io that names publish-npm.yml or publish-crates-io.yml, including those of a package or crate these answers no longer name.",
       ],
     );
     assert.match(
@@ -908,7 +910,50 @@ describe("a repository the service chain released", () => {
     );
     assert.match(
       run.steps[2],
-      /remove any of these it leaves: \.github\/actions\/intentional-release\/report\/,/,
+      /remove any of these it leaves: every \.github\/workflows\/run-<hook>\.yml, the \.github\/workflows\/publish-<target>\.yml of any target these answers no longer name, \.github\/actions\/intentional-release\/report\/,/,
+    );
+  });
+
+  test("covers the workflows and trusted publishers of a target and a hook a re-answered update drops", () => {
+    const site = "site publish-site.yml intentional follows=github-release";
+    const docs = "docs publish-docs.yml intentional-docs";
+    const {
+      npm_unit,
+      npm_packages,
+      npm_stand_in,
+      npm_from_release,
+      ...withoutNpm
+    } = intentionalAnswers;
+    const run = moved(
+      { ...intentionalAnswers, hooks: [site, docs] },
+      {
+        ...withoutNpm,
+        targets: intentionalAnswers.targets.filter((name) => name !== "npm"),
+        hooks: [docs],
+        default_branch: "main",
+      },
+    );
+    const [application] = run.read(".toha.json").applications;
+    assert.equal(application.answers.targets.includes("npm"), false);
+    assert.deepEqual(application.answers.hooks, [docs]);
+    assert.equal(Object.hasOwn(application.answers, "level"), false);
+    // No new npm trusted publisher, and the old chain's npm workflow,
+    // site's wrapper and npm's old trusted publisher are each covered,
+    // though these answers name neither.
+    assert.equal(run.steps.length, 7);
+    assert.ok(run.steps.every((step) => !step.includes("On npmjs.com")));
+    const [, , drain, merge, , , cleanup] = run.steps;
+    assert.match(
+      drain,
+      /or of any publish-<target>\.yml or run-<hook>\.yml the service chain had: publish-github-release\.yml, publish-crates-io\.yml, publish-homebrew\.yml, publish-github-action-major-tag\.yml and run-docs\.yml for the targets and hooks these answers name, and any for a target or hook they no longer name\./,
+    );
+    assert.match(
+      merge,
+      /every \.github\/workflows\/run-<hook>\.yml \(run-docs\.yml for the hooks these answers name\), the \.github\/workflows\/publish-<target>\.yml of any target these answers no longer name,/,
+    );
+    assert.match(
+      cleanup,
+      /delete every trusted publisher on npm or crates\.io that names publish-npm\.yml or publish-crates-io\.yml, including those of a package or crate these answers no longer name\.$/,
     );
   });
 

@@ -540,7 +540,12 @@ messages:
   after-apply: |-
     {% if level -%}
     {%- set step = namespace(number=0) -%}
-    {%- set service_workflows = ['release.yml', 'smoke.yml'] + (('publish-' ~ targets | join('.yml publish-') ~ '.yml') | split(' ') | list) + ((('run-' ~ hook_names | join('.yml run-') ~ '.yml') | split(' ') | list) if hooks else []) + (['announce.yml'] if announce else []) + ['abandon.yml'] -%}
+    {#- The service chain's workflows for the targets and hooks these answers
+        name. It had them for the answers it was rendered from, which can name
+        others, so the steps cover every publish-<target>.yml and
+        run-<hook>.yml and give these as examples. -#}
+    {%- set run_files = ((('run-' ~ hook_names | join('.yml run-') ~ '.yml') | split(' ') | list) if hooks else []) -%}
+    {%- set named_files = (('publish-' ~ targets | join('.yml publish-') ~ '.yml') | split(' ') | list) + run_files -%}
     This update moves this repository from the service chain, which Intentional Release follows, to the standalone chain, which releases in one run of release.yml. The two chains must not both publish, so do these in order:
     {%- if 'crates-io' in targets %}{% set step.number = step.number + 1 %}
 
@@ -549,9 +554,9 @@ messages:
 
     {{ step.number }}. Disable version.yml, in the Actions tab or with gh workflow disable version.yml, and wait until no run of it is queued or in progress.{% set step.number = step.number + 1 %}
 
-    {{ step.number }}. Confirm by hand that the service chain has no release active or queued for this repository: every release Intentional Release follows for it has ended, as its Intentional Release check shows, any release held at a failed step has been retried or abandoned, and no run of {{ service_workflows[:-1] | join(', ') }} or {{ service_workflows | last }} is queued or in progress. The release chain does not check this for you.{% set step.number = step.number + 1 %}
+    {{ step.number }}. Confirm by hand that the service chain has no release active or queued for this repository: every release Intentional Release follows for it has ended, as its Intentional Release check shows, any release held at a failed step has been retried or abandoned, and no run is queued or in progress of release.yml, smoke.yml, announce.yml or abandon.yml, or of any publish-<target>.yml or run-<hook>.yml the service chain had: {% if named_files | length > 1 %}{{ named_files[:-1] | join(', ') }} and {% endif %}{{ named_files | last }} for the targets and hooks these answers name, and any for a target or hook they no longer name. The release chain does not check this for you.{% set step.number = step.number + 1 %}
 
-    {{ step.number }}. Merge this update. It deletes the service chain's files you never changed; remove any of these it leaves: {% for hook in hooks %}.github/workflows/run-{{ hook | split(' ') | first }}.yml, {% endfor %}.github/actions/intentional-release/report/, .github/actions/intentional-release/verify/ and .github/actions/intentional-release/publish/older-anchors.mjs.{% set step.number = step.number + 1 %}
+    {{ step.number }}. Merge this update. It deletes the service chain's files you never changed; remove any of these it leaves: every .github/workflows/run-<hook>.yml{% if run_files %} ({% if run_files | length > 1 %}{{ run_files[:-1] | join(', ') }} and {% endif %}{{ run_files | last }} for the hooks these answers name){% endif %}, the .github/workflows/publish-<target>.yml of any target these answers no longer name, .github/actions/intentional-release/report/, .github/actions/intentional-release/verify/ and .github/actions/intentional-release/publish/older-anchors.mjs.{% set step.number = step.number + 1 %}
 
     {{ step.number }}. Reserve intentional-release/ for the release chain. In your branch protection rules and rulesets, allow GitHub Actions to create, force-push and delete intentional-release/in-flight{% if requires_pull_requests %}, intentional-release/next and intentional-release/candidate{% endif %}. A rule blocking creation of intentional-release/in-flight also refuses the release tags pushed with it. Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.
     {%- if 'npm' in targets %}{% set step.number = step.number + 1 %}
@@ -561,7 +566,7 @@ messages:
 
     {{ step.number }}. Enable version.yml again, and make sure a successful run of {{ ci_workflow }} on a push to the current tip of the default branch completes while it is enabled. Re-run that run if it finished while version.yml was disabled, so the first release on the standalone chain is cut only once this setup is done.{% set step.number = step.number + 1 %}
 
-    {{ step.number }}. Once that first release has published, remove what only the service chain used: uninstall the Intentional Release GitHub App from this repository{% if 'npm' in targets or 'crates-io' in targets %}, delete the branches under intentional-release/cut/ and intentional-release/anchor/, and delete the trusted publishers that name {{ ([] + (['publish-npm.yml'] if 'npm' in targets else []) + (['publish-crates-io.yml'] if 'crates-io' in targets else [])) | join(' and ') }}{% else %}, and delete the branches under intentional-release/cut/ and intentional-release/anchor/{% endif %}.
+    {{ step.number }}. Once that first release has published, remove what only the service chain used: uninstall the Intentional Release GitHub App from this repository, delete the branches under intentional-release/cut/ and intentional-release/anchor/, and delete every trusted publisher on npm or crates.io that names publish-npm.yml or publish-crates-io.yml, including those of a package or crate these answers no longer name.
 
     Then check that the rest of the setup is in place. A repository that released on the service chain has most of it:
     {%- else -%}
