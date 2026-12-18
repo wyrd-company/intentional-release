@@ -118,6 +118,6 @@ rules:
           - when: The maintainer applies the template again.
           - then: The interview asks no level, and the template writes the standalone chain.
           - and: >-
-              The setup list says to add `release.yml` as a crates.io trusted publisher, disable the version workflow, have the operator confirm by hand that the old chain has no release active or queued, any held at a failed step retried or abandoned, merge, set up the in-flight mark and retention, add `release.yml` as an npm trusted publisher within two days of the first release, and enable the version workflow again.
+              The setup list says to add `release.yml` as a crates.io trusted publisher, disable the version workflow, have the operator confirm by hand that the old chain has no release active or queued, any held at a failed step retried or abandoned, and no run of its workflows queued or in progress, merge, set up the in-flight mark and retention, add `release.yml` as an npm trusted publisher within two days of the first release, and enable the version workflow again.
           - and: >-
               Once the first release on the standalone chain has published, the setup list says to uninstall the Intentional Release GitHub App and remove what only the service chain used.
