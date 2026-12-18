@@ -28,7 +28,7 @@ The interview asks the questions that apply to your repository.
 - “Announce each release once every target serves it?” If you do, name the action that announces the release.
 - “Name a workflow of this repository's own to run in each release as a release hook (empty to finish).” Name the release unit the hook runs for and any publish targets it waits for.
 - “Which workflow builds and tests each push to the default branch?”
-- “Which command brings files that follow the versions, such as a lockfile, up to date? (empty for none)”
+- “Which command brings files that follow the versions, such as a lockfile, up to date? (empty for none)” After `intentional apply` writes a release's new versions, files that record them, such as `Cargo.lock`, can be out of date. `version.yml` runs this command next and commits what it changes with the version commit. For a Rust workspace with a `Cargo.lock`, answer `cargo update --workspace`.
 - “Does the default branch require a pull request for every change?” If it does, “Should the release pull request wait until it is up to date before it merges?”
 
 Commit what it writes and `.toha.json`, then do the setup it lists. Retire your previous release and publication workflows, and turn any that still need to run with each release into release hooks. The [adoption guide](https://intentional.foo/docs/release/adopt/) walks through the interview and setup.
