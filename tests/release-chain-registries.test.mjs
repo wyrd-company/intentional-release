@@ -506,7 +506,7 @@ describe("the npm publisher, against a registry that lists a version after it ac
     const refused = failed(await release.publish());
     assert.match(
       refused.output,
-      /::error::npm's package document for @fixture\/one gave no answer, so the job cannot tell whether @fixture\/one@0\.1\.0 is published\./,
+      /::error::npm's package document for @fixture\/one gave no answer \(curl exit 7\), so the job cannot tell whether @fixture\/one@0\.1\.0 is published\./,
     );
   });
 
@@ -547,6 +547,30 @@ describe("the npm publisher, against a registry that lists a version after it ac
     }
   });
 
+  test("served reads a tarball again when its transfer is cut short, and does not take it for other bytes", async () => {
+    const registry = await startRegistry({ truncateFirst: ["@fixture/one"] });
+    try {
+      const release = await npmRelease(registry);
+      succeeded(await release.publish());
+      const served = succeeded(await release.served());
+      assert.match(
+        served.output,
+        /npm lists @fixture\/one@0\.1\.0, and http:\/\/\S+\/npm\/@fixture\/one\/-\/one-0\.1\.0\.tgz answered HTTP 200, and the transfer failed \(curl exit 18\)\./,
+      );
+      assert.match(
+        served.output,
+        /npm serves @fixture\/one@0\.1\.0 with the staged tarball/,
+      );
+      assert.equal(served.output.includes("::error::"), false, served.output);
+      assert.equal(
+        registry.log.filter((line) => line.startsWith("cut short")).length,
+        1,
+      );
+    } finally {
+      await registry.close();
+    }
+  });
+
   test("served waits within one bound for all the packages and all their requests", async () => {
     // The first package is listed after four seconds; every read of the
     // second hangs. One bound of five seconds covers both, where a bound
@@ -563,7 +587,7 @@ describe("the npm publisher, against a registry that lists a version after it ac
       );
       assert.match(
         late.output,
-        /::error::npm did not serve @fixture\/two@0\.1\.0 within 5 seconds of the first read: http:\/\/\S+\/npm\/%40fixture%2Ftwo gave no answer\. Re-run the failed jobs of the release's run to wait again\./,
+        /::error::npm did not serve @fixture\/two@0\.1\.0 within 5 seconds of the first read: http:\/\/\S+\/npm\/%40fixture%2Ftwo gave no answer \(curl exit 28\)\. Re-run the failed jobs of the release's run to wait again\./,
       );
       // The second package had what the first left of the bound, and its
       // hanging request was cut off at the bound.
@@ -857,6 +881,31 @@ describe("the crates.io publisher, against a registry that lists a version after
     }
   });
 
+  test("served downloads a crate again when its transfer is cut short, and does not take it for other bytes", async () => {
+    const registry = await startRegistry({ truncateFirst: ["fixture-cli"] });
+    try {
+      const release = await cratesRelease(registry);
+      for (const name of crateNames)
+        registry.seedCrate(
+          name,
+          "0.1.0",
+          readFileSync(join(release.crates, `${name}-0.1.0.crate`)),
+        );
+      const served = succeeded(await release.served());
+      assert.match(
+        served.output,
+        /http:\/\/\S+\/crates\/dl\/fixture-cli\/0\.1\.0\/download does not serve fixture-cli 0\.1\.0 yet: it answered HTTP 200, and the transfer failed \(curl exit 18\)\./,
+      );
+      assert.match(
+        served.output,
+        /crates\.io serves fixture-cli 0\.1\.0 with the staged bytes/,
+      );
+      assert.equal(served.output.includes("::error::"), false, served.output);
+    } finally {
+      await registry.close();
+    }
+  });
+
   test("served waits within one bound for all the crates and all their requests", async () => {
     const registry = await startRegistry();
     try {
@@ -887,7 +936,7 @@ describe("the crates.io publisher, against a registry that lists a version after
       );
       assert.match(
         late.output,
-        /::error::The index did not list fixture-cli 0\.1\.0 within 5 seconds of the first read: http:\/\/\S+\/crates\/index\/fi\/xt\/fixture-cli gave no answer\. Re-run the failed jobs of the release's run to wait again\./,
+        /::error::The index did not list fixture-cli 0\.1\.0 within 5 seconds of the first read: http:\/\/\S+\/crates\/index\/fi\/xt\/fixture-cli gave no answer \(curl exit 28\)\. Re-run the failed jobs of the release's run to wait again\./,
       );
       assert.ok(late.seconds >= 5 && late.seconds < 7.5, `${late.seconds}`);
     } finally {

@@ -23,6 +23,8 @@
 # VERSION, the npm release unit's version, and for served STAGED, the staged
 # files as build.yml outputs them.
 set -euo pipefail
+# shellcheck source=/dev/null
+source "$(dirname "${BASH_SOURCE[0]}")/registry-wait.sh"
 
 command="${1:?publish or served is required}"
 : "${VERSION:?the version of the npm packages is required}"
@@ -48,13 +50,6 @@ lists_integrity() {
   ' "$1" >/dev/null
 }
 accept=(--header 'Accept: application/vnd.npm.install-v1+json')
-answered() {
-  if [[ "$1" == 000 ]]; then
-    echo "gave no answer"
-  else
-    echo "answered HTTP $1"
-  fi
-}
 
 publish() {
   local folder document status tag=latest
@@ -69,16 +64,14 @@ publish() {
     local archive integrity listed output
     archive="$folder/$(tarball_of "$package")"
     integrity="$(integrity_of "$archive")"
-    status="$(curl --silent --show-error --retry 3 --max-time 60 \
-      --header 'Cache-Control: no-cache' "${accept[@]}" \
-      --output "$document" --write-out '%{http_code}' -- "$(document_of "$package")")" || true
+    read_once status "$(document_of "$package")" "$document" "${accept[@]}" --retry 3 --max-time 60
     case "$status" in
       200)
         listed="$(jq -r --arg version "$VERSION" 'if .versions[$version] == null then "" else .versions[$version].dist.integrity // "none" end' "$document")"
         ;;
       404) listed="" ;;
       *)
-        echo "::error::npm's package document for $package $(answered "${status:-000}"), so the job cannot tell whether $package@$VERSION is published. Re-run the failed jobs of the release's run."
+        echo "::error::npm's package document for $package $(answered "$status"), so the job cannot tell whether $package@$VERSION is published. Re-run the failed jobs of the release's run."
         exit 1
         ;;
     esac
@@ -107,8 +100,6 @@ publish() {
 
 served() {
   : "${STAGED:?the staged files, as build.yml outputs them, are required}"
-  # shellcheck source=/dev/null
-  source "$(dirname "${BASH_SOURCE[0]}")/registry-wait.sh"
   local document tarball
   document="$(mktemp)"
   tarball="$(mktemp)"

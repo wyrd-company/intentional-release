@@ -1787,11 +1787,11 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
-    "ee85e52223a399049da2de5ebcde1bc45655db09624f7b65011fb22920828ce0",
+    "d715f2cd566b4d5b286349a1f8bbee7604ac7d41c8f91bb3e30854a8a5c02df5",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/publish/{% if 'npm' in targets %}npm.sh{% endif %}":
-    "1cd1a63cf45e85c88981da5f9abb5944278981649a1f1a8971409d468cf0b0c3",
+    "5926bee410e37a06dfe95003053be752ca9a38801be6f6716d07af8faf088c04",
   "template/.github/actions/{% if not service_chain %}intentional-release{% endif %}/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}":
-    "62f685738f1433a0910e1faa3c6a364ac3f516a6065e195e21a80b7f458347d4",
+    "207f1d2bc5197a9c3aae10edcb8f9f2c0d899c852ac7d109ab032c7b1884e1f1",
   "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
     "d6264fd646ae87524db6946c6c84c536dab3794100ebedc71317f6fad800e7bd",
   "template/.github/{% if not service_chain %}workflows{% endif %}/{% if 'npm' in targets %}publish-npm.yml{% endif %}":

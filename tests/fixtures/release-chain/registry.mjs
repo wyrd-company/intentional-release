@@ -14,6 +14,8 @@
 // - loseFirstReply: store the first upload, then answer 500, as a lost reply.
 // - refuseFirst: refuse the first upload with 500 and store nothing.
 // - tamperDownload: serve other bytes for the archive than were uploaded.
+// - truncateFirst: answer the first download of the archive 200 with its
+//   whole length, send only part of it, and close the connection.
 // And:
 // - tarballDelay: answer an npm tarball 404 until that many seconds after
 //   the upload, so the listing comes before the download.
@@ -50,6 +52,7 @@ export const startRegistry = async ({
   loseFirstReply = [],
   refuseFirst = [],
   tamperDownload = [],
+  truncateFirst = [],
   tarballDelay = 0,
   hideFromCurl = 0,
   cargoDelay = delay,
@@ -71,6 +74,17 @@ export const startRegistry = async ({
     return undefined;
   };
   // A held reply keeps no test process waiting once the registry closes.
+  const downloads = new Map();
+  // An archive's bytes as this download serves them, and whether to cut the
+  // transfer short.
+  const served = (name, bytes) => {
+    downloads.set(name, (downloads.get(name) ?? 0) + 1);
+    const cut = truncateFirst.includes(name) && downloads.get(name) === 1;
+    const sent = tamperDownload.includes(name)
+      ? Buffer.concat([bytes, Buffer.from("tampered")])
+      : bytes;
+    return cut ? [200, sent, "truncate"] : [200, sent];
+  };
   const hold = (name) =>
     new Promise((resolve) =>
       setTimeout(resolve, (slow[name] ?? 0) * 1000).unref(),
@@ -136,12 +150,7 @@ export const startRegistry = async ({
           if (record.file !== file) continue;
           if (now() - record.at < tarballDelay)
             return [404, { error: "not found" }];
-          return [
-            200,
-            tamperDownload.includes(name)
-              ? Buffer.concat([record.tarball, Buffer.from("tampered")])
-              : record.tarball,
-          ];
+          return served(name, record.tarball);
         }
         return [404, { error: "not found" }];
       }
@@ -195,12 +204,7 @@ export const startRegistry = async ({
       await hold(name);
       const record = crates.get(name.toLowerCase())?.get(version);
       if (!record) return [404, ""];
-      return [
-        200,
-        tamperDownload.includes(name)
-          ? Buffer.concat([record.crate, Buffer.from("tampered")])
-          : record.crate,
-      ];
+      return served(name, record.crate);
     }
     if (request.method === "PUT" && path === "/crates/api/v1/crates/new") {
       const metaLength = body.readUInt32LE(0);
@@ -242,16 +246,20 @@ export const startRegistry = async ({
     const chunks = [];
     request.on("data", (chunk) => chunks.push(chunk));
     request.on("end", async () => {
-      const [status, reply] = await handle(request, Buffer.concat(chunks));
+      const [status, reply, cut] = await handle(request, Buffer.concat(chunks));
       const bytes = Buffer.isBuffer(reply)
         ? reply
         : Buffer.from(
             typeof reply === "string" ? reply : JSON.stringify(reply),
           );
-      if (!response.destroyed) {
-        response.writeHead(status, { "Content-Length": bytes.length });
-        response.end(bytes);
+      if (response.destroyed) return;
+      response.writeHead(status, { "Content-Length": bytes.length });
+      if (cut === "truncate") {
+        note(`cut short a download of ${request.url}`);
+        response.write(bytes.subarray(0, 7), () => response.destroy());
+        return;
       }
+      response.end(bytes);
     });
   });
   server.on("connection", (socket) => {
