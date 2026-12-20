@@ -23,3 +23,5 @@ evidence:
     repository's owner (`permission` admin, `role_name` admin), and for a
     GitHub user who is not a collaborator on the public repository
     (`role_name` read).
+  - >-
+    Spike, 2026-12-20, on private Free-plan repository `mmenm/attest-private-spike`: `GET /repos/mmenm/attest-private-spike/collaborators/boblangley/permission` returned `permission: "admin"`, `role_name: "admin"`, `user.id: 2546913`.
