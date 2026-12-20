@@ -60,7 +60,7 @@ proposed-design:
 
     - `version.yml`'s `cut` job holds `contents: write` (to push what `workflow-token` lists), `pull-requests: write` on the release pull request route, and `actions: read` (to inspect CI runs on dispatched cuts).
     - `version.yml`'s `start` job holds `actions: write` (to dispatch `release.yml`) and `contents: write` (to delete the cut record).
-    - `release.yml`'s `claim` job holds `contents: write` (to create and delete `refs/intentional-release/claim/<sha>`).
+    - `release.yml`'s `claim` job holds `contents: write` (to create and delete `refs/intentional-release/claim/<sha>`), and on the `github-environment` path also holds `actions: read` to verify that the configured GitHub environment exists with required reviewers before `approve` is reached.
     - On the `github-environment` path, `release.yml`'s inline `approve` job holds `permissions: {}` and names `environment: <approval_environment>`, relying on GitHub's environment protection rules.
     - `release.yml`'s `end` job and `abandon.yml` hold `contents: write` (to delete the in-flight mark and claim refs) and `actions: write` (to dispatch `version.yml`).
     - `build.yml`'s `Stage` job holds `contents: write`, plus `id-token: write` and `attestations: write` in public repositories for GitHub build provenance.
@@ -70,7 +70,7 @@ proposed-design:
 
     - `release.yml`'s `request-approval` job holds `id-token: write` alone and runs only template-owned code to send `POST /v1/approvals` to `https://release.intentional.foo`.
     - `promote.yml`'s `claim` job holds `contents: write` to check `intentional-release/in-flight` and claim `refs/intentional-release/promote/<sha>`, and `promote.yml` holds all publish permissions and destination secrets (keeping them out of `release.yml`).
-    - `abandon.yml` adds `id-token: write` alongside `contents: write` and `actions: write` (running only template-owned code) to send the best-effort `POST /v1/approvals/abandon` call after clearing the in-flight mark.
+    - `abandon.yml` adds `id-token: write` alongside `contents: write` and `actions: write` (running only template-owned code) to send the best-effort `POST /v1/approvals/abandon` call with `{ release, commit }` after clearing the in-flight mark.
 
     External destination credentials (`FORMULAE_PUBLISH_KEY`, `INTENTIONAL_ANNOUNCEMENT_SECRET`, and hook secrets) are passed by name only to the called workflow that reads each, from `release.yml` (or from `promote.yml` on the `service` approval path).
   intentional-github-app: >-

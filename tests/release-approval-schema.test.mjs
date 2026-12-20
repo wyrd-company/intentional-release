@@ -190,8 +190,25 @@ const invalid = [
   {
     name: "abandon request with colon in tag",
     definition: "abandon-request",
-    message: { release: "release:0.6.0" },
+    message: {
+      release: "release:0.6.0",
+      commit: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    },
     path: "/release",
+    keyword: "pattern",
+  },
+  {
+    name: "abandon request missing resolved commit SHA",
+    definition: "abandon-request",
+    message: { release: "0.6.0" },
+    path: "",
+    keyword: "required",
+  },
+  {
+    name: "abandon request with non-hex commit SHA",
+    definition: "abandon-request",
+    message: { release: "0.6.0", commit: "not-a-sha" },
+    path: "/commit",
     keyword: "pattern",
   },
 ];

@@ -48,9 +48,14 @@ rules:
           - then: The service records that Alice approved the release and when, dispatches `promote.yml` at the release's tag with the staged digests and build commit, and updates the check run to success linking the promotion run.
           - and: >-
               `promote.yml` verifies the staged digests, publishes every target, runs every release hook, announces if enabled, and clears the in-flight mark.
+      partial-release-still-requests-approval:
+        steps:
+          - given: A multi-unit repository uses the Intentional Release service path with a GitHub Release target for unit `app` and a release hook for unit `docs`.
+          - when: A release carrying only `docs` runs `release.yml`, so the `smoke-github-release` job is skipped.
+          - then: `request-approval` still runs after `build`, creates the `Intentional Release` check run offering Approve production and Abandon, and holds the release until approved or abandoned.
   - rule: Nothing reaches production first
     description: >-
-      No publish target, release hook or announcement starts before the release is approved, and waiting for approval spends no runner minutes while holding the in-flight mark so later intents wait for the next release.
+      No publish target, release hook or announcement starts before the release is approved, and waiting for approval spends no runner minutes while holding the in-flight mark so later intents wait for the next release. On the GitHub environment path, a missing or unprotected environment fails before tagging or approving so GitHub cannot silently create an unprotected environment and publish without review.
     scenarios:
       environment-path-waits-without-runner:
         steps:
@@ -58,6 +63,11 @@ rules:
           - when: The build and every smoke test succeed, and a new change with an intent merges to the default branch.
           - then: The `approve` job waits for its required reviewers without allocating a runner, nothing is published and no release hook runs.
           - and: The new intent stays pending while the in-flight mark holds the waiting release.
+      missing-or-unprotected-environment-refused:
+        steps:
+          - given: The repository uses the GitHub environment reviewers path naming `production`, and `production` does not exist or has no required reviewers configured.
+          - when: `version.yml` prepares to tag a release, or `release.yml` runs `claim`.
+          - then: The pre-flight check fails with a clear error naming `production`, tags nothing (in `version.yml`) and never reaches `approve`, so GitHub does not create an unprotected environment and nothing publishes.
       service-path-waits-without-runner:
         steps:
           - given: The repository uses the Intentional Release service path.
@@ -67,7 +77,7 @@ rules:
           - and: The new intent stays pending while the in-flight mark holds the waiting release.
   - rule: GitHub decides who acts
     description: >-
-      Only a required reviewer on the GitHub environment path, or a GitHub user with write, maintain or admin access on the service path, can approve, retry dispatch or abandon a release.
+      On the GitHub environment path, only the configured environment's required reviewers can approve production, while anyone with write access to the repository can cancel a waiting run and abandon a release. On the service path, only a GitHub user with write, maintain or admin access can approve, retry dispatch or abandon a release.
     scenarios:
       no-write-access-cannot-approve:
         steps:
@@ -87,7 +97,7 @@ rules:
       abandon-on-environment-path:
         steps:
           - given: The repository uses the GitHub environment reviewers path, and `release.yml` is waiting at `approve` while an intent is pending.
-          - when: Alice rejects the waiting deployment (or cancels the waiting run) and runs `abandon.yml` with the release's version tag.
+          - when: A required reviewer rejects the waiting deployment (or a maintainer with write access cancels the waiting run) and runs `abandon.yml` with the release's version tag.
           - then: Nothing is published, the in-flight mark and claim are deleted, and `version.yml` cuts the pending intent into a newer version.
       abandon-from-service-check:
         steps:
@@ -97,21 +107,26 @@ rules:
           - and: Nothing is published, the in-flight mark and claim are deleted, and `version.yml` cuts the pending intent into a newer version.
       abandon-by-hand-while-service-waits:
         steps:
-          - given: The repository uses the Intentional Release service path, and a release waits for approval.
-          - when: Alice runs `abandon.yml` directly on the default branch with the release's version tag.
+          - given: The repository uses the Intentional Release service path, and a multi-unit release (`app@0.6.0` and `docs@0.2.0`) waits for approval.
+          - when: Alice runs `abandon.yml` directly on the default branch with the secondary version tag `docs@0.2.0`.
           - then: >-
-              `abandon.yml` deletes the in-flight mark and claim, starts `version.yml` for pending intents, and notifies the service so the check run updates to neutral and drops the Approve production button.
+              `abandon.yml` deletes the in-flight mark and claim, starts `version.yml` for pending intents, and notifies the service with both the tag and its resolved release commit SHA so the waiting approval transitions to abandoned and the check run updates to neutral without an Approve production button.
           - and: Even if the service is unreachable when `abandon.yml` runs, abandonment succeeds and any later `promote.yml` dispatch stops at its claim job because the in-flight mark is gone.
   - rule: Approval waits and recovers without rebuilding
     description: >-
-      On the GitHub environment path, a rejection or 30-day expiry fails `approve`, and Re-run failed jobs asks reviewers again for the same staged build. On the service path, waiting does not expire at 30 days, an unconfirmed promotion dispatch holds for a person to retry, and a publish failure in `promote.yml` retries with Re-run failed jobs on the same staged digests without rebuilding or re-approving.
+      On the GitHub environment path, a rejection within GitHub's 30-day re-run window fails `approve`, and Re-run failed jobs asks reviewers again for the same staged build; an approval left waiting past GitHub's 30-day expiry closes GitHub's re-run window, so the maintainer abandons the release with `abandon.yml` and fixes forward. On the service path, waiting does not expire at 30 days, an unconfirmed promotion dispatch holds for a person to retry, and a publish failure in `promote.yml` retries with Re-run failed jobs on the same staged digests without rebuilding or re-approving.
     scenarios:
       environment-rejection-retries:
         steps:
-          - given: The repository uses the GitHub environment reviewers path, and Alice rejects the waiting `approve` job (or GitHub fails it after 30 days).
-          - when: Alice runs Re-run failed jobs on `release.yml` within GitHub's 30-day re-run window.
+          - given: The repository uses the GitHub environment reviewers path, and Alice rejects the waiting `approve` job within 30 days of the run starting.
+          - when: Alice runs Re-run failed jobs on `release.yml`.
           - then: >-
               `build` and `smoke` do not run again, `approve` waits for required reviewers again, and approving it publishes the original staged build.
+      environment-expiry-abandons:
+        steps:
+          - given: The repository uses the GitHub environment reviewers path, and `approve` waited 30 days without review so GitHub failed it after the 30-day re-run window closed.
+          - when: Alice looks to recover the release.
+          - then: Nothing was published, GitHub no longer offers Re-run failed jobs, and Alice runs `abandon.yml` so pending intents cut a newer version.
       service-approval-waits-without-expiry:
         steps:
           - given: The repository uses the Intentional Release service path, and the release waits for approval.
@@ -119,8 +134,8 @@ rules:
           - then: The approval record remains waiting in the service, and pressing Approve production later still dispatches `promote.yml` for the staged build.
       service-unconfirmed-dispatch-holds-for-person:
         steps:
-          - given: Alice pressed Approve production on the service check run, and the service's `workflow_dispatch` call to GitHub timed out without a reply.
-          - when: The dispatch deadline expires.
+          - given: Alice pressed Approve production on the service check run, and the service's `workflow_dispatch` call to GitHub timed out or was interrupted after sending.
+          - when: The dispatch deadline expires or the Durable Object alarm recovers an interrupted send.
           - then: The service does not dispatch `promote.yml` again on its own; it updates the check run to failure with Retry dispatch and Abandon buttons and asks a person to check Actions.
           - and: When Alice presses Retry dispatch, the service dispatches `promote.yml`; if an earlier run had already started and claimed `refs/intentional-release/promote/<sha>`, the second run claims nothing and publishes nothing.
       retry-failed-publish-after-service-approval:

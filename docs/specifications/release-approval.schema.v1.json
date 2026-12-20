@@ -107,13 +107,23 @@
     },
     "abandon-request": {
       "title": "Abandon request",
-      "description": "The body of POST /v1/approvals/abandon, sent best-effort by abandon.yml after clearing the in-flight mark.",
+      "description": "The body of POST /v1/approvals/abandon, sent best-effort by abandon.yml after clearing the in-flight mark. Carries both the version tag passed to abandon.yml and its resolved 40-hex commit SHA so abandoning a multi-unit release by a secondary tag matches the waiting approval.",
       "type": "object",
-      "required": ["release"],
+      "required": ["release", "commit"],
       "properties": {
-        "release": { "$ref": "#/$defs/tag" }
+        "release": { "$ref": "#/$defs/tag" },
+        "commit": { "$ref": "#/$defs/commit-sha" }
       },
-      "examples": [{ "release": "0.6.0" }, { "release": "docs@0.2.0" }]
+      "examples": [
+        {
+          "release": "0.6.0",
+          "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        },
+        {
+          "release": "docs@0.2.0",
+          "commit": "9c1185a5c5e9fc54612808977ee8f548b2258d31"
+        }
+      ]
     },
     "promote-dispatch-inputs": {
       "title": "Promote dispatch inputs",
