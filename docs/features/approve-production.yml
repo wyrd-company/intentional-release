@@ -81,6 +81,12 @@ rules:
     description: >-
       On the GitHub environment path, only the configured environment's required reviewers can approve production, while anyone with write access to the repository can cancel a waiting run and abandon a release. On the service path, only a GitHub user with write, maintain or admin access can approve, retry dispatch or abandon a release.
     scenarios:
+      non-reviewer-admin-cannot-approve-environment:
+        steps:
+          - given: >-
+              The repository uses the GitHub environment reviewers path with Alice as required reviewer and administrator bypass disabled (`can_admins_bypass: false`), and Carol is a repository administrator outside the required-reviewer list.
+          - when: The release waits at `approve` for review.
+          - then: Carol cannot approve or bypass the waiting deployment in GitHub, and only Alice's approval moves the release to production.
       no-write-access-cannot-approve:
         steps:
           - given: The repository uses the Intentional Release service path, and the `Intentional Release` check run shows the release waiting for approval.
