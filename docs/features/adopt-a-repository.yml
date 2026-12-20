@@ -5,7 +5,6 @@ relationships:
     - repository-trust
     - adoption-setup
     - standalone-chain
-    - service-chain
     - release-pull-request
     - stand-in-registry
     - release-hook
@@ -28,29 +27,44 @@ background:
 rules:
   - rule: One chain for every target
     description: >-
-      Whatever publish targets the maintainer names, a GitHub Release, a Homebrew tap, a GitHub Action's major tag, crates.io or npm, the repository releases on the standalone chain, in one workflow run per release, with no service, no level and no App to install. The interview asks nothing about accountability levels or what a bad release could reach.
+      Whatever publish targets the maintainer names, a GitHub Release, a Homebrew tap, a GitHub Action's major tag, crates.io or npm, the repository releases on the standalone chain, keeping one release in flight at a time and waiting inside the run for registries to serve what was published. The interview asks nothing about accountability levels or what a bad release could reach.
     scenarios:
-      adopt-without-the-service:
+      adopt-without-approval:
         steps:
           - given: The maintainer runs the release template on a public repository.
           - when: >-
-              The maintainer names a GitHub Release and a Homebrew tap as publish targets, and a docs workflow as a release hook.
+              The maintainer names a GitHub Release and a Homebrew tap as publish targets, a docs workflow as a release hook, and answers no to requiring approval.
           - then: The interview asks no reach question and no level.
           - and: >-
               The template writes a release workflow that calls the build, the smoke test, each publish and the hook as jobs of one run.
           - and: >-
-              The setup list names the tap's credential and the branch `intentional-release/in-flight` to exempt, and no GitHub App.
+              The setup list names the tap's credential and the branch `intentional-release/in-flight` to exempt, and no GitHub App or environment.
       adopt-with-registries:
         steps:
           - given: The maintainer runs the release template.
-          - when: The maintainer names a GitHub Release, crates.io and npm as publish targets.
-          - then: The interview asks no reach question and no level.
-          - and: The template writes the same one-run chain, whose npm and crates.io jobs wait for each registry inside the run.
+          - when: The maintainer names a GitHub Release, crates.io and npm as publish targets, and answers no to requiring approval.
+          - then: The template writes the one-run chain whose npm and crates.io jobs wait for each registry inside the run.
           - and: >-
               The setup list names a trusted publisher for each crate and package, naming the repository and `release.yml`, and no GitHub App.
+  - rule: Approval is an opt-in choice
+    description: >-
+      The interview asks whether releases require human approval before publishing. Answering yes lets the maintainer choose GitHub environment required reviewers (with no service) or the Intentional Release service (for private repositories on GitHub Free, Pro or Team plans).
+    scenarios:
+      adopt-with-environment-approval:
+        steps:
+          - given: The maintainer runs the release template on a public repository.
+          - when: The maintainer answers yes to requiring approval, chooses GitHub environment reviewers and keeps the default environment name `production`.
+          - then: The template writes one `release.yml` with an `approve` job targeting `production` between smoke tests and publishing, and renders no `promote.yml`.
+          - and: The setup list names creating the `production` GitHub environment with required reviewers, and installs no GitHub App.
+      adopt-with-service-approval:
+        steps:
+          - given: The maintainer runs the release template on a private repository on GitHub Free, Pro or Team, naming npm as a publish target.
+          - when: The maintainer answers yes to requiring approval and chooses the Intentional Release service.
+          - then: The template writes `release.yml` (build, smoke and approval request) and `promote.yml` (publish, hooks, announcement and end).
+          - and: The setup list names installing the Intentional Release GitHub App on the repository and registering `promote.yml` as the npm trusted publisher workflow.
   - rule: Setup follows answers
     description: >-
-      The setup list holds only what the answers call for: each publish target's credential or trusted publisher, the branches the chain pushes, the retention a retry needs, and the changes to each release hook's workflow.
+      The setup list holds only what the answers call for: each publish target's credential or trusted publisher, the branches the chain pushes, the retention a retry needs, the approval environment or GitHub App when approval is enabled, and the changes to each release hook's workflow.
     scenarios:
       setup-for-registries:
         steps:
@@ -62,7 +76,7 @@ rules:
               The setup list names the trusted publisher for each npm package, and artifact and log retention of at least 30 days.
   - rule: Paths are answers
     description: >-
-      The maintainer chooses the path a release takes: whether the version commit lands directly or through a release pull request, on that route whether every pull request must be up to date before it merges, and whether a publish target is smoke tested through a stand-in registry.
+      The maintainer chooses the path a release takes: whether the version commit lands directly or through a release pull request, on that route whether every pull request must be up to date before it merges, whether releases pause for approval and by which path, and whether a publish target is smoke tested through a stand-in registry.
     scenarios:
       adopt-with-required-pull-requests:
         steps:
@@ -108,16 +122,3 @@ rules:
           - then: The release is tagged.
           - and: >-
               The version workflow's summary warns that the workflow does not start for the chain's tags, and that a workflow meant to run for each release is a release hook.
-  - rule: A service-chain repository moves in its next update
-    description: >-
-      A repository an earlier version of the template rendered on the service chain moves to the standalone chain in its next template update. The setup list orders the move so that no run of the old chain publishes after the first release of the new one.
-    scenarios:
-      move-from-the-service-chain:
-        steps:
-          - given: The Intentional CLI's records hold the Tracked level, and it publishes to crates.io and npm through the service chain.
-          - when: The maintainer applies the template again.
-          - then: The interview asks no level, and the template writes the standalone chain.
-          - and: >-
-              The setup list says to add `release.yml` as a crates.io trusted publisher, disable the version workflow, have the operator confirm by hand that the old chain has no release active or queued, any held at a failed step retried or abandoned, and no run of its workflows queued or in progress, merge, set up the in-flight mark and retention, add `release.yml` as an npm trusted publisher within two days of the first release, and enable the version workflow again.
-          - and: >-
-              Once the first release on the standalone chain has published, the setup list says to uninstall the Intentional Release GitHub App and remove what only the service chain used.

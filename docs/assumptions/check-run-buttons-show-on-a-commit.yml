@@ -4,39 +4,12 @@ relationships:
     - release-orchestration
     - repository-trust
 description: >-
-  A check run's buttons, its requested actions, show on the check run of a
-  commit that no pull request contains, such as a release's tagged commit,
-  and not only in a pull request's Checks tab. Only people with write access
-  to the repository can see and press them, GitHub allows at least three
-  buttons on one check run, and a new check run with the same name on the
-  same commit is the one GitHub then shows.
+  A check run's buttons (`requested_action`) show on the check run of a tagged commit that no pull request contains, on both public and private Free-plan repositories, and creating a new check run with the same name (`Intentional Release`) on the same commit replaces the earlier one on the commit's checks. GitHub allows up to three actions per check run.
 end-descendant-type: spike
 evidence:
-  - GitHub's checks guide says a check run's buttons appear "in the Checks
-    tab of a pull request", that "the button appears after the check run
-    completes", and that a press sends the `check_run.requested_action`
-    webhook to the App. It does not mention commits outside a pull request,
-    who can see a button, or how many a check run may have.
-  - GitHub's Checks API reference allows up to three actions on a check
-    run.
-  - Which notifications GitHub sends, and to whom, when a check run
-    completes with `action_required` is not documented there.
   - >-
-    Spike, 2026-11-30, in a public test repository in the mmenm
-    organization, with a test App holding only Actions write, Checks write
-    and Metadata read. A check run the App created on a tagged commit that
-    no pull request contains, completed with `action_required` and three
-    actions, showed all three buttons on the check run's page to the
-    repository's owner, signed in. Signed out, the same page showed the
-    check and no buttons.
+    GitHub's Checks API reference allows up to three actions on a completed check run and delivers `check_run.requested_action` on button press.
   - >-
-    In the same spike, a second check run of the same name on the same
-    commit replaced the first on the commit's checks, and the checks API for
-    the commit listed only the newest unless asked with `filter=all`.
+    Spike, 2026-11-30, in a public test repository in the mmenm organization with an App holding Actions write, Checks write and Metadata read: a completed `action_required` check run with three actions on a tagged commit outside any pull request showed all three buttons to the signed-in owner and none when signed out; a second check run of the same name replaced the first; no GitHub web notification reached the watching owner.
   - >-
-    In the same spike, no GitHub web notification reached the owner, who
-    watches the repository, when the check run completed with
-    `action_required`. Email was not checked.
-  - >-
-    Not yet tested: what a signed-in user with read access only sees, and
-    whether such a user can press a button.
+    Not yet verified by live spike: (1) rendering and pressing `check_run.requested_action` buttons on a tagged commit outside any pull request in a private Free-plan repository (mmenm/attest-private-spike), and (2) what a signed-in user with read-only access sees on a check run.

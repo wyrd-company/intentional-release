@@ -5,4 +5,4 @@ relationships:
     - repository-trust
 title: Standalone chain
 description: >-
-  The release chain the template renders into every repository, in which one workflow run per release calls each step's workflow as a job, waits inside the run for a registry to serve what it published, and keeps one release in flight at a time, with no Intentional Release service. `high-level-overview` in the release workflow templates design describes it.
+  The release chain the template renders into every repository, carrying each release with one release in flight at a time, waiting inside the run for npm and crates.io to serve what it published, and using the Intentional Release service only when a private repository opts into service approval.

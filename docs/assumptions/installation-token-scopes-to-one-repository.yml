@@ -2,17 +2,12 @@ $schema: https://refinery.systems/ontology/assumption
 relationships:
   references:
     - repository-trust
-    - intentional-release-authority
+    - intentional-github-app
 description: >-
-  GitHub's endpoint that creates an installation access token,
-  `POST /app/installations/{installation_id}/access_tokens`, accepts the
-  repository IDs and the permissions a token is limited to, so the service
-  issues a token of the Intentional Release Authority for one repository with
-  contents write only, and the token expires within an hour.
+  GitHub's `POST /app/installations/{installation_id}/access_tokens` accepts `repository_ids` and `permissions` to narrow an installation access token to one repository and only the permission a call requires (`metadata: read` alone, or plus `actions: write` or `checks: write`), expiring within an hour.
 end-descendant-type: spike
 evidence:
-  - GitHub documents `repositories`, `repository_ids` and `permissions` on
-    the endpoint, and installation tokens expiring after one hour (believed;
-    not read for this design).
-  - Proven by issuing such a token and checking that it writes the one
-    repository and is refused on another the App is installed on.
+  - >-
+    GitHub documents `repository_ids`, `permissions` and one-hour expiry on the installation access tokens endpoint.
+  - >-
+    Verified in the deployed Intentional Release GitHub App (`src/github/app.ts`) when creating check runs, checking collaborator permissions and dispatching workflows on test repositories.

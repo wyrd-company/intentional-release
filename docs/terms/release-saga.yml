@@ -1,8 +1,0 @@
-$schema: https://refinery.systems/ontology/term
-relationships:
-  references:
-    - release-orchestration
-title: Release saga
-description: >-
-  Intentional Release's long-running record of one release, from which it
-  decides what step comes next.

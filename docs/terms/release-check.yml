@@ -5,5 +5,4 @@ relationships:
     - repository-trust
 title: Release check
 description: >-
-  The GitHub check run on a release's tagged commit that shows the release's
-  status, and from which a person acts on the release.
+  The `Intentional Release` GitHub check run on a tagged commit, used on the service-approval path to present Approve production, Retry and Abandon actions to users with write access.

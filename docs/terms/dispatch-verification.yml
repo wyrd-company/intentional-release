@@ -1,9 +1,0 @@
-$schema: https://refinery.systems/ontology/term
-relationships:
-  references:
-    - repository-trust
-title: Dispatch verification
-description: >-
-  The check a workflow makes with Intentional Release, at the Tracked level
-  and above, that a step may run for a release, before it does the step's
-  work.

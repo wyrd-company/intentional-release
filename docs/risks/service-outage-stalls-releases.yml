@@ -5,30 +5,14 @@ relationships:
     - release-orchestration
     - repository-trust
 slug: service-outage-stalls-releases
-title: An outage of Intentional Release stalls every release that depends on it
+title: An outage of the approval service pauses private repositories using service approval
 description: >-
-  At every level, a release moves from one step to the next only when
-  Intentional Release receives the step's event and dispatches the next
-  one, and at the Tracked level and above every run checks with the
-  service before it acts. While the
-  service, Cloudflare Workers, Queues or Durable Objects are unavailable, a
-  workflow cannot publish its event, a run cannot pass dispatch verification,
-  and no gate opens, so releases in flight stop and new releases do not start
-  their sagas. A fault in the service's own code that corrupts a saga's
-  state stops that release in the same way.
+  Repositories that opt into the `service` approval path depend on `release.intentional.foo` to accept `POST /v1/approvals`, publish the `Intentional Release` check run and dispatch `promote.yml` after approval. Repositories without approval or using GitHub environment reviewers do not depend on the service and are unaffected.
 categories:
   - operational
   - technical
 likelihood: 2
 impact: 3
 response: >-
-  A release saga is durable state in its Durable Object, and every handler is
-  idempotent, so when the service returns, reminders resume follow-ups without
-  repeating work that completed. A workflow's report job retries sending its
-  event, and fails if the service does not accept it. A reminder reads from
-  GitHub whether each step's working job succeeded, so a step whose event was
-  lost still counts as succeeded. Once the service is back, use Retry on the
-  Intentional Release check to resend the build's event, which carries its staged
-  files. Re-run `version.yml`'s failed report job in GitHub to resend Release
-  Started. That event opens the saga and starts its reminders.
+  Approval state is durable in SQLite inside `RepositoryApprovals`, and `POST /v1/approvals` and webhook deliveries are idempotent. While the service is unavailable, `request-approval` retries and fails cleanly so Re-run failed jobs on `release.yml` resumes once the service returns without rebuilding; pending dispatches and check-run updates resume from Durable Object alarms. Running `abandon.yml` directly in GitHub clears `intentional-release/in-flight` first and treats the service notification as best-effort, so a service outage never blocks abandoning a release.
 status: open

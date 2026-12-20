@@ -5,5 +5,4 @@ relationships:
     - repository-trust
 title: Dispatch
 description: >-
-  A command from Intentional Release to a repository to run the workflow of
-  a release's next step.
+  A GitHub `workflow_dispatch` call that starts a release workflow, such as `version.yml` starting `release.yml`, or the approval service starting `promote.yml` or `abandon.yml`.
