@@ -99,8 +99,7 @@ export type Receipt =
   | { outcome: "refused"; reason: string };
 
 export type VerificationAnswer =
-  | { answer: "run" }
-  | { answer: "stop"; reason: string };
+  { answer: "run" } | { answer: "stop"; reason: string };
 
 /**
  * The release index has not registered the release yet, so the saga gives

@@ -58,12 +58,7 @@ export type RerunOutcome =
  * `missing` is a job the run does not have.
  */
 export type JobState =
-  | "pending"
-  | "success"
-  | "failure"
-  | "cancelled"
-  | "skipped"
-  | "missing";
+  "pending" | "success" | "failure" | "cancelled" | "skipped" | "missing";
 
 /** The state of a step's workflow run, job by job. */
 export interface RunReport {

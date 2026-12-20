@@ -28,12 +28,7 @@ export interface Attempt {
  * `lost` never reaches GitHub; `rate-limited` and `refused` do nothing.
  */
 export type RerunScript =
-  | "started"
-  | "unconfirmed"
-  | "slow"
-  | "lost"
-  | "rate-limited"
-  | "refused";
+  "started" | "unconfirmed" | "slow" | "lost" | "rate-limited" | "refused";
 
 export class AttemptGitHub extends FakeGitHub {
   /** Every run's attempts, oldest first. */
