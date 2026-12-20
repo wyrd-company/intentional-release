@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { describe, test } from "node:test";
+import Ajv2020 from "ajv/dist/2020.js";
+
+const schema = JSON.parse(
+  readFileSync(
+    new URL(
+      "../docs/specifications/release-approval.schema.v1.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+
+const ajv = new Ajv2020({ allErrors: true, strictTypes: false });
+ajv.addSchema(schema);
+
+const validator = (definition) => {
+  const validate = ajv.getSchema(`${schema.$id}#/$defs/${definition}`);
+  assert.ok(validate, `the schema defines ${definition}`);
+  return validate;
+};
+
+const examples = (definition) => schema.$defs[definition].examples ?? [];
+const clone = (value) => structuredClone(value);
+
+const tagCases = [
+  "0.6.0",
+  "v1.2.3",
+  "docs@0.2.0",
+  "crates/core/v1.0.0",
+  "a.lockb",
+  "",
+  "v1:2",
+  "a..b",
+  "x.lock",
+  "releases/v1.lock",
+  "x.lock/y",
+  "a b",
+  ".hidden",
+  "a/.b",
+  "a/",
+  "a.",
+  "a@{b",
+  "a\\b",
+  "a~1",
+  "a^",
+  "a?",
+  "a*",
+  "a[b",
+  "/a",
+  "a//b",
+  "release\u2028/v1.lock",
+  "x\u2029.lock",
+];
+
+describe("release approval schema", () => {
+  test("compiles every definition under JSON Schema 2020-12", () => {
+    for (const definition of Object.keys(schema.$defs)) {
+      validator(definition);
+    }
+  });
+
+  test("every example validates against its definition", () => {
+    let count = 0;
+    for (const [definition, { examples: list = [] }] of Object.entries(
+      schema.$defs,
+    )) {
+      const validate = validator(definition);
+      for (const [index, example] of list.entries()) {
+        count += 1;
+        assert.ok(
+          validate(example),
+          `${definition} example ${index}: ${ajv.errorsText(validate.errors)}`,
+        );
+      }
+    }
+    assert.ok(count > 0, "the schema carries examples");
+  });
+
+  test("every top-level contract type has examples", () => {
+    for (const definition of [
+      "approval-request",
+      "abandon-request",
+      "promote-dispatch-inputs",
+      "abandon-dispatch-inputs",
+      "refusal",
+      "plan-data",
+      "plan",
+      "staged-files",
+      "workflow-provenance",
+    ]) {
+      assert.ok(examples(definition).length > 0, `${definition} has examples`);
+    }
+  });
+
+  test("tag grammar agrees with git check-ref-format", () => {
+    const tag = validator("tag");
+    for (const name of tagCases) {
+      const git = spawnSync("git", ["check-ref-format", `refs/tags/${name}`]);
+      assert.ok(
+        git.status === 0 || git.status === 1,
+        `git check-ref-format ran: ${git.error ?? git.stderr}`,
+      );
+      assert.equal(
+        tag(name),
+        git.status === 0,
+        `tag and git check-ref-format agree on ${JSON.stringify(name)}`,
+      );
+    }
+  });
+});
+
+const approvalRequest = examples("approval-request")[0];
+const promoteInputs = examples("promote-dispatch-inputs")[0];
+const abandonInputs = examples("abandon-dispatch-inputs")[0];
+
+const invalid = [
+  {
+    name: "approval request missing staged digests",
+    definition: "approval-request",
+    message: (({ staged, ...rest }) => rest)(clone(approvalRequest)),
+    path: "",
+    keyword: "required",
+  },
+  {
+    name: "approval request with uppercase commit SHA",
+    definition: "approval-request",
+    message: { ...clone(approvalRequest), commit: "A".repeat(40) },
+    path: "/commit",
+    keyword: "pattern",
+  },
+  {
+    name: "approval request with uppercase staged digest",
+    definition: "approval-request",
+    message: (() => {
+      const m = clone(approvalRequest);
+      m.staged.targets.npm.files[0].sha256 = "E".repeat(64);
+      return m;
+    })(),
+    path: "/staged/targets/npm/files/0/sha256",
+    keyword: "pattern",
+  },
+  {
+    name: "promote dispatch inputs with undeclared extra input",
+    definition: "promote-dispatch-inputs",
+    message: { ...clone(promoteInputs), extra: "nope" },
+    path: "",
+    keyword: "additionalProperties",
+  },
+  {
+    name: "abandon dispatch inputs with undeclared extra input",
+    definition: "abandon-dispatch-inputs",
+    message: { ...clone(abandonInputs), step: "abandon" },
+    path: "",
+    keyword: "additionalProperties",
+  },
+  {
+    name: "refusal with unknown error code",
+    definition: "refusal",
+    message: { error: "teapot", detail: "unknown" },
+    path: "/error",
+    keyword: "enum",
+  },
+  {
+    name: "plan-data carrying release units",
+    definition: "plan-data",
+    message: clone(approvalRequest.plan),
+    path: "/units",
+    keyword: "false schema",
+  },
+  {
+    name: "plan with action major-tag target missing tag",
+    definition: "plan",
+    message: (() => {
+      const plan = clone(approvalRequest.plan);
+      plan.targets.action = {
+        kind: "github-action-major-tag",
+        release_unit: "truename",
+        follows: [],
+        consumer_path: {},
+      };
+      return plan;
+    })(),
+    path: "/targets/action/consumer_path",
+    keyword: "required",
+  },
+  {
+    name: "abandon request with colon in tag",
+    definition: "abandon-request",
+    message: { release: "release:0.6.0" },
+    path: "/release",
+    keyword: "pattern",
+  },
+];
+
+describe("release approval schema refuses", () => {
+  for (const { name, definition, message, path, keyword } of invalid) {
+    test(name, () => {
+      const validate = validator(definition);
+      assert.equal(validate(message), false, "the message is refused");
+      const reported = validate.errors.map(
+        (error) => `${error.instancePath} ${error.keyword}`,
+      );
+      assert.ok(
+        validate.errors.some(
+          (error) => error.instancePath === path && error.keyword === keyword,
+        ),
+        `expected ${path} ${keyword}, got ${reported.join(", ")}`,
+      );
+    });
+  }
+});
