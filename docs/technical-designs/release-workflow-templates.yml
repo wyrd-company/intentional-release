@@ -360,7 +360,7 @@ proposed-design:
   template-updates: |-
     A template update arrives as a Toha pull request of changed workflow files. A release's run calls the workflow files of its tagged commit, so an update merged while a release is in flight changes nothing in that release, and only `version.yml`, `release.yml` and `abandon.yml`, which are dispatched, need to stay on the default branch at their paths. The update removes a workflow the interview's answers no longer call for when the repository never changed it; one the repository changed stays on the default branch until a person removes it.
 
-    A repository that an earlier version of the template rendered on the service chain, whose `.toha.json` records a `level`, moves to the standalone chain in the update that brings this version, as the Intentional CLI does. Its re-answered interview drops the level and the reach questions, which this version does not ask. The old chain and the standalone chain must not both publish, so the update's setup list says, in order:
+    For repositories moving from the service chain, `release-chain@0.2.0` (`ca079fa`) carried a one-time move checklist in its setup list. The hidden `level` question and move steps were retired after `0.2.0` (`c8a2ab6`). The checklist ordered the move so the old chain and the standalone chain could not both publish:
 
     1. On crates.io, add a trusted publisher naming `release.yml` to each crate, beside the one naming `publish-crates-io.yml`, so a release on either chain can publish.
     2. Disable `version.yml`, in the Actions tab or with `gh workflow disable version.yml`, and wait until no run of it is queued or in progress.
