@@ -127,57 +127,6 @@ export const render = (
   return { exit: toha.status, result, root, target, read, text };
 };
 
-// Updates the repository given from its record of an earlier run, on Toha's
-// person route, from the template, or the copy of it given, and returns Toha's
-// exit status and what it printed. Toha 0.5.1's scripted update returns no
-// after-apply message (wyrd-company/toha#115), so a test of the setup an
-// update lists reads it here. root holds the earlier run's record.
-export const updatedAsPerson = (target, { templateCopy = template, root }) => {
-  const toha = spawnSync("toha", ["apply", templateCopy, target, "--update"], {
-    input: "",
-    env: isolated(root),
-    encoding: "utf8",
-  });
-  assert.ifError(toha.error);
-  return { exit: toha.status, output: `${toha.stdout}${toha.stderr}` };
-};
-
-// Updates the repository given as updatedAsPerson does, but answers the
-// interview again with the answers given, on Toha's staged route: stage the
-// update with --reanswer, continue with the answers, then apply on the person
-// route, which prints the after-apply message.
-export const reansweredAsPerson = (
-  target,
-  answers,
-  { templateCopy = template, root },
-) => {
-  const toha = (args, input = "") => {
-    const result = spawnSync("toha", args, {
-      input,
-      env: isolated(root),
-      encoding: "utf8",
-    });
-    assert.ifError(result.error);
-    return result;
-  };
-  const staged = toha([
-    "stage",
-    templateCopy,
-    target,
-    "--update",
-    "--reanswer",
-    "--async",
-  ]);
-  assert.equal(staged.status, 4, `${staged.stdout}${staged.stderr}`);
-  const answered = toha(
-    ["continue", target, "-"],
-    JSON.stringify({ template: templateCopy, answers }),
-  );
-  assert.equal(answered.status, 0, `${answered.stdout}${answered.stderr}`);
-  const applied = toha(["apply", target]);
-  return { exit: applied.status, output: `${applied.stdout}${applied.stderr}` };
-};
-
 // Checks the workflows rendered in the folder given with actionlint, which
 // also runs ShellCheck on their run: scripts. actionlint 1.7.12 does not know
 // the concurrency key queue, which standalone workflows set and GitHub
