@@ -52,7 +52,8 @@ rules:
         steps:
           - given: A multi-unit repository uses the Intentional Release service path with a GitHub Release target for unit `app` and a release hook for unit `docs`.
           - when: A release carrying only `docs` runs `release.yml`, so the `smoke-github-release` job is skipped.
-          - then: `request-approval` still runs after `build`, creates the `Intentional Release` check run offering Approve production and Abandon, and holds the release until approved or abandoned.
+          - then: >-
+              `request-approval` still runs after `build`, creates the `Intentional Release` check run offering Approve production and Abandon, and holds the release until approved or abandoned.
   - rule: Nothing reaches production first
     description: >-
       No publish target, release hook or announcement starts before the release is approved, and waiting for approval spends no runner minutes while holding the in-flight mark so later intents wait for the next release. On the GitHub environment path, a missing or unprotected environment fails before tagging or approving so GitHub cannot silently create an unprotected environment and publish without review.
@@ -66,7 +67,8 @@ rules:
       missing-or-unprotected-environment-refused:
         steps:
           - given: The repository uses the GitHub environment reviewers path naming `production`, and `production` does not exist or has no required reviewers configured.
-          - when: `version.yml` prepares to tag a release, or `release.yml` runs `claim`.
+          - when: >-
+              `version.yml` prepares to tag a release, or `release.yml` runs `claim`.
           - then: The pre-flight check fails with a clear error naming `production`, tags nothing (in `version.yml`) and never reaches `approve`, so GitHub does not create an unprotected environment and nothing publishes.
       service-path-waits-without-runner:
         steps:
