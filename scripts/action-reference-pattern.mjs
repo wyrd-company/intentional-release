@@ -68,7 +68,8 @@ const owner = "[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*";
 const local = String.raw`\./(?:${segment}(?:/${segment})*/?)?`;
 const remote = `${owner}/${segment}(?:/${segment})*@${ref}`;
 
-export const actionReference = `^(?:${local}|${remote})$`;
+// Optional recipes use the empty string. Required questions reject it.
+export const actionReference = `^(?:${local}|${remote})?$`;
 
 // A branch name, as the rehearsal's default branch answer takes it: a ref
 // by the rules above. Git also refuses a branch named HEAD or beginning

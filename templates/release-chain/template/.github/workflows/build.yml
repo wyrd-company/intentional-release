@@ -230,7 +230,51 @@ jobs:
       - uses: actions/setup-node@{{ actions["setup-node"] }}
         if: contains(fromJSON(env.TARGETS), 'npm')
         with:
-          node-version: {{ node_version | tojson }}
+          node-version: {{ (npm_node_version if npm_node_version else node_version) | tojson }}
+{%- if npm_build_recipe %}
+      - name: Create the npm recipe output directory
+        if: contains(fromJSON(env.TARGETS), 'npm')
+        run: mkdir -- "$RUNNER_TEMP/npm-build"
+      - name: Build and pack the npm packages
+        if: contains(fromJSON(env.TARGETS), 'npm')
+        uses: {{ npm_build_recipe | tojson }}
+        with:
+          version: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ npm_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          output-directory: ${{ runner.temp }}/npm-build{% endraw %}
+      - name: Collect the npm recipe tarballs
+        if: contains(fromJSON(env.TARGETS), 'npm')
+        env:
+          PACKAGES: {{ npm_packages | tojson | tojson }}
+          VERSION: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ npm_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+        run: |
+          output="$RUNNER_TEMP/npm-build"
+          filenames="$(jq -r --arg version "$VERSION" '
+            .[] | ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"
+          ' <<<"$PACKAGES")"
+          declare -A expected=()
+          while IFS= read -r name; do
+            if [[ -n "${expected[$name]:-}" ]]; then
+              echo "::error::More than one npm package maps to $name."
+              exit 1
+            fi
+            expected["$name"]=1
+            if [[ ! -f "$output/$name" || -L "$output/$name" ]]; then
+              echo "::error::The npm build recipe must write the tarball $name."
+              exit 1
+            fi
+          done <<<"$filenames"
+          shopt -s nullglob dotglob globstar
+          tarballs=("$output"/**/*.tgz)
+          for tarball in "${tarballs[@]}"; do
+            name="${tarball#"$output"/}"
+            if [[ -z "${expected[$name]:-}" ]]; then
+              echo "::error::The npm build recipe wrote an unexpected tarball: $name."
+              exit 1
+            fi
+          done
+          mkdir -- "$STAGED/npm"
+          cp -- "${tarballs[@]}" "$STAGED/npm/"
+{%- else %}
       - name: Pack the npm packages
         # Each package's folder is the folder of its package.json, which the
         # release model's npm projection names.
@@ -248,6 +292,7 @@ jobs:
             ' .intentional/release-model.json)"
             npm pack "./$folder" --pack-destination "$STAGED/npm"
           done < <(jq --raw-output '.[]' <<<"$PACKAGES")
+{%- endif %}
 {%- endif %}
 {%- if 'ghcr' in targets %}
       - name: Download the staged container image descriptor

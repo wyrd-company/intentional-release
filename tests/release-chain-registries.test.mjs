@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { startRegistry } from "./fixtures/release-chain/registry.mjs";
 import {
   actionlint,
@@ -315,8 +316,8 @@ const packNpm = async (packages, version) => {
 };
 
 const npmPackages = ["@fixture/one", "@fixture/two"];
-const npmRelease = async (registry, { version = "0.1.0" } = {}) => {
-  const tarballs = await packNpm(npmPackages, version);
+const npmRelease = async (registry, { version = "0.1.0", tarballs } = {}) => {
+  tarballs ??= await packNpm(npmPackages, version);
   const cwd = checkout({
     npm: {
       kind: "npm",
@@ -346,6 +347,112 @@ const npmRelease = async (registry, { version = "0.1.0" } = {}) => {
 };
 const accepted = (registry) =>
   registry.log.filter((line) => line.startsWith("npm accepted"));
+
+test("stages, smoke tests and publishes the tarballs from a custom npm recipe", async () => {
+  const recipe = "./.github/actions/build-npm";
+  const nodeVersion = "26.14.0";
+  const { target: cwd } = applied({
+    release_model: intentionalModel,
+    targets: ["npm"],
+    npm_unit: "intentional-docs",
+    npm_packages: npmPackages,
+    npm_build_recipe: recipe,
+    npm_node_version: nodeVersion,
+  });
+  cpSync(fixturePath("registry/npm-build"), join(cwd, recipe), {
+    recursive: true,
+  });
+  cpSync(fixturePath("registry/npm"), join(cwd, "packages"), {
+    recursive: true,
+  });
+  actionlint(cwd);
+  const jobs = (name) => yaml(join(cwd, ".github/workflows", name)).jobs;
+  const prepare = jobs("build.yml").prepare;
+  const smoke = jobs("smoke.yml").npm;
+  const publish = jobs("publish-npm.yml").publish;
+  for (const job of [prepare, smoke, publish]) {
+    const setup = job.steps.find((step) =>
+      step.uses?.startsWith("actions/setup-node@"),
+    );
+    assert.equal(setup.with["node-version"], nodeVersion);
+  }
+  assert.deepEqual(prepare.permissions, { contents: "read" });
+  assert.equal(publish.permissions["id-token"], "write");
+  const step = prepare.steps.find((step) => step.uses === recipe);
+  const version = "0.2.0-beta.1";
+  const versionInput = `\${{ fromJSON(steps.describe.outputs.versions)['intentional-docs'] }}`;
+  assert.deepEqual(step.with, {
+    version: versionInput,
+    "output-directory": `\${{ runner.temp }}/npm-build`,
+  });
+  const collect = prepare.steps.find(
+    (step) => step.name === "Collect the npm recipe tarballs",
+  );
+  assert.equal(collect.env.VERSION, versionInput);
+  assert.equal(collect.if, step.if);
+  assert.ok(prepare.steps.indexOf(step) < prepare.steps.indexOf(collect));
+
+  const runner = mkdtempSync(join(scratch, "npm-recipe-"));
+  const output = step.with["output-directory"].replace(
+    `\${{ runner.temp }}`,
+    runner,
+  );
+  const directory = join(runner, "prepared-release/files");
+  mkdirSync(directory, { recursive: true });
+  const bash = (script, more = {}) =>
+    exec("bash", ["-eo", "pipefail", "-c", script], {
+      cwd,
+      env: { RUNNER_TEMP: runner, VERSION: version, ...more },
+    });
+  const create = prepare.steps.find(
+    (step) => step.name === "Create the npm recipe output directory",
+  );
+  succeeded(await bash(create.run));
+  const [{ run }] = yaml(join(cwd, recipe, "action.yml")).runs.steps;
+  succeeded(await bash(run, { OUTPUT_DIRECTORY: output }));
+  succeeded(
+    await bash(collect.run, {
+      ...collect.env,
+      STAGED: directory,
+      VERSION: version,
+    }),
+  );
+
+  const tarballs = join(directory, "npm");
+  const staged = join(runner, "staged");
+  cpSync(tarballs, staged, { recursive: true });
+  const { stagedFiles } = await import(
+    pathToFileURL(
+      join(cwd, ".github/actions/intentional-release/stage/index.mjs"),
+    )
+  );
+  const manifest = stagedFiles(directory).npm.map(({ name, sha256 }) => ({
+    name,
+    sha256,
+  }));
+  const check = jobs("smoke.yml").download.steps.find((step) =>
+    step.run?.includes("/staged/check-files.sh"),
+  );
+  succeeded(
+    await bash(check.run, {
+      STAGED: JSON.stringify({ targets: { npm: { files: manifest } } }),
+    }),
+  );
+  succeeded(await bash(smoke.steps.at(-1).run));
+
+  const registry = await startRegistry({ delay: 0 });
+  try {
+    const release = await npmRelease(registry, { version, tarballs });
+    succeeded(await release.publish());
+    succeeded(await release.served());
+    assert.deepEqual(accepted(registry), [
+      "npm accepted @fixture/one@0.2.0-beta.1",
+      "npm accepted @fixture/two@0.2.0-beta.1",
+    ]);
+  } finally {
+    await registry.close();
+  }
+});
 
 describe("the npm publisher, against a registry that lists a version after it accepts it", () => {
   test("publishes each package in order with its tag, and served waits until npm lists and serves it", async () => {

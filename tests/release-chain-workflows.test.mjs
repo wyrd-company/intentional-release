@@ -1385,7 +1385,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "be492c6cc40f2b7c86f29397322c8c6f5b83057de8302f7e4fd2324af2d00320",
+    "2acbb94a7f5d641def353546b06731d9709c9fd652942af83cc440a8e5d386f9",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1453,7 +1453,7 @@ const reviewedTemplate = {
   "template/.github/workflows/version.yml":
     "dbb61d340a408afb67d6ca70888fe1a8a0259db90e8a59ea34534392210d7cfb",
   "template/.github/workflows/build.yml":
-    "189eca3a31393e718a516e63b09126a1d11f95374c2555609124ebc310ef3ff2",
+    "b46ebb3df21e6750e437d7beac963e54c5ac1843e0f9ded56a51be7424d5041b",
   "template/.github/workflows/release.yml":
     "f9d4c1981f449f67545f11266fb009d8df20471646571684fd466ee0f80e1653",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
@@ -1463,7 +1463,7 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "cf74d349084f221d493a87bf5205dc932f06d9048852ac31da01d1e6152b33f2",
+    "3cd95bfc730ddad825fc7fb46dbf125e69305b4382e0d41052f801733ee48e90",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
     "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
@@ -1489,7 +1489,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
     "89a1c1fc58efd76b75da33739e4409d60657e41c1be3f598d65a388949b5623e",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "bec24a392820a8e7bcfb524ce474d61092ca05800db155ebfa1ed8e887684a34",
+    "f3bfa203468c483a1e9595da6ee842b0029dcdeda4ac3dc3de6813d0202c51e0",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -1632,6 +1632,15 @@ const actions = ".github/actions/intentional-release";
 describe("the OIDC tokens the rendered workflows can mint", () => {
   test("are held only by the jobs listed, and the reviewed ones run nothing from outside the template", () => {
     assert.deepEqual(tokenInventory(renderedEveryWorkflow()), listedInventory);
+  });
+
+  test("keep the npm build recipe out of the jobs that can mint OIDC tokens", () => {
+    const rendered = renderIntentional({
+      ...everyWorkflowAnswers,
+      npm_build_recipe: "./.github/actions/build-npm",
+      npm_node_version: "26.14.0",
+    });
+    assert.deepEqual(tokenInventory(rendered), listedInventory);
   });
 
   test("isolate OIDC grants to template-owned code on both approval paths", () => {
@@ -4646,6 +4655,54 @@ describe("build.yml's packages", () => {
       unknown.stderr,
       /names 0 package\.json files for @example\/other/,
     );
+  });
+
+  test("refuses missing, wrong-version and unexpected npm recipe tarballs before staging", () => {
+    const rendered = renderIntentional({
+      ...intentionalAnswers,
+      npm_build_recipe: "./.github/actions/build-npm",
+      npm_packages: ["@example/app", "helper"],
+    });
+    const script = stepScript(
+      rendered.text(".github/workflows/build.yml"),
+      "Collect the npm recipe tarballs",
+    );
+    const app = "example-app-1.2.3.tgz";
+    const helper = "helper-1.2.3.tgz";
+    for (const { files, message } of [
+      { files: [app], message: `must write the tarball ${helper}` },
+      {
+        files: [app, "helper-1.2.2.tgz"],
+        message: `must write the tarball ${helper}`,
+      },
+      {
+        files: [app, helper, "extra-1.2.3.tgz"],
+        message: "unexpected tarball: extra-1.2.3.tgz",
+      },
+      {
+        files: [app, helper, "nested/extra-1.2.3.tgz"],
+        message: "unexpected tarball: nested/extra-1.2.3.tgz",
+      },
+    ]) {
+      const runner = mkdtempSync(join(scratch, "npm-recipe-"));
+      const output = join(runner, "npm-build");
+      mkdirSync(join(output, "nested"), { recursive: true });
+      const staged = join(runner, "staged");
+      mkdirSync(staged);
+      for (const file of files) writeFileSync(join(output, file), "tarball");
+      const result = run("bash", ["-eo", "pipefail", "-c", script], {
+        cwd: rendered.target,
+        env: {
+          RUNNER_TEMP: runner,
+          STAGED: staged,
+          PACKAGES: JSON.stringify(["@example/app", "helper"]),
+          VERSION: "1.2.3",
+        },
+      });
+      assert.equal(result.status, 1, files.join(", "));
+      assert.ok(result.stdout.includes(message), result.stdout + result.stderr);
+      assert.equal(existsSync(join(staged, "npm")), false);
+    }
   });
 });
 

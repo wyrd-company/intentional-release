@@ -92,7 +92,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@{{ actions["setup-node"] }}
         with:
-          node-version: {{ node_version | tojson }}
+          node-version: {{ (npm_node_version if npm_node_version else node_version) | tojson }}
           package-manager-cache: false
       - name: Install the npm client for trusted publishing
         working-directory: {% raw %}${{ runner.temp }}{% endraw %}
