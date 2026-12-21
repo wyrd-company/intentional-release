@@ -322,7 +322,8 @@
             "crates-io",
             "homebrew",
             "github-action-major-tag",
-            "ghcr"
+            "ghcr",
+            "devcontainer-feature"
           ]
         },
         "release_unit": { "$ref": "#/$defs/name" },
@@ -382,6 +383,31 @@
                     "type": "string",
                     "maxLength": 128,
                     "pattern": "^(?!ghcr\\.io/)[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "devcontainer-feature" } }
+          },
+          "then": {
+            "properties": {
+              "consumer_path": {
+                "required": ["registry", "namespace", "feature_id"],
+                "properties": {
+                  "registry": { "const": "ghcr.io" },
+                  "namespace": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "pattern": "^(?!ghcr\\.io/)[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+$"
+                  },
+                  "feature_id": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"
                   }
                 }
               }

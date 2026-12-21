@@ -673,6 +673,24 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
           body.plan.workflows["published:action"] = "publish-action.yml";
         }),
       ],
+      [
+        "devcontainer-feature namespace carrying the registry",
+        withPlan((body) => {
+          body.plan.targets["devcontainer-feature"] = {
+            kind: "devcontainer-feature",
+            release_unit: "truename",
+            follows: ["npm"],
+            consumer_path: {
+              registry: "ghcr.io",
+              namespace: "ghcr.io/wyrd-company/truename-features",
+              feature_id: "truename",
+            },
+          };
+          body.plan.workflows["smoked:devcontainer-feature"] = "smoke.yml";
+          body.plan.workflows["published:devcontainer-feature"] =
+            "publish-devcontainer-feature.yml";
+        }),
+      ],
     ];
 
     // Construct a request under 64 KiB raw JSON whose JSON-escaped promote.yml
@@ -738,6 +756,42 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
     assert.equal(
       validateApprovalRequest(prefixedAction, prefixedAction.commit).ok,
       true,
+    );
+
+    // A Dev Container Feature that follows npm keeps its consumer path, less
+    // the members promote.yml does not read.
+    const featurePath = {
+      registry: "ghcr.io",
+      namespace: "wyrd-company/truename-features",
+      feature_id: "truename",
+    };
+    const feature = {
+      kind: "devcontainer-feature",
+      release_unit: "truename",
+      follows: ["npm"],
+    };
+    const withFeature = withPlan((body) => {
+      body.plan.targets["devcontainer-feature"] = {
+        ...feature,
+        consumer_path: { ...featurePath, extra_cp: "ignored" },
+      };
+      body.plan.workflows["smoked:devcontainer-feature"] = "smoke.yml";
+      body.plan.workflows["published:devcontainer-feature"] =
+        "publish-devcontainer-feature.yml";
+      body.staged.targets["devcontainer-feature"] = {
+        files: [
+          {
+            name: "intentional-release-devcontainer-feature.json",
+            sha256: "a".repeat(64),
+          },
+        ],
+      };
+    });
+    const accepted = validateApprovalRequest(withFeature, withFeature.commit);
+    assert.equal(accepted.ok, true);
+    assert.deepEqual(
+      JSON.parse(accepted.value.planJson).targets["devcontainer-feature"],
+      { ...feature, consumer_path: featurePath },
     );
 
     // Unrecognized nested members are stripped so normalized planJson and stagedJson match.

@@ -71,7 +71,9 @@ jobs:
       contents: write # stages the files on the draft GitHub Release
       id-token: write # attests the staged files' build provenance in a public repository
       attestations: write
-{%- if 'ghcr' in targets %}
+{%- if 'devcontainer-feature' in targets %}
+      packages: write # pushes candidate artifacts and OCI build provenance to GHCR
+{%- elif 'ghcr' in targets %}
       packages: write # pushes candidate images and OCI build provenance to GHCR
 {%- endif %}
     uses: ./.github/workflows/build.yml
@@ -97,7 +99,9 @@ jobs:
 {%- else %}
       contents: read # An Action that installs nothing from the GitHub Release reads no draft.
 {%- endif %}
-{%- if 'ghcr' in targets %}
+{%- if 'devcontainer-feature' in targets %}
+      packages: read # pulls candidate artifacts from GHCR for smoke testing.
+{%- elif 'ghcr' in targets %}
       packages: read # pulls candidate container images from GHCR for smoke testing.
 {%- endif %}
     uses: ./.github/workflows/smoke.yml
@@ -333,6 +337,9 @@ jobs:
 {%- endif %}
 {%- if target.kind == "ghcr" %}
       packages: write # tags the verified container digest on GHCR
+{%- endif %}
+{%- if target.kind == "devcontainer-feature" %}
+      packages: write # tags the verified Feature and collection digests on GHCR
 {%- endif %}
     uses: ./.github/workflows/publish-{{ target.name }}.yml
     with:{% raw %}

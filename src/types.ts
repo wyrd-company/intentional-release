@@ -15,7 +15,8 @@ export interface PlanTarget {
     | "crates-io"
     | "homebrew"
     | "github-action-major-tag"
-    | "ghcr";
+    | "ghcr"
+    | "devcontainer-feature";
   release_unit: string;
   follows: string[];
   consumer_path: Record<string, unknown>;

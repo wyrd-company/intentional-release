@@ -239,6 +239,25 @@ export const planProblems = (plan, releaseUnits) => {
         problems.push(`${name} has invalid GHCR image ${image}`);
       }
     }
+    if (target.kind === "devcontainer-feature") {
+      const {
+        registry,
+        namespace,
+        feature_id: id,
+      } = target.consumer_path ?? {};
+      if (registry !== "ghcr.io") {
+        problems.push(`${name} has invalid Feature registry ${registry}`);
+      }
+      if (typeof namespace !== "string" || !ghcrImage.test(namespace)) {
+        problems.push(`${name} has invalid Feature namespace ${namespace}`);
+      }
+      if (
+        typeof id !== "string" ||
+        !/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(id)
+      ) {
+        problems.push(`${name} has invalid Feature ID ${id}`);
+      }
+    }
     for (const followed of target.follows) {
       if (followed === name || !(followed in plan.targets)) {
         problems.push(`${name} follows ${followed}, which is no other target`);
