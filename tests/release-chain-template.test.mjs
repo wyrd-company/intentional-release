@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
@@ -10,6 +10,7 @@ import {
   intentionalAnswers,
   intentionalModel,
   render,
+  scratch,
   setupList,
   template,
   templateActions,
@@ -129,7 +130,8 @@ const intentionalFiles = [
   ".github/workflows/version.yml",
 ];
 
-// The Intentional pin in template.yml, read here so a pin update needs no test change.
+// The Intentional pin and declared version in template.yml, read here so a
+// pin or release bump needs no test change.
 const intentionalPin = JSON.parse(
   execFileSync(
     "yq",
@@ -138,6 +140,11 @@ const intentionalPin = JSON.parse(
       encoding: "utf8",
     },
   ),
+);
+const templateVersion = JSON.parse(
+  execFileSync("yq", ["-o=json", ".version", join(template, "template.yml")], {
+    encoding: "utf8",
+  }),
 );
 // The recorded CLI's setup: the line, Renovate's preset, and the Action to
 // allow.
@@ -210,13 +217,128 @@ describe("release chain template", () => {
     );
   });
 
-  test("records the answers in .toha.json", () => {
+  test("records the answers and declared template version in .toha.json", () => {
     const run = applied(withModel(intentionalAnswers));
-    const [application] = run.read(".toha.json").applications;
+    const record = run.read(".toha.json");
+    assert.equal(
+      record.$schema,
+      "https://wyrd.foo/toha/schemas/applied-record/2",
+    );
+    const [application] = record.applications;
     assert.equal(application.template, template);
+    assert.equal(application.template_version, templateVersion);
     for (const [id, answer] of Object.entries(intentionalAnswers)) {
       assert.deepEqual(application.answers[id], answer, id);
     }
+  });
+
+  test("upgrades .toha.json template_version on newer template and refuses downgrades", () => {
+    const gitHome = mkdtempSync(join(scratch, "git-home-"));
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: join(gitHome, "gitconfig"),
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+    writeFileSync(
+      gitEnv.GIT_CONFIG_GLOBAL,
+      "[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n",
+    );
+    const git = (repo, ...args) =>
+      execFileSync("git", ["-C", repo, ...args], {
+        env: gitEnv,
+        encoding: "utf8",
+      });
+
+    // Toha updates from a template's recorded Git revision, so host the
+    // template copy in a local Git repository. Start from an unversioned
+    // application (line 1, as Toha 0.5.1 wrote), then advance to 0.2.0,
+    // upgrade to 0.3.0, and verify that downgrading back to 0.2.0 fails.
+    const copy = mkdtempSync(join(scratch, "template-version-"));
+    cpSync(template, copy, { recursive: true });
+    const manifest = join(copy, "template.yml");
+    execFileSync("yq", ["-i", "del(.version)", manifest], { encoding: "utf8" });
+    git(copy, "init", "--quiet");
+    git(copy, "add", "-A");
+    git(copy, "commit", "-qm", "unversioned");
+    const source = `file://${copy}`;
+
+    const first = applied(withModel(intentionalAnswers), {
+      templateCopy: source,
+    });
+    assert.equal(
+      first.read(".toha.json").$schema,
+      "https://wyrd.foo/toha/schemas/applied-record/1",
+    );
+    assert.equal(
+      Object.hasOwn(
+        first.read(".toha.json").applications[0],
+        "template_version",
+      ),
+      false,
+    );
+    git(first.target, "add", "-A");
+    git(first.target, "commit", "-qm", "adopt unversioned");
+
+    // Add a version declaration to the template and update the target.
+    execFileSync("yq", ["-i", '.version = "0.2.0"', manifest], {
+      encoding: "utf8",
+    });
+    git(copy, "commit", "-qam", "declare 0.2.0");
+    const adoptedVersion = applied(withModel(intentionalAnswers), {
+      templateCopy: source,
+      target: first.target,
+      root: first.root,
+      update: true,
+    });
+    const adoptedRecord = adoptedVersion.read(".toha.json");
+    assert.equal(
+      adoptedRecord.$schema,
+      "https://wyrd.foo/toha/schemas/applied-record/2",
+    );
+    assert.equal(adoptedRecord.applications[0].template_version, "0.2.0");
+    git(first.target, "add", "-A");
+    git(first.target, "commit", "-qm", "update to 0.2.0");
+
+    // Upgrading to a higher version succeeds and advances template_version.
+    execFileSync("yq", ["-i", '.version = "0.3.0"', manifest], {
+      encoding: "utf8",
+    });
+    git(copy, "commit", "-qam", "release 0.3.0");
+    const upgraded = applied(withModel(intentionalAnswers), {
+      templateCopy: source,
+      target: first.target,
+      root: first.root,
+      update: true,
+    });
+    assert.equal(
+      upgraded.read(".toha.json").applications[0].template_version,
+      "0.3.0",
+    );
+    git(first.target, "add", "-A");
+    git(first.target, "commit", "-qm", "update to 0.3.0");
+
+    // Attempting to update back to a lower version is refused as a downgrade.
+    execFileSync("yq", ["-i", '.version = "0.2.0"', manifest], {
+      encoding: "utf8",
+    });
+    git(copy, "commit", "-qam", "downgrade to 0.2.0");
+    const downgraded = render(withModel(intentionalAnswers), {
+      templateCopy: source,
+      target: first.target,
+      root: first.root,
+      update: true,
+    });
+    assert.notEqual(downgraded.exit, 0);
+    assert.equal(downgraded.result.status, "error");
+    assert.match(downgraded.result.message, /downgrade|0\.3\.0.*0\.2\.0/i);
+    assert.equal(
+      downgraded.read(".toha.json").applications[0].template_version,
+      "0.3.0",
+    );
   });
 
   test("lists the setup Intentional's answers call for", () => {

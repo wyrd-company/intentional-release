@@ -22,14 +22,18 @@ release-units:
       primary:
         role: primary
         template: '{id}@{version}'
-  # The release chain template in templates/release-chain/, which adopters pin
-  # by commit. It has no manifest to project into, so its version is its tag
-  # alone. The unit's path is templates/, not the template's own folder,
-  # because the template's tests fingerprint every file in that folder, so its
-  # changelog is templates/CHANGELOG.md.
+  # The release chain template in templates/release-chain/, whose version lives
+  # in templates/release-chain/template.yml. The unit's path is templates/, not
+  # the template's own folder, because the template's tests fingerprint every
+  # file in that folder, so its changelog is templates/CHANGELOG.md.
   release-chain:
     path: templates
     release-record: none
+    projections:
+      - adapter: yaml
+        file: release-chain/template.yml
+        pointer: /version
+        mode: committed
     tags:
       primary:
         role: primary

@@ -1160,6 +1160,8 @@ const pinShapes = {
   action: /^[0-9a-f]{40}( # [\w. -]+)?$/,
   digest: /^[0-9a-f]{64}$/,
   version: /^\d+(\.\d+){0,2}$/,
+  semver:
+    /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(\+[0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*)?$/,
 };
 const pinsIn = (data) =>
   [
@@ -1362,8 +1364,9 @@ const mintsToken = (workflow, job) => {
 // folder, over its path and content: what the jobs above can run, since
 // every action, script and workflow they use is one of these files. A
 // change to any of them fails the test below until the new content is read
-// and its digest updated here. template.yml's is taken without its pins,
-// so a new first value for the recorded CLI changes none of them.
+// and its digest updated here. template.yml's is taken without its declared
+// version and pins, so a release bump or new first value for the recorded
+// CLI changes none of them.
 const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
@@ -1472,13 +1475,25 @@ const reviewedTemplate = {
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 // template.yml as the template reads it, without the values automation
-// changes, at the places they are declared: each pin, which must have a
-// pin's shape. Everything else in it decides what the template renders: the
+// changes, at the places they are declared: its declared SemVer version
+// (written by Intentional on release) and each pin, each checked against
+// its shape. Everything else in it decides what the template renders: the
 // repository of the Intentional Action and
 // the compatibility line and minimum its pin is checked against, the files
 // copied without Jinja, the hook workflows and the interview.
 const templateConfiguration = (copy) => {
   const configuration = readYaml(join(copy, "template.yml"), ".");
+  assert.equal(
+    typeof configuration.version,
+    "string",
+    "template.yml declares version as a string",
+  );
+  assert.match(
+    configuration.version,
+    pinShapes.semver,
+    "template.yml declares version",
+  );
+  delete configuration.version;
   const { data } = configuration;
   for (const { path } of pinsIn(data))
     delete path.slice(0, -1).reduce((at, key) => at[key], data)[path.at(-1)];
@@ -1486,8 +1501,8 @@ const templateConfiguration = (copy) => {
 };
 
 // The fingerprint of each file of the template, or of the copy given, by
-// its path in the template's folder: template.yml without its pins, and
-// every other file as it is.
+// its path in the template's folder: template.yml without its declared
+// version and pins, and every other file as it is.
 const templateFingerprints = (copy = template) =>
   Object.fromEntries(
     filesIn(copy).map((path) => [
@@ -1657,6 +1672,9 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
 
   test("keep the same jobs and fingerprints when the template's pins change", () => {
     for (const change of [
+      // A release version bump written by Intentional, including prereleases.
+      '.version = "9.8.7"',
+      '.version = "1.0.0-beta.1+build.42"',
       // A new first value for the recorded CLI: its Action's commit and
       // release tag, which Renovate moves together.
       [
@@ -1813,6 +1831,19 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
       assert.throws(
         () => templateFingerprints(templateWithData(change)),
         new RegExp(`template\\.yml pins ${name.replace(".", "\\.")}`),
+        change,
+      );
+    // The declared template version is also stripped only when it is a
+    // full SemVer 2.0.0 string.
+    for (const change of [
+      "del(.version)",
+      ".version = 1",
+      '.version = "v0.2.0"',
+      '.version = "0.2.0 ${{ env.X }}"',
+    ])
+      assert.throws(
+        () => templateFingerprints(templateWithData(change)),
+        /template\.yml declares version/,
         change,
       );
   });

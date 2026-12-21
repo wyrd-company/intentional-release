@@ -6,7 +6,7 @@ Use [GitHub Issues](https://github.com/wyrd-company/intentional-release/issues) 
 
 ## Setting up
 
-Use the Node.js version in [.node-version](.node-version), Python 3.11 or later, [Task](https://taskfile.dev/installation/) 3.55.0, [uv](https://docs.astral.sh/uv/getting-started/installation/), and the tools the release chain template's tests run: [Toha](https://wyrd.foo/docs/toha/install/) 0.5.1, [actionlint](https://github.com/rhysd/actionlint) 1.7.12, [ShellCheck](https://github.com/koalaman/shellcheck) 0.11.0, [yq](https://github.com/mikefarah/yq) 4.54.3, jq, Git, and [rustup](https://rustup.rs/) with the Cargo pinned under `data.cargo_version` in the [template data](templates/release-chain/template.yml), with which the registry publisher tests package and publish crates to a fixture registry. Corepack reads the pnpm version from [package.json](package.json). Task uses uv to run the pinned Markdown and YAML tools.
+Use the Node.js version in [.node-version](.node-version), Python 3.11 or later, [Task](https://taskfile.dev/installation/) 3.55.0, [uv](https://docs.astral.sh/uv/getting-started/installation/), and the tools the release chain template's tests run: [Toha](https://wyrd.foo/docs/toha/install/) 0.6.0, [actionlint](https://github.com/rhysd/actionlint) 1.7.12, [ShellCheck](https://github.com/koalaman/shellcheck) 0.11.0, [yq](https://github.com/mikefarah/yq) 4.54.3, jq, Git, and [rustup](https://rustup.rs/) with the Cargo pinned under `data.cargo_version` in the [template data](templates/release-chain/template.yml), with which the registry publisher tests package and publish crates to a fixture registry. Corepack reads the pnpm version from [package.json](package.json). Task uses uv to run the pinned Markdown and YAML tools.
 
 Run the lint tasks in a Linux environment if you use an Intel Mac or native Windows on ARM64. The lint tasks require prebuilt Python wheels, and the pinned versions of Ryl and rumdl lack wheels for Intel Macs and Windows ARM64, respectively.
 
@@ -49,7 +49,7 @@ The release saga's rules live in `src/saga/`, apart from the Workers, and reach 
 
 ## Versions and changelogs
 
-Intentional versions this repository's two release units. The service's version is in the root `package.json` and its changelog is the root [CHANGELOG.md](CHANGELOG.md); the template has no manifest, so its version is its tag alone and its changelog is [templates/CHANGELOG.md](templates/CHANGELOG.md). Tags are `service@<version>` and `release-chain@<version>`. Adopters still pin the template by commit in their `.toha.json`; its version names the commits that carry a change.
+Intentional versions this repository's two release units. The service's version is in the root `package.json` and its changelog is the root [CHANGELOG.md](CHANGELOG.md); the template's version is the `version` field in [templates/release-chain/template.yml](templates/release-chain/template.yml) and its changelog is [templates/CHANGELOG.md](templates/CHANGELOG.md). Tags are `service@<version>` and `release-chain@<version>`. Adopters pin the template by commit in their `.toha.json`, where Toha also records the template's declared version as `template_version`.
 
 Nothing here runs the release chain yet, so a release is made by hand with the binary pinned under `data.intentional.version` in the [template data](templates/release-chain/template.yml). Tags are never made on a branch: a squash merge would leave them behind.
 

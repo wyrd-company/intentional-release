@@ -26,8 +26,8 @@ jobs:
           enable-cache: false
       - name: Install Toha for the release chain template's tests
         env:
-          TOHA_VERSION: "0.5.1"
-          TOHA_SHA256: 764891a397e7d3b83d6ae775bc9fa0a3dfea01d90292f27dcce134b11e54b2ad
+          TOHA_VERSION: "0.6.0"
+          TOHA_SHA256: 5ef963abbc042d3ac06a602b178a575ef8bf80fb4c0295bd1493b8564d98d1ee
         run: |
           archive="$RUNNER_TEMP/toha.tar.gz"
           curl --fail --silent --show-error --location --output "$archive" \
