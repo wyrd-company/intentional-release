@@ -6,13 +6,14 @@ Use [GitHub Issues](https://github.com/wyrd-company/intentional-release/issues) 
 
 ## Setting up
 
-Use the Node.js version in [.node-version](.node-version), Python 3.11 or later, [Task](https://taskfile.dev/installation/) 3.55.0, [uv](https://docs.astral.sh/uv/getting-started/installation/), and the tools the release chain template's tests run: [Toha](https://wyrd.foo/docs/toha/install/) 0.6.0, [actionlint](https://github.com/rhysd/actionlint) 1.7.12, [ShellCheck](https://github.com/koalaman/shellcheck) 0.11.0, [yq](https://github.com/mikefarah/yq) 4.54.3, jq, Git, and [rustup](https://rustup.rs/) with the Cargo pinned under `data.cargo_version` in the [template data](templates/release-chain/template.yml), with which the registry publisher tests package and publish crates to a fixture registry. Corepack reads the pnpm version from [package.json](package.json). Task uses uv to run the pinned Markdown and YAML tools.
+Use the Node.js version in [.node-version](.node-version), Python 3.11 or later, [Task](https://taskfile.dev/installation/) 3.55.0, [uv](https://docs.astral.sh/uv/getting-started/installation/), and the tools the release chain template's tests run: [Toha](https://wyrd.foo/docs/toha/install/) 0.6.0, [actionlint](https://github.com/rhysd/actionlint) 1.7.12, [ShellCheck](https://github.com/koalaman/shellcheck) 0.11.0, [yq](https://github.com/mikefarah/yq) 4.54.3, jq, Git, and [rustup](https://rustup.rs/) with the Cargo pinned under `data.cargo_version` in the [template data](templates/release-chain/template.yml), with which the registry publisher tests package and publish crates to a fixture registry. Install Corepack separately because Node.js 26 no longer bundles it. Corepack reads the pnpm version from [package.json](package.json). Task uses uv to run the pinned Markdown and YAML tools.
 
 Run the lint tasks in a Linux environment if you use an Intel Mac or native Windows on ARM64. The lint tasks require prebuilt Python wheels, and the pinned versions of Ryl and rumdl lack wheels for Intel Macs and Windows ARM64, respectively.
 
 Install the Intentional version pinned under `data.intentional.version` in the [template data](templates/release-chain/template.yml), from the GitHub Releases of `data.intentional.repository`. Check the archive with `gh release verify-asset <version> <archive> --repo <repository>`, which verifies the release's attestation of it, and put the binary on `PATH`.
 
 ```sh
+npm install --global --ignore-scripts corepack@0.37.0
 corepack enable
 task setup
 ```

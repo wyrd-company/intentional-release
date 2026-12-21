@@ -88,6 +88,7 @@ jobs:
           echo "$tools" >> "$GITHUB_PATH"
           "$tools/actionlint" --version
           "$tools/shellcheck" --version
+      - run: npm install --global --ignore-scripts corepack@0.37.0
       - run: corepack enable
       - run: task setup
       - run: task check
