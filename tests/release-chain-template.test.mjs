@@ -182,6 +182,32 @@ describe("release chain template", () => {
     const plan = run.read(".github/intentional/plan.json");
     assertValidPlan(plan, Object.keys(intentionalModel.release_units));
     assert.deepEqual(plan, intentionalPlan);
+
+    // assertValidPlan retains render-specific invariants beyond the approval schema.
+    const units = Object.keys(intentionalModel.release_units);
+    const badRegistry = structuredClone(plan);
+    badRegistry.targets.npm.consumer_path.registry = "not-a-url";
+    assert.throws(() => assertValidPlan(badRegistry, units), /registry URL/);
+
+    const badFormulaAbs = structuredClone(plan);
+    badFormulaAbs.targets.homebrew.consumer_path.path =
+      "/Formula/intentional.rb";
+    assert.throws(() => assertValidPlan(badFormulaAbs, units), /formula path/);
+
+    const badFormulaTraversal = structuredClone(plan);
+    badFormulaTraversal.targets.homebrew.consumer_path.path =
+      "Formula/../intentional.rb";
+    assert.throws(
+      () => assertValidPlan(badFormulaTraversal, units),
+      /formula path/,
+    );
+
+    const badEnvs = structuredClone(plan);
+    badEnvs.environments = null;
+    assert.throws(
+      () => assertValidPlan(badEnvs, units),
+      /environments must be an array/,
+    );
   });
 
   test("records the answers in .toha.json", () => {

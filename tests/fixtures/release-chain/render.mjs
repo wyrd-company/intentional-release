@@ -183,6 +183,9 @@ export const filesIn = (directory) =>
     .filter((path) => !path.startsWith(".git/"))
     .sort();
 
+const registryUrl = /^https:\/\/[^\s/?#]+(?:\/[^\s?#]*)?$/;
+const relativePath = /^[^/\s][^\s]*$/;
+
 // The rules of the specification's validation-criteria that the plan-data
 // schema cannot state, for the plan data the standalone chain renders, which
 // carries no gates or approval. Plan data names release units of the
@@ -190,7 +193,12 @@ export const filesIn = (directory) =>
 export const planProblems = (plan, releaseUnits) => {
   const problems = [];
   const targets = Object.entries(plan.targets);
-  const environments = plan.environments ?? [];
+  if ("environments" in plan && !Array.isArray(plan.environments)) {
+    problems.push(`environments must be an array: ${plan.environments}`);
+  }
+  const environments = Array.isArray(plan.environments)
+    ? plan.environments
+    : [];
   const names = [
     ...targets.map(([name]) => name),
     ...environments.map(({ name }) => name),
@@ -201,6 +209,23 @@ export const planProblems = (plan, releaseUnits) => {
   for (const [name, target] of targets) {
     if (!releaseUnits.includes(target.release_unit)) {
       problems.push(`${name} names release unit ${target.release_unit}`);
+    }
+    if (target.kind === "npm" || target.kind === "crates-io") {
+      const registry = target.consumer_path?.registry;
+      if (typeof registry !== "string" || !registryUrl.test(registry)) {
+        problems.push(`${name} has invalid registry URL ${registry}`);
+      }
+    }
+    if (target.kind === "homebrew") {
+      const formulaPath = target.consumer_path?.path;
+      if (
+        typeof formulaPath !== "string" ||
+        !relativePath.test(formulaPath) ||
+        formulaPath.includes("\\") ||
+        formulaPath.split("/").includes("..")
+      ) {
+        problems.push(`${name} has invalid formula path ${formulaPath}`);
+      }
     }
     for (const followed of target.follows) {
       if (followed === name || !(followed in plan.targets)) {

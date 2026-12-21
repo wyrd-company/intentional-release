@@ -58,6 +58,15 @@ jobs:
               .replaceAll("\n", "%0A");
           const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+          const retryDelayMs = (response, attempt) => {
+            const header = response?.headers?.get("retry-after");
+            if (header && /^\d+$/.test(header.trim())) {
+              const seconds = Number.parseInt(header.trim(), 10);
+              return Math.min(Math.max(seconds, 1), 60) * 1000;
+            }
+            return 2000 * 2 ** (attempt - 1);
+          };
+
           const warn = (message) => {
             console.log(`::warning::${escapeData(message)}`);
             if (process.env.GITHUB_STEP_SUMMARY) {
@@ -105,7 +114,7 @@ jobs:
               }
               throw Object.assign(
                 new Error(`OIDC token request failed with HTTP ${response.status}${detail ? `: ${detail}` : ""}`),
-                { retryable: response.status === 429 || response.status >= 500 },
+                { retryable: response.status === 429 || response.status >= 500, response },
               );
             }
             const data = await response.json();
@@ -141,7 +150,9 @@ jobs:
               } catch (error) {
                 lastError = error.message;
                 if (error.retryable !== false && attempt < MAX_ATTEMPTS) {
-                  await wait(2000 * attempt);
+                  const delay = retryDelayMs(error.response, attempt);
+                  console.log(`Abandonment notification attempt ${attempt}/${MAX_ATTEMPTS} failed (${lastError}); retrying in ${delay}ms.`);
+                  await wait(delay);
                   continue;
                 }
                 warn(`Could not notify the approval service that ${release} (${commit}) was abandoned (${lastError}). The in-flight mark is already deleted, so promote.yml will refuse to promote.`);
@@ -154,7 +165,9 @@ jobs:
               const detail = await parseRefusal(response);
               lastError = `HTTP ${response.status} (${detail})`;
               if ((response.status === 429 || response.status >= 500) && attempt < MAX_ATTEMPTS) {
-                await wait(2000 * attempt);
+                const delay = retryDelayMs(response, attempt);
+                console.log(`Abandonment notification attempt ${attempt}/${MAX_ATTEMPTS} got ${lastError}; retrying in ${delay}ms.`);
+                await wait(delay);
                 continue;
               }
               warn(`Approval service did not record abandonment of ${release} (${commit}): ${lastError}. The in-flight mark is already deleted, so promote.yml will refuse to promote.`);

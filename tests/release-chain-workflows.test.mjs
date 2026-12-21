@@ -1442,7 +1442,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "98fd07761e66fa38fa66f3ef8fcc4768edb4c7b176b913bc3df62e47f9ca72ec",
   "template/.github/workflows/abandon.yml":
-    "da9d10cb28ba82cfda456592d086d565cad5472d4e4b5168dfeefe216f3f4cd1",
+    "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/smoke.yml":
     "c04ae5dbd9d2f8fa29bbd4ae6e3c4ba5bc16c92978ee79dfbc3e5b3cd3ca1552",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":

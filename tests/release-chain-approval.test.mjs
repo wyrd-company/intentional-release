@@ -1006,7 +1006,8 @@ const createMockApprovalHarness = async () => {
   const preloadFile = join(preloadDir, "redirect.mjs");
   writeFileSync(
     preloadFile,
-    `const target = ${JSON.stringify(baseUrl)};
+    `import { appendFileSync } from "node:fs";
+const target = ${JSON.stringify(baseUrl)};
 const realFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -1017,7 +1018,16 @@ globalThis.fetch = (input, init) => {
   return realFetch(input, init);
 };
 const realSetTimeout = globalThis.setTimeout;
-globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, Math.min(Number(ms) || 0, 5), ...args);
+globalThis.setTimeout = (fn, ms, ...args) => {
+  const caller = new Error().stack?.split("\\n")[2] ?? "";
+  if (caller.includes("node:internal/")) {
+    return realSetTimeout(fn, ms, ...args);
+  }
+  if (process.env.TIMER_LOG) {
+    appendFileSync(process.env.TIMER_LOG, \`\${Number(ms)}\\n\`);
+  }
+  return realSetTimeout(fn, Math.min(Number(ms) || 0, 5), ...args);
+};
 `,
   );
 
@@ -1080,15 +1090,22 @@ describe("service approval request and best-effort abandon scripts", async () =>
     },
   };
 
+  const parseDelays = (file) =>
+    readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(Number);
+
   const runRequest = async (envOverrides = {}) => {
-    const summary = join(temp("req-summary"), "summary");
+    const dir = temp("req-summary");
+    const summary = join(dir, "summary");
+    const timerLog = join(dir, "timers");
     writeFileSync(summary, "");
+    writeFileSync(timerLog, "");
     const res = await runAsync(
       "bash",
       ["-euo", "pipefail", "-c", requestScript],
       {
         env: {
           NODE_OPTIONS: `--import=${harness.preloadFile}`,
+          TIMER_LOG: timerLog,
           ACTIONS_ID_TOKEN_REQUEST_URL: `${harness.baseUrl}/oidc?api-version=2.0`,
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gh-actions-oidc-bearer",
           RELEASE: "0.7.0",
@@ -1100,18 +1117,26 @@ describe("service approval request and best-effort abandon scripts", async () =>
         },
       },
     );
-    return { ...res, summary: readFileSync(summary, "utf8") };
+    return {
+      ...res,
+      summary: readFileSync(summary, "utf8"),
+      delays: parseDelays(timerLog),
+    };
   };
 
   const runAbandonNotify = async (envOverrides = {}) => {
-    const summary = join(temp("abandon-summary"), "summary");
+    const dir = temp("abandon-summary");
+    const summary = join(dir, "summary");
+    const timerLog = join(dir, "timers");
     writeFileSync(summary, "");
+    writeFileSync(timerLog, "");
     const res = await runAsync(
       "bash",
       ["-euo", "pipefail", "-c", abandonNotifyScript],
       {
         env: {
           NODE_OPTIONS: `--import=${harness.preloadFile}`,
+          TIMER_LOG: timerLog,
           ACTIONS_ID_TOKEN_REQUEST_URL: `${harness.baseUrl}/oidc?api-version=2.0`,
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gh-actions-oidc-bearer",
           RELEASE: "docs@0.2.0",
@@ -1121,7 +1146,11 @@ describe("service approval request and best-effort abandon scripts", async () =>
         },
       },
     );
-    return { ...res, summary: readFileSync(summary, "utf8") };
+    return {
+      ...res,
+      summary: readFileSync(summary, "utf8"),
+      delays: parseDelays(timerLog),
+    };
   };
 
   test("request-approval sends an OIDC-authenticated schema-valid POST /v1/approvals and succeeds on 202", async () => {
@@ -1177,28 +1206,78 @@ describe("service approval request and best-effort abandon scripts", async () =>
     assert.match(res.stdout, /retrying/);
   });
 
-  test("request-approval retries truncated 429 and 503 responses whose body read fails and succeeds on 202", async () => {
-    for (const status of [429, 503]) {
-      harness.reset();
-      let calls = 0;
-      harness.setServiceHandler(() => {
-        calls += 1;
-        if (calls === 1) {
-          return {
-            truncate: true,
-            status,
-            headers: status === 429 ? { "Retry-After": "1" } : {},
-          };
-        }
-        return [202, { status: "waiting" }];
-      });
-      const res = await runRequest();
-      assert.equal(res.status, 0, `${status}: ${res.stdout}${res.stderr}`);
-      assert.equal(calls, 2, `retried after truncated ${status}`);
-      assert.match(
-        res.stdout,
-        new RegExp(`HTTP ${status} \\(response body unreadable:.*retrying`),
-      );
+  test("request-approval and abandon.yml retry truncated 429 and 503 responses honoring Retry-After for both service POST and OIDC requests", async () => {
+    for (const [label, invoke] of [
+      ["request-approval", () => runRequest()],
+      ["abandon.yml", () => runAbandonNotify()],
+    ]) {
+      for (const status of [429, 503]) {
+        // Truncated service POST with Retry-After: 7 -> 7000ms delay, then 202.
+        harness.reset();
+        let serviceCalls = 0;
+        harness.setServiceHandler(() => {
+          serviceCalls += 1;
+          if (serviceCalls === 1) {
+            return {
+              truncate: true,
+              status,
+              headers: { "Retry-After": "7" },
+            };
+          }
+          return [202, { status: "ok" }];
+        });
+        const serviceRes = await invoke();
+        assert.equal(
+          serviceRes.status,
+          0,
+          `${label} service ${status}: ${serviceRes.stdout}${serviceRes.stderr}`,
+        );
+        assert.equal(serviceCalls, 2, `${label} retried service ${status}`);
+        assert.deepEqual(
+          serviceRes.delays,
+          [7000],
+          `${label} service ${status} honored Retry-After: 7`,
+        );
+        assert.match(
+          serviceRes.stdout,
+          new RegExp(
+            `HTTP ${status} \\(response body unreadable:.*retrying in 7000ms`,
+          ),
+        );
+
+        // Truncated OIDC token response with Retry-After: 7 -> 7000ms delay, then 200 + 202.
+        harness.reset();
+        let oidcCalls = 0;
+        harness.setOidcHandler(() => {
+          oidcCalls += 1;
+          if (oidcCalls === 1) {
+            return {
+              truncate: true,
+              status,
+              headers: { "Retry-After": "7" },
+            };
+          }
+          return [200, { value: "oidc-jwt-token" }];
+        });
+        const oidcRes = await invoke();
+        assert.equal(
+          oidcRes.status,
+          0,
+          `${label} oidc ${status}: ${oidcRes.stdout}${oidcRes.stderr}`,
+        );
+        assert.equal(oidcCalls, 2, `${label} retried oidc ${status}`);
+        assert.deepEqual(
+          oidcRes.delays,
+          [7000],
+          `${label} oidc ${status} honored Retry-After: 7`,
+        );
+        assert.match(
+          oidcRes.stdout,
+          new RegExp(
+            `HTTP ${status}: response body unreadable:.*retrying in 7000ms`,
+          ),
+        );
+      }
     }
   });
 
