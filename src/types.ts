@@ -1,0 +1,129 @@
+import type { RepositoryApprovals } from "./approvals.ts";
+import type { Secret } from "./github/secrets.ts";
+import type { RepositoryRegistrations } from "./registrations.ts";
+
+export interface ReleaseUnit {
+  id: string;
+  version: string;
+  tag: string;
+}
+
+export interface PlanTarget {
+  kind:
+    | "github-release"
+    | "npm"
+    | "crates-io"
+    | "homebrew"
+    | "github-action-major-tag";
+  release_unit: string;
+  follows: string[];
+  consumer_path: Record<string, unknown>;
+}
+
+export interface PlanHook {
+  release_unit: string;
+  follows: string[];
+  tag_input?: string;
+}
+
+export interface Plan {
+  units: ReleaseUnit[];
+  targets: Record<string, PlanTarget>;
+  hooks?: Record<string, PlanHook>;
+  workflows: Record<string, string>;
+}
+
+export interface StagedFile {
+  name: string;
+  sha256: string;
+}
+
+export interface StagedFiles {
+  targets: Record<string, { files: StagedFile[] }>;
+}
+
+export interface ApprovalRequest {
+  release: string;
+  plan: Plan;
+  commit: string;
+  staged: StagedFiles;
+}
+
+export interface AbandonRequest {
+  release: string;
+  commit: string;
+}
+
+export interface PromoteDispatchInputs {
+  release: string;
+  plan: string;
+  commit: string;
+  staged: string;
+}
+
+export interface AbandonDispatchInputs {
+  release: string;
+}
+
+export interface WorkflowProvenance {
+  workflow_ref: string;
+  ref: string;
+  sha: string;
+  run_id: string;
+  run_attempt: string;
+  actor: string;
+}
+
+export type RefusalError =
+  | "invalid-message"
+  | "payload-too-large"
+  | "unauthenticated"
+  | "account-not-allowed"
+  | "unregistered-repository"
+  | "workflow-not-allowed"
+  | "approval-conflict";
+
+export type ApprovalState = "waiting" | "approved" | "abandoned";
+
+export type DispatchState =
+  "none" | "pending" | "sending" | "dispatched" | "failed" | "unconfirmed";
+
+export type ButtonAction = "approve" | "abandon" | "retry";
+
+export interface Actor {
+  login: string;
+  id: number;
+}
+
+export interface ApprovalRecord {
+  release: string;
+  repositoryId: number;
+  repositoryOwnerId: number;
+  sha: string;
+  commitSha: string;
+  planJson: string;
+  stagedJson: string;
+  buildRunId: number;
+  state: ApprovalState;
+  dispatchState: DispatchState;
+  dispatchAttempts: number;
+  nextAttemptAt: number | null;
+  dispatchError: string | null;
+  dispatchRunId: number | null;
+  dispatchRunUrl: string | null;
+  requestedAt: string;
+  decidedByLogin: string | null;
+  decidedById: number | null;
+  decidedAt: string | null;
+  checkRunId: number | null;
+  checkRunDirty: boolean;
+}
+
+export interface ApprovalServiceEnv {
+  GITHUB_APP_ID: Secret;
+  GITHUB_APP_PRIVATE_KEY: Secret;
+  GITHUB_WEBHOOK_SECRET: Secret;
+  ALLOWED_GITHUB_ACCOUNT_IDS?: string;
+  REPOSITORY_REGISTRATIONS: DurableObjectNamespace<RepositoryRegistrations>;
+  REPOSITORY_APPROVALS: DurableObjectNamespace<RepositoryApprovals>;
+}

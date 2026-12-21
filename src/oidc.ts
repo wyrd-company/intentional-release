@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, customFetch, errors, jwtVerify } from "jose";
-import { isWorkflowProvenance } from "../../.wrangler/release-message-validators.cjs";
-import { DependencyFailure } from "../failures.ts";
-import type { WorkflowProvenance } from "../messages/envelope.ts";
+import { isWorkflowProvenance } from "../.wrangler/release-approval-validators.cjs";
+import { DependencyFailure } from "./failures.ts";
+import type { WorkflowProvenance } from "./types.ts";
 
 const issuer = "https://token.actions.githubusercontent.com";
 const audience = "https://release.intentional.foo";
@@ -9,6 +9,7 @@ const audience = "https://release.intentional.foo";
 export interface WorkflowIdentity {
   repositoryId: number;
   repositoryOwnerId: number;
+  buildRunId: number;
   provenance: WorkflowProvenance;
 }
 
@@ -57,9 +58,13 @@ export function createOidcVerifier(fetchGitHub: typeof fetch) {
       const repositoryOwnerId = numericId(payload.repository_owner_id);
       const { workflow_ref, ref, sha, run_id, run_attempt, actor } = payload;
       const provenance = { workflow_ref, ref, sha, run_id, run_attempt, actor };
+      const buildRunId = numericId(run_id);
+      const runAttempt = numericId(run_attempt);
       if (
         !repositoryId ||
         !repositoryOwnerId ||
+        !buildRunId ||
+        !runAttempt ||
         !isWorkflowProvenance(provenance)
       ) {
         return undefined;
@@ -68,6 +73,7 @@ export function createOidcVerifier(fetchGitHub: typeof fetch) {
       return {
         repositoryId,
         repositoryOwnerId,
+        buildRunId,
         provenance: provenance as WorkflowProvenance,
       };
     } catch (error) {

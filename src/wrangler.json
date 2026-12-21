@@ -1,16 +1,17 @@
 {
-  "$schema": "../../node_modules/wrangler/config-schema.json",
-  "name": "intentional-release-webhook",
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "intentional-release",
   "main": "index.ts",
   "compatibility_date": "2026-11-29",
   "compatibility_flags": ["no_nodejs_compat", "no_nodejs_compat_v2"],
   "workers_dev": false,
   "preview_urls": false,
   "send_metrics": false,
+  "keep_vars": true,
   "routes": [
     {
-      "pattern": "release.intentional.foo/webhooks/github",
-      "zone_name": "intentional.foo"
+      "pattern": "release.intentional.foo",
+      "custom_domain": true
     }
   ],
   "vars": {
@@ -31,20 +32,23 @@
   "durable_objects": {
     "bindings": [
       {
-        "name": "RELEASE_EVENTS",
-        "class_name": "ReleaseEventQueue",
-        "script_name": "intentional-release-state"
-      },
-      {
-        "name": "RELEASE_INDEX",
-        "class_name": "ReleaseIndex",
-        "script_name": "intentional-release-state"
-      },
-      {
         "name": "REPOSITORY_REGISTRATIONS",
-        "class_name": "RepositoryRegistrations",
-        "script_name": "intentional-release-state"
+        "class_name": "RepositoryRegistrations"
+      },
+      {
+        "name": "REPOSITORY_APPROVALS",
+        "class_name": "RepositoryApprovals"
       }
     ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RepositoryRegistrations", "RepositoryApprovals"]
+    }
+  ],
+  "build": {
+    "command": "pnpm run build:message-validators",
+    "watch_dir": ["../docs/specifications", "../scripts"]
   }
 }

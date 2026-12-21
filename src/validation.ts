@@ -1,0 +1,248 @@
+import {
+  isAbandonDispatchInputs,
+  isAbandonRequest,
+  isApprovalRequest,
+  isPromoteDispatchInputs,
+} from "../.wrangler/release-approval-validators.cjs";
+import type {
+  AbandonRequest,
+  ApprovalRequest,
+  Plan,
+  PromoteDispatchInputs,
+  StagedFiles,
+} from "./types.ts";
+
+export const MAX_APPROVAL_REQUEST_BYTES = 64 * 1024;
+export const MAX_ABANDON_REQUEST_BYTES = 4 * 1024;
+export const MAX_WORKFLOW_DISPATCH_INPUTS_CHARS = 65_535;
+
+/**
+ * Serializes JSON deterministically by sorting object keys while preserving
+ * array order, so idempotent approval replays compare cleanly.
+ */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item === undefined ? null : item)).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Parses a UTF-8 JSON body with `Content-Type: application/json`.
+ */
+export function parseJsonBody(
+  request: Request,
+  bytes: ArrayBuffer,
+): unknown | undefined {
+  const mediaType = request.headers.get("Content-Type")?.split(";")[0].trim();
+  if (mediaType?.toLowerCase() !== "application/json") {
+    return undefined;
+  }
+
+  try {
+    const text = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: false,
+    }).decode(bytes);
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function validatePlanCrossFields(
+  release: string,
+  plan: Plan,
+  staged: StagedFiles,
+): string | undefined {
+  const { units, targets, hooks, workflows } = plan;
+  const unitIds = new Set(units.map(({ id }) => id));
+  if (unitIds.size !== units.length) {
+    return "Release plan contains duplicate release unit IDs.";
+  }
+  if (units[0].tag !== release) {
+    return "Release tag must match the first release unit's tag.";
+  }
+
+  const targetNames = Object.keys(targets);
+  const steps = new Set<string>(["built"]);
+  const dependants = new Map(targetNames.map((name) => [name, [] as string[]]));
+  const pending = new Map<string, number>();
+  const ready: string[] = [];
+
+  for (const [name, target] of Object.entries(targets)) {
+    steps.add(`smoked:${name}`);
+    steps.add(`published:${name}`);
+    if (!unitIds.has(target.release_unit)) {
+      return `Target ${name} references unknown release unit ${target.release_unit}.`;
+    }
+    if (target.kind === "github-action-major-tag") {
+      const unit = units.find(({ id }) => id === target.release_unit);
+      if (!unit) {
+        return `Target ${name} references unknown release unit ${target.release_unit}.`;
+      }
+      const [core] = unit.version.split("+");
+      const position = unit.tag.lastIndexOf(unit.version);
+      if (
+        core.includes("-") ||
+        position < 0 ||
+        target.consumer_path.tag !==
+          unit.tag.slice(0, position) + unit.version.split(".")[0]
+      ) {
+        return `Target ${name} has an invalid GitHub Action major tag for ${unit.tag}.`;
+      }
+    }
+    pending.set(name, target.follows.length);
+    if (target.follows.length === 0) {
+      ready.push(name);
+    }
+    for (const predecessor of target.follows) {
+      const list = dependants.get(predecessor);
+      if (!list) {
+        return `Target ${name} follows unknown target ${predecessor}.`;
+      }
+      list.push(name);
+    }
+  }
+
+  for (let index = 0; index < ready.length; index += 1) {
+    for (const name of dependants.get(ready[index]) ?? []) {
+      const remaining = (pending.get(name) ?? 0) - 1;
+      pending.set(name, remaining);
+      if (remaining === 0) {
+        ready.push(name);
+      }
+    }
+  }
+  if (ready.length !== targetNames.length) {
+    return "Release plan target dependencies contain a cycle.";
+  }
+
+  for (const [name, hook] of Object.entries(hooks ?? {})) {
+    if (!unitIds.has(hook.release_unit)) {
+      return `Hook ${name} references unknown release unit ${hook.release_unit}.`;
+    }
+    if (!hook.follows.every((followed) => dependants.has(followed))) {
+      return `Hook ${name} follows an unknown publish target.`;
+    }
+    steps.add(`ran:${name}`);
+  }
+
+  const plannedSteps = Object.keys(workflows).filter(
+    (step) => step !== "announced",
+  );
+  if (
+    plannedSteps.length !== steps.size ||
+    !plannedSteps.every((step) => steps.has(step))
+  ) {
+    return "Release plan workflows do not match the planned targets and hooks.";
+  }
+
+  for (const stagedTarget of Object.keys(staged.targets)) {
+    if (!Object.hasOwn(targets, stagedTarget)) {
+      return `Staged files reference unknown target ${stagedTarget}.`;
+    }
+  }
+
+  return undefined;
+}
+
+export interface ValidatedApprovalRequest {
+  release: string;
+  commit: string;
+  planJson: string;
+  stagedJson: string;
+}
+
+export function validateApprovalRequest(
+  body: unknown,
+  expectedSha: string,
+):
+  | { ok: true; value: ValidatedApprovalRequest }
+  | { ok: false; detail: string } {
+  if (!isApprovalRequest(body)) {
+    return {
+      ok: false,
+      detail:
+        "Expected a JSON approval request conforming to the v1 specification.",
+    };
+  }
+  const approval = body as ApprovalRequest;
+  if (approval.commit !== expectedSha) {
+    return {
+      ok: false,
+      detail: "Approval request commit SHA must match the OIDC token sha.",
+    };
+  }
+  const planError = validatePlanCrossFields(
+    approval.release,
+    approval.plan,
+    approval.staged,
+  );
+  if (planError) {
+    return { ok: false, detail: planError };
+  }
+
+  const planJson = canonicalJson(approval.plan);
+  const stagedJson = canonicalJson(approval.staged);
+  const inputs: PromoteDispatchInputs = {
+    release: approval.release,
+    plan: planJson,
+    commit: approval.commit,
+    staged: stagedJson,
+  };
+  if (!isPromoteDispatchInputs(inputs)) {
+    return {
+      ok: false,
+      detail: "Assembled promote.yml dispatch inputs failed validation.",
+    };
+  }
+  if (JSON.stringify(inputs).length > MAX_WORKFLOW_DISPATCH_INPUTS_CHARS) {
+    return {
+      ok: false,
+      detail:
+        "Assembled promote.yml dispatch inputs exceed GitHub's 65,535-character limit.",
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      release: approval.release,
+      commit: approval.commit,
+      planJson,
+      stagedJson,
+    },
+  };
+}
+
+export function validateAbandonRequest(
+  body: unknown,
+): { ok: true; value: AbandonRequest } | { ok: false; detail: string } {
+  if (!isAbandonRequest(body)) {
+    return {
+      ok: false,
+      detail:
+        "Expected a JSON abandon request conforming to the v1 specification.",
+    };
+  }
+  const abandon = body as AbandonRequest;
+  if (!isAbandonDispatchInputs({ release: abandon.release })) {
+    return {
+      ok: false,
+      detail: "Assembled abandon.yml dispatch inputs failed validation.",
+    };
+  }
+  return {
+    ok: true,
+    value: { release: abandon.release, commit: abandon.commit },
+  };
+}

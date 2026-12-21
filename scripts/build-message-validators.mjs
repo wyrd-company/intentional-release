@@ -5,7 +5,7 @@ import standaloneCode from "ajv/dist/standalone/index.js";
 const schema = JSON.parse(
   readFileSync(
     new URL(
-      "../docs/specifications/release-messages.schema.v1.json",
+      "../docs/specifications/release-approval.schema.v1.json",
       import.meta.url,
     ),
     "utf8",
@@ -19,10 +19,12 @@ const ajv = new Ajv2020({
 ajv.addSchema(schema);
 
 const definitions = {
-  isEvent: "event",
-  isVerificationRequest: "verification-request",
-  isDispatchCheck: "dispatch-check",
+  isApprovalRequest: "approval-request",
+  isAbandonRequest: "abandon-request",
+  isPromoteDispatchInputs: "promote-dispatch-inputs",
+  isAbandonDispatchInputs: "abandon-dispatch-inputs",
   isWorkflowProvenance: "workflow-provenance",
+  isRefusal: "refusal",
 };
 const refs = Object.fromEntries(
   Object.entries(definitions).map(([name, definition]) => [
@@ -40,9 +42,9 @@ for (const [extension, contents] of [
   ["cjs", standaloneCode(ajv, refs)],
   ["d.cts", declarations],
 ]) {
-  const target = new URL(`release-message-validators.${extension}`, output);
+  const target = new URL(`release-approval-validators.${extension}`, output);
   const temporary = new URL(
-    `release-message-validators.${extension}.${process.pid}`,
+    `release-approval-validators.${extension}.${process.pid}`,
     output,
   );
   writeFileSync(temporary, contents);

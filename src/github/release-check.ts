@@ -1,113 +1,236 @@
-import { DependencyFailure } from "../failures.ts";
-import type { ReleaseStatus } from "../saga/status.ts";
-import type { GitHubSagaRepository } from "./app.ts";
-import { hasNextPage, positiveInteger, requireOk } from "./responses.ts";
+import type { ApprovalRecord, StagedFiles } from "../types.ts";
 
-const name = "Intentional Release";
-const actions = {
-  retry: {
-    identifier: "retry",
-    label: "Retry",
-    description: "Retry failed release steps",
+export const RELEASE_CHECK_NAME = "Intentional Release";
+const MAX_CHECK_TEXT_CHARS = 65_000;
+
+export interface CheckRunAction {
+  identifier: "approve" | "abandon" | "retry";
+  label: string;
+  description: string;
+}
+
+export interface CheckRunPayload {
+  name: string;
+  head_sha: string;
+  status: "completed";
+  conclusion: "action_required" | "success" | "failure" | "neutral";
+  output: {
+    title: string;
+    summary: string;
+    text: string;
+  };
+  actions: CheckRunAction[];
+}
+
+const ACTIONS = {
+  approve: {
+    identifier: "approve",
+    label: "Approve production",
+    description: "Approve and dispatch promote.yml",
   },
   abandon: {
     identifier: "abandon",
     label: "Abandon",
     description: "Abandon this release",
   },
-};
+  retryDispatch: {
+    identifier: "retry",
+    label: "Retry dispatch",
+    description: "Retry dispatching promote.yml",
+  },
+  retryAbandon: {
+    identifier: "retry",
+    label: "Retry abandon",
+    description: "Retry dispatching abandon.yml",
+  },
+} as const satisfies Record<string, CheckRunAction>;
 
-/** List tags requires Metadata read and returns the commit even for annotated tags. */
-async function readTaggedCommit(
-  repository: GitHubSagaRepository,
-  tag: string,
-): Promise<string> {
-  for (let page = 1; ; page++) {
-    const response = await repository.request(
-      `/tags?per_page=100&page=${page}`,
-    );
-    requireOk(response, "repository tags");
-    const tags =
-      await response.json<{ name: string; commit?: { sha?: string } }[]>();
-    const match = tags.find((entry) => entry.name === tag);
-    const sha = match?.commit?.sha;
-    if (typeof sha === "string" && /^[a-f0-9]{40}$/.test(sha)) return sha;
-    if (match || !hasNextPage(response)) break;
-  }
-  throw new DependencyFailure("GitHub returned no commit for the release tag");
-}
-
-// Repository data appears inside list items, where Markdown would otherwise
-// interpret it as formatting, links or mentions.
+// Repository and user strings appear inside Markdown text, where punctuation
+// could otherwise be interpreted as links, formatting, or mentions.
 const markdown = (text: string) =>
   text
     .replace(/[\r\n]+/g, " ")
     .replace(/[\p{P}<>=]/gu, (character) => `&#${character.codePointAt(0)};`);
 
-function output(fullName: string, status: ReleaseStatus) {
-  const repoUrl = `https://github.com/${fullName.split("/").map(encodeURIComponent).join("/")}`;
-  const steps = status.steps.map(({ step, state, cause, runId }) => {
-    const run = runId
-      ? ` · [Workflow run ${runId}](${repoUrl}/actions/runs/${runId})`
-      : "";
-    return `- ${markdown(step)} · ${state}${cause ? ` · ${markdown(cause)}` : ""}${run}`;
-  });
-  const gates = status.gates.map(({ gate, target, state, cause, waitsFor }) => {
-    const label = target ? `${gate} (${target})` : gate;
-    const waiting =
-      waitsFor && state === "waiting"
-        ? ` · Waiting for ${markdown(waitsFor)}`
-        : "";
-    return `- ${markdown(label)} · ${state}${cause ? ` · ${markdown(cause)}` : ""}${waiting}`;
-  });
-  const summary = [
-    status.conclusion === "failure"
-      ? `Release ${markdown(status.tag)} needs attention.`
-      : `Release ${markdown(status.tag)} is ${status.state === "open" ? "in progress" : status.state}.`,
-    status.endedBy && `Ended by ${markdown(status.endedBy)}.`,
-    status.supersededBy && `Superseded by ${markdown(status.supersededBy)}.`,
-  ]
-    .filter(Boolean)
-    .join(" ");
-  return {
-    title: name,
-    summary,
-    text: ["### Steps", ...steps, "", "### Gates", ...gates].join("\n"),
-  };
+function parseStagedFiles(stagedJson: string): StagedFiles {
+  try {
+    const parsed = JSON.parse(stagedJson) as Partial<StagedFiles>;
+    if (parsed && typeof parsed.targets === "object" && parsed.targets) {
+      return { targets: parsed.targets };
+    }
+  } catch {
+    // Fall through to empty list.
+  }
+  return { targets: {} };
 }
 
-export async function publishReleaseCheck(
-  repository: GitHubSagaRepository,
-  status: ReleaseStatus,
-  checkRunId?: number,
-): Promise<{ checkRunId: number }> {
-  const progress = status.conclusion === "in_progress";
-  const body = {
-    status: progress ? "in_progress" : "completed",
-    ...(progress ? {} : { conclusion: status.conclusion }),
-    output: output(repository.fullName, status),
-    actions: status.actions.map((action) => actions[action]),
+function formatStagedFilesSection(stagedJson: string): string[] {
+  const staged = parseStagedFiles(stagedJson);
+  const lines = ["### Staged files"];
+  let count = 0;
+  for (const [target, entry] of Object.entries(staged.targets)) {
+    for (const file of entry.files ?? []) {
+      count += 1;
+      lines.push(
+        `- ${markdown(target)} · ${markdown(file.name)} · \`${file.sha256}\``,
+      );
+    }
+  }
+  if (count === 0) {
+    lines.push("- No staged files.");
+  }
+  return lines;
+}
+
+function truncateText(text: string): string {
+  if (text.length <= MAX_CHECK_TEXT_CHARS) return text;
+  return `${text.slice(0, MAX_CHECK_TEXT_CHARS)}\n\n(Output truncated to fit GitHub's check run size limit.)`;
+}
+
+export function buildCheckRunPayload(
+  fullName: string,
+  approval: ApprovalRecord,
+): CheckRunPayload {
+  const repoUrl = `https://github.com/${fullName.split("/").map(encodeURIComponent).join("/")}`;
+  const buildRunUrl = `${repoUrl}/actions/runs/${approval.buildRunId}`;
+  const release = markdown(approval.release);
+  const actor = approval.decidedByLogin
+    ? markdown(approval.decidedByLogin)
+    : "unknown";
+  const decidedAt = approval.decidedAt ?? "";
+  const errorText = approval.dispatchError
+    ? markdown(approval.dispatchError)
+    : "Unknown error";
+
+  const baseDetails = [
+    "### Build",
+    `- Commit: \`${approval.commitSha}\``,
+    `- Phase 1 build run: [Workflow run ${approval.buildRunId}](${buildRunUrl})`,
+  ];
+
+  if (approval.state === "waiting") {
+    return {
+      name: RELEASE_CHECK_NAME,
+      head_sha: approval.sha,
+      status: "completed",
+      conclusion: "action_required",
+      output: {
+        title: "Waiting for production approval",
+        summary: `Release ${release} passed smoke testing and is waiting for approval before production. Review [build run ${approval.buildRunId}](${buildRunUrl}) and the staged files below, then press **Approve production** or **Abandon**.`,
+        text: truncateText(
+          [
+            ...baseDetails,
+            "",
+            ...formatStagedFilesSection(approval.stagedJson),
+          ].join("\n"),
+        ),
+      },
+      actions: [ACTIONS.approve, ACTIONS.abandon],
+    };
+  }
+
+  if (approval.state === "approved") {
+    if (approval.dispatchState === "dispatched") {
+      const runLink = approval.dispatchRunUrl
+        ? `[Workflow run ${approval.dispatchRunId}](${approval.dispatchRunUrl})`
+        : `workflow run ${approval.dispatchRunId ?? ""}`.trim();
+      return {
+        name: RELEASE_CHECK_NAME,
+        head_sha: approval.sha,
+        status: "completed",
+        conclusion: "success",
+        output: {
+          title: "Approved for production",
+          summary: `Release ${release} was approved by ${actor} at ${decidedAt}. Promotion dispatched in ${runLink}.`,
+          text: truncateText(
+            [
+              ...baseDetails,
+              `- Promotion run: ${runLink}`,
+              "",
+              ...formatStagedFilesSection(approval.stagedJson),
+            ].join("\n"),
+          ),
+        },
+        actions: [],
+      };
+    }
+
+    const unconfirmed = approval.dispatchState === "unconfirmed";
+    return {
+      name: RELEASE_CHECK_NAME,
+      head_sha: approval.sha,
+      status: "completed",
+      conclusion: "failure",
+      output: {
+        title: unconfirmed
+          ? "Promotion dispatch unconfirmed"
+          : "Promotion dispatch failed",
+        summary: unconfirmed
+          ? `Release ${release} was approved by ${actor} at ${decidedAt}, but GitHub did not confirm the promote.yml dispatch (${errorText}). Check GitHub Actions before pressing **Retry dispatch**.`
+          : `Release ${release} was approved by ${actor} at ${decidedAt}, but dispatching promote.yml failed (${errorText}). Check GitHub Actions before pressing **Retry dispatch**.`,
+        text: truncateText(
+          [
+            ...baseDetails,
+            `- Dispatch state: ${approval.dispatchState}`,
+            `- Cause: ${errorText}`,
+            "",
+            ...formatStagedFilesSection(approval.stagedJson),
+          ].join("\n"),
+        ),
+      },
+      actions: [ACTIONS.retryDispatch, ACTIONS.abandon],
+    };
+  }
+
+  // state === "abandoned"
+  if (approval.dispatchState === "dispatched") {
+    const runLink =
+      approval.dispatchRunId && approval.dispatchRunUrl
+        ? ` Cleanup dispatched in [Workflow run ${approval.dispatchRunId}](${approval.dispatchRunUrl}).`
+        : "";
+    const detailLines = [
+      ...baseDetails,
+      ...(approval.dispatchRunId && approval.dispatchRunUrl
+        ? [
+            `- Abandon run: [Workflow run ${approval.dispatchRunId}](${approval.dispatchRunUrl})`,
+          ]
+        : []),
+    ];
+    return {
+      name: RELEASE_CHECK_NAME,
+      head_sha: approval.sha,
+      status: "completed",
+      conclusion: "neutral",
+      output: {
+        title: "Release abandoned",
+        summary: `Release ${release} was abandoned by ${actor} at ${decidedAt}.${runLink}`,
+        text: truncateText(detailLines.join("\n")),
+      },
+      actions: [],
+    };
+  }
+
+  const unconfirmed = approval.dispatchState === "unconfirmed";
+  return {
+    name: RELEASE_CHECK_NAME,
+    head_sha: approval.sha,
+    status: "completed",
+    conclusion: "failure",
+    output: {
+      title: unconfirmed
+        ? "Abandon dispatch unconfirmed"
+        : "Abandon dispatch failed",
+      summary: unconfirmed
+        ? `Abandonment of release ${release} was requested by ${actor} at ${decidedAt}, but GitHub did not confirm the abandon.yml dispatch (${errorText}). Run abandon.yml by hand or press **Retry abandon**.`
+        : `Abandonment of release ${release} was requested by ${actor} at ${decidedAt}, but dispatching abandon.yml failed (${errorText}). Run abandon.yml by hand or press **Retry abandon**.`,
+      text: truncateText(
+        [
+          ...baseDetails,
+          `- Dispatch state: ${approval.dispatchState}`,
+          `- Cause: ${errorText}`,
+        ].join("\n"),
+      ),
+    },
+    actions: [ACTIONS.retryAbandon],
   };
-  const response =
-    checkRunId === undefined
-      ? await repository.request("/check-runs", {
-          method: "POST",
-          body: {
-            ...body,
-            name,
-            head_sha: await readTaggedCommit(repository, status.tag),
-          },
-        })
-      : await repository.request(`/check-runs/${checkRunId}`, {
-          method: "PATCH",
-          body,
-        });
-  requireOk(response, "release check");
-  const check = await response.json<{ id?: number }>();
-  if (
-    !positiveInteger(check?.id) ||
-    (checkRunId !== undefined && check.id !== checkRunId)
-  )
-    throw new DependencyFailure("GitHub returned no matching release check ID");
-  return { checkRunId: check.id };
 }
