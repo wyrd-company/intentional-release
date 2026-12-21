@@ -293,6 +293,41 @@ describe("Dev Container Feature publish target", () => {
   });
 });
 
+// The result of each job of build.yml in a release that carries the targets
+// given, by GitHub's rule: a job whose condition calls no status function runs
+// only when every job before it, through the whole chain of needs, succeeded.
+// So a skipped job also skips the jobs after the ones that allow for it.
+const scheduled = (jobs, targets, failing) => {
+  const results = {};
+  const before = (name) =>
+    [jobs[name].needs ?? []].flat().flatMap((job) => [job, ...before(job)]);
+  for (const [name, { if: condition = "true" }] of Object.entries(jobs)) {
+    const earlier = before(name).map((job) => {
+      assert.ok(results[job], `${job} comes before ${name}`);
+      return results[job];
+    });
+    const met = new Function(
+      `return ${condition
+        .replaceAll(/needs\.([\w-]+)\.result/g, (_, job) => `"${results[job]}"`)
+        .replaceAll(
+          /contains\(fromJSON\(needs\.describe\.outputs\.targets\), '([\w-]+)'\)/g,
+          (_, target) => targets.includes(target),
+        )
+        .replaceAll("cancelled()", "false")}`,
+    )();
+    const runs =
+      met &&
+      (/\b(success|failure|cancelled|always)\(\)/.test(condition) ||
+        earlier.every((result) => result === "success"));
+    results[name] = !runs
+      ? "skipped"
+      : name === failing
+        ? "failure"
+        : "success";
+  }
+  return results;
+};
+
 describe("the targets that follow npm or the GitHub Release", () => {
   const releaseAnswers = {
     github_release_unit: "intentional",
@@ -344,6 +379,64 @@ describe("the targets that follow npm or the GitHub Release", () => {
       }
   });
 
+  test("stage a release that leaves out any of the configured targets", () => {
+    // npm versions with one release unit, and the targets on GHCR with
+    // another, so a release can carry either without the other.
+    const builds = {
+      "github-release": "build",
+      npm: "build-npm",
+      ghcr: "build-image",
+      "devcontainer-feature": "build-devcontainer-feature",
+    };
+    for (const [targets, overrides] of [
+      [["npm", "ghcr"], {}],
+      [["npm", "devcontainer-feature"], {}],
+      [
+        ["npm", "devcontainer-feature"],
+        { devcontainer_feature_from_npm: false },
+      ],
+      [["github-release", "npm", "ghcr", "devcontainer-feature"], {}],
+    ]) {
+      const run = applied(
+        kiroshiAnswers({
+          ...releaseAnswers,
+          ghcr_unit: "intentional-docs",
+          devcontainer_feature_unit: "intentional-docs",
+          targets,
+          ...overrides,
+        }),
+      );
+      const jobs = jobsOf(run, "build.yml");
+      const built = targets.filter((target) => builds[target] in jobs);
+      for (let mask = 0; mask < 2 ** targets.length; mask += 1) {
+        const carried = targets.filter((_, index) => mask & (2 ** index));
+        const label = `${targets} carrying ${carried}`;
+        assert.deepEqual(
+          scheduled(jobs, carried),
+          {
+            describe: "success",
+            ...Object.fromEntries(
+              built.map((target) => [
+                builds[target],
+                carried.includes(target) ? "success" : "skipped",
+              ]),
+            ),
+            prepare: "success",
+            stage: "success",
+          },
+          label,
+        );
+        // A build that fails still stages nothing.
+        for (const target of built.filter((name) => carried.includes(name))) {
+          const failed = scheduled(jobs, carried, builds[target]);
+          assert.equal(failed.prepare, "skipped", label);
+          assert.equal(failed.stage, "skipped", label);
+        }
+      }
+      assert.equal(scheduled(jobs, targets, "prepare").stage, "skipped");
+    }
+  });
+
   test("build beside npm unless a target follows it, and answers from 0.3.0 keep their follows", () => {
     const run = applied(
       kiroshiAnswers({
@@ -366,6 +459,9 @@ describe("the targets that follow npm or the GitHub Release", () => {
       "stage",
     ]);
     assert.equal(build["build-image"].needs, "describe");
+    // Renders without the new options stay as they were, and issue 170 covers
+    // the releases they skip staging in.
+    assert.equal("if" in build.stage, false);
     stepNamed(build.prepare, "Build and pack the npm packages");
     assert.doesNotMatch(run.text(".github/workflows/build.yml"), /npm-dir/);
   });

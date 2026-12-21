@@ -1462,7 +1462,7 @@ const reviewedTemplate = {
   "template/.github/workflows/version.yml":
     "dbb61d340a408afb67d6ca70888fe1a8a0259db90e8a59ea34534392210d7cfb",
   "template/.github/workflows/build.yml":
-    "02ebce1880fd7a033b9ab57bc6c8597dba356d9cd5fcdb1c7b89c7b1cc6a6f2e",
+    "38750ea5c63df98c48f428e5ffa0800ba1050e89fe910376c2b209bf8f1f9c4c",
   "template/.github/workflows/release.yml":
     "836c1d328730ceed00aa97f1db54155ca6dba293440c60f0f366965842b7caec",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
