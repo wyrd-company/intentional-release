@@ -16,7 +16,16 @@
       "disposition": "managed",
       "ecosystems": [],
       "path": "templates",
-      "projections": [],
+      "projections": [
+        {
+          "adapter": "yaml",
+          "file": "release-chain/template.yml",
+          "generic": true,
+          "mode": "committed",
+          "pointer": "/version",
+          "workspace_file": "templates/release-chain/template.yml"
+        }
+      ],
       "release_record": "none",
       "sources": [],
       "tags": {
