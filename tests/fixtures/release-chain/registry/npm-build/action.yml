@@ -1,0 +1,28 @@
+name: Build the fixture npm packages
+description: Pack the two fixture packages at the release version
+
+inputs:
+  version:
+    description: The npm release unit's version
+    required: true
+  output-directory:
+    description: The directory for the packed tarballs
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        OUTPUT_DIRECTORY: ${{ inputs.output-directory }}
+      run: |
+        work="$(mktemp -d "$RUNNER_TEMP/npm-packages.XXXXXXXX")"
+        for package in one two; do
+          cp -r "packages/$package" "$work/$package"
+          (
+            cd "$work/$package"
+            npm version "$VERSION" --no-git-tag-version
+            npm pack --pack-destination "$OUTPUT_DIRECTORY"
+          )
+        done

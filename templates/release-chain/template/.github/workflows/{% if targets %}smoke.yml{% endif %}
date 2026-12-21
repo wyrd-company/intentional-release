@@ -248,7 +248,7 @@ jobs:
 {{ smoke_files("npm") }}
       - uses: actions/setup-node@{{ actions["setup-node"] }}
         with:
-          node-version: {{ node_version | tojson }}
+          node-version: {{ (npm_node_version if npm_node_version else node_version) | tojson }}
       - name: Install and test the staged npm tarballs
         shell: bash
         env:{% raw %}
