@@ -155,6 +155,39 @@ export function buildCheckRunPayload(
       };
     }
 
+    if (approval.dispatchState === "pending") {
+      const retryAt =
+        approval.nextAttemptAt !== null
+          ? ` Next retry at ${new Date(approval.nextAttemptAt).toISOString()}.`
+          : "";
+      const detail = approval.dispatchError ? ` (${errorText})` : "";
+      return {
+        name: RELEASE_CHECK_NAME,
+        head_sha: approval.sha,
+        status: "completed",
+        conclusion: "neutral",
+        output: {
+          title: "Promotion dispatch scheduled",
+          summary: `Release ${release} was approved by ${actor} at ${decidedAt}. Dispatching promote.yml is scheduled for retry${detail}.${retryAt}`,
+          text: truncateText(
+            [
+              ...baseDetails,
+              "- Dispatch state: pending",
+              ...(approval.dispatchError ? [`- Cause: ${errorText}`] : []),
+              ...(approval.nextAttemptAt !== null
+                ? [
+                    `- Next attempt: ${new Date(approval.nextAttemptAt).toISOString()}`,
+                  ]
+                : []),
+              "",
+              ...formatStagedFilesSection(approval.stagedJson),
+            ].join("\n"),
+          ),
+        },
+        actions: [],
+      };
+    }
+
     const unconfirmed = approval.dispatchState === "unconfirmed";
     return {
       name: RELEASE_CHECK_NAME,
@@ -205,6 +238,37 @@ export function buildCheckRunPayload(
         title: "Release abandoned",
         summary: `Release ${release} was abandoned by ${actor} at ${decidedAt}.${runLink}`,
         text: truncateText(detailLines.join("\n")),
+      },
+      actions: [],
+    };
+  }
+
+  if (approval.dispatchState === "pending") {
+    const retryAt =
+      approval.nextAttemptAt !== null
+        ? ` Next retry at ${new Date(approval.nextAttemptAt).toISOString()}.`
+        : "";
+    const detail = approval.dispatchError ? ` (${errorText})` : "";
+    return {
+      name: RELEASE_CHECK_NAME,
+      head_sha: approval.sha,
+      status: "completed",
+      conclusion: "neutral",
+      output: {
+        title: "Abandon dispatch scheduled",
+        summary: `Abandonment of release ${release} was requested by ${actor} at ${decidedAt}. Dispatching abandon.yml is scheduled for retry${detail}.${retryAt}`,
+        text: truncateText(
+          [
+            ...baseDetails,
+            "- Dispatch state: pending",
+            ...(approval.dispatchError ? [`- Cause: ${errorText}`] : []),
+            ...(approval.nextAttemptAt !== null
+              ? [
+                  `- Next attempt: ${new Date(approval.nextAttemptAt).toISOString()}`,
+                ]
+              : []),
+          ].join("\n"),
+        ),
       },
       actions: [],
     };

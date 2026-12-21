@@ -107,7 +107,7 @@ function toRecord(row: ApprovalRow): ApprovalRecord {
   };
 }
 
-function backoffDelay(
+export function backoffDelay(
   attempt: number,
   maxDelayMs: number,
   rateLimit?: GitHubRateLimit,
@@ -119,8 +119,8 @@ function backoffDelay(
   if (!rateLimit) return exponential;
   const retryAfterMs = Math.max(1_000, rateLimit.retryAfterSeconds * 1_000);
   return rateLimit.retryAfterPresent
-    ? Math.min(retryAfterMs, MAX_CHECK_RUN_BACKOFF_MS)
-    : Math.min(Math.max(retryAfterMs, exponential), maxDelayMs);
+    ? retryAfterMs
+    : Math.max(retryAfterMs, exponential);
 }
 
 function sanitizedCause(error: unknown, fallback: string): string {
@@ -216,7 +216,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
            UNION ALL
            SELECT COALESCE(check_run_next_attempt_at, ?) AS next_at
              FROM approvals
-             WHERE check_run_dirty = 1 AND dispatch_state NOT IN ('pending', 'sending')
+             WHERE check_run_dirty = 1 AND dispatch_state != 'sending'
          )`,
         now,
         now,
@@ -818,12 +818,13 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         await this.#processDispatch(row);
       }
 
-      // 3. Publish completed check runs for all dirty settled rows.
+      // 3. Publish completed check runs for all dirty rows (including deferred
+      // `pending` retries so an obsolete `action_required` check is replaced).
       const dirtyChecks = this.sql
         .exec<ApprovalRow>(
           `SELECT * FROM approvals
            WHERE check_run_dirty = 1
-             AND dispatch_state NOT IN ('pending', 'sending')
+             AND dispatch_state != 'sending'
              AND (check_run_next_attempt_at IS NULL OR check_run_next_attempt_at <= ?)
            ORDER BY requested_at ASC`,
           Date.now(),

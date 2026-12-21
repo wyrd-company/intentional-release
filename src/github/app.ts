@@ -397,11 +397,7 @@ export function createGitHubApp(
         };
       }
 
-      if (
-        response.status >= 400 &&
-        response.status < 500 &&
-        response.status !== 408
-      ) {
+      if (response.status >= 400 && response.status < 500) {
         return {
           outcome: "failed",
           error: await refusalMessage(response),

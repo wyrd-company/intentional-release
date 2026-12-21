@@ -301,14 +301,18 @@ test("end-to-end approval lifecycle: register, request approval, idempotent repl
     assert.equal(upstream.state.checkRuns[0].conclusion, "action_required");
     assert.equal(upstream.state.checkRuns[0].head_sha, approvalBase.commit);
 
-    // 3. Identical replay returns 202 without resetting state; conflicting replay returns 409.
+    // 3. Identical replay (including with unrecognized nested members) returns 202
+    // without resetting state; conflicting replay returns 409.
+    const replayWithExtra = structuredClone(approvalBase);
+    replayWithExtra.staged.targets.npm.files[0].media_type = "application/gzip";
+    replayWithExtra.plan.targets.npm.consumer_path.extra_field = "ignored";
     const replayRes = await worker.fetch("/v1/approvals", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(approvalBase),
+      body: JSON.stringify(replayWithExtra),
     });
     assert.equal(replayRes.status, 202);
 
@@ -711,8 +715,10 @@ test("dispatch 5xx/timeout transitions to unconfirmed without retry, 4xx transit
     assert.deepEqual(lastDispatch.body.inputs, { release: "0.6.2" });
     assert.equal(upstream.state.checkRuns.at(-1).conclusion, "neutral");
 
-    // Case C: HTTP 429 with Retry-After: 1 retries automatically and succeeds on attempt 2.
+    // Case C: HTTP 429 with Retry-After: 1 replaces the obsolete action_required check
+    // with a neutral scheduled-retry check (no buttons), then retries and publishes success.
     const row429 = await requestRelease("0.6.3", "3".repeat(40));
+    const checksBefore429 = upstream.state.checkRuns.length;
     let rateLimitedOnce = false;
     upstream.state.dispatchResponder = async () => {
       if (!rateLimitedOnce) {
@@ -737,6 +743,20 @@ test("dispatch 5xx/timeout transitions to unconfirmed without retry, 4xx transit
       ).status,
       202,
     );
+    const deferredCheck = await until(async () => {
+      const created = upstream.state.checkRuns.slice(checksBefore429);
+      return created.find(
+        (check) =>
+          check.conclusion === "neutral" &&
+          check.output.title === "Promotion dispatch scheduled",
+      );
+    }, "0.6.3 neutral scheduled-retry check run after 429");
+    assert.deepEqual(
+      deferredCheck.actions,
+      [],
+      "deferred dispatch check must not offer approve/abandon buttons",
+    );
+
     const after429 = await until(async () => {
       const row = (
         await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.3")
@@ -746,6 +766,82 @@ test("dispatch 5xx/timeout transitions to unconfirmed without retry, 4xx transit
         : undefined;
     }, "0.6.3 dispatched after 429 backoff");
     assert.equal(after429.dispatch_attempts, 2);
+    assert.equal(upstream.state.checkRuns.at(-1).conclusion, "success");
+
+    // Case C2: HTTP 429 with Retry-After: 1800 schedules next_attempt_at at least 1,800s out
+    // (never clamped to 900s) and replaces the action_required check run immediately.
+    const rowRetryAfter1800 = await requestRelease("0.6.9", "9".repeat(40));
+    const before1800 = Date.now();
+    upstream.state.dispatchResponder = async () => ({
+      status: 429,
+      body: { message: "API rate limit exceeded" },
+      headers: { "retry-after": "1800" },
+    });
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...approvePressed,
+            check_run: {
+              ...approvePressed.check_run,
+              id: rowRetryAfter1800.check_run_id,
+            },
+          }),
+        )
+      ).status,
+      202,
+    );
+    const deferred1800 = await until(async () => {
+      const row = (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.9")
+      )[0];
+      return row?.dispatch_state === "pending" &&
+        row.dispatch_attempts === 1 &&
+        row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.9 deferred with Retry-After: 1800 and updated check run");
+    assert.ok(
+      deferred1800.next_attempt_at >= before1800 + 1_799_000,
+      `expected next_attempt_at >= ${before1800 + 1_799_000}, got ${deferred1800.next_attempt_at}`,
+    );
+    assert.notEqual(deferred1800.check_run_id, rowRetryAfter1800.check_run_id);
+    assert.equal(upstream.state.checkRuns.at(-1).conclusion, "neutral");
+    assert.deepEqual(upstream.state.checkRuns.at(-1).actions, []);
+
+    // Case C3: Explicit HTTP 408 from GitHub is classified as a 4xx refusal (failed),
+    // not unconfirmed.
+    const row408 = await requestRelease("0.6.10", "a".repeat(40));
+    upstream.state.dispatchResponder = async () => ({
+      status: 408,
+      body: { message: "Request Timeout" },
+    });
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...approvePressed,
+            check_run: { ...approvePressed.check_run, id: row408.check_run_id },
+          }),
+        )
+      ).status,
+      202,
+    );
+    const after408 = await until(async () => {
+      const row = (
+        await storage.exec(
+          "SELECT * FROM approvals WHERE release = ?",
+          "0.6.10",
+        )
+      )[0];
+      return row?.dispatch_state === "failed" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.10 failed after explicit HTTP 408");
+    assert.equal(after408.dispatch_attempts, 1);
+    assert.match(after408.dispatch_error, /408/);
 
     // Case D: network error and timeout both transition to unconfirmed without auto-retry.
     const rowTimeout = await requestRelease("0.6.4", "4".repeat(40));

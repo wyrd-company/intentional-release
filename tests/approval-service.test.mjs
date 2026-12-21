@@ -285,6 +285,8 @@ describe("account allowlist", () => {
       "123,",
       ",123",
       "123,,456",
+      "123,123,456",
+      "123, 123",
       "123,abc",
       "0",
       "-5",
@@ -737,6 +739,30 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
       validateApprovalRequest(prefixedAction, prefixedAction.commit).ok,
       true,
     );
+
+    // Unrecognized nested members are stripped so normalized planJson and stagedJson match.
+    const withUnrecognized = withPlan((body) => {
+      body.extra_top = true;
+      body.plan.extra_plan = "ignored";
+      body.plan.units[0].extra_unit = 1;
+      body.plan.targets.npm.extra_target = "ignored";
+      body.plan.targets.npm.consumer_path.extra_cp = "ignored";
+      body.plan.hooks.docs.extra_hook = "ignored";
+      body.staged.extra_staged = "ignored";
+      body.staged.targets.npm.extra_target = "ignored";
+      body.staged.targets.npm.files[0].media_type = "application/gzip";
+    });
+    const baseline = validateApprovalRequest(
+      approvalExample,
+      approvalExample.commit,
+    );
+    const stripped = validateApprovalRequest(
+      withUnrecognized,
+      withUnrecognized.commit,
+    );
+    assert.equal(baseline.ok, true);
+    assert.equal(stripped.ok, true);
+    assert.deepEqual(stripped.value, baseline.value);
   });
 
   test("enforces exact workflow_ref and ref binding on both workflow routes", async (t) => {
@@ -1081,10 +1107,41 @@ describe("check run payloads and GitHub App JWT signing", () => {
       ["retry"],
     );
 
+    const approvedPending = buildCheckRunPayload(metadata.full_name, {
+      ...base,
+      state: "approved",
+      dispatchState: "pending",
+      decidedByLogin: "alice",
+      decidedById: 7,
+      decidedAt: "2026-12-20T18:05:00Z",
+      nextAttemptAt: Date.parse("2026-12-20T18:35:00Z"),
+      dispatchError: "GitHub rate limited the workflow dispatch.",
+    });
+    assert.equal(approvedPending.conclusion, "neutral");
+    assert.deepEqual(approvedPending.actions, []);
+    assert.match(approvedPending.output.summary, /alice/);
+    assert.match(approvedPending.output.summary, /scheduled for retry/);
+
+    const abandonedPending = buildCheckRunPayload(metadata.full_name, {
+      ...base,
+      state: "abandoned",
+      dispatchState: "pending",
+      decidedByLogin: "alice",
+      decidedById: 7,
+      decidedAt: "2026-12-20T18:05:00Z",
+      nextAttemptAt: Date.parse("2026-12-20T18:35:00Z"),
+      dispatchError: "GitHub rate limited the workflow dispatch.",
+    });
+    assert.equal(abandonedPending.conclusion, "neutral");
+    assert.deepEqual(abandonedPending.actions, []);
+    assert.match(abandonedPending.output.summary, /scheduled for retry/);
+
     for (const payload of [
       waiting,
+      approvedPending,
       approvedDispatched,
       approvedUnconfirmed,
+      abandonedPending,
       abandonedDispatched,
       abandonedFailed,
     ]) {

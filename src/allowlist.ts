@@ -13,7 +13,7 @@ export function parseAllowedAccountIds(raw: unknown): ReadonlySet<number> {
     const token = part.trim();
     if (!/^[1-9][0-9]*$/.test(token)) return new Set();
     const id = Number(token);
-    if (!Number.isSafeInteger(id)) return new Set();
+    if (!Number.isSafeInteger(id) || ids.has(id)) return new Set();
     ids.add(id);
   }
   return ids;

@@ -155,6 +155,77 @@ function validatePlanCrossFields(
   return undefined;
 }
 
+function normalizeConsumerPath(
+  kind: Plan["targets"][string]["kind"],
+  consumerPath: Record<string, unknown>,
+): Record<string, unknown> {
+  if (kind === "npm" || kind === "crates-io") {
+    return {
+      registry: consumerPath.registry,
+      packages: [...(consumerPath.packages as string[])],
+    };
+  }
+  if (kind === "homebrew") {
+    return {
+      repository: consumerPath.repository,
+      path: consumerPath.path,
+    };
+  }
+  if (kind === "github-action-major-tag") {
+    return { tag: consumerPath.tag };
+  }
+  return {};
+}
+
+function normalizePlan(plan: Plan): Plan {
+  const targets: Plan["targets"] = {};
+  for (const [name, target] of Object.entries(plan.targets)) {
+    targets[name] = {
+      kind: target.kind,
+      release_unit: target.release_unit,
+      follows: [...target.follows],
+      consumer_path: normalizeConsumerPath(target.kind, target.consumer_path),
+    };
+  }
+
+  let hooks: Plan["hooks"];
+  if (plan.hooks !== undefined) {
+    hooks = {};
+    for (const [name, hook] of Object.entries(plan.hooks)) {
+      hooks[name] = {
+        release_unit: hook.release_unit,
+        follows: [...hook.follows],
+        ...(hook.tag_input !== undefined ? { tag_input: hook.tag_input } : {}),
+      };
+    }
+  }
+
+  const workflows: Plan["workflows"] = {};
+  for (const [step, file] of Object.entries(plan.workflows)) {
+    workflows[step] = file;
+  }
+
+  return {
+    units: plan.units.map(({ id, version, tag }) => ({ id, version, tag })),
+    targets,
+    ...(hooks !== undefined ? { hooks } : {}),
+    workflows,
+  };
+}
+
+function normalizeStagedFiles(staged: StagedFiles): StagedFiles {
+  const targets: StagedFiles["targets"] = {};
+  for (const [name, entry] of Object.entries(staged.targets)) {
+    targets[name] = {
+      files: entry.files.map(({ name: fileName, sha256 }) => ({
+        name: fileName,
+        sha256,
+      })),
+    };
+  }
+  return { targets };
+}
+
 export interface ValidatedApprovalRequest {
   release: string;
   commit: string;
@@ -191,8 +262,8 @@ export function validateApprovalRequest(
     return { ok: false, detail: planError };
   }
 
-  const planJson = canonicalJson(approval.plan);
-  const stagedJson = canonicalJson(approval.staged);
+  const planJson = canonicalJson(normalizePlan(approval.plan));
+  const stagedJson = canonicalJson(normalizeStagedFiles(approval.staged));
   const inputs: PromoteDispatchInputs = {
     release: approval.release,
     plan: planJson,
