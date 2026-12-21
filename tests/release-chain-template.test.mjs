@@ -876,6 +876,7 @@ describe("release hooks in the interview", () => {
         /publish target this repository does not release to/,
       ],
       [["docs version.yml intentional-docs"], /a workflow the template writes/],
+      [["docs promote.yml intentional-docs"], /a workflow the template writes/],
       [["docs build.yml intentional-docs"], /a workflow the template writes/],
       [
         [
@@ -955,5 +956,193 @@ describe("release hooks in the interview", () => {
       "npm",
       "homebrew",
     ]);
+  });
+});
+
+describe("approval paths in the interview", () => {
+  test("defaults approval to false and omits approval workflows and setup items", () => {
+    const run = applied(withModel(intentionalAnswers));
+    const [application] = run.read(".toha.json").applications;
+    assert.equal(application.answers.approval, false);
+    assert.equal(Object.hasOwn(application.answers, "approval_path"), false);
+    assert.equal(
+      Object.hasOwn(application.answers, "approval_environment"),
+      false,
+    );
+    const paths = filesIn(run.target);
+    assert.equal(paths.includes(".github/workflows/promote.yml"), false);
+    assert.equal(
+      paths.includes(
+        ".github/actions/intentional-release/release/check-environment.sh",
+      ),
+      false,
+    );
+    const setup = setupList(run.result).join("\n");
+    assert.doesNotMatch(
+      setup,
+      /GitHub environment|Intentional Release GitHub App|promote\.yml/,
+    );
+  });
+
+  test("adds github-environment setup with administrator bypass disabled and keeps release.yml as trusted publisher", () => {
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        approval: true,
+        approval_path: "github-environment",
+        hooks: intentionalHooks,
+      }),
+    );
+    const [application] = run.read(".toha.json").applications;
+    assert.equal(application.answers.approval, true);
+    assert.equal(application.answers.approval_path, "github-environment");
+    assert.equal(application.answers.approval_environment, "production");
+
+    const paths = filesIn(run.target);
+    assert.equal(paths.includes(".github/workflows/promote.yml"), false);
+    assert.equal(
+      paths.includes(
+        ".github/actions/intentional-release/release/check-environment.sh",
+      ),
+      true,
+    );
+
+    const setup = setupList(run.result);
+    const envItem = setup.find((line) =>
+      line.includes("create the GitHub environment production"),
+    );
+    assert.ok(envItem);
+    assert.match(envItem, /at least one required reviewer/);
+    assert.match(envItem, /can_admins_bypass: false/);
+    assert.match(
+      envItem,
+      /deployment branch and tag policy allowing version tags/,
+    );
+    assert.match(
+      envItem,
+      /version\.yml and release\.yml refuse to tag or proceed/,
+    );
+    assert.ok(
+      setup.some((line) =>
+        line.includes("generated workflow exclusion rule in the README"),
+      ),
+    );
+    assert.ok(
+      setup.some(
+        (line) =>
+          line.includes("On crates.io") &&
+          line.includes("workflow release.yml"),
+      ),
+    );
+    assert.ok(
+      setup.some(
+        (line) =>
+          line.includes("On npmjs.com") &&
+          line.includes("workflow release.yml"),
+      ),
+    );
+    assert.doesNotMatch(
+      setup.join("\n"),
+      /Intentional Release GitHub App|promote\.yml/,
+    );
+  });
+
+  test("adds service approval setup, renders promote.yml, and names promote.yml for trusted publishers and hooks", () => {
+    const run = applied(
+      withModel({
+        ...intentionalAnswers,
+        approval: true,
+        approval_path: "service",
+        hooks: intentionalHooks,
+      }),
+    );
+    const [application] = run.read(".toha.json").applications;
+    assert.equal(application.answers.approval, true);
+    assert.equal(application.answers.approval_path, "service");
+    assert.equal(
+      Object.hasOwn(application.answers, "approval_environment"),
+      false,
+    );
+
+    const paths = filesIn(run.target);
+    assert.equal(paths.includes(".github/workflows/promote.yml"), true);
+    assert.equal(
+      paths.includes(
+        ".github/actions/intentional-release/release/check-environment.sh",
+      ),
+      false,
+    );
+
+    const setup = setupList(run.result);
+    assert.ok(
+      setup.some((line) =>
+        line.includes("Install the Intentional Release GitHub App"),
+      ),
+    );
+    assert.ok(
+      setup.some((line) =>
+        line.includes("generated workflow exclusion rule in the README"),
+      ),
+    );
+    assert.ok(
+      setup.some(
+        (line) =>
+          line.includes("On crates.io") &&
+          line.includes("workflow promote.yml"),
+      ),
+    );
+    assert.ok(
+      setup.some(
+        (line) =>
+          line.includes("On npmjs.com") &&
+          line.includes("workflow promote.yml"),
+      ),
+    );
+    assert.ok(
+      setup.some(
+        (line) =>
+          line.includes(
+            "Add workflow_call to .github/workflows/publish-docs.yml",
+          ) &&
+          line.includes("when promote.yml calls it") &&
+          line.includes("so promote.yml can pass them by name"),
+      ),
+    );
+    assert.doesNotMatch(setup.join("\n"), /create the GitHub environment/);
+  });
+
+  test("validates approval_environment and accepts names with spaces or slashes", () => {
+    for (const valid of ["production", "Production Release", "prod/us-east"]) {
+      const run = applied(
+        withModel({
+          ...intentionalAnswers,
+          approval: true,
+          approval_path: "github-environment",
+          approval_environment: valid,
+        }),
+      );
+      assert.equal(
+        run.read(".toha.json").applications[0].answers.approval_environment,
+        valid,
+      );
+    }
+    for (const invalid of [
+      "",
+      " production",
+      "production ",
+      "prod\nline",
+      "a".repeat(256),
+    ]) {
+      const run = render(
+        withModel({
+          ...intentionalAnswers,
+          approval: true,
+          approval_path: "github-environment",
+          approval_environment: invalid,
+        }),
+      );
+      assert.notEqual(run.exit, 0, JSON.stringify(invalid));
+      assert.deepEqual(filesIn(run.target), [], JSON.stringify(invalid));
+    }
   });
 });
