@@ -1312,6 +1312,12 @@ describe("the secrets the rendered workflows pass", () => {
         renderIntentional({
           ...intentionalAnswers,
           targets: everyStandaloneTarget,
+          ghcr_unit: "intentional",
+          ghcr_image: "wyrd-company/intentional",
+          ghcr_build_recipe: "./.github/actions/build-image",
+          ghcr_smoke_recipe: "./.github/actions/smoke-image",
+          ghcr_floating_tags: true,
+          ghcr_from_release: false,
         }),
       ),
       {
