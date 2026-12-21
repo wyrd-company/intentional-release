@@ -1,0 +1,32 @@
+$schema: https://refinery.systems/ontology/specification
+relationships:
+  references:
+    - release-orchestration
+    - release-workflow-templates
+    - repository-trust
+    - release-plan
+    - release-hook
+    - publish-target
+    - package-index
+    - staged-file
+    - promotion
+    - release-check
+  assumes:
+    - github-oidc-token-carries-numeric-ids
+description: >-
+  Defines the HTTP messages between a repository's release workflows and the Intentional Release approval service, the standalone plan data a repository renders and passes through its release workflows, and the dispatch inputs the service sends to `promote.yml` and `abandon.yml`.
+
+  `docs/specifications/release-approval.schema.v1.json` is the machine-readable definition in JSON Schema Draft 2020-12, with one entry under `$defs` for each contract type: `approval-request`, `abandon-request`, `promote-dispatch-inputs`, `abandon-dispatch-inputs`, `refusal`, `plan-data`, `plan`, `staged-files` and `workflow-provenance`, plus the primitive types they share. Each contract type carries examples. The identity `https://intentional.foo/schemas/release-approval/1` names the contract and is not fetched.
+
+  Workflows send UTF-8 JSON with `Content-Type: application/json` to `https://release.intentional.foo`, authenticated by a GitHub Actions OIDC bearer token requested with `https://release.intentional.foo` as its audience. `POST /v1/approvals` takes an `approval-request` of at most 64 KiB from `.github/workflows/release.yml@refs/tags/<release>` and returns `202` once the waiting approval is persisted. Replaying an identical request for the same release tag, commit SHA, plan and staged files returns `202` without resetting an existing decision; sending a conflicting commit, plan or staged files for a release tag the service already holds returns `409` `approval-conflict`. `POST /v1/approvals/abandon` takes an `abandon-request` (`release` and resolved release `commit` SHA) of at most 4 KiB from `.github/workflows/abandon.yml@refs/heads/<default_branch>`, matches an existing approval by `release` or by `sha = commit` so abandoning a multi-unit release by any of its version tags clears the waiting approval, and returns `202` once the approval is marked abandoned or when no approval exists for that release.
+
+  Refusals return JSON conforming to `refusal`: `400` `invalid-message` for malformed JSON, schema violations, cross-field plan errors or an assembled `promote.yml` `inputs` payload exceeding GitHub's 65,535-character `workflow_dispatch` limit; `413` `payload-too-large` before JSON parsing when a body exceeds its route limit; `401` `unauthenticated` when the OIDC bearer token is missing, invalid or missing required claims; `403` `account-not-allowed` when the token's `repository_owner_id` is not in the service's configured account allowlist; `403` `unregistered-repository` when the token's repository and owner IDs match no installation record; `403` `workflow-not-allowed` when `workflow_ref` or `ref` does not match the route's required workflow; and `409` `approval-conflict` on a mismatched replay. A `429` or `5xx` response, or a network error, causes `request-approval` to retry with backoff and fail its job if retries are exhausted; `abandon.yml` treats service errors as non-fatal warnings after clearing the in-flight mark.
+
+  When an authorized user approves a release, the service sends a GitHub `workflow_dispatch` for `promote.yml` at the release's version tag with `promote-dispatch-inputs` (`release`, `plan`, `commit` and `staged`, each a string). When an authorized user abandons a release from its check run, the service sends a `workflow_dispatch` for `abandon.yml` on the repository's default branch with `abandon-dispatch-inputs` (`release`).
+format: json-schema
+validation-criteria: >-
+  A conforming payload validates against its entry in `docs/specifications/release-approval.schema.v1.json` as JSON interpreted by JSON Schema Draft 2020-12. `task test` validates every example against its definition, verifies that the `tag` pattern matches `git check-ref-format`, and verifies that every invalid case in `tests/release-approval-schema.test.mjs` is refused at the expected path and keyword.
+
+  Member names use snake_case. Objects admit unrecognized members and readers ignore them, except `promote-dispatch-inputs` and `abandon-dispatch-inputs`, which forbid extra members because GitHub rejects undeclared `workflow_dispatch` inputs. Optional members are omitted, never `null`. Release unit, publish target and release hook names use `[a-z0-9][a-z0-9._-]*`. Versions are Semantic Versioning 2.0.0 without a `v` prefix. Tags follow Git's ref-format rules up to 255 characters and hold no `:`. Commit SHAs are 40 lowercase hexadecimal characters and SHA-256 digests are 64 lowercase hexadecimal characters.
+
+  `plan` holds `units` (ordered, non-empty, first unit's `tag` equal to `release`), `targets` (keyed by target name with `kind`, `release_unit`, `follows` and kind-specific `consumer_path`), optional `hooks` (keyed by hook name with `release_unit`, `follows` and optional `tag_input`), and `workflows` (mapping each step key to its workflow filename). `plan-data` is `plan` without `units` and is what `.github/intentional/plan.json` stores on disk. `staged-files` holds `targets`, mapping each target with staged files to `{ files: [{ name, sha256 }] }`, or `{}` when a release stages no files. In `approval-request`, `release` must equal `plan.units[0].tag`, `commit` must equal the verified OIDC token's `sha`, and the JSON-serialized `promote-dispatch-inputs` object must be at most 65,535 characters.

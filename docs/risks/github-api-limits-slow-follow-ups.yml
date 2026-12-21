@@ -4,22 +4,14 @@ relationships:
     - release-orchestration
     - repository-trust
 slug: github-api-limits-slow-follow-ups
-title: GitHub's API rate limits delay dispatches and follow-ups
+title: GitHub's API rate limits delay approval dispatches or check updates
 description: >-
-  Intentional Release calls GitHub's API through the Intentional Release GitHub App
-  to dispatch steps, to re-run them and to read the state of runs that have
-  not reported. GitHub limits the requests an App installation makes per
-  hour. When many releases are in flight on one installation, or reminders
-  follow up on many runs at once, requests are refused until the limit
-  resets, and dispatches and follow-ups wait.
+  The approval service calls GitHub's API through the Intentional Release GitHub App to create `Intentional Release` check runs, check collaborator permissions and dispatch `promote.yml` or `abandon.yml`. If an installation hits a primary or secondary GitHub API rate limit, dispatches or check-run updates are refused until the limit resets.
 categories:
   - operational
   - technical
-likelihood: 2
+likelihood: 1
 impact: 2
 response: >-
-  A refused request is retried by a reminder after the limit resets, and the
-  saga's state does not change until the request succeeds, so a limit delays
-  a release and does not fail it. Open: how reminders are spread across
-  releases on one installation.
+  When GitHub returns HTTP 429 or a secondary rate limit, `RepositoryApprovals` keeps the dispatch `pending` or `check_run_dirty = 1` in SQLite and reschedules its Durable Object alarm after `Retry-After` or exponential backoff, delaying rather than losing the action.
 status: open

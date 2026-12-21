@@ -6,22 +6,11 @@ relationships:
 slug: forged-webhook-reaches-the-service
 title: A forged or replayed webhook approves or abandons a release
 description: >-
-  The webhook Worker turns a press of the release check's buttons into an
-  approval, a retry or an abandonment. If someone other than GitHub could
-  send the Worker a webhook it accepts, or replay one GitHub sent, they
-  could approve a gated release for production or abandon a release
-  without a person with write access acting. That is a fault in our
-  service, not in the owner's setup.
+  The Worker turns a press of the `Intentional Release` check run's buttons into an approval, a dispatch retry or an abandonment. If someone other than GitHub could send an accepted webhook or replay one, they could approve or abandon a release without an authorized person acting.
 categories:
   - security
 likelihood: 2
 impact: 4
 response: >-
-  The Worker refuses any delivery whose `X-Hub-Signature-256` header does
-  not match the App's webhook secret, uses GitHub's delivery id as the
-  idempotency key so a replayed delivery changes nothing, accepts a press
-  only on a check run the service created for a registered repository, and
-  checks the presser's permission with GitHub at each press. The webhook
-  secret is held as the App's private key is, and is rotated with Elegua,
-  the organization's secrets rotation tool.
+  The Worker verifies `X-Hub-Signature-256` against `GITHUB_WEBHOOK_SECRET` with constant-time HMAC-SHA256, records `X-GitHub-Delivery` in SQLite so replayed deliveries are no-ops, verifies the repository owner is in `ALLOWED_GITHUB_ACCOUNT_IDS` and registered under the webhook's installation, accepts presses only on the approval's current check run ID, and checks the sender's repository permission with GitHub at each press. The webhook secret and App private key are held in Cloudflare Secrets Store and rotated with Elegua.
 status: open

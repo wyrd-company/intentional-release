@@ -1,7 +1,0 @@
-$schema: https://refinery.systems/ontology/term
-relationships:
-  references:
-    - repository-trust
-title: Intentional Release Authority
-description: >-
-  The release authority the design of the legacy service chain gives Intentional Release to provide at the Proven level, for an owner who does not bring their own App. No repository uses it.

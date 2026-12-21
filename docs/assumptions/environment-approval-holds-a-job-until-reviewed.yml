@@ -4,45 +4,16 @@ relationships:
     - release-orchestration
     - release-workflow-templates
 description: >-
-  A job that names an environment with required reviewers waits until a
-  reviewer approves or rejects it, for up to 30 days, after which GitHub
-  fails it. While it waits, GitHub reports its run as waiting
-  rather than failed, and after approval the run's review history names who
-  approved, readable with Actions read.
+  An inline `approve` job in `release.yml` naming a GitHub environment with required reviewers waits without allocating a runner until a reviewer approves or rejects it, for up to 30 days, after which GitHub fails it. While `approve` waits, `release.yml` holds the workflow-level `intentional-release` concurrency group (so `abandon.yml` waits until the waiting run is rejected or cancelled). Rejecting `approve` finishes `release.yml` with `failure`, releasing the concurrency group, and GitHub's Re-run failed jobs re-enters `waiting` on `approve` while carrying `build` and `smoke-*` outputs and artifacts over without rebuilding.
 end-descendant-type: spike
 evidence:
-  - GitHub's deployments and environments reference documents required
-    reviewers, and GitHub's Actions limits say a job waiting for its
-    reviewers fails after 30 days and a workflow run, waiting included,
-    ends after 35 days.
-    https://docs.github.com/en/actions/reference/limits
-  - "The same reference says: \"If you are on a GitHub Free, GitHub Pro, or
-    GitHub Team plan, required reviewers are only available for public
-    repositories.\""
   - >-
-    Spike, 2026-11-30, on a public test repository with a `production`
-    environment whose required reviewer was its owner, and a dispatched
-    workflow shaped like `approve.yml`: a working job naming the
-    environment, then a report job with `needs` on it and `if: always()`.
-    While it waited, GitHub reported the run and the working job as
-    `waiting`, with no conclusion, and the report job had not started.
+    GitHub's deployments and environments reference documents required reviewers, and GitHub's Actions limits say a job waiting for its reviewers fails after 30 days and a workflow run, waiting included, ends after 35 days: https://docs.github.com/en/actions/reference/limits.
   - >-
-    While the run waited, the spike's agent opened the owner's GitHub
-    notifications, in a browser signed in as the owner, the environment's
-    required reviewer, filtered to the test repository; GitHub showed "No
-    notifications matched your query". Email was not checked.
+    The same reference states: "If you are on a GitHub Free, GitHub Pro, or GitHub Team plan, required reviewers are only available for public repositories."
   - >-
-    After approval, the working job and the report job succeeded, and `GET
-    /repos/{owner}/{repo}/actions/runs/{run_id}/approvals`, read with the
-    test App's installation token, returned the state `approved`, the
-    reviewer's login, their comment and the environment.
+    Spike, 2026-11-30, on a public test repository with a `production` environment whose required reviewer was its owner, and a dispatched workflow: while waiting, GitHub reported the run and job as `waiting` with no conclusion; after approval the job succeeded and `GET /repos/{owner}/{repo}/actions/runs/{run_id}/approvals` returned `approved`, reviewer login, comment and environment; after rejection the job concluded `failure`; after cancellation the job concluded `cancelled`; no web notification reached the owner while waiting.
   - >-
-    After a rejection, the working job concluded `failure`, the report job
-    still ran and succeeded, and the review history returned the state
-    `rejected` and the reviewer.
+    Spike, 2026-12-20, on public repository `mmenm/standalone-chain-checkpoint` with temporary environment `step3-approval-spike` requiring reviewer `boblangley`, `spike-env-release.yml` (dispatched at tag `spike-env-20261220`, run https://github.com/mmenm/standalone-chain-checkpoint/actions/runs/50682889612) and `spike-env-abandon.yml` (run https://github.com/mmenm/standalone-chain-checkpoint/actions/runs/50682936048) sharing concurrency group `spike-env-approval` (`cancel-in-progress: false`, `queue: max`). `build` ran `21:33:53Z` to `21:33:58Z` and `approve` entered `waiting` at `21:33:58Z`. `spike-env-abandon.yml`, dispatched at `21:34:11Z` while `approve` was `waiting`, remained `pending` across five checks through `21:34:40Z`. Rejecting deployment `8711803124` at `21:34:40Z` concluded `approve` with `failure`, skipped `publish`, completed attempt 1 with `failure`, and immediately unblocked `spike-env-abandon.yml` (`queued` at `21:34:42Z`, `in_progress` at `21:34:47Z`, `completed/success` at `21:34:51Z`). Calling `rerun-failed-jobs` on `50682889612` started attempt 2, carried `build` over unchanged (`21:33:53Z` to `21:33:58Z`), and re-entered `waiting` on `approve` by `21:35:04Z`. Approving deployment `8711816245` at `21:35:04Z` ran `approve` (`21:35:10Z` to `21:35:12Z`) and `publish` (`21:35:19Z` to `21:35:22Z`, job `156392743978`), which logged `publish attempt=2 build_attempt=1 expected=2963c365765952d4929a41c2fe9c1a423952a84cd81fa7f9b1f3caf09af13eae actual=2963c365765952d4929a41c2fe9c1a423952a84cd81fa7f9b1f3caf09af13eae` after downloading the carried-over artifact from attempt 1. `GET .../runs/50682889612/approvals` recorded `state: "approved"`, `user: "boblangley"` and `envs: ["step3-approval-spike"]`.
   - >-
-    After the run was cancelled while waiting, the working job concluded
-    `cancelled`, and the report job still ran and succeeded.
-  - >-
-    Not tested: the 30-day expiry of a waiting job, which rests on GitHub's
-    documented limit.
+    Not tested: the 30-day expiry of a waiting job, which rests on GitHub's documented limit.

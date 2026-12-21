@@ -2,15 +2,12 @@ $schema: https://refinery.systems/ontology/assumption
 relationships:
   references:
     - repository-trust
+    - release-approval
 description: >-
-  A GitHub Actions OIDC token requested with the service's audience carries
-  the claims `repository_id` and `repository_owner_id`, the numeric IDs that
-  stay the same when a repository or owner is renamed, beside
-  `workflow_ref`, `sha` and `run_id`, which the service records as
-  provenance. A token is available to a job with `id-token: write`.
+  A GitHub Actions OIDC token requested with `https://release.intentional.foo` as its audience carries numeric `repository_id` and `repository_owner_id` claims alongside `workflow_ref`, `ref`, `sha`, `run_id`, `run_attempt` and `actor`, on both public and private Free-plan repositories, including when the workflow is dispatched at a tag.
 end-descendant-type: specification
 evidence:
-  - GitHub's documentation of the Actions OIDC token lists these claims
-    (believed; not read for this design).
-  - npm, PyPI and crates.io trusted publishing rely on the same token.
-  - Proven by decoding a token from a test workflow and checking each claim.
+  - >-
+    npm, PyPI and crates.io trusted publishing rely on the same GitHub Actions OIDC token.
+  - >-
+    Spike, 2026-12-20, on the private Free-plan repository mmenm/attest-private-spike, dispatched at annotated tag `oidc-spike-20261220` (`d127d4deb4631b69a2fe143ee1a35bd3e6a6aa24`), run https://github.com/mmenm/attest-private-spike/actions/runs/50680750546 (private run, access required). Requesting an OIDC token with `audience=https://release.intentional.foo` returned `iss: https://token.actions.githubusercontent.com`, `aud: https://release.intentional.foo`, `repository_id: "1498453606"`, `repository_owner_id: "279686047"`, `repository_visibility: "private"`, `workflow_ref: "mmenm/attest-private-spike/.github/workflows/oidc-claims-spike.yml@refs/tags/oidc-spike-20261220"`, `ref: "refs/tags/oidc-spike-20261220"`, `ref_type: "tag"`, `sha: "d127d4deb4631b69a2fe143ee1a35bd3e6a6aa24"`, `run_id: "50680750546"`, `run_attempt: "1"`, `actor: "wyrd-gemini[bot]"` and `event_name: "workflow_dispatch"`.
