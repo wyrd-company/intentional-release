@@ -117,6 +117,28 @@ const approvalRequest = examples("approval-request")[0];
 const promoteInputs = examples("promote-dispatch-inputs")[0];
 const abandonInputs = examples("abandon-dispatch-inputs")[0];
 
+// The example plan with a Dev Container Feature target that follows npm.
+const featurePlan = (consumerPath = {}) => {
+  const plan = clone(approvalRequest.plan);
+  plan.targets["devcontainer-feature"] = {
+    kind: "devcontainer-feature",
+    release_unit: "truename",
+    follows: ["npm"],
+    consumer_path: {
+      registry: "ghcr.io",
+      namespace: "wyrd-company/truename-features",
+      feature_id: "truename",
+      ...consumerPath,
+    },
+  };
+  return plan;
+};
+
+test("a plan with a Dev Container Feature target conforms", () => {
+  const validate = validator("plan");
+  assert.ok(validate(featurePlan()), ajv.errorsText(validate.errors));
+});
+
 const invalid = [
   {
     name: "approval request missing staged digests",
@@ -224,6 +246,41 @@ const invalid = [
     })(),
     path: "/targets/ghcr/consumer_path/registry",
     keyword: "const",
+  },
+  {
+    name: "plan with devcontainer-feature target carrying wrong registry",
+    definition: "plan",
+    message: featurePlan({ registry: "docker.io" }),
+    path: "/targets/devcontainer-feature/consumer_path/registry",
+    keyword: "const",
+  },
+  {
+    name: "plan with devcontainer-feature target carrying ghcr.io prefix in namespace",
+    definition: "plan",
+    message: featurePlan({ namespace: "ghcr.io/wyrd-company/features" }),
+    path: "/targets/devcontainer-feature/consumer_path/namespace",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with devcontainer-feature target with a namespace of one name",
+    definition: "plan",
+    message: featurePlan({ namespace: "features" }),
+    path: "/targets/devcontainer-feature/consumer_path/namespace",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with devcontainer-feature target with a path in its feature ID",
+    definition: "plan",
+    message: featurePlan({ feature_id: "features/truename" }),
+    path: "/targets/devcontainer-feature/consumer_path/feature_id",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with devcontainer-feature target with no feature ID",
+    definition: "plan",
+    message: featurePlan({ feature_id: undefined }),
+    path: "/targets/devcontainer-feature/consumer_path",
+    keyword: "required",
   },
   {
     name: "abandon request with colon in tag",

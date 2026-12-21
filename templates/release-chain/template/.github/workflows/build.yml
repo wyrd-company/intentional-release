@@ -1,3 +1,118 @@
+{#- The steps that pack the npm packages into $STAGED/npm: in the job that
+    prepares every staged file, or in a job of their own, before the builds
+    of the targets that follow npm. describe is the context that holds the
+    release's description, steps or needs. #}
+{%- macro pack_npm(describe) %}
+      - uses: actions/setup-node@{{ actions["setup-node"] }}
+{%- if describe == "steps" %}
+        if: contains(fromJSON(env.TARGETS), 'npm')
+{%- endif %}
+        with:
+          node-version: {{ (npm_node_version if npm_node_version else node_version) | tojson }}
+{%- if npm_build_recipe %}
+      - name: Create the npm recipe output directory
+{%- if describe == "steps" %}
+        if: contains(fromJSON(env.TARGETS), 'npm')
+{%- endif %}
+        run: mkdir -- "$RUNNER_TEMP/npm-build"
+      - name: Build and pack the npm packages
+{%- if describe == "steps" %}
+        if: contains(fromJSON(env.TARGETS), 'npm')
+{%- endif %}
+        uses: {{ npm_build_recipe | tojson }}
+        with:
+          version: {{ "${{ fromJSON(" ~ describe ~ ".describe.outputs.versions)[" }}{{ npm_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          output-directory: ${{ runner.temp }}/npm-build{% endraw %}
+      - name: Collect the npm recipe tarballs
+{%- if describe == "steps" %}
+        if: contains(fromJSON(env.TARGETS), 'npm')
+{%- endif %}
+        env:
+          PACKAGES: {{ npm_packages | tojson | tojson }}
+          VERSION: {{ "${{ fromJSON(" ~ describe ~ ".describe.outputs.versions)[" }}{{ npm_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+        run: |
+          output="$RUNNER_TEMP/npm-build"
+          filenames="$(jq -r --arg version "$VERSION" '
+            .[] | ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"
+          ' <<<"$PACKAGES")"
+          declare -A expected=()
+          while IFS= read -r name; do
+            if [[ -n "${expected[$name]:-}" ]]; then
+              echo "::error::More than one npm package maps to $name."
+              exit 1
+            fi
+            expected["$name"]=1
+            if [[ ! -f "$output/$name" || -L "$output/$name" ]]; then
+              echo "::error::The npm build recipe must write the tarball $name."
+              exit 1
+            fi
+          done <<<"$filenames"
+          shopt -s nullglob dotglob globstar
+          tarballs=("$output"/**/*.tgz)
+          for tarball in "${tarballs[@]}"; do
+            name="${tarball#"$output"/}"
+            if [[ -z "${expected[$name]:-}" ]]; then
+              echo "::error::The npm build recipe wrote an unexpected tarball: $name."
+              exit 1
+            fi
+          done
+          mkdir -- "$STAGED/npm"
+          cp -- "${tarballs[@]}" "$STAGED/npm/"
+{%- else %}
+      - name: Pack the npm packages
+        # Each package's folder is the folder of its package.json, which the
+        # release model's npm projection names.
+{%- if describe == "steps" %}
+        if: contains(fromJSON(env.TARGETS), 'npm')
+{%- endif %}
+        env:
+          PACKAGES: {{ npm_packages | tojson | tojson }}
+        run: |
+          mkdir -p "$STAGED/npm"
+          while IFS= read -r package; do
+            folder="$(jq --raw-output --arg name "$package" '
+              [.release_units[].projections[] | select(.adapter == "npm" and .native_identity == $name) | .workspace_file]
+              | unique
+              | if length == 1 then .[0] | sub("/?package\\.json$"; "") | if . == "" then "." else . end
+                else error("the release model names \(length) package.json files for \($name)") end
+            ' .intentional/release-model.json)"
+            npm pack "./$folder" --pack-destination "$STAGED/npm"
+          done < <(jq --raw-output '.[]' <<<"$PACKAGES")
+{%- endif %}
+{%- endmacro %}
+{#- The step that gives a build the packed npm packages, and the input its
+    action reads them from, for a target that follows npm. #}
+{%- macro download_npm() %}
+      - name: Download the packed npm packages
+        if: needs.build-npm.result == 'success'
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: npm-packages
+          path: {% raw %}${{ runner.temp }}{% endraw %}/npm-directory
+{%- endmacro %}
+{%- macro npm_directory() %}{% raw %}
+          npm-directory: ${{ needs.build-npm.result == 'success' && format('{0}/npm-directory', runner.temp) || '' }}{% endraw %}
+{%- endmacro %}
+{#- When a build runs: after the npm packages are packed, for a target that
+    follows npm, and also in a release that does not carry them. #}
+{%- macro build_when(target, from_npm) %}
+{%- if from_npm %}
+    needs: [describe, build-npm]
+    if: >-{% raw %}
+      !cancelled() && needs.describe.result == 'success' &&
+      (needs.build-npm.result == 'success' || needs.build-npm.result == 'skipped') &&
+      {% endraw %}contains(fromJSON(needs.describe.outputs.targets), '{{ target }}')
+{%- else %}
+    needs: describe
+    if: contains(fromJSON(needs.describe.outputs.targets), '{{ target }}')
+{%- endif %}
+{%- endmacro %}
+{#- The jobs that build the files or artifacts prepare stages. #}
+{%- set builds = namespace(jobs=[]) %}
+{%- if 'github-release' in targets %}{% set builds.jobs = builds.jobs + ["build"] %}{% endif %}
+{%- if npm_handoff %}{% set builds.jobs = builds.jobs + ["build-npm"] %}{% endif %}
+{%- if 'ghcr' in targets %}{% set builds.jobs = builds.jobs + ["build-image"] %}{% endif %}
+{%- if 'devcontainer-feature' in targets %}{% set builds.jobs = builds.jobs + ["build-devcontainer-feature"] %}{% endif -%}
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
 #
 # The step built, on the standalone chain. release.yml calls it once in each
@@ -36,7 +151,7 @@ jobs:
     outputs:{% raw %}
       commit: ${{ steps.describe.outputs.commit }}
       targets: ${{ steps.describe.outputs.targets }}{% endraw %}
-{%- if 'ghcr' in targets %}{% raw %}
+{%- if 'ghcr' in targets or 'devcontainer-feature' in targets %}{% raw %}
       versions: ${{ steps.describe.outputs.versions }}{% endraw %}
 {%- endif %}
     steps:
@@ -85,14 +200,47 @@ jobs:
           overwrite: true
           retention-days: 30
 {%- endif %}
+{%- if npm_handoff %}
+
+  build-npm:
+    # Packs the npm packages before the builds of the targets that follow npm,
+    # which can then pin the tarballs npm will publish. prepare stages the
+    # same tarballs.
+    name: Pack the npm packages
+    needs: describe
+    if: contains(fromJSON(needs.describe.outputs.targets), 'npm')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Create the staging folder
+        run: |
+          mkdir -- "$RUNNER_TEMP/packed"
+          echo "STAGED=$RUNNER_TEMP/packed" >>"$GITHUB_ENV"
+{{- pack_npm("needs") }}
+      - name: List the packed packages with their digests
+        env:
+          VERSION: {% raw %}${{ fromJSON(needs.describe.outputs.versions)[{% endraw %}{{ npm_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+        run: bash .github/actions/intentional-release/builds/npm-directory.sh "$STAGED/npm" "$VERSION"
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: npm-packages
+          path: ${{ runner.temp }}/packed/npm/{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+{%- endif %}
 {%- if 'ghcr' in targets %}
 
   build-image:
     # Builds and pushes the candidate container image to GHCR without holding
     # an OIDC token; stage attests its digest afterwards.
     name: Build candidate container image
-    needs: describe
-    if: contains(fromJSON(needs.describe.outputs.targets), 'ghcr')
+{{- build_when("ghcr", ghcr_from_npm and 'npm' in targets) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -101,6 +249,9 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{%- if ghcr_from_npm and 'npm' in targets %}
+{{- download_npm() }}
+{%- endif %}
       - name: Log in to ghcr.io
         env:{% raw %}
           GH_TOKEN: ${{ github.token }}{% endraw %}
@@ -112,6 +263,9 @@ jobs:
           tag: candidate-${{ needs.describe.outputs.commit }}{% endraw %}
           version: {% raw %}${{ fromJSON(needs.describe.outputs.versions)[{% endraw %}{{ ghcr_unit | tojson | replace('"', "'") }}{% raw %}] }}
           digest-file: ${{ runner.temp }}/ghcr-digest.txt{% endraw %}
+{%- if ghcr_from_npm and 'npm' in targets %}
+{{- npm_directory() }}
+{%- endif %}
       - name: Verify candidate digest and write staged image descriptor
         env:
           IMAGE: {{ ("ghcr.io/" ~ ghcr_image) | tojson }}{% raw %}
@@ -125,25 +279,69 @@ jobs:
           overwrite: true
           retention-days: 30
 {%- endif %}
+{%- if 'devcontainer-feature' in targets %}
+
+  build-devcontainer-feature:
+    # Builds and pushes the candidate Dev Container Feature and its collection
+    # metadata to GHCR without holding an OIDC token; stage attests their
+    # digests afterwards.
+    name: Build candidate Dev Container Feature
+{{- build_when("devcontainer-feature", devcontainer_feature_from_npm and 'npm' in targets) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+{%- if devcontainer_feature_from_npm and 'npm' in targets %}
+{{- download_npm() }}
+{%- endif %}
+      - name: Log in to ghcr.io
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push candidate Feature and collection metadata
+        uses: {{ devcontainer_feature_build_recipe | tojson }}
+        with:
+          feature: {{ ("ghcr.io/" ~ devcontainer_feature_namespace ~ "/" ~ devcontainer_feature_id) | tojson }}
+          collection: {{ ("ghcr.io/" ~ devcontainer_feature_namespace) | tojson }}{% raw %}
+          tag: candidate-${{ needs.describe.outputs.commit }}{% endraw %}
+          version: {% raw %}${{ fromJSON(needs.describe.outputs.versions)[{% endraw %}{{ devcontainer_feature_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          digest-file: ${{ runner.temp }}/devcontainer-feature-digest.txt
+          collection-digest-file: ${{ runner.temp }}/devcontainer-collection-digest.txt{% endraw %}
+{%- if devcontainer_feature_from_npm and 'npm' in targets %}
+{{- npm_directory() }}
+{%- endif %}
+      - name: Verify candidate digests and write staged Feature descriptor
+        env:
+          FEATURE: {{ ("ghcr.io/" ~ devcontainer_feature_namespace ~ "/" ~ devcontainer_feature_id) | tojson }}
+          COLLECTION: {{ ("ghcr.io/" ~ devcontainer_feature_namespace) | tojson }}{% raw %}
+          CANDIDATE_TAG: candidate-${{ needs.describe.outputs.commit }}{% endraw %}
+        run: >-
+          bash .github/actions/intentional-release/builds/stage-devcontainer-feature.sh
+          "$FEATURE" "$COLLECTION" "$CANDIDATE_TAG"
+          "$RUNNER_TEMP/devcontainer-feature-digest.txt" "$RUNNER_TEMP/devcontainer-collection-digest.txt"
+          "$RUNNER_TEMP/devcontainer-feature-staged"
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: devcontainer-feature-descriptor
+          path: ${{ runner.temp }}/devcontainer-feature-staged/{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+{%- endif %}
 
   prepare:
     name: Prepare the staged files
-{%- if 'github-release' in targets and 'ghcr' in targets %}
-    needs: [describe, build, build-image]
+{%- if builds.jobs %}
+    needs: [{{ (["describe"] + builds.jobs) | join(", ") }}]
     if: >-{% raw %}
-      !cancelled() && needs.describe.result == 'success' &&
-      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
-      (needs.build-image.result == 'success' || needs.build-image.result == 'skipped'){% endraw %}
-{%- elif 'github-release' in targets %}
-    needs: [describe, build]
-    if: >-{% raw %}
-      !cancelled() && needs.describe.result == 'success' &&
-      (needs.build.result == 'success' || needs.build.result == 'skipped'){% endraw %}
-{%- elif 'ghcr' in targets %}
-    needs: [describe, build-image]
-    if: >-{% raw %}
-      !cancelled() && needs.describe.result == 'success' &&
-      (needs.build-image.result == 'success' || needs.build-image.result == 'skipped'){% endraw %}
+      !cancelled() && needs.describe.result == 'success' &&{% endraw %}
+{%- for job in builds.jobs %}
+      (needs.{{ job }}.result == 'success' || needs.{{ job }}.result == 'skipped'){% if not loop.last %} &&{% endif %}
+{%- endfor %}
 {%- else %}
     needs: describe
 {%- endif %}
@@ -226,73 +424,20 @@ jobs:
             cp "${files[0]}" "$STAGED/crates-io/"
           done{% endraw %}
 {%- endif %}
-{%- if 'npm' in targets %}
-      - uses: actions/setup-node@{{ actions["setup-node"] }}
+{%- if npm_handoff %}
+      - name: Download the packed npm packages
         if: contains(fromJSON(env.TARGETS), 'npm')
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:
-          node-version: {{ (npm_node_version if npm_node_version else node_version) | tojson }}
-{%- if npm_build_recipe %}
-      - name: Create the npm recipe output directory
+          name: npm-packages
+          path: {% raw %}${{ runner.temp }}{% endraw %}/npm-directory
+      - name: Stage the npm tarballs the other builds received
         if: contains(fromJSON(env.TARGETS), 'npm')
-        run: mkdir -- "$RUNNER_TEMP/npm-build"
-      - name: Build and pack the npm packages
-        if: contains(fromJSON(env.TARGETS), 'npm')
-        uses: {{ npm_build_recipe | tojson }}
-        with:
-          version: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ npm_unit | tojson | replace('"', "'") }}{% raw %}] }}
-          output-directory: ${{ runner.temp }}/npm-build{% endraw %}
-      - name: Collect the npm recipe tarballs
-        if: contains(fromJSON(env.TARGETS), 'npm')
-        env:
-          PACKAGES: {{ npm_packages | tojson | tojson }}
-          VERSION: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ npm_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
         run: |
-          output="$RUNNER_TEMP/npm-build"
-          filenames="$(jq -r --arg version "$VERSION" '
-            .[] | ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"
-          ' <<<"$PACKAGES")"
-          declare -A expected=()
-          while IFS= read -r name; do
-            if [[ -n "${expected[$name]:-}" ]]; then
-              echo "::error::More than one npm package maps to $name."
-              exit 1
-            fi
-            expected["$name"]=1
-            if [[ ! -f "$output/$name" || -L "$output/$name" ]]; then
-              echo "::error::The npm build recipe must write the tarball $name."
-              exit 1
-            fi
-          done <<<"$filenames"
-          shopt -s nullglob dotglob globstar
-          tarballs=("$output"/**/*.tgz)
-          for tarball in "${tarballs[@]}"; do
-            name="${tarball#"$output"/}"
-            if [[ -z "${expected[$name]:-}" ]]; then
-              echo "::error::The npm build recipe wrote an unexpected tarball: $name."
-              exit 1
-            fi
-          done
           mkdir -- "$STAGED/npm"
-          cp -- "${tarballs[@]}" "$STAGED/npm/"
-{%- else %}
-      - name: Pack the npm packages
-        # Each package's folder is the folder of its package.json, which the
-        # release model's npm projection names.
-        if: contains(fromJSON(env.TARGETS), 'npm')
-        env:
-          PACKAGES: {{ npm_packages | tojson | tojson }}
-        run: |
-          mkdir -p "$STAGED/npm"
-          while IFS= read -r package; do
-            folder="$(jq --raw-output --arg name "$package" '
-              [.release_units[].projections[] | select(.adapter == "npm" and .native_identity == $name) | .workspace_file]
-              | unique
-              | if length == 1 then .[0] | sub("/?package\\.json$"; "") | if . == "" then "." else . end
-                else error("the release model names \(length) package.json files for \($name)") end
-            ' .intentional/release-model.json)"
-            npm pack "./$folder" --pack-destination "$STAGED/npm"
-          done < <(jq --raw-output '.[]' <<<"$PACKAGES")
-{%- endif %}
+          cp -- "$RUNNER_TEMP"/npm-directory/*.tgz "$STAGED/npm/"
+{%- elif 'npm' in targets %}
+{{- pack_npm("steps") }}
 {%- endif %}
 {%- if 'ghcr' in targets %}
       - name: Download the staged container image descriptor
@@ -301,6 +446,14 @@ jobs:
         with:
           name: release-files-ghcr
           path: {% raw %}${{ env.STAGED }}{% endraw %}/ghcr
+{%- endif %}
+{%- if 'devcontainer-feature' in targets %}
+      - name: Download the staged Dev Container Feature descriptor
+        if: contains(fromJSON(env.TARGETS), 'devcontainer-feature')
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: devcontainer-feature-descriptor
+          path: {% raw %}${{ env.STAGED }}{% endraw %}/devcontainer-feature
 {%- endif %}
       - name: Save the prepared files for the staging job
         uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
@@ -314,6 +467,12 @@ jobs:
   stage:
     name: Stage
     needs: prepare
+{%- if npm_handoff or 'devcontainer-feature' in targets %}
+    # Without a condition of its own, GitHub skips this job when any job before
+    # it was skipped, as the build of a target the release leaves out is.
+    if: >-{% raw %}
+      !cancelled() && needs.prepare.result == 'success'{% endraw %}
+{%- endif %}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -321,7 +480,7 @@ jobs:
       # OIDC token goes only to GitHub's attestation service.
       id-token: write
       attestations: write
-{%- if 'ghcr' in targets %}
+{%- if 'ghcr' in targets or 'devcontainer-feature' in targets %}
       packages: write
 {%- endif %}
     outputs:{% raw %}
@@ -384,5 +543,50 @@ jobs:
         with:{% raw %}
           subject-name: ${{ steps.ghcr-subject.outputs.name }}
           subject-digest: ${{ steps.ghcr-subject.outputs.digest }}
+          push-to-registry: true{% endraw %}
+{%- endif %}
+{%- if 'devcontainer-feature' in targets %}
+      - id: devcontainer-feature-subject
+        name: Read the staged Dev Container Feature subjects
+        if: >-{% raw %}
+          github.event.repository.private == false &&
+          fromJSON(steps.stage.outputs.result).targets.devcontainer-feature != null{% endraw %}
+        env:
+          FEATURE: {{ ("ghcr.io/" ~ devcontainer_feature_namespace ~ "/" ~ devcontainer_feature_id) | tojson }}
+          COLLECTION: {{ ("ghcr.io/" ~ devcontainer_feature_namespace) | tojson }}
+        run: |
+          descriptor="$RUNNER_TEMP/prepared-release/files/devcontainer-feature/intentional-release-devcontainer-feature.json"
+          digest="$(jq -er '.digest' "$descriptor")"
+          collection_digest="$(jq -er '.collection_digest' "$descriptor")"
+          if ! jq -e --arg feature "$FEATURE" --arg collection "$COLLECTION" \
+            '.feature == $feature and .collection == $collection' "$descriptor" >/dev/null ||
+            [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ || ! "$collection_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected Dev Container Feature subjects in $descriptor."
+            exit 1
+          fi
+          {
+            echo "feature=$FEATURE"
+            echo "digest=$digest"
+            echo "collection=$COLLECTION"
+            echo "collection-digest=$collection_digest"
+          } >>"$GITHUB_OUTPUT"
+      - name: Log in to ghcr.io for the Dev Container Feature
+        if: steps.devcontainer-feature-subject.outputs.digest != ''
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Attest the Dev Container Feature's build provenance
+        if: steps.devcontainer-feature-subject.outputs.digest != ''
+        uses: actions/attest-build-provenance@{{ actions["attest-build-provenance"] }}
+        with:{% raw %}
+          subject-name: ${{ steps.devcontainer-feature-subject.outputs.feature }}
+          subject-digest: ${{ steps.devcontainer-feature-subject.outputs.digest }}
+          push-to-registry: true{% endraw %}
+      - name: Attest the Dev Container collection metadata's build provenance
+        if: steps.devcontainer-feature-subject.outputs.digest != ''
+        uses: actions/attest-build-provenance@{{ actions["attest-build-provenance"] }}
+        with:{% raw %}
+          subject-name: ${{ steps.devcontainer-feature-subject.outputs.collection }}
+          subject-digest: ${{ steps.devcontainer-feature-subject.outputs.collection-digest }}
           push-to-registry: true{% endraw %}
 {%- endif %}

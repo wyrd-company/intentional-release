@@ -1,6 +1,6 @@
 # Intentional Release
 
-Intentional Release builds, tests and publishes a version in GitHub Actions, with optional human approval before publishing. Publish to a GitHub Release, a Homebrew tap, the floating major tag of a GitHub Action, crates.io, npm or GitHub Container Registry (GHCR).
+Intentional Release builds, tests and publishes a version in GitHub Actions, with optional human approval before publishing. Publish to a GitHub Release, a Homebrew tap, the floating major tag of a GitHub Action, crates.io, npm or GitHub Container Registry (GHCR), as a container image or a Dev Container Feature.
 
 It is the release half of [Intentional](https://github.com/wyrd-company/intentional). With the [Intentional CLI](https://github.com/wyrd-company/intentional-cli), each change carries a change intent with the release units it affects, its significance and its changelog text. The version workflow turns the pending intents into a version, a changelog and a tag, then starts the release run at that tag.
 
@@ -25,7 +25,7 @@ toha apply gh:wyrd-company/intentional-release#templates/release-chain .
 
 The interview asks the questions that apply to your repository.
 
-- “Where do people get what this repository releases?” For each target you choose, name what it publishes, or choose none when the repository only tags releases, deploys through release hooks, or announces. For a GitHub Release, name each build and its runner, the actions that build and test its files, and any archive to extract before the smoke test. For crates.io or npm, name each crate or package. For npm, optionally choose a build action (`npm_build_recipe`) and a Node.js version (`npm_node_version`). For Homebrew, name the tap, the formula's path and the action that writes it. For the Action at the repository root, say whether it installs its files from the GitHub Release. For GHCR, name the `owner/name` container image, the actions that build/push the candidate image and smoke test it by digest, and whether stable releases also move floating tags.
+- “Where do people get what this repository releases?” For each target you choose, name what it publishes, or choose none when the repository only tags releases, deploys through release hooks, or announces. For a GitHub Release, name each build and its runner, the actions that build and test its files, and any archive to extract before the smoke test. For crates.io or npm, name each crate or package. For npm, optionally choose a build action (`npm_build_recipe`) and a Node.js version (`npm_node_version`). For Homebrew, name the tap, the formula's path and the action that writes it. For the Action at the repository root, say whether it installs its files from the GitHub Release. For GHCR, name the `owner/name` container image, the actions that build/push the candidate image and smoke test it by digest, and whether stable releases also move floating tags. For a Dev Container Feature, name its namespace on GHCR as `owner/name`, its ID, the actions that build/push the candidate Feature and smoke test it by digest, and whether stable releases also move floating tags and the collection metadata. For both GHCR targets, say whether they install the npm packages of the same release (`ghcr_from_npm`, `devcontainer_feature_from_npm`).
 - “Announce each release once every target serves it?” If you do, name the action that announces the release.
 - “Name a workflow of this repository's own to run in each release as a release hook (empty to finish).” Name the release unit the hook runs for and any publish targets it waits for.
 - “Which workflow builds and tests each push to the default branch?”
@@ -42,6 +42,26 @@ For GitHub environment approval, create the environment with required reviewers,
 By default, the release chain runs `npm pack` on the package folders from the release model. Set `npm_build_recipe` to a composite action if the packages need to be assembled before packing. The action receives `version` and `output-directory`. It writes one tarball per named package directly into that directory, using npm's filename convention, such as `scope-package-1.2.3.tgz` for `@scope/package` at `1.2.3`. The chain verifies the set of tarballs, then stages, smoke tests and publishes those bytes. Set `npm_node_version` to use the same Node.js selector in the npm build, smoke test and publisher. Leave it empty to use the template's Node.js version. Choose a Node.js version compatible with the npm CLI pinned for trusted publishing.
 
 For a brand-new npm package, complete the one-time first publish before adding a Trusted Publisher. [First-publish bootstrap for npm](https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm).
+
+A Dev Container Feature publishes to two packages: the Feature at `ghcr.io/<namespace>/<feature-id>`, and the collection metadata, which tools read to list your Features, at `ghcr.io/<namespace>:latest`. Give the namespace a name of its own, such as `wyrd-company/app-features` beside the image `wyrd-company/app`. The interview refuses a namespace that is also your container image, because the metadata would replace the image's `latest`. Your build action receives `feature`, `collection`, `tag`, `version`, `digest-file` and `collection-digest-file`. It pushes both artifacts under the candidate `tag` and writes their digests to the two files. Push `{}` as each manifest's config, as the Dev Container CLI does. The chain refuses an empty config, because it cannot be tagged at publish.
+
+If the container image or the Feature installs the npm packages of the same release, npm does not have them yet when it is built. Answer yes to `ghcr_from_npm` or `devcontainer_feature_from_npm`, and the chain packs the npm packages first. The build action then receives `npm-directory`, a folder with the exact tarballs npm will publish and `intentional-release-npm.json`:
+
+```json
+{
+  "packages": [
+    {
+      "name": "@scope/package",
+      "version": "1.2.3",
+      "file": "scope-package-1.2.3.tgz",
+      "sha256": "<64 hexadecimal characters>",
+      "integrity": "sha512-<base64>"
+    }
+  ]
+}
+```
+
+Install the packages from that folder and pin them by those digests. The Feature's smoke action receives the same folder, so it can serve the tarballs from a local registry. The chain publishes the image or Feature once npm serves the packages. `npm-directory` is empty in a release that does not carry the npm packages.
 
 If you use Renovate, add this object to the `packageRules` array in your Renovate configuration (create the array if needed). Update the generated workflows by applying a newer template or by changing the npm Node.js answer in the interview.
 

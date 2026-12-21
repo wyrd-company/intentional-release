@@ -64,6 +64,7 @@ proposed-design:
     - On the `github-environment` path, `release.yml`'s inline `approve` job holds `permissions: {}` and names `environment: <approval_environment>`, relying on GitHub's environment protection rules.
     - `release.yml`'s `end` job and `abandon.yml` hold `contents: write` (to delete the in-flight mark and claim refs) and `actions: write` (to dispatch `version.yml`).
     - `build.yml`'s `Stage` job holds `contents: write`, plus `id-token: write` and `attestations: write` in public repositories for GitHub build provenance.
+    - For a container image or a Dev Container Feature on GitHub Container Registry, the target's build job in `build.yml` and its `publish` job hold `packages: write`, its smoke job holds `packages: read`, and `Stage` adds `packages: write` to push the build provenance. The build job runs the repository's own action, and holds no OIDC token.
     - `publish-npm.yml` and `publish-crates-io.yml`'s `publish` jobs hold `id-token: write` for registry trusted publishing.
 
     On the `service` approval path, the same job-scoped permissions apply across `release.yml` and `promote.yml`, with three additions:
