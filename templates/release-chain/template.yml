@@ -31,8 +31,8 @@ data:
   # template reads; the install action refuses a recorded CLI outside them.
   intentional:
     repository: wyrd-company/intentional-cli
-    action_sha: "79fd1a3a9eed9c38f1dce347f91c2f651b6f4316"
-    version: "0.6.3"
+    action_sha: "16f094fc51ab3146c135d903c9b648f37717e71b"
+    version: "0.6.4"
     line: "0.6"
     minimum: "0.6.3"
   # The Cargo that packages the crates in build.yml, which
