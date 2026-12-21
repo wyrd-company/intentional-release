@@ -1,5 +1,5 @@
 minimumReleaseAge: 4320
 ignoreScripts: true
 overrides:
-  # Wrangler 4.170.0 pins a Miniflare build affected by GHSA-37g9-w4hg-h9qr.
-  "miniflare@5.20261129.0-beta>ws": 8.23.4
+  # Wrangler 4.176.0 pins Miniflare 5.20261216.0, which uses ws 8.23.1.
+  "miniflare@5.20261216.0>ws": 8.23.4
