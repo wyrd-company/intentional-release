@@ -171,6 +171,12 @@ function normalizeConsumerPath(
       path: consumerPath.path,
     };
   }
+  if (kind === "ghcr") {
+    return {
+      registry: consumerPath.registry,
+      image: consumerPath.image,
+    };
+  }
   if (kind === "github-action-major-tag") {
     return { tag: consumerPath.tag };
   }

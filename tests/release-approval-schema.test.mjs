@@ -188,6 +188,44 @@ const invalid = [
     keyword: "required",
   },
   {
+    name: "plan with ghcr target carrying ghcr.io prefix in image",
+    definition: "plan",
+    message: (() => {
+      const plan = clone(approvalRequest.plan);
+      plan.targets.ghcr = {
+        kind: "ghcr",
+        release_unit: "truename",
+        follows: [],
+        consumer_path: {
+          registry: "ghcr.io",
+          image: "ghcr.io/wyrd-company/truename",
+        },
+      };
+      return plan;
+    })(),
+    path: "/targets/ghcr/consumer_path/image",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with ghcr target carrying wrong registry",
+    definition: "plan",
+    message: (() => {
+      const plan = clone(approvalRequest.plan);
+      plan.targets.ghcr = {
+        kind: "ghcr",
+        release_unit: "truename",
+        follows: [],
+        consumer_path: {
+          registry: "docker.io",
+          image: "wyrd-company/truename",
+        },
+      };
+      return plan;
+    })(),
+    path: "/targets/ghcr/consumer_path/registry",
+    keyword: "const",
+  },
+  {
     name: "abandon request with colon in tag",
     definition: "abandon-request",
     message: {

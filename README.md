@@ -1,6 +1,6 @@
 # Intentional Release
 
-Intentional Release builds, tests and publishes a version in GitHub Actions, with optional human approval before publishing. Publish to a GitHub Release, a Homebrew tap, the floating major tag of a GitHub Action, crates.io or npm.
+Intentional Release builds, tests and publishes a version in GitHub Actions, with optional human approval before publishing. Publish to a GitHub Release, a Homebrew tap, the floating major tag of a GitHub Action, crates.io, npm or GitHub Container Registry (GHCR).
 
 It is the release half of [Intentional](https://github.com/wyrd-company/intentional). With the [Intentional CLI](https://github.com/wyrd-company/intentional-cli), each change carries a change intent with the release units it affects, its significance and its changelog text. The version workflow turns the pending intents into a version, a changelog and a tag, then starts the release run at that tag.
 
@@ -25,7 +25,7 @@ toha apply gh:wyrd-company/intentional-release#templates/release-chain .
 
 The interview asks the questions that apply to your repository.
 
-- “Where do people get what this repository releases?” For each target you choose, name what it publishes, or choose none when the repository only tags releases, deploys through release hooks, or announces. For a GitHub Release, name each build and its runner, the actions that build and test its files, and any archive to extract before the smoke test. For crates.io or npm, name each crate or package. For Homebrew, name the tap, the formula's path and the action that writes it. For the Action at the repository root, say whether it installs its files from the GitHub Release.
+- “Where do people get what this repository releases?” For each target you choose, name what it publishes, or choose none when the repository only tags releases, deploys through release hooks, or announces. For a GitHub Release, name each build and its runner, the actions that build and test its files, and any archive to extract before the smoke test. For crates.io or npm, name each crate or package. For Homebrew, name the tap, the formula's path and the action that writes it. For the Action at the repository root, say whether it installs its files from the GitHub Release. For GHCR, name the `owner/name` container image, the actions that build/push the candidate image and smoke test it by digest, and whether stable releases also move floating tags.
 - “Announce each release once every target serves it?” If you do, name the action that announces the release.
 - “Name a workflow of this repository's own to run in each release as a release hook (empty to finish).” Name the release unit the hook runs for and any publish targets it waits for.
 - “Which workflow builds and tests each push to the default branch?”

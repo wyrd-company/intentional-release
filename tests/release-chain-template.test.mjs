@@ -591,6 +591,7 @@ describe("release chain template", () => {
       "npm",
       "homebrew",
       "github-action-major-tag",
+      "ghcr",
     ];
     const answers = {
       github_release_archives: [],
@@ -598,6 +599,7 @@ describe("release chain template", () => {
       crates_io_packages: ["example"],
       npm_packages: ["@example/cli"],
       homebrew_tap: "example/homebrew-tap",
+      ghcr_image: "example/app",
     };
     for (let mask = 0; mask < 2 ** offered.length; mask += 1) {
       const targets = offered.filter((_, index) => mask & (2 ** index));
@@ -628,7 +630,9 @@ describe("release chain template", () => {
       }
       // The scripts only the registries use come with their targets.
       const registryScripts = {
+        "builds/stage-image.sh": targets.includes("ghcr"),
         "download/smoke-npm.sh": targets.includes("npm"),
+        "publish/ghcr.sh": targets.includes("ghcr"),
         "publish/npm.sh": targets.includes("npm"),
         "download/smoke-crates.sh": targets.includes("crates-io"),
         "publish/crates.sh": targets.includes("crates-io"),

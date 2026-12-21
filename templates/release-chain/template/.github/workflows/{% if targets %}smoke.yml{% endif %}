@@ -130,6 +130,9 @@ jobs:
 {%- if 'github-action-major-tag' in targets %}
             github-action-major-tag) archives={{ 'true' if github_action_from_release else 'false' }} ;;
 {%- endif %}
+{%- if 'ghcr' in targets %}
+            ghcr) files='["intentional-release-ghcr-image.json"]' ;;
+{%- endif %}
             *) echo "::error::Unsupported smoke target $target."; exit 1 ;;
           esac
           {
@@ -334,4 +337,43 @@ jobs:
           {{ pair[0] | tojson }}: {{ pair[1] | tojson }}
 {%- endfor %}
 {%- endif %}
+{%- endif %}
+{%- if 'ghcr' in targets %}
+
+  ghcr:
+    name: Test the candidate container image
+    needs: download
+    if: needs.download.outputs.target == 'ghcr'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+{{ smoke_files("ghcr") }}
+      - id: image
+        name: Read the staged container image reference
+        run: |
+          descriptor="$RUNNER_TEMP/staged/ghcr/intentional-release-ghcr-image.json"
+          image="$(jq -er '.image' "$descriptor")"
+          digest="$(jq -er '.digest' "$descriptor")"
+          if [[ "$image" != {{ ("ghcr.io/" ~ ghcr_image) | tojson }} || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected GHCR image descriptor in $descriptor."
+            exit 1
+          fi
+          {
+            echo "image=$image"
+            echo "digest=$digest"
+            echo "image-ref=${image}@${digest}"
+          } >>"$GITHUB_OUTPUT"
+      - name: Log in to ghcr.io
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Smoke test the candidate image by digest
+        uses: {{ ghcr_smoke_recipe | tojson }}
+        with:{% raw %}
+          image: ${{ steps.image.outputs.image }}
+          digest: ${{ steps.image.outputs.digest }}
+          image-ref: ${{ steps.image.outputs.image-ref }}
+          version: ${{ needs.download.outputs.version }}{% endraw %}
 {%- endif %}
