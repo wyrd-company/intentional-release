@@ -2,6 +2,16 @@
 
 This changelog covers the Intentional Release service, the Cloudflare Workers in `src/` that run at release.intentional.foo. The release chain template has its own, in [`templates/CHANGELOG.md`](templates/CHANGELOG.md).
 
+## 0.2.0
+
+### Breaking
+
+- Replace the four legacy service-chain Workers and queue with the single approval-only intentional-release Worker serving POST /v1/approvals, POST /v1/approvals/abandon, and POST /webhooks/github with fail-closed account allowlist enforcement, request body size caps, OIDC workflow binding, write-ahead dispatch recovery, and Intentional Release check-run synchronization.
+
+### Features
+
+- Add the ghcr publish target to build and push a candidate container image to ghcr.io, attest its build provenance on public repositories, smoke test it by digest, and tag that exact verified digest on publish without rebuilding; support ghcr targets in the approval service. With six built-in publishers, the maximum number of release hooks is now 41 (down from 42).
+
 ## 0.1.0
 
 The service's first version, written from the repository's history up to 2026-12-12. It follows Tracked releases; a Gated release waits at its approval gate, which nothing opens yet.

@@ -2,6 +2,19 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.3.0
+
+### Breaking
+
+- Declare the release-chain template's version in template.yml so Toha records template_version in .toha.json and refuses accidental downgrades on update. Adopting or updating this template now requires Toha 0.6.0 or later.
+- Add the ghcr publish target to build and push a candidate container image to ghcr.io, attest its build provenance on public repositories, smoke test it by digest, and tag that exact verified digest on publish without rebuilding; support ghcr targets in the approval service. With six built-in publishers, the maximum number of release hooks is now 41 (down from 42).
+- The setup list no longer walks you through moving from the retired service chain. If your Toha record still has a level answer, use release-chain 0.2.0 for the move before updating to this version.
+
+### Features
+
+- Add optional GitHub environment and Intentional Release service approval paths to the release-chain template.
+- Allow adopting the release-chain template with no publish targets (for repositories that only tag releases, deploy through release hooks, or announce), omitting smoke.yml when no targets are chosen.
+
 ## 0.2.0
 
 ### Breaking
