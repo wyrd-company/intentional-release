@@ -21,7 +21,26 @@ import {
 const { stage } = await import(
   pathToFileURL(join(actionsRenderedFor(intentionalAnswers), "stage/index.mjs"))
 );
-const validateBuildResult = validator("build-result");
+const validateStagedFiles = validator("staged-files");
+const assetBasename = /^[^/\\\s]+$/;
+const validateBuildResult = (value) => {
+  validateStagedFiles(value);
+  for (const [target, entry] of Object.entries(value.targets)) {
+    assert.ok(
+      entry.files.length >= 1,
+      `staged target ${target} must list at least one file`,
+    );
+    for (const file of entry.files) {
+      assert.match(
+        file.name,
+        assetBasename,
+        `staged file name ${file.name} must be an asset basename`,
+      );
+      assert.notEqual(file.name, ".");
+      assert.notEqual(file.name, "..");
+    }
+  }
+};
 
 // A server whose handler a test replaces, listening on a loopback port.
 const serve = async () => {
@@ -315,5 +334,32 @@ describe("stage action", () => {
       /Nothing was built for the publish target pypi/,
     );
     rmSync(directory, { recursive: true });
+  });
+
+  test("validator rejects empty target file lists and non-basename staged asset names", () => {
+    assert.throws(
+      () => validateBuildResult({ targets: { npm: { files: [] } } }),
+      /must list at least one file/,
+    );
+    assert.throws(
+      () =>
+        validateBuildResult({
+          targets: {
+            npm: {
+              files: [{ name: "subdir/app.tgz", sha256: sha256("x") }],
+            },
+          },
+        }),
+      /must be an asset basename/,
+    );
+    assert.throws(() =>
+      validateBuildResult({
+        targets: {
+          npm: {
+            files: [{ name: "..", sha256: sha256("x") }],
+          },
+        },
+      }),
+    );
   });
 });

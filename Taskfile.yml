@@ -4,7 +4,6 @@ env:
   WRANGLER_SEND_METRICS: "false"
 
 vars:
-  WORKERS: state consumer ingress webhook
   WRANGLER: pnpm exec wrangler
   RUMDL: uvx --no-build --exclude-newer '3 days' --from rumdl==0.3.10 rumdl
   RYL: uvx --no-build --exclude-newer '3 days' --from ryl==0.30.0 ryl
@@ -22,18 +21,16 @@ tasks:
       - pnpm install --frozen-lockfile
 
   build:
-    desc: Bundle each Worker with Wrangler without deploying
+    desc: Bundle the approval service Worker with Wrangler without deploying
     cmds:
-      - for:
-          var: WORKERS
-        cmd: "{{.WRANGLER}} deploy --dry-run --config src/{{.ITEM}}/wrangler.json --outdir '{{.ROOT_DIR}}/dist/{{.ITEM}}'"
+      - task: message-validators
+      - "{{.WRANGLER}} deploy --dry-run --config src/wrangler.json --outdir '{{.ROOT_DIR}}/dist/intentional-release'"
 
   deploy:
-    desc: Deploy the state Worker, queue consumer, ingress, and webhook in that order
+    desc: Deploy the approval service Worker
     cmds:
-      - for:
-          var: WORKERS
-        cmd: "{{.WRANGLER}} deploy --config src/{{.ITEM}}/wrangler.json"
+      - task: message-validators
+      - "{{.WRANGLER}} deploy --config src/wrangler.json"
 
   message-validators:
     internal: true
@@ -41,11 +38,11 @@ tasks:
       - pnpm run build:message-validators
 
   typecheck:
-    desc: Type-check the Workers against the configured Cloudflare runtime
+    desc: Type-check the Worker against the configured Cloudflare runtime
     cmds:
       - task: message-validators
       - mkdir -p .wrangler
-      - "{{.WRANGLER}} types --config src/state/wrangler.json --include-env false .wrangler/runtime.d.ts"
+      - "{{.WRANGLER}} types --config src/wrangler.json --include-env false .wrangler/runtime.d.ts"
       - pnpm exec tsc
 
   lint:
@@ -81,7 +78,7 @@ tasks:
       - lefthook install
 
   test:
-    desc: Run the message and local Cloudflare tests
+    desc: Run the schema, service, and release chain template tests
     cmds:
       - task: message-validators
       - node --test tests/*.test.mjs
@@ -106,6 +103,6 @@ tasks:
       - task: licenses
 
   dev:
-    desc: Run all Workers locally with Wrangler
+    desc: Run the approval service Worker locally with Wrangler
     cmds:
-      - "{{.WRANGLER}} dev --config src/ingress/wrangler.json --config src/webhook/wrangler.json --config src/consumer/wrangler.json --config src/state/wrangler.json"
+      - "{{.WRANGLER}} dev --config src/wrangler.json"

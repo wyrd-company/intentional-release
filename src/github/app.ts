@@ -1,14 +1,49 @@
 import { DependencyFailure } from "../failures.ts";
-import type { DispatchDiagnostic } from "../saga/ports.ts";
-import type { Registration } from "../state/repository-registrations.ts";
+import type { Registration } from "../registrations.ts";
+import type { AbandonDispatchInputs, PromoteDispatchInputs } from "../types.ts";
+import type { CheckRunPayload } from "./release-check.ts";
+import { positiveInteger } from "./responses.ts";
 import { readSecret, type Secret } from "./secrets.ts";
 
 const githubApi = "https://api.github.com";
+const githubApiVersion = "2026-03-10";
 const signingAlgorithm = "RSASSA-PKCS1-v1_5";
 
 export interface GitHubAppEnv {
   GITHUB_APP_ID: Secret;
   GITHUB_APP_PRIVATE_KEY: Secret;
+}
+
+export interface RepositoryMetadata {
+  fullName: string;
+  defaultBranch: string;
+}
+
+export interface PreparedDispatch {
+  token: string;
+  fullName: string;
+  defaultBranch: string;
+}
+
+export type DispatchOutcome =
+  | { outcome: "dispatched"; runId: number; runUrl: string }
+  | { outcome: "failed"; error: string }
+  | { outcome: "unconfirmed"; error: string };
+
+export type CheckRunOutcome =
+  | { outcome: "created"; checkRunId: number }
+  | { outcome: "unregistered" }
+  | { outcome: "refused"; error: string };
+
+export class GitHubRateLimit extends DependencyFailure {
+  readonly retryAfterSeconds: number;
+  readonly retryAfterPresent: boolean;
+
+  constructor(retryAfterSeconds: number, retryAfterPresent: boolean) {
+    super("GitHub rate limited the request");
+    this.retryAfterSeconds = retryAfterSeconds;
+    this.retryAfterPresent = retryAfterPresent;
+  }
 }
 
 function base64Url(bytes: Uint8Array): string {
@@ -81,77 +116,17 @@ async function signAppJwt(env: GitHubAppEnv): Promise<string> {
   return `${jwt}.${base64Url(new Uint8Array(signature))}`;
 }
 
-interface RepositoryMetadata {
-  fullName: string;
-  defaultBranch: string;
-}
-
-interface CallOptions {
-  method?: "GET" | "POST" | "PATCH";
-  body?: object;
-  signal?: AbortSignal;
-  apiVersion?: "2026-03-10";
-  rateLimitRequest?: DispatchDiagnostic["request"];
-}
-
-export interface GitHubSagaRepository {
-  fullName: string;
-  request(
-    path: string,
-    options?: Pick<
-      CallOptions,
-      "method" | "body" | "signal" | "rateLimitRequest"
-    >,
-  ): Promise<Response>;
-}
-
-export class GitHubRateLimit extends DependencyFailure {
-  readonly retryAfterSeconds: number;
-  readonly diagnostic: DispatchDiagnostic;
-
-  constructor(retryAfterSeconds: number, diagnostic: DispatchDiagnostic) {
-    super("GitHub rate limited the request");
-    this.retryAfterSeconds = retryAfterSeconds;
-    this.diagnostic = diagnostic;
-  }
-}
-
-export function dispatchDiagnostic(response?: Response): DispatchDiagnostic {
-  const headers = response?.headers;
-  const remaining = headers?.get("x-ratelimit-remaining");
-  const resource = headers?.get("x-ratelimit-resource");
-  const requestId = headers?.get("x-github-request-id");
-  return {
-    status: response?.status ?? null,
-    retryAfterPresent: headers?.has("retry-after") ?? false,
-    ...(remaining != null && { rateLimitRemaining: remaining }),
-    ...(resource != null && { rateLimitResource: resource }),
-    ...(requestId != null && { githubRequestId: requestId }),
-  };
-}
-
-async function checkRateLimit(
-  response: Response,
-  request?: DispatchDiagnostic["request"],
-): Promise<void> {
+async function checkRateLimit(response: Response): Promise<void> {
   if (response.status !== 429 && response.status !== 403) return;
   const retryAfter = response.headers.get("retry-after");
   const exhausted = response.headers.get("x-ratelimit-remaining") === "0";
-  const diagnostic = dispatchDiagnostic(response);
-  if (request !== undefined) diagnostic.request = request;
-  if (exhausted) diagnostic.rateLimit = "primary";
-  else if (Number(diagnostic.rateLimitRemaining) > 0)
-    diagnostic.rateLimit = "secondary";
   if (response.status === 403 && retryAfter === null && !exhausted) {
-    // Secondary limits can use 403 without either rate-limit header.
     const body = await response
       .clone()
       .json<{ message?: unknown }>()
       .catch(() => null);
     if (typeof body?.message !== "string" || !/rate limit/i.test(body.message))
       return;
-    if (/secondary rate limit/i.test(body.message))
-      diagnostic.rateLimit = "secondary";
   }
 
   const now = Date.now() / 1000;
@@ -160,42 +135,48 @@ async function checkRateLimit(
       ? Number(retryAfter)
       : Date.parse(retryAfter) / 1000 - now;
     if (Number.isFinite(seconds)) {
-      const roundedSeconds = Math.ceil(seconds);
-      diagnostic.retryAfterSeconds = Math.max(0, roundedSeconds);
-      throw new GitHubRateLimit(Math.max(1, roundedSeconds), diagnostic);
+      throw new GitHubRateLimit(Math.max(1, Math.ceil(seconds)), true);
     }
   }
   const reset = Number(response.headers.get("x-ratelimit-reset"));
   throw new GitHubRateLimit(
     exhausted && reset > 0 ? Math.max(1, Math.ceil(reset - now)) : 60,
-    diagnostic,
+    false,
   );
 }
 
-/** Reads the publish targets in one repository through its scoped App token. */
-export interface GitHubPublishRepository {
-  readRelease(tag: string): Promise<Response>;
-  readTagRef(tag: string): Promise<Response>;
-  readAnnotatedTag(sha: string): Promise<Response>;
+async function refusalMessage(response: Response): Promise<string> {
+  const body = await response.json<{ message?: unknown }>().catch(() => null);
+  const detail =
+    typeof body?.message === "string"
+      ? body.message.replace(/\s+/g, " ").trim().slice(0, 300)
+      : "";
+  return detail
+    ? `HTTP ${response.status}: ${detail}`
+    : `HTTP ${response.status}`;
 }
 
 const repositoryPath = (name: string) =>
   `/repos/${name.split("/").map(encodeURIComponent).join("/")}`;
 
+const repositoryUrl = (name: string) =>
+  `https://github.com/${name.split("/").map(encodeURIComponent).join("/")}`;
+
+interface CallOptions {
+  method?: "GET" | "POST";
+  body?: object;
+  signal?: AbortSignal;
+  checkRateLimits?: boolean;
+}
+
 export function createGitHubApp(
   env: GitHubAppEnv,
-  request: typeof fetch = fetch,
+  request: typeof fetch = (...args) => globalThis.fetch(...args),
 ) {
   async function call(
     path: string,
     token: string,
-    {
-      method = "GET",
-      body,
-      signal,
-      apiVersion,
-      rateLimitRequest,
-    }: CallOptions = {},
+    { method = "GET", body, signal, checkRateLimits = false }: CallOptions = {},
   ): Promise<Response> {
     const response = await request(`${githubApi}${path}`, {
       method,
@@ -206,21 +187,20 @@ export function createGitHubApp(
         authorization: `Bearer ${token}`,
         "content-type": "application/json",
         "user-agent": "intentional-release",
-        "x-github-api-version": apiVersion ?? "2022-11-28",
+        "x-github-api-version": githubApiVersion,
       },
       body: body && JSON.stringify(body),
     });
-    if (apiVersion === "2026-03-10")
-      await checkRateLimit(response, rateLimitRequest);
+    if (checkRateLimits) await checkRateLimit(response);
     return response;
   }
 
   async function getInstallationToken(
     registration: Registration,
-    options: Pick<CallOptions, "signal" | "apiVersion"> = {},
     permissions: { metadata: "read"; actions?: "write"; checks?: "write" } = {
       metadata: "read",
     },
+    options: Pick<CallOptions, "signal" | "checkRateLimits"> = {},
   ): Promise<string> {
     const jwt = await signAppJwt(env);
     const response = await call(
@@ -229,37 +209,39 @@ export function createGitHubApp(
       {
         ...options,
         method: "POST",
-        rateLimitRequest: "token",
         body: {
           repository_ids: [registration.repositoryId],
           permissions,
         },
       },
     );
-    if (!response.ok)
+    if (!response.ok) {
       throw new DependencyFailure(
         `GitHub installation token returned HTTP ${response.status}`,
       );
+    }
     const { token } = await response.json<{ token?: unknown }>();
-    if (typeof token !== "string" || !token)
+    if (typeof token !== "string" || !token) {
       throw new DependencyFailure("GitHub returned no installation token");
+    }
     return token;
   }
 
   async function getRepositoryMetadata(
     registration: Registration,
     token: string,
-    options: Pick<CallOptions, "signal" | "apiVersion"> = {},
+    options: Pick<CallOptions, "signal" | "checkRateLimits"> = {},
   ): Promise<RepositoryMetadata | undefined> {
     const response = await call(
       `/repositories/${registration.repositoryId}`,
       token,
-      { ...options, rateLimitRequest: "repository" },
+      options,
     );
-    if (!response.ok)
+    if (!response.ok) {
       throw new DependencyFailure(
         `GitHub repository metadata returned HTTP ${response.status}`,
       );
+    }
     const repository = await response.json<{
       id?: number;
       owner?: { id?: number };
@@ -278,8 +260,9 @@ export function createGitHubApp(
     if (
       repository.id !== registration.repositoryId ||
       repository.owner?.id !== registration.repositoryOwnerId
-    )
-      return;
+    ) {
+      return undefined;
+    }
     return {
       fullName: repository.full_name,
       defaultBranch: repository.default_branch,
@@ -287,82 +270,38 @@ export function createGitHubApp(
   }
 
   return {
-    async getSagaRepository(
-      registration: Registration,
-      permission: "actions" | "checks",
-      signal: AbortSignal,
-    ): Promise<GitHubSagaRepository | undefined> {
-      const options = { signal, apiVersion: "2026-03-10" } as const;
-      const token = await getInstallationToken(registration, options, {
-        metadata: "read",
-        [permission]: "write",
-      });
-      const repository = await getRepositoryMetadata(
-        registration,
-        token,
-        options,
-      );
-      if (!repository) return;
-      signal.throwIfAborted();
-      const repo = repositoryPath(repository.fullName);
-      return {
-        fullName: repository.fullName,
-        request: (path, callOptions) =>
-          call(`${repo}${path}`, token, { ...options, ...callOptions }),
-      };
-    },
     async getRepository(
       registration: Registration,
+      signal?: AbortSignal,
     ): Promise<RepositoryMetadata | undefined> {
-      return getRepositoryMetadata(
+      const token = await getInstallationToken(
         registration,
-        await getInstallationToken(registration),
+        { metadata: "read" },
+        { signal },
       );
+      return getRepositoryMetadata(registration, token, { signal });
     },
-    async getPublishRepository(
-      registration: Registration,
-      signal: AbortSignal,
-    ): Promise<GitHubPublishRepository | undefined> {
-      const token = await getInstallationToken(registration, { signal });
-      const repository = await getRepositoryMetadata(registration, token, {
-        signal,
-      });
-      if (!repository) return;
 
-      const repo = repositoryPath(repository.fullName);
-      return {
-        readRelease: (tag) =>
-          call(`${repo}/releases/tags/${encodeURIComponent(tag)}`, token, {
-            signal,
-          }),
-        readTagRef: (tag) =>
-          call(`${repo}/git/ref/tags/${encodeURIComponent(tag)}`, token, {
-            signal,
-          }),
-        readAnnotatedTag: (sha) =>
-          call(`${repo}/git/tags/${encodeURIComponent(sha)}`, token, {
-            signal,
-          }),
-      };
-    },
     async hasWriteAccess(
       registration: Registration,
       sender: { login: string; id: number },
     ): Promise<boolean> {
-      const token = await getInstallationToken(registration);
+      const token = await getInstallationToken(registration, {
+        metadata: "read",
+      });
       const repository = await getRepositoryMetadata(registration, token);
       if (!repository) return false;
 
-      const repo = repositoryPath(repository.fullName);
       const response = await call(
-        `${repo}/collaborators/${encodeURIComponent(sender.login)}/permission`,
+        `${repositoryPath(repository.fullName)}/collaborators/${encodeURIComponent(sender.login)}/permission`,
         token,
       );
       if (response.status === 404) return false;
-      if (!response.ok)
+      if (!response.ok) {
         throw new DependencyFailure(
           `GitHub collaborator permission returned HTTP ${response.status}`,
         );
+      }
       const { permission, user } = await response.json<{
         permission?: string;
         user?: { id?: number };
@@ -370,6 +309,155 @@ export function createGitHubApp(
       return (
         user?.id === sender.id &&
         (permission === "write" || permission === "admin")
+      );
+    },
+
+    async prepareDispatch(
+      registration: Registration,
+      signal: AbortSignal,
+    ): Promise<PreparedDispatch | undefined> {
+      const options = { signal, checkRateLimits: true } as const;
+      const token = await getInstallationToken(
+        registration,
+        { metadata: "read", actions: "write" },
+        options,
+      );
+      const repository = await getRepositoryMetadata(
+        registration,
+        token,
+        options,
+      );
+      if (!repository) return undefined;
+      signal.throwIfAborted();
+      return { token, ...repository };
+    },
+
+    async sendWorkflowDispatch({
+      token,
+      fullName,
+      workflow,
+      ref,
+      inputs,
+      signal,
+    }: {
+      token: string;
+      fullName: string;
+      workflow: "promote.yml" | "abandon.yml";
+      ref: string;
+      inputs: PromoteDispatchInputs | AbandonDispatchInputs;
+      signal: AbortSignal;
+    }): Promise<DispatchOutcome> {
+      let response: Response;
+      try {
+        response = await call(
+          `${repositoryPath(fullName)}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
+          token,
+          {
+            method: "POST",
+            signal,
+            checkRateLimits: true,
+            body: { ref, inputs, return_run_details: true },
+          },
+        );
+      } catch (error) {
+        if (error instanceof GitHubRateLimit) throw error;
+        const timedOut =
+          error instanceof Error &&
+          (error.name === "TimeoutError" || error.name === "AbortError");
+        return {
+          outcome: "unconfirmed",
+          error: timedOut
+            ? "Timed out waiting for GitHub to confirm the workflow dispatch"
+            : "Network error while sending workflow dispatch",
+        };
+      }
+
+      if (response.ok) {
+        const result = await response
+          .json<{ workflow_run_id?: unknown; html_url?: unknown }>()
+          .catch(() => undefined);
+        if (positiveInteger(result?.workflow_run_id)) {
+          const runUrl =
+            typeof result.html_url === "string" &&
+            result.html_url.startsWith("https://")
+              ? result.html_url
+              : `${repositoryUrl(fullName)}/actions/runs/${result.workflow_run_id}`;
+          return {
+            outcome: "dispatched",
+            runId: result.workflow_run_id,
+            runUrl,
+          };
+        }
+        return {
+          outcome: "unconfirmed",
+          error:
+            result === undefined
+              ? "GitHub returned an unreadable dispatch confirmation"
+              : "GitHub did not return a workflow run ID",
+        };
+      }
+
+      if (response.status >= 400 && response.status < 500) {
+        return {
+          outcome: "failed",
+          error: await refusalMessage(response),
+        };
+      }
+
+      return {
+        outcome: "unconfirmed",
+        error: `GitHub returned HTTP ${response.status}`,
+      };
+    },
+
+    async createCheckRun(
+      registration: Registration,
+      buildPayload: (fullName: string) => CheckRunPayload,
+      signal: AbortSignal,
+    ): Promise<CheckRunOutcome> {
+      const options = { signal, checkRateLimits: true } as const;
+      const token = await getInstallationToken(
+        registration,
+        { metadata: "read", checks: "write" },
+        options,
+      );
+      const repository = await getRepositoryMetadata(
+        registration,
+        token,
+        options,
+      );
+      if (!repository) return { outcome: "unregistered" };
+      signal.throwIfAborted();
+
+      const response = await call(
+        `${repositoryPath(repository.fullName)}/check-runs`,
+        token,
+        {
+          method: "POST",
+          signal,
+          checkRateLimits: true,
+          body: buildPayload(repository.fullName),
+        },
+      );
+      if (response.ok) {
+        const check = await response.json<{ id?: unknown }>().catch(() => null);
+        if (!positiveInteger(check?.id)) {
+          throw new DependencyFailure("GitHub returned no release check ID");
+        }
+        return { outcome: "created", checkRunId: check.id };
+      }
+      if (
+        response.status >= 400 &&
+        response.status < 500 &&
+        response.status !== 408
+      ) {
+        return {
+          outcome: "refused",
+          error: await refusalMessage(response),
+        };
+      }
+      throw new DependencyFailure(
+        `GitHub check run creation returned HTTP ${response.status}`,
       );
     },
   };

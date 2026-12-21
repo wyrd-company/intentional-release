@@ -40,7 +40,7 @@ export const intentionalAnswers = fixture("intentional-answers.json");
 export const schema = JSON.parse(
   readFileSync(
     new URL(
-      "../../../docs/specifications/release-messages.schema.v1.json",
+      "../../../docs/specifications/release-approval.schema.v1.json",
       import.meta.url,
     ),
     "utf8",
@@ -183,6 +183,9 @@ export const filesIn = (directory) =>
     .filter((path) => !path.startsWith(".git/"))
     .sort();
 
+const registryUrl = /^https:\/\/[^\s/?#]+(?:\/[^\s?#]*)?$/;
+const relativePath = /^[^/\s][^\s]*$/;
+
 // The rules of the specification's validation-criteria that the plan-data
 // schema cannot state, for the plan data the standalone chain renders, which
 // carries no gates or approval. Plan data names release units of the
@@ -190,9 +193,15 @@ export const filesIn = (directory) =>
 export const planProblems = (plan, releaseUnits) => {
   const problems = [];
   const targets = Object.entries(plan.targets);
+  if ("environments" in plan && !Array.isArray(plan.environments)) {
+    problems.push(`environments must be an array: ${plan.environments}`);
+  }
+  const environments = Array.isArray(plan.environments)
+    ? plan.environments
+    : [];
   const names = [
     ...targets.map(([name]) => name),
-    ...plan.environments.map(({ name }) => name),
+    ...environments.map(({ name }) => name),
   ];
   if (new Set(names).size !== names.length) {
     problems.push(`environment and target names repeat: ${names}`);
@@ -200,6 +209,23 @@ export const planProblems = (plan, releaseUnits) => {
   for (const [name, target] of targets) {
     if (!releaseUnits.includes(target.release_unit)) {
       problems.push(`${name} names release unit ${target.release_unit}`);
+    }
+    if (target.kind === "npm" || target.kind === "crates-io") {
+      const registry = target.consumer_path?.registry;
+      if (typeof registry !== "string" || !registryUrl.test(registry)) {
+        problems.push(`${name} has invalid registry URL ${registry}`);
+      }
+    }
+    if (target.kind === "homebrew") {
+      const formulaPath = target.consumer_path?.path;
+      if (
+        typeof formulaPath !== "string" ||
+        !relativePath.test(formulaPath) ||
+        formulaPath.includes("\\") ||
+        formulaPath.split("/").includes("..")
+      ) {
+        problems.push(`${name} has invalid formula path ${formulaPath}`);
+      }
     }
     for (const followed of target.follows) {
       if (followed === name || !(followed in plan.targets)) {
@@ -216,7 +242,7 @@ export const planProblems = (plan, releaseUnits) => {
     if (followsItself(name)) problems.push(`${name} follows itself`);
   }
   const steps = ["built"];
-  for (const { name, kind } of plan.environments) {
+  for (const { name, kind } of environments) {
     steps.push(
       kind === "staging" ? `staged:${name}` : `deployed:${name}`,
       `smoked:${name}`,
@@ -244,22 +270,14 @@ export const planProblems = (plan, releaseUnits) => {
   return problems;
 };
 
-// The standalone chain's plan data is the specification's plan data without
-// level, gates and approval, which only the service's messages carry
-// (standalone-plan in the release workflow templates design). It is checked
-// against a copy of the plan-data schema that refuses those three fields.
+// The standalone chain's plan data conforms to release-approval.schema.v1.json's
+// plan-data definition and must carry no legacy level, gates or approval fields.
 const standaloneSchema = structuredClone(schema);
 standaloneSchema.$id = `${schema.$id}/standalone-plan-data`;
 const standalonePlanData = standaloneSchema.$defs["plan-data"];
-standalonePlanData.required = standalonePlanData.required.filter(
-  (field) => !["level", "gates"].includes(field),
-);
 for (const field of ["level", "gates", "approval"]) {
   standalonePlanData.properties[field] = false;
 }
-delete standalonePlanData.if;
-delete standalonePlanData.then;
-delete standalonePlanData.else;
 ajv.addSchema(standaloneSchema);
 const validateStandalonePlanData = ajv.getSchema(
   `${standaloneSchema.$id}#/$defs/plan-data`,
