@@ -21,7 +21,7 @@ import {
 const { stage } = await import(
   pathToFileURL(join(actionsRenderedFor(intentionalAnswers), "stage/index.mjs"))
 );
-const validateBuildResult = validator("build-result");
+const validateBuildResult = validator("staged-files");
 
 // A server whose handler a test replaces, listening on a loopback port.
 const serve = async () => {

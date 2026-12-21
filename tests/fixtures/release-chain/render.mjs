@@ -40,7 +40,7 @@ export const intentionalAnswers = fixture("intentional-answers.json");
 export const schema = JSON.parse(
   readFileSync(
     new URL(
-      "../../../docs/specifications/release-messages.schema.v1.json",
+      "../../../docs/specifications/release-approval.schema.v1.json",
       import.meta.url,
     ),
     "utf8",
@@ -190,9 +190,10 @@ export const filesIn = (directory) =>
 export const planProblems = (plan, releaseUnits) => {
   const problems = [];
   const targets = Object.entries(plan.targets);
+  const environments = plan.environments ?? [];
   const names = [
     ...targets.map(([name]) => name),
-    ...plan.environments.map(({ name }) => name),
+    ...environments.map(({ name }) => name),
   ];
   if (new Set(names).size !== names.length) {
     problems.push(`environment and target names repeat: ${names}`);
@@ -216,7 +217,7 @@ export const planProblems = (plan, releaseUnits) => {
     if (followsItself(name)) problems.push(`${name} follows itself`);
   }
   const steps = ["built"];
-  for (const { name, kind } of plan.environments) {
+  for (const { name, kind } of environments) {
     steps.push(
       kind === "staging" ? `staged:${name}` : `deployed:${name}`,
       `smoked:${name}`,
@@ -244,22 +245,14 @@ export const planProblems = (plan, releaseUnits) => {
   return problems;
 };
 
-// The standalone chain's plan data is the specification's plan data without
-// level, gates and approval, which only the service's messages carry
-// (standalone-plan in the release workflow templates design). It is checked
-// against a copy of the plan-data schema that refuses those three fields.
+// The standalone chain's plan data conforms to release-approval.schema.v1.json's
+// plan-data definition and must carry no legacy level, gates or approval fields.
 const standaloneSchema = structuredClone(schema);
 standaloneSchema.$id = `${schema.$id}/standalone-plan-data`;
 const standalonePlanData = standaloneSchema.$defs["plan-data"];
-standalonePlanData.required = standalonePlanData.required.filter(
-  (field) => !["level", "gates"].includes(field),
-);
 for (const field of ["level", "gates", "approval"]) {
   standalonePlanData.properties[field] = false;
 }
-delete standalonePlanData.if;
-delete standalonePlanData.then;
-delete standalonePlanData.else;
 ajv.addSchema(standaloneSchema);
 const validateStandalonePlanData = ajv.getSchema(
   `${standaloneSchema.$id}#/$defs/plan-data`,
