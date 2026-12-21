@@ -1452,8 +1452,11 @@ describe("partial multi-unit release skipping smoke jobs", () => {
       afterGuard,
     );
 
-    // Run request-approval with a docs-only plan (targets: {}, staged: { targets: {} })
-    // and verify the wire payload validates against release-approval.schema.v1.json.
+    // Run request-approval with a docs-only plan when build's Stage job was
+    // skipped (so GitHub Actions supplies STAGED="") and verify the wire
+    // payload defaults staged to { targets: {} } and validates against
+    // release-approval.schema.v1.json, while a plan with a staging target
+    // still fails if STAGED is empty.
     const harness = await createMockApprovalHarness();
     try {
       const docsOnlyPlan = {
@@ -1473,7 +1476,6 @@ describe("partial multi-unit release skipping smoke jobs", () => {
           "ran:docs": "publish-docs.yml",
         },
       };
-      const emptyStaged = { targets: {} };
       const res = await runAsync(
         "bash",
         [
@@ -1490,7 +1492,7 @@ describe("partial multi-unit release skipping smoke jobs", () => {
             RELEASE: "intentional-docs@0.2.0",
             PLAN: JSON.stringify(docsOnlyPlan),
             COMMIT: "9c1185a5c5e9fc54612808977ee8f548b2258d31",
-            STAGED: JSON.stringify(emptyStaged),
+            STAGED: "",
           },
         },
       );
@@ -1502,6 +1504,48 @@ describe("partial multi-unit release skipping smoke jobs", () => {
       assertSchema("approval-request", approvalReq.body);
       assert.deepEqual(approvalReq.body.plan.targets, {});
       assert.deepEqual(approvalReq.body.staged, { targets: {} });
+
+      const stagedTargetPlan = {
+        units: [{ id: "intentional", version: "0.6.0", tag: "0.6.0" }],
+        targets: {
+          "github-release": {
+            kind: "github-release",
+            release_unit: "intentional",
+            follows: [],
+            consumer_path: {},
+          },
+        },
+        workflows: {
+          built: "build.yml",
+          "smoked:github-release": "smoke.yml",
+          "published:github-release": "publish-github-release.yml",
+        },
+      };
+      const missingStaged = await runAsync(
+        "bash",
+        [
+          "-euo",
+          "pipefail",
+          "-c",
+          svcRelease.jobs["request-approval"].steps[0].run,
+        ],
+        {
+          env: {
+            NODE_OPTIONS: `--import=${harness.preloadFile}`,
+            ACTIONS_ID_TOKEN_REQUEST_URL: `${harness.baseUrl}/oidc`,
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gh-actions-oidc-bearer",
+            RELEASE: "0.6.0",
+            PLAN: JSON.stringify(stagedTargetPlan),
+            COMMIT: "9c1185a5c5e9fc54612808977ee8f548b2258d31",
+            STAGED: "",
+          },
+        },
+      );
+      assert.equal(missingStaged.status, 1);
+      assert.match(
+        missingStaged.stdout,
+        /Missing required staged output from build/,
+      );
     } finally {
       await harness.close();
     }

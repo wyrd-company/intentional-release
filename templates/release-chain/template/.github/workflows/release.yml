@@ -205,16 +205,30 @@ jobs:
           const main = async () => {
             const release = process.env.RELEASE ?? "";
             const commit = process.env.COMMIT ?? "";
-            if (!release || !commit || !process.env.PLAN || !process.env.STAGED) {
-              throw new Error("Missing required approval request inputs (release, plan, commit, staged).");
+            if (!release || !commit || !process.env.PLAN) {
+              throw new Error("Missing required approval request inputs (release, plan, commit).");
             }
             let plan;
-            let staged;
             try {
               plan = JSON.parse(process.env.PLAN);
-              staged = JSON.parse(process.env.STAGED);
             } catch (error) {
-              throw new Error(`Could not parse plan or staged JSON: ${error.message}`);
+              throw new Error(`Could not parse plan JSON: ${error.message}`);
+            }
+            const needsStaged = Object.values(plan?.targets ?? {}).some(
+              (target) => target?.kind !== "github-action-major-tag",
+            );
+            let staged;
+            if (!process.env.STAGED) {
+              if (needsStaged) {
+                throw new Error("Missing required staged output from build.");
+              }
+              staged = { targets: {} };
+            } else {
+              try {
+                staged = JSON.parse(process.env.STAGED);
+              } catch (error) {
+                throw new Error(`Could not parse staged JSON: ${error.message}`);
+              }
             }
             const payload = JSON.stringify({ release, plan, commit, staged });
             let lastError = "unknown error";
