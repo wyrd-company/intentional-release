@@ -1555,37 +1555,50 @@ describe("partial multi-unit release skipping smoke jobs", () => {
 describe("actionlint validation of approval paths", () => {
   test("rendered github-environment and service workflows pass actionlint", () => {
     for (const approval_path of ["github-environment", "service"]) {
-      const rendered = renderApproval({
-        approval: true,
-        approval_path,
-        requires_pull_requests: true,
-        release_contents_check: true,
-        hooks: [
-          "docs publish-docs.yml intentional-docs follows=github-release tag-input=ref secrets=DOCS_KEY",
-        ],
-      });
-      writeFileSync(
-        join(rendered.target, ".github/workflows/publish-docs.yml"),
-        [
-          "on:",
-          "  workflow_call:",
-          "    inputs:",
-          "      ref:",
-          "        type: string",
-          "    secrets:",
-          "      DOCS_KEY:",
-          "        required: true",
-          "jobs:",
-          "  docs:",
-          "    runs-on: ubuntu-latest",
-          "    permissions:",
-          "      contents: read",
-          "    steps:",
-          "      - run: echo docs",
-          "",
-        ].join("\n"),
-      );
-      actionlint(rendered.target);
+      for (const variant of [
+        {
+          hooks: [
+            "docs publish-docs.yml intentional-docs follows=github-release tag-input=ref secrets=DOCS_KEY",
+          ],
+        },
+        {
+          targets: [],
+          announce: false,
+          hooks: [
+            "docs publish-docs.yml intentional-docs tag-input=ref secrets=DOCS_KEY",
+          ],
+        },
+      ]) {
+        const rendered = renderApproval({
+          approval: true,
+          approval_path,
+          requires_pull_requests: true,
+          release_contents_check: true,
+          ...variant,
+        });
+        writeFileSync(
+          join(rendered.target, ".github/workflows/publish-docs.yml"),
+          [
+            "on:",
+            "  workflow_call:",
+            "    inputs:",
+            "      ref:",
+            "        type: string",
+            "    secrets:",
+            "      DOCS_KEY:",
+            "        required: true",
+            "jobs:",
+            "  docs:",
+            "    runs-on: ubuntu-latest",
+            "    permissions:",
+            "      contents: read",
+            "    steps:",
+            "      - run: echo docs",
+            "",
+          ].join("\n"),
+        );
+        actionlint(rendered.target);
+      }
     }
   });
 });

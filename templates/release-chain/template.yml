@@ -100,13 +100,11 @@ interview:
     type: multiselect
     prompt: Where do people get what this repository releases?
     description: >-
-      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, and github-action-major-tag for a floating major version tag of the Action at this repository's root. Each target is smoke tested before it is published.
+      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, and github-action-major-tag for a floating major version tag of the Action at this repository's root. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets.
     # In chain order. A target can follow only the GitHub Release, which
     # follows nothing, so no target follows itself.
     options: [github-release, crates-io, npm, homebrew, github-action-major-tag]
-    required: true
-    validate:
-      min: 1
+    default: []
 
   # Each target's group ends with a computed node that holds the target's
   # entry in the plan, with the consumer path its kind calls for.

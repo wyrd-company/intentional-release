@@ -1371,7 +1371,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "cd93701b2772901066fb3d9b10df7c740d1c4f81638a1ef3144e071180deeaa3",
+    "e646df1a8a0940bc663ffe177979850b8761cd3d41f0d7603975af46363b6a99",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1446,8 +1446,8 @@ const reviewedTemplate = {
     "98fd07761e66fa38fa66f3ef8fcc4768edb4c7b176b913bc3df62e47f9ca72ec",
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
-  "template/.github/workflows/smoke.yml":
-    "c04ae5dbd9d2f8fa29bbd4ae6e3c4ba5bc16c92978ee79dfbc3e5b3cd3ca1552",
+  "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
+    "2e7e73b07fd4c00b52dffffb3189e15284df05dfcc385f19e225876260040465",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
     "9e1d669e49eee2c93a589370d4dddabf155b9c4ff7353e062e94b21d3ea1e0c4",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
@@ -1658,6 +1658,39 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         }),
       ),
       listedInventory,
+    );
+    assert.deepEqual(
+      tokenInventory(
+        renderIntentional({
+          ...intentionalAnswers,
+          targets: [],
+          announce: false,
+        }),
+      ),
+      {
+        jobs: ["build.yml stage", "release.yml build"],
+        outside: {},
+      },
+    );
+    assert.deepEqual(
+      tokenInventory(
+        renderIntentional({
+          ...intentionalAnswers,
+          targets: [],
+          announce: false,
+          approval: true,
+          approval_path: "service",
+        }),
+      ),
+      {
+        jobs: [
+          "abandon.yml abandon",
+          "build.yml stage",
+          "release.yml build",
+          "release.yml request-approval",
+        ],
+        outside: {},
+      },
     );
   });
 
