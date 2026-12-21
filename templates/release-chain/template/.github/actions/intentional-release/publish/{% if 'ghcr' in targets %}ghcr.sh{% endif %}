@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Publishes a staged GHCR container image by tagging its exact verified digest
+# with the release version tag and, when FLOATING_TAGS is true on a stable
+# release, floating major.minor, major (from 1.0.0) and latest tags. Re-runs
+# are idempotent when a tag already resolves to the staged digest and fail if
+# the exact version tag already points to a different digest.
+#
+# Usage: ghcr.sh <image.json>
+# Environment:
+#   VERSION        the release unit's SemVer version
+#   FLOATING_TAGS  "true" to also move major.minor, major (>=1.0) and latest on stable releases
+#   WAIT_SECONDS   seconds to wait for GHCR to serve every published tag (default 60)
+#   POLL_SECONDS   seconds between verification polls (default 5)
+set -euo pipefail
+
+image_json="${1:?the staged image.json path is required}"
+version="${VERSION:?VERSION is required}"
+floating_tags="${FLOATING_TAGS:-false}"
+wait_seconds="${WAIT_SECONDS:-60}"
+poll_seconds="${POLL_SECONDS:-5}"
+plan=".github/intentional/plan.json"
+
+if [[ ! -f "$image_json" ]]; then
+  echo "::error::Staged image descriptor $image_json is missing."
+  exit 1
+fi
+
+plan_image="$(jq -er '.targets.ghcr.consumer_path.image' "$plan")"
+expected_image="ghcr.io/$plan_image"
+image="$(jq -er '.image' "$image_json")"
+digest="$(jq -er '.digest' "$image_json")"
+
+if [[ "$image" != "$expected_image" ]]; then
+  echo "::error::Staged image $image does not match plan image $expected_image."
+  exit 1
+fi
+if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo "::error::Staged digest '$digest' is not a sha256:<64-hex> digest."
+  exit 1
+fi
+
+version_tag="${version%%+*}"
+if [[ ! "$version_tag" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "::error::Release version '$version' is not a valid SemVer tag."
+  exit 1
+fi
+
+tags=("$version_tag")
+if [[ "$floating_tags" == true && "$version_tag" != *-* ]]; then
+  IFS=. read -r major minor _ <<<"$version_tag"
+  tags+=("${major}.${minor}")
+  if ((major >= 1)); then
+    tags+=("${major}")
+  fi
+  tags+=("latest")
+fi
+
+manifest="$(mktemp)"
+trap 'rm -f "$manifest"' EXIT
+
+resolve_digest() {
+  local ref="$1"
+  : >"$manifest"
+  if ! docker buildx imagetools inspect --raw "$ref" >"$manifest" 2>/dev/null; then
+    return 1
+  fi
+  if [[ ! -s "$manifest" ]]; then
+    return 1
+  fi
+  printf 'sha256:%s\n' "$(sha256sum "$manifest" | awk '{print $1}')"
+}
+
+if existing="$(resolve_digest "${image}:${version_tag}")"; then
+  if [[ "$existing" != "$digest" ]]; then
+    echo "::error::${image}:${version_tag} is already published at $existing, not $digest."
+    exit 1
+  fi
+  echo "${image}:${version_tag} is already published at $digest."
+fi
+
+for tag in "${tags[@]}"; do
+  if existing="$(resolve_digest "${image}:${tag}")" && [[ "$existing" == "$digest" ]]; then
+    echo "${image}:${tag} already points to $digest."
+    continue
+  fi
+  echo "Tagging ${image}:${tag} -> ${digest}"
+  docker buildx imagetools create --tag "${image}:${tag}" "${image}@${digest}"
+done
+
+deadline=$((SECONDS + wait_seconds))
+while true; do
+  pending=()
+  for tag in "${tags[@]}"; do
+    if ! resolved="$(resolve_digest "${image}:${tag}")" || [[ "$resolved" != "$digest" ]]; then
+      pending+=("${tag} (${resolved:-missing})")
+    fi
+  done
+  if ((${#pending[@]} == 0)); then
+    echo "Verified ${image} tags (${tags[*]}) resolve to $digest."
+    exit 0
+  fi
+  if ((SECONDS >= deadline)); then
+    echo "::error::Timed out waiting for ${image} tags to resolve to $digest: ${pending[*]}."
+    exit 1
+  fi
+  sleep "$poll_seconds"
+done

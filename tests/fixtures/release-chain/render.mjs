@@ -185,6 +185,8 @@ export const filesIn = (directory) =>
 
 const registryUrl = /^https:\/\/[^\s/?#]+(?:\/[^\s?#]*)?$/;
 const relativePath = /^[^/\s][^\s]*$/;
+const ghcrImage =
+  /^(?!ghcr\.io\/)[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)+$/;
 
 // The rules of the specification's validation-criteria that the plan-data
 // schema cannot state, for the plan data the standalone chain renders, which
@@ -225,6 +227,16 @@ export const planProblems = (plan, releaseUnits) => {
         formulaPath.split("/").includes("..")
       ) {
         problems.push(`${name} has invalid formula path ${formulaPath}`);
+      }
+    }
+    if (target.kind === "ghcr") {
+      const registry = target.consumer_path?.registry;
+      const image = target.consumer_path?.image;
+      if (registry !== "ghcr.io") {
+        problems.push(`${name} has invalid GHCR registry ${registry}`);
+      }
+      if (typeof image !== "string" || !ghcrImage.test(image)) {
+        problems.push(`${name} has invalid GHCR image ${image}`);
       }
     }
     for (const followed of target.follows) {

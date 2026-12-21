@@ -36,6 +36,9 @@ jobs:
     outputs:{% raw %}
       commit: ${{ steps.describe.outputs.commit }}
       targets: ${{ steps.describe.outputs.targets }}{% endraw %}
+{%- if 'ghcr' in targets %}{% raw %}
+      versions: ${{ steps.describe.outputs.versions }}{% endraw %}
+{%- endif %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -82,14 +85,65 @@ jobs:
           overwrite: true
           retention-days: 30
 {%- endif %}
+{%- if 'ghcr' in targets %}
+
+  build-image:
+    # Builds and pushes the candidate container image to GHCR without holding
+    # an OIDC token; stage attests its digest afterwards.
+    name: Build candidate container image
+    needs: describe
+    if: contains(fromJSON(needs.describe.outputs.targets), 'ghcr')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - name: Log in to ghcr.io
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push candidate image
+        uses: {{ ghcr_build_recipe | tojson }}
+        with:
+          image: {{ ("ghcr.io/" ~ ghcr_image) | tojson }}{% raw %}
+          tag: candidate-${{ needs.describe.outputs.commit }}{% endraw %}
+          version: {% raw %}${{ fromJSON(needs.describe.outputs.versions)[{% endraw %}{{ ghcr_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          digest-file: ${{ runner.temp }}/ghcr-digest.txt{% endraw %}
+      - name: Verify candidate digest and write staged image descriptor
+        env:
+          IMAGE: {{ ("ghcr.io/" ~ ghcr_image) | tojson }}{% raw %}
+          CANDIDATE_TAG: candidate-${{ needs.describe.outputs.commit }}{% endraw %}
+        run: bash .github/actions/intentional-release/builds/stage-image.sh "$IMAGE" "$CANDIDATE_TAG" "$RUNNER_TEMP/ghcr-digest.txt" "$RUNNER_TEMP/ghcr-staged"
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: release-files-ghcr
+          path: ${{ runner.temp }}/ghcr-staged/{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+{%- endif %}
 
   prepare:
     name: Prepare the staged files
-{%- if 'github-release' in targets %}
+{%- if 'github-release' in targets and 'ghcr' in targets %}
+    needs: [describe, build, build-image]
+    if: >-{% raw %}
+      !cancelled() && needs.describe.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      (needs.build-image.result == 'success' || needs.build-image.result == 'skipped'){% endraw %}
+{%- elif 'github-release' in targets %}
     needs: [describe, build]
     if: >-{% raw %}
       !cancelled() && needs.describe.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped'){% endraw %}
+{%- elif 'ghcr' in targets %}
+    needs: [describe, build-image]
+    if: >-{% raw %}
+      !cancelled() && needs.describe.result == 'success' &&
+      (needs.build-image.result == 'success' || needs.build-image.result == 'skipped'){% endraw %}
 {%- else %}
     needs: describe
 {%- endif %}
@@ -195,6 +249,14 @@ jobs:
             npm pack "./$folder" --pack-destination "$STAGED/npm"
           done < <(jq --raw-output '.[]' <<<"$PACKAGES")
 {%- endif %}
+{%- if 'ghcr' in targets %}
+      - name: Download the staged container image descriptor
+        if: contains(fromJSON(env.TARGETS), 'ghcr')
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: release-files-ghcr
+          path: {% raw %}${{ env.STAGED }}{% endraw %}/ghcr
+{%- endif %}
       - name: Save the prepared files for the staging job
         uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
         with:{% raw %}
@@ -214,6 +276,9 @@ jobs:
       # OIDC token goes only to GitHub's attestation service.
       id-token: write
       attestations: write
+{%- if 'ghcr' in targets %}
+      packages: write
+{%- endif %}
     outputs:{% raw %}
       staged: ${{ steps.stage.outputs.result }}{% endraw %}
     steps:
@@ -245,3 +310,29 @@ jobs:
         uses: actions/attest-build-provenance@{{ actions["attest-build-provenance"] }}
         with:{% raw %}
           subject-path: ${{ runner.temp }}/prepared-release/files/*/*{% endraw %}
+{%- if 'ghcr' in targets %}
+      - id: ghcr-subject
+        name: Read the staged container image subject
+        if: >-{% raw %}
+          github.event.repository.private == false &&
+          fromJSON(steps.stage.outputs.result).targets.ghcr != null{% endraw %}
+        run: |
+          descriptor="$RUNNER_TEMP/prepared-release/files/ghcr/intentional-release-ghcr-image.json"
+          image="$(jq -er '.image' "$descriptor")"
+          digest="$(jq -er '.digest' "$descriptor")"
+          if [[ "$image" != {{ ("ghcr.io/" ~ ghcr_image) | tojson }} || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected GHCR subject in $descriptor."
+            exit 1
+          fi
+          {
+            echo "name=$image"
+            echo "digest=$digest"
+          } >>"$GITHUB_OUTPUT"
+      - name: Attest the container image's build provenance
+        if: steps.ghcr-subject.outputs.digest != ''
+        uses: actions/attest-build-provenance@{{ actions["attest-build-provenance"] }}
+        with:{% raw %}
+          subject-name: ${{ steps.ghcr-subject.outputs.name }}
+          subject-digest: ${{ steps.ghcr-subject.outputs.digest }}
+          push-to-registry: true{% endraw %}
+{%- endif %}

@@ -80,6 +80,7 @@ data:
     - publish-npm.yml
     - publish-homebrew.yml
     - publish-github-action-major-tag.yml
+    - publish-ghcr.yml
 
 interview:
   - message: >-
@@ -100,10 +101,10 @@ interview:
     type: multiselect
     prompt: Where do people get what this repository releases?
     description: >-
-      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, and github-action-major-tag for a floating major version tag of the Action at this repository's root. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets.
+      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, github-action-major-tag for a floating major version tag of the Action at this repository's root, and ghcr for a container image on GitHub Container Registry (ghcr.io). Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets.
     # In chain order. A target can follow only the GitHub Release, which
     # follows nothing, so no target follows itself.
-    options: [github-release, crates-io, npm, homebrew, github-action-major-tag]
+    options: [github-release, crates-io, npm, homebrew, github-action-major-tag, ghcr]
     default: []
 
   # Each target's group ends with a computed node that holds the target's
@@ -393,10 +394,67 @@ interview:
         computed: >-
           {"name": "github-action-major-tag", "kind": "github-action-major-tag", "release_unit": github_action_unit, "follows": ["github-release"] if github_action_from_release else [], "consumer_path": {}}
 
+  - group: ghcr
+    when: "'ghcr' in targets"
+    nodes:
+      - id: ghcr_unit
+        type: select
+        prompt: Which release unit's version does the GHCR container image carry?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        required: true
+        when: release_units | length > 1
+      - id: ghcr_image
+        type: text
+        prompt: Which container image on ghcr.io does this release publish?
+        description: >-
+          As owner/name in lowercase without the ghcr.io/ prefix, such as wyrd-company/app. build.yml pushes a candidate image to ghcr.io/<image>:candidate-<commit>, smoke.yml tests it by digest, build.yml attests its build provenance on public repositories, and publish-ghcr.yml tags that exact digest on publish without rebuilding.
+        required: true
+        validate:
+          regex: '^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+$'
+          max: 128
+      - flow: stop
+        label: Write the GHCR image as owner/name without the ghcr.io/ prefix (for example wyrd-company/app).
+        when: ghcr_image is startingwith('ghcr.io/')
+      - id: ghcr_build_recipe
+        type: text
+        prompt: Which action builds and pushes the candidate container image?
+        description: >-
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository@ref or owner/repository/folder@ref, where ref is any tag, branch or commit Git accepts as a ref name. build.yml logs in to ghcr.io with GITHUB_TOKEN (packages: write) and runs this action in a checkout of the tagged commit with the inputs image (ghcr.io/<owner>/<name>), tag (candidate-<commit>), version (the release unit's version), and digest-file (the file path to write the pushed manifest or index sha256:<64-hex> digest to). Push only the candidate tag, never a release tag or latest.
+        default: ./.github/actions/build-image
+        required: true
+        validate:
+          regex: *action-reference
+      - id: ghcr_smoke_recipe
+        type: text
+        prompt: Which action smoke tests the candidate container image by digest?
+        description: >-
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository[/folder]@ref. smoke.yml logs in to ghcr.io with GITHUB_TOKEN (packages: read) and runs this action with the inputs image (ghcr.io/<owner>/<name>), digest (sha256:<64-hex>), image-ref (ghcr.io/<owner>/<name>@sha256:<64-hex>), and version (the release unit's version).
+        default: ./.github/actions/smoke-image
+        required: true
+        validate:
+          regex: *action-reference
+      - id: ghcr_floating_tags
+        type: confirm
+        prompt: Also move floating tags (major.minor, major from 1.0, and latest) on stable releases?
+        description: >-
+          Every release publishes the exact version tag (<version>). On stable releases (no prerelease suffix), turning this on also moves <major>.<minor>, <major> once at 1.0.0 or later, and latest to the verified digest. Prereleases publish only the exact version tag.
+        default: true
+      - id: ghcr_from_release
+        type: confirm
+        prompt: Does the container image depend on the GitHub Release being public before its release tags publish?
+        description: >-
+          If it does, the container image's release tags are published only once the GitHub Release is public.
+        default: false
+        when: "'github-release' in targets"
+      - id: ghcr_target
+        computed: >-
+          {"name": "ghcr", "kind": "ghcr", "release_unit": ghcr_unit, "follows": ["github-release"] if ghcr_from_release and 'github-release' in targets else [], "consumer_path": {"registry": "ghcr.io", "image": ghcr_image}}
+
   # The plan's publish targets, in chain order.
   - id: plan_targets
     computed: >-
-      [github_release_target, crates_io_target, npm_target, homebrew_target, github_action_target] | select | list
+      [github_release_target, crates_io_target, npm_target, homebrew_target, github_action_target, ghcr_target] | select | list
 
   - id: announce
     type: confirm
@@ -428,8 +486,8 @@ interview:
       regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
   - flow: stop
-    label: The release chain allows at most 42 release hooks, for every repository whatever its targets. A release's run can call at most 50 reusable workflows, and its build, smoke test, five publishers and announcement take eight of them. Start the interview again and name at most 42 hooks.
-    when: hooks | length > 42
+    label: The release chain allows at most 41 release hooks, for every repository whatever its targets. A release's run can call at most 50 reusable workflows, and its build, smoke test, six publishers and announcement take nine of them. Start the interview again and name at most 41 hooks.
+    when: hooks | length > 41
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
   - id: hook_workflows
@@ -576,6 +634,10 @@ messages:
     {%- if 'homebrew' in targets %}
     - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version, files-directory and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use release in archive download URLs and version for the formula version; write the formula to output using the files in files-directory.
     {%- endif %}
+    {%- if 'ghcr' in targets %}
+    - Add the action {{ ghcr_build_recipe }}, which builds and pushes the candidate container image to ghcr.io/{{ ghcr_image }}: given the inputs image, tag, version and digest-file, it pushes only image:tag (never a release tag or latest) and writes the pushed manifest or index sha256:<64-hex> digest to digest-file.
+    - Add the action {{ ghcr_smoke_recipe }}, which smoke tests the candidate container image by digest: given the inputs image, digest, image-ref and version, it tests image-ref (ghcr.io/{{ ghcr_image }}@sha256:...).
+    {%- endif %}
     - .github/actions/intentional/action.yml records the Intentional CLI this chain runs, {{ intentional.version }} at first. This template runs releases in the compatibility line {{ intentional.line }} from {{ intentional.minimum }}; when the file records an older release or another line, move it to such a release in the same pull request as this template, as https://intentional.foo/docs/release/adopt/#the-intentional-cli describes. To let Renovate move it within the line, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. Dependabot is not supported yet; with Dependabot, move the recorded release by hand, as that page describes.
     - If your organization or repository allows only selected actions, allow {{ intentional.repository }}@*, whose Action at the recorded commit installs Intentional in every workflow of this chain. An entry for one commit would block each new pin your dependency bot proposes.
     {%- if requires_pull_requests %}
@@ -607,6 +669,9 @@ messages:
     {%- endif %}
     {%- if 'homebrew' in targets %}
     - Let publish-homebrew.yml push to {{ homebrew_tap }}: the step needs an SSH key with write access to that repository, saved as the Actions secret FORMULAE_PUBLISH_KEY. It can be an organization secret shared by every product that publishes to the tap.
+    {%- endif %}
+    {%- if 'ghcr' in targets %}
+    - Let build.yml and publish-ghcr.yml push to ghcr.io/{{ ghcr_image }} with GITHUB_TOKEN (packages: write). If the package already exists in GitHub Packages, confirm this repository has Write access under the package's Actions access settings.
     {%- endif %}
     {%- for hook in hooks %}
     {%- set parts = hook | split(" ") | list %}
