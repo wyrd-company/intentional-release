@@ -25,8 +25,14 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 // Builds a fake `docker` executable backed by an on-disk tag->manifest store
 // so stage-image.sh and ghcr.sh can be exercised end to end without a live
-// registry.
-const fakeDockerEnv = (dir, initialTags = {}) => {
+// registry. Matches Buildx's default --prefer-index=true behavior (wrapping a
+// single OCI manifest into an image index unless --prefer-index=false is set)
+// and supports injecting transient inspect failures.
+const fakeDockerEnv = (
+  dir,
+  initialTags = {},
+  { transientFailures = {} } = {},
+) => {
   const store = join(dir, "registry");
   const bin = join(dir, "bin");
   mkdirSync(store, { recursive: true });
@@ -40,13 +46,17 @@ const fakeDockerEnv = (dir, initialTags = {}) => {
     digests[digest] = body;
     tags[ref] = digest;
   }
-  writeFileSync(stateFile, JSON.stringify({ tags, digests }, null, 2));
+  writeFileSync(
+    stateFile,
+    JSON.stringify({ tags, digests, transientFailures }, null, 2),
+  );
   writeFileSync(logFile, "");
 
   const dockerBin = join(bin, "docker");
   writeFileSync(
     dockerBin,
     `#!/usr/bin/env node
+import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const stateFile = process.env.FAKE_DOCKER_STATE;
 const logFile = process.env.FAKE_DOCKER_LOG;
@@ -55,6 +65,13 @@ appendFileSync(logFile, JSON.stringify(args) + "\\n");
 const state = JSON.parse(readFileSync(stateFile, "utf8"));
 if (args[0] === "buildx" && args[1] === "imagetools" && args[2] === "inspect" && args[3] === "--raw") {
   const ref = args[4];
+  const failure = state.transientFailures?.[ref];
+  if (failure && failure.remaining > 0) {
+    failure.remaining -= 1;
+    writeFileSync(stateFile, JSON.stringify(state, null, 2));
+    process.stderr.write((failure.stderr ?? "ERROR: unexpected status code 503 Service Unavailable") + "\\n");
+    process.exit(1);
+  }
   const at = ref.indexOf("@");
   let digest;
   if (at >= 0) {
@@ -63,7 +80,7 @@ if (args[0] === "buildx" && args[1] === "imagetools" && args[2] === "inspect" &&
     digest = state.tags[ref];
   }
   if (!digest || !(digest in state.digests)) {
-    process.stderr.write("not found: " + ref + "\\n");
+    process.stderr.write("ERROR: " + ref + ": not found\\n");
     process.exit(1);
   }
   process.stdout.write(state.digests[digest]);
@@ -71,22 +88,47 @@ if (args[0] === "buildx" && args[1] === "imagetools" && args[2] === "inspect" &&
 }
 if (args[0] === "buildx" && args[1] === "imagetools" && args[2] === "create") {
   const tagsToCreate = [];
+  let preferIndex = true;
   let source = null;
   for (let i = 3; i < args.length; i += 1) {
     if (args[i] === "--tag") {
       tagsToCreate.push(args[++i]);
+    } else if (args[i] === "--prefer-index=false") {
+      preferIndex = false;
+    } else if (args[i] === "--prefer-index=true") {
+      preferIndex = true;
+    } else if (args[i] === "--prefer-index") {
+      preferIndex = args[++i] !== "false";
     } else {
       source = args[i];
     }
   }
   const at = source?.indexOf("@") ?? -1;
-  const digest = at >= 0 ? source.slice(at + 1) : state.tags[source];
-  if (!digest || !(digest in state.digests)) {
-    process.stderr.write("missing source: " + source + "\\n");
+  const sourceDigest = at >= 0 ? source.slice(at + 1) : state.tags[source];
+  if (!sourceDigest || !(sourceDigest in state.digests)) {
+    process.stderr.write("ERROR: missing source: " + source + "\\n");
     process.exit(1);
   }
+  let targetDigest = sourceDigest;
+  const sourceBody = state.digests[sourceDigest];
+  let parsed = null;
+  try {
+    parsed = JSON.parse(sourceBody);
+  } catch {}
+  const isIndex =
+    parsed?.mediaType === "application/vnd.oci.image.index.v1+json" ||
+    parsed?.mediaType === "application/vnd.docker.distribution.manifest.list.v2+json";
+  if (preferIndex && !isIndex) {
+    const wrapped = JSON.stringify({
+      schemaVersion: 2,
+      mediaType: "application/vnd.oci.image.index.v1+json",
+      manifests: [{ mediaType: parsed?.mediaType ?? "application/vnd.oci.image.manifest.v1+json", digest: sourceDigest, size: Buffer.byteLength(sourceBody) }],
+    });
+    targetDigest = "sha256:" + createHash("sha256").update(wrapped).digest("hex");
+    state.digests[targetDigest] = wrapped;
+  }
   for (const targetTag of tagsToCreate) {
-    state.tags[targetTag] = digest;
+    state.tags[targetTag] = targetDigest;
   }
   writeFileSync(stateFile, JSON.stringify(state, null, 2));
   process.exit(0);
@@ -111,6 +153,16 @@ process.exit(2);
         .filter(Boolean)
         .map((line) => JSON.parse(line)),
   };
+};
+
+const workflowOf = (run, file) => {
+  const res = spawnSync(
+    "yq",
+    ["-o=json", ".", join(run.target, ".github/workflows", file)],
+    { encoding: "utf8" },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
 };
 
 const ghcrAnswers = (overrides = {}) => ({
@@ -340,20 +392,188 @@ describe("GHCR container image publish target", () => {
     assert.match(mismatch.stdout + mismatch.stderr, /resolved to/);
   });
 
-  test("ghcr.sh promotes stable, 0.x, prerelease, non-floating, and retried releases safely", () => {
+  test("build.yml logs in to ghcr.io in stage under the same condition as the registry attestation", () => {
+    const run = applied(ghcrAnswers());
+    const build = workflowOf(run, "build.yml");
+    const steps = build.jobs.stage.steps;
+    const loginIndex = steps.findIndex(
+      (step) => step.name === "Log in to ghcr.io",
+    );
+    const attestIndex = steps.findIndex(
+      (step) => step.name === "Attest the container image's build provenance",
+    );
+    assert.ok(loginIndex >= 0, "stage job includes GHCR login step");
+    assert.equal(
+      loginIndex + 1,
+      attestIndex,
+      "stage logs in to GHCR immediately before pushing the attestation",
+    );
+    assert.equal(steps[loginIndex].if, steps[attestIndex].if);
+    assert.equal(steps[loginIndex].env.GH_TOKEN, "${{ github.token }}");
+    assert.match(steps[loginIndex].run, /docker login ghcr\.io/);
+  });
+
+  test("smoke.yml downloads, verifies, and reads the staged GHCR descriptor end to end", () => {
+    const run = applied(ghcrAnswers());
+    const work = mkdtempSync(join(scratch, "ghcr-smoke-handoff-"));
+    const runnerTemp = join(work, "runner-temp");
+    const stagedDir = join(runnerTemp, "staged");
+    const githubOutput = join(work, "github-output");
+    const bin = join(work, "bin");
+    const ghFolder = join(work, "gh-fixture");
+    mkdirSync(runnerTemp, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(ghFolder, "assets"), { recursive: true });
+    writeFileSync(githubOutput, "");
+
+    const image = "ghcr.io/wyrd-company/menagerie";
+    const digest = `sha256:${"a".repeat(64)}`;
+    const descriptorBody = JSON.stringify({
+      image,
+      candidate_tag: `candidate-${"b".repeat(40)}`,
+      digest,
+    });
+    const descriptorSha = sha256(descriptorBody);
+    writeFileSync(join(ghFolder, "assets/101"), descriptorBody);
+    writeFileSync(
+      join(ghFolder, "releases.json"),
+      JSON.stringify([{ id: 7, tag_name: "v0.6.0", draft: true }]),
+    );
+    writeFileSync(
+      join(ghFolder, "assets.json"),
+      JSON.stringify([
+        {
+          id: 101,
+          name: "intentional-release-ghcr-image.json",
+          state: "uploaded",
+          digest: `sha256:${descriptorSha}`,
+        },
+      ]),
+    );
+
+    const ghBin = join(bin, "gh");
+    writeFileSync(
+      ghBin,
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'last="${*: -1}"',
+        'case "$last" in',
+        '  */releases\\?per_page=100) cat "$GH_FOLDER/releases.json" ;;',
+        '  */assets\\?per_page=100) cat "$GH_FOLDER/assets.json" ;;',
+        '  */releases/assets/*) cat "$GH_FOLDER/assets/${last##*/}" ;;',
+        '  *) echo "unexpected gh $*" >&2; exit 1 ;;',
+        "esac",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(ghBin, 0o755);
+
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      GH_FOLDER: ghFolder,
+      GITHUB_REPOSITORY: "wyrd-company/menagerie",
+      RUNNER_TEMP: runnerTemp,
+      GITHUB_OUTPUT: githubOutput,
+      STAGED: JSON.stringify({
+        targets: {
+          ghcr: {
+            files: [
+              {
+                name: "intentional-release-ghcr-image.json",
+                sha256: descriptorSha,
+              },
+            ],
+          },
+        },
+      }),
+    };
+
+    const downloadScript = join(
+      run.target,
+      ".github/actions/intentional-release/publish/download.sh",
+    );
+    const dl = spawnSync(
+      "bash",
+      [
+        downloadScript,
+        "--draft",
+        "v0.6.0",
+        stagedDir,
+        "intentional-release-ghcr-image.json",
+      ],
+      { env, encoding: "utf8" },
+    );
+    assert.equal(dl.status, 0, dl.stdout + dl.stderr);
+
+    const checkScript = join(
+      run.target,
+      ".github/actions/intentional-release/staged/check-files.sh",
+    );
+    const check = spawnSync("bash", [checkScript, stagedDir], {
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(check.status, 0, check.stdout + check.stderr);
+
+    const smoke = workflowOf(run, "smoke.yml");
+    const imageStep = smoke.jobs.ghcr.steps.find((step) => step.id === "image");
+    assert.ok(imageStep?.run, "smoke.yml ghcr job defines the image step");
+    const stepRun = spawnSync(
+      "bash",
+      ["-euo", "pipefail", "-c", imageStep.run],
+      {
+        env,
+        encoding: "utf8",
+      },
+    );
+    assert.equal(stepRun.status, 0, stepRun.stdout + stepRun.stderr);
+    assert.equal(
+      readFileSync(githubOutput, "utf8"),
+      `image=${image}\ndigest=${digest}\nimage-ref=${image}@${digest}\n`,
+    );
+  });
+
+  test("ghcr.sh promotes single-manifest, index, 0.x, prerelease, non-floating, retried, and transient-error releases safely", () => {
     const run = applied(ghcrAnswers());
     const script = join(
       run.target,
       ".github/actions/intentional-release/publish/ghcr.sh",
     );
     const image = "ghcr.io/wyrd-company/menagerie";
-    const manifestA = JSON.stringify({ manifest: "A" });
-    const manifestB = JSON.stringify({ manifest: "B" });
-    const digestA = `sha256:${sha256(manifestA)}`;
+    const indexManifestA = JSON.stringify({
+      schemaVersion: 2,
+      mediaType: "application/vnd.oci.image.index.v1+json",
+      manifests: [{ digest: `sha256:${"1".repeat(64)}`, size: 123 }],
+    });
+    const singleManifestA = JSON.stringify({
+      schemaVersion: 2,
+      mediaType: "application/vnd.oci.image.manifest.v1+json",
+      config: { digest: `sha256:${"2".repeat(64)}`, size: 456 },
+      layers: [],
+    });
+    const manifestB = JSON.stringify({
+      schemaVersion: 2,
+      mediaType: "application/vnd.oci.image.index.v1+json",
+      manifests: [{ digest: `sha256:${"9".repeat(64)}`, size: 999 }],
+    });
+    const indexDigestA = `sha256:${sha256(indexManifestA)}`;
+    const singleDigestA = `sha256:${sha256(singleManifestA)}`;
+    const digestB = `sha256:${sha256(manifestB)}`;
 
-    const runPublish = ({ version, floating, initialTags, descriptor }) => {
+    const runPublish = ({
+      version,
+      floating,
+      initialTags,
+      descriptor,
+      digest = indexDigestA,
+      transientFailures = {},
+      waitSeconds = "5",
+      pollSeconds = "1",
+    }) => {
       const work = mkdtempSync(join(scratch, "ghcr-publish-"));
-      const docker = fakeDockerEnv(work, initialTags);
+      const docker = fakeDockerEnv(work, initialTags, { transientFailures });
       const descriptorPath = join(work, "intentional-release-ghcr-image.json");
       writeFileSync(
         descriptorPath,
@@ -361,7 +581,7 @@ describe("GHCR container image publish target", () => {
           descriptor ?? {
             image,
             candidate_tag: `candidate-${"b".repeat(40)}`,
-            digest: digestA,
+            digest,
           },
         ),
       );
@@ -371,25 +591,50 @@ describe("GHCR container image publish target", () => {
           ...docker.env,
           VERSION: version,
           FLOATING_TAGS: floating ? "true" : "false",
-          WAIT_SECONDS: "5",
-          POLL_SECONDS: "1",
+          WAIT_SECONDS: waitSeconds,
+          POLL_SECONDS: pollSeconds,
         },
         encoding: "utf8",
       });
       return { res, docker };
     };
 
-    // Stable >= 1.0.0 with floating tags moves version, major.minor, major, and latest.
+    // Multi-arch OCI image index: stable >= 1.0.0 with floating tags moves
+    // version, major.minor, major, and latest without changing the digest.
     {
       const { res, docker } = runPublish({
         version: "1.2.3",
         floating: true,
-        initialTags: { [`${image}:candidate`]: manifestA },
+        initialTags: { [`${image}:candidate`]: indexManifestA },
       });
       assert.equal(res.status, 0, res.stdout + res.stderr);
       const state = docker.readState();
       for (const tag of ["1.2.3", "1.2", "1", "latest"]) {
-        assert.equal(state.tags[`${image}:${tag}`], digestA, tag);
+        assert.equal(state.tags[`${image}:${tag}`], indexDigestA, tag);
+      }
+      for (const call of docker
+        .readCalls()
+        .filter((entry) => entry[2] === "create")) {
+        assert.ok(
+          call.includes("--prefer-index=false"),
+          `imagetools create passes --prefer-index=false: ${call.join(" ")}`,
+        );
+      }
+    }
+
+    // Single OCI image manifest: preserves its exact digest instead of
+    // wrapping it in an OCI image index.
+    {
+      const { res, docker } = runPublish({
+        version: "1.2.3",
+        floating: true,
+        digest: singleDigestA,
+        initialTags: { [`${image}:candidate`]: singleManifestA },
+      });
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      const state = docker.readState();
+      for (const tag of ["1.2.3", "1.2", "1", "latest"]) {
+        assert.equal(state.tags[`${image}:${tag}`], singleDigestA, tag);
       }
     }
 
@@ -398,12 +643,12 @@ describe("GHCR container image publish target", () => {
       const { res, docker } = runPublish({
         version: "0.6.0",
         floating: true,
-        initialTags: { [`${image}:candidate`]: manifestA },
+        initialTags: { [`${image}:candidate`]: indexManifestA },
       });
       assert.equal(res.status, 0, res.stdout + res.stderr);
       const state = docker.readState();
       for (const tag of ["0.6.0", "0.6", "latest"]) {
-        assert.equal(state.tags[`${image}:${tag}`], digestA, tag);
+        assert.equal(state.tags[`${image}:${tag}`], indexDigestA, tag);
       }
       assert.equal(state.tags[`${image}:0`], undefined);
     }
@@ -413,11 +658,11 @@ describe("GHCR container image publish target", () => {
       const { res, docker } = runPublish({
         version: "1.2.3-beta.1",
         floating: true,
-        initialTags: { [`${image}:candidate`]: manifestA },
+        initialTags: { [`${image}:candidate`]: indexManifestA },
       });
       assert.equal(res.status, 0, res.stdout + res.stderr);
       const state = docker.readState();
-      assert.equal(state.tags[`${image}:1.2.3-beta.1`], digestA);
+      assert.equal(state.tags[`${image}:1.2.3-beta.1`], indexDigestA);
       assert.equal(state.tags[`${image}:1.2`], undefined);
       assert.equal(state.tags[`${image}:1`], undefined);
       assert.equal(state.tags[`${image}:latest`], undefined);
@@ -428,11 +673,11 @@ describe("GHCR container image publish target", () => {
       const { res, docker } = runPublish({
         version: "2.1.0",
         floating: false,
-        initialTags: { [`${image}:candidate`]: manifestA },
+        initialTags: { [`${image}:candidate`]: indexManifestA },
       });
       assert.equal(res.status, 0, res.stdout + res.stderr);
       const state = docker.readState();
-      assert.equal(state.tags[`${image}:2.1.0`], digestA);
+      assert.equal(state.tags[`${image}:2.1.0`], indexDigestA);
       assert.equal(state.tags[`${image}:latest`], undefined);
     }
 
@@ -441,18 +686,18 @@ describe("GHCR container image publish target", () => {
       const { res, docker } = runPublish({
         version: "1.2.3",
         floating: true,
-        initialTags: { [`${image}:1.2.3`]: manifestA },
+        initialTags: { [`${image}:1.2.3`]: indexManifestA },
       });
       assert.equal(res.status, 0, res.stdout + res.stderr);
       const state = docker.readState();
       for (const tag of ["1.2.3", "1.2", "1", "latest"]) {
-        assert.equal(state.tags[`${image}:${tag}`], digestA, tag);
+        assert.equal(state.tags[`${image}:${tag}`], indexDigestA, tag);
       }
       // 1.2.3 was not re-created; only the missing floating tags were created.
       const created = docker
         .readCalls()
         .filter((call) => call[2] === "create")
-        .map((call) => call[4]);
+        .map((call) => call[call.indexOf("--tag") + 1]);
       assert.deepEqual(created, [
         `${image}:1.2`,
         `${image}:1`,
@@ -462,16 +707,87 @@ describe("GHCR container image publish target", () => {
 
     // Refuses to overwrite an existing version tag pointing at a different digest.
     {
-      const { res } = runPublish({
+      const { res, docker } = runPublish({
         version: "1.2.3",
         floating: true,
         initialTags: {
-          [`${image}:candidate`]: manifestA,
+          [`${image}:candidate`]: indexManifestA,
           [`${image}:1.2.3`]: manifestB,
         },
       });
       assert.notEqual(res.status, 0);
       assert.match(res.stdout + res.stderr, /already published at/);
+      assert.equal(
+        docker.readCalls().filter((call) => call[2] === "create").length,
+        0,
+      );
+      assert.equal(docker.readState().tags[`${image}:1.2.3`], digestB);
+    }
+
+    // Transient registry lookup failure before discovering a different published
+    // digest must NOT overwrite the existing exact version tag.
+    {
+      const { res, docker } = runPublish({
+        version: "1.2.3",
+        floating: true,
+        initialTags: {
+          [`${image}:candidate`]: indexManifestA,
+          [`${image}:1.2.3`]: manifestB,
+        },
+        transientFailures: {
+          [`${image}:1.2.3`]: {
+            remaining: 1,
+            stderr: "ERROR: unexpected status code 503 Service Unavailable",
+          },
+        },
+      });
+      assert.notEqual(res.status, 0);
+      assert.match(res.stdout + res.stderr, /already published at/);
+      assert.equal(
+        docker.readCalls().filter((call) => call[2] === "create").length,
+        0,
+      );
+      assert.equal(docker.readState().tags[`${image}:1.2.3`], digestB);
+    }
+
+    // Persistent transient lookup errors fail closed without calling create.
+    {
+      const { res, docker } = runPublish({
+        version: "1.2.3",
+        floating: false,
+        initialTags: { [`${image}:candidate`]: indexManifestA },
+        transientFailures: {
+          [`${image}:1.2.3`]: {
+            remaining: 10,
+            stderr: "ERROR: unexpected status code 503 Service Unavailable",
+          },
+        },
+        waitSeconds: "1",
+        pollSeconds: "1",
+      });
+      assert.notEqual(res.status, 0);
+      assert.match(res.stdout + res.stderr, /Could not inspect/);
+      assert.equal(
+        docker.readCalls().filter((call) => call[2] === "create").length,
+        0,
+      );
+    }
+
+    // Transient lookup failure followed by confirmed absence proceeds and tags.
+    {
+      const { res, docker } = runPublish({
+        version: "1.2.3",
+        floating: false,
+        initialTags: { [`${image}:candidate`]: indexManifestA },
+        transientFailures: {
+          [`${image}:1.2.3`]: {
+            remaining: 1,
+            stderr: "ERROR: unexpected status code 503 Service Unavailable",
+          },
+        },
+      });
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      assert.equal(docker.readState().tags[`${image}:1.2.3`], indexDigestA);
     }
 
     // Refuses a descriptor whose image does not match plan.json.
@@ -479,11 +795,11 @@ describe("GHCR container image publish target", () => {
       const { res } = runPublish({
         version: "1.2.3",
         floating: false,
-        initialTags: { [`${image}:candidate`]: manifestA },
+        initialTags: { [`${image}:candidate`]: indexManifestA },
         descriptor: {
           image: "ghcr.io/other-org/other-app",
           candidate_tag: "candidate",
-          digest: digestA,
+          digest: indexDigestA,
         },
       });
       assert.notEqual(res.status, 0);
