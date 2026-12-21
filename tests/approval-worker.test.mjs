@@ -1,0 +1,1184 @@
+import assert from "node:assert/strict";
+import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { createTestHarness } from "wrangler";
+import {
+  abandonPressed,
+  approvePressed,
+  installed,
+  repositoriesAdded,
+  repositoriesRemoved,
+  retryPressed,
+  uninstalled,
+} from "./fixtures/github-webhooks.mjs";
+
+const schema = JSON.parse(
+  readFileSync(
+    new URL(
+      "../docs/specifications/release-approval.schema.v1.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+const wranglerConfig = JSON.parse(
+  readFileSync(new URL("../src/wrangler.json", import.meta.url), "utf8"),
+);
+
+const origin = "https://release.intentional.foo";
+const issuer = "https://token.actions.githubusercontent.com";
+const kid = "miniflare-test-kid";
+const webhookSecret = "miniflare-webhook-secret";
+
+const oidcKeys = await generateKeyPair("RS256");
+const publicJwk = await exportJWK(oidcKeys.publicKey);
+const jwks = { keys: [{ ...publicJwk, kid, alg: "RS256", use: "sig" }] };
+const appKey = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+}).privateKey.export({ format: "pem", type: "pkcs8" });
+
+const repositoryId = installed.repositories[0].id;
+const ownerId = installed.installation.account.id;
+const installationId = installed.installation.id;
+const fullName = installed.repositories[0].full_name;
+
+const approvalBase = structuredClone(
+  schema.$defs["approval-request"].examples[0],
+);
+
+function signOidc(claims = {}) {
+  return new SignJWT({
+    iss: issuer,
+    aud: origin,
+    exp: Math.floor(Date.now() / 1000) + 300,
+    repository_id: String(repositoryId),
+    repository_owner_id: String(ownerId),
+    workflow_ref: `${fullName}/.github/workflows/release.yml@refs/tags/${approvalBase.release}`,
+    ref: `refs/tags/${approvalBase.release}`,
+    sha: approvalBase.commit,
+    run_id: "19876549876",
+    run_attempt: "1",
+    actor: "github-actions[bot]",
+    ...claims,
+  })
+    .setProtectedHeader({ alg: "RS256", kid })
+    .sign(oidcKeys.privateKey);
+}
+
+function webhookInit(event, payload, deliveryId = randomUUID()) {
+  const body = JSON.stringify(payload);
+  const sig = createHmac("sha256", webhookSecret).update(body).digest("hex");
+  return {
+    method: "POST",
+    body,
+    headers: {
+      "content-type": "application/json",
+      "x-github-event": event,
+      "x-github-delivery": deliveryId,
+      "x-hub-signature-256": `sha256=${sig}`,
+    },
+  };
+}
+
+async function until(check, what, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+    await setTimeout(50);
+  }
+}
+
+async function startUpstreamMock() {
+  const state = {
+    dispatches: [],
+    checkRuns: [],
+    nextCheckRunId: 5001,
+    nextDispatchRunId: 9001,
+    dispatchResponder: null,
+    checkRunResponder: null,
+    permission: "write",
+  };
+
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    const jsonBody = rawBody ? JSON.parse(rawBody) : undefined;
+    const path = req.url ?? "/";
+
+    const sendJson = (status, body, extraHeaders = {}) => {
+      res.writeHead(status, {
+        "content-type": "application/json",
+        ...extraHeaders,
+      });
+      res.end(JSON.stringify(body));
+    };
+
+    if (path === "/.well-known/jwks") {
+      sendJson(200, jwks);
+      return;
+    }
+
+    if (
+      req.method === "POST" &&
+      path === `/app/installations/${installationId}/access_tokens`
+    ) {
+      sendJson(201, { token: "scoped-installation-token" });
+      return;
+    }
+
+    if (req.method === "GET" && path === `/repositories/${repositoryId}`) {
+      sendJson(200, {
+        id: repositoryId,
+        owner: { id: ownerId },
+        full_name: fullName,
+        default_branch: "main",
+      });
+      return;
+    }
+
+    if (
+      req.method === "GET" &&
+      path.startsWith(`/repos/${fullName}/collaborators/`) &&
+      path.endsWith("/permission")
+    ) {
+      sendJson(200, {
+        permission: state.permission,
+        user: { id: approvePressed.sender.id },
+      });
+      return;
+    }
+
+    if (req.method === "POST" && path === `/repos/${fullName}/check-runs`) {
+      state.checkRuns.push(jsonBody);
+      if (state.checkRunResponder) {
+        const custom = await state.checkRunResponder(jsonBody);
+        if (custom) {
+          sendJson(custom.status, custom.body, custom.headers);
+          return;
+        }
+      }
+      sendJson(201, { id: state.nextCheckRunId++ });
+      return;
+    }
+
+    if (
+      req.method === "POST" &&
+      path.startsWith(`/repos/${fullName}/actions/workflows/`) &&
+      path.endsWith("/dispatches")
+    ) {
+      const workflow = path.split("/").at(-2);
+      const entry = {
+        workflow,
+        apiVersion: req.headers["x-github-api-version"],
+        body: jsonBody,
+      };
+      state.dispatches.push(entry);
+      if (state.dispatchResponder) {
+        const custom = await state.dispatchResponder(entry);
+        if (custom) {
+          sendJson(custom.status, custom.body, custom.headers);
+          return;
+        }
+      }
+      const runId = state.nextDispatchRunId++;
+      sendJson(200, {
+        workflow_run_id: runId,
+        html_url: `https://github.com/${fullName}/actions/runs/${runId}`,
+      });
+      return;
+    }
+
+    sendJson(404, { message: `Unhandled mock route: ${req.method} ${path}` });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    state,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+async function startWorker(upstreamBaseUrl, allowedAccounts = String(ownerId)) {
+  const config = structuredClone(wranglerConfig);
+  delete config.secrets_store_secrets;
+  delete config.routes;
+  config.main = "tests/fixtures/approval-github-worker.mjs";
+  config.vars = {
+    ...config.vars,
+    ALLOWED_GITHUB_ACCOUNT_IDS: allowedAccounts,
+    TEST_UPSTREAM_BASE: upstreamBaseUrl,
+  };
+  config.durable_objects.bindings = [
+    { name: "REPOSITORY_REGISTRATIONS", class_name: "RepositoryRegistrations" },
+    { name: "REPOSITORY_APPROVALS", class_name: "TestRepositoryApprovals" },
+  ];
+  config.migrations = [
+    {
+      tag: "v1",
+      new_sqlite_classes: [
+        "RepositoryRegistrations",
+        "TestRepositoryApprovals",
+      ],
+    },
+  ];
+
+  const harness = createTestHarness({
+    workers: [
+      {
+        config,
+        secrets: {
+          GITHUB_APP_PRIVATE_KEY: appKey,
+          GITHUB_WEBHOOK_SECRET: webhookSecret,
+        },
+      },
+    ],
+  });
+  await harness.listen();
+  return harness;
+}
+
+test("end-to-end approval lifecycle: register, request approval, idempotent replay vs 409 conflict, approve button, promote dispatch, and superseded check ignore", {
+  timeout: 60_000,
+}, async () => {
+  const upstream = await startUpstreamMock();
+  const harness = await startWorker(upstream.baseUrl);
+  try {
+    const worker = harness.getWorker("intentional-release");
+    const env = await worker.getEnv();
+    const approvalsDo = env.REPOSITORY_APPROVALS.getByName(
+      String(repositoryId),
+    );
+    const storage = await worker.getDurableObjectStorage(
+      "REPOSITORY_APPROVALS",
+      { name: String(repositoryId) },
+    );
+
+    // 1. Register repository via signed installation webhook.
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", installed),
+        )
+      ).status,
+      204,
+    );
+
+    // 2. Send POST /v1/approvals from release.yml.
+    const token = await signOidc();
+    const reqRes = await worker.fetch("/v1/approvals", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(approvalBase),
+    });
+    assert.equal(reqRes.status, 202);
+
+    // Wait for alarm to publish the waiting `action_required` check run.
+    const waiting = await until(async () => {
+      const row = (
+        await storage.exec(
+          "SELECT state, dispatch_state, check_run_id, check_run_dirty FROM approvals WHERE release = ?",
+          approvalBase.release,
+        )
+      )[0];
+      return row?.check_run_id && row.check_run_dirty === 0 ? row : undefined;
+    }, "waiting check run to be published");
+    assert.equal(waiting.state, "waiting");
+    assert.equal(waiting.dispatch_state, "none");
+    assert.equal(waiting.check_run_id, 5001);
+    assert.equal(upstream.state.checkRuns[0].conclusion, "action_required");
+    assert.equal(upstream.state.checkRuns[0].head_sha, approvalBase.commit);
+
+    // 3. Identical replay returns 202 without resetting state; conflicting replay returns 409.
+    const replayRes = await worker.fetch("/v1/approvals", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(approvalBase),
+    });
+    assert.equal(replayRes.status, 202);
+
+    const conflicting = structuredClone(approvalBase);
+    conflicting.staged.targets.npm.files[0].sha256 = "f".repeat(64);
+    const conflictRes = await worker.fetch("/v1/approvals", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(conflicting),
+    });
+    assert.equal(conflictRes.status, 409);
+    assert.equal((await conflictRes.json()).error, "approval-conflict");
+
+    // 4. Pause outbound promote.yml dispatch to prove write-ahead `dispatch_state = sending`
+    // is durably persisted in SQLite BEFORE the HTTP POST finishes.
+    const dispatchEntered = Promise.withResolvers();
+    const releaseDispatch = Promise.withResolvers();
+    upstream.state.dispatchResponder = async () => {
+      dispatchEntered.resolve();
+      await releaseDispatch.promise;
+      return null;
+    };
+
+    const approveDeliveryId = randomUUID();
+    const approveRes = await worker.fetch(
+      "/webhooks/github",
+      webhookInit(
+        "check_run",
+        {
+          ...approvePressed,
+          check_run: { ...approvePressed.check_run, id: waiting.check_run_id },
+        },
+        approveDeliveryId,
+      ),
+    );
+    assert.equal(approveRes.status, 202);
+
+    await dispatchEntered.promise;
+    const inFlight = (
+      await storage.exec(
+        "SELECT state, dispatch_state FROM approvals WHERE release = ?",
+        approvalBase.release,
+      )
+    )[0];
+    assert.equal(inFlight.state, "approved");
+    assert.equal(
+      inFlight.dispatch_state,
+      "sending",
+      "dispatch_state = sending must be persisted in SQLite before POST completes",
+    );
+    releaseDispatch.resolve();
+
+    // Wait for promotion dispatch confirmation and `success` check run.
+    const approved = await until(async () => {
+      const row = (
+        await storage.exec(
+          "SELECT * FROM approvals WHERE release = ?",
+          approvalBase.release,
+        )
+      )[0];
+      return row?.dispatch_state === "dispatched" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "approved dispatch and success check run");
+    assert.equal(approved.state, "approved");
+    assert.equal(approved.dispatch_run_id, 9001);
+    assert.equal(approved.decided_by_login, approvePressed.sender.login);
+    assert.equal(approved.decided_by_id, approvePressed.sender.id);
+    assert.equal(approved.check_run_id, 5002);
+
+    assert.equal(upstream.state.dispatches.length, 1);
+    assert.equal(upstream.state.dispatches[0].workflow, "promote.yml");
+    assert.equal(upstream.state.dispatches[0].apiVersion, "2026-03-10");
+    assert.equal(
+      upstream.state.dispatches[0].body.ref,
+      `refs/tags/${approvalBase.release}`,
+    );
+    assert.equal(upstream.state.dispatches[0].body.return_run_details, true);
+    assert.equal(
+      upstream.state.dispatches[0].body.inputs.commit,
+      approvalBase.commit,
+    );
+    assert.equal(upstream.state.checkRuns[1].conclusion, "success");
+    assert.deepEqual(upstream.state.checkRuns[1].actions, []);
+
+    // 5. Duplicate delivery ID returns 202 with no new dispatch; superseded check_run.id is ignored (204).
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit(
+            "check_run",
+            {
+              ...approvePressed,
+              check_run: {
+                ...approvePressed.check_run,
+                id: waiting.check_run_id,
+              },
+            },
+            approveDeliveryId,
+          ),
+        )
+      ).status,
+      202,
+    );
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...abandonPressed,
+            check_run: {
+              ...abandonPressed.check_run,
+              id: waiting.check_run_id,
+            },
+          }),
+        )
+      ).status,
+      204,
+    );
+    assert.equal(upstream.state.dispatches.length, 1);
+
+    // Confirm getApproval RPC reflects final state cleanly.
+    const record = await approvalsDo.getApproval(approvalBase.release);
+    assert.equal(record.state, "approved");
+    assert.equal(record.dispatchState, "dispatched");
+  } catch (error) {
+    harness.debug();
+    throw error;
+  } finally {
+    await harness.close();
+    await upstream.close();
+  }
+});
+
+test("interrupted sending recovery transitions to unconfirmed without auto-retry, and human Retry dispatch succeeds", {
+  timeout: 60_000,
+}, async () => {
+  const upstream = await startUpstreamMock();
+  const harness = await startWorker(upstream.baseUrl);
+  try {
+    const worker = harness.getWorker("intentional-release");
+    const env = await worker.getEnv();
+    const approvalsDo = env.REPOSITORY_APPROVALS.getByName(
+      String(repositoryId),
+    );
+    const storage = await worker.getDurableObjectStorage(
+      "REPOSITORY_APPROVALS",
+      { name: String(repositoryId) },
+    );
+
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", installed),
+        )
+      ).status,
+      204,
+    );
+    assert.equal(
+      (
+        await worker.fetch("/v1/approvals", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${await signOidc()}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(approvalBase),
+        })
+      ).status,
+      202,
+    );
+    await until(async () => {
+      const row = (
+        await storage.exec(
+          "SELECT check_run_id, check_run_dirty FROM approvals WHERE release = ?",
+          approvalBase.release,
+        )
+      )[0];
+      return row?.check_run_id && row.check_run_dirty === 0 ? row : undefined;
+    }, "initial waiting check run");
+
+    // Simulate an isolate evicted immediately after persisting `dispatch_state = 'sending'`.
+    await storage.exec(
+      `UPDATE approvals
+       SET state = 'approved',
+           dispatch_state = 'sending',
+           decided_by_login = 'octo-maintainer',
+           decided_by_id = 2036040,
+           decided_at = '2026-12-20T18:10:00Z',
+           check_run_dirty = 0
+       WHERE release = ?`,
+      approvalBase.release,
+    );
+
+    await approvalsDo.triggerAlarmNow();
+
+    const recovered = (
+      await storage.exec(
+        "SELECT * FROM approvals WHERE release = ?",
+        approvalBase.release,
+      )
+    )[0];
+    assert.equal(recovered.dispatch_state, "unconfirmed");
+    assert.equal(recovered.check_run_dirty, 0);
+    assert.equal(
+      upstream.state.dispatches.length,
+      0,
+      "must NOT auto-retry an interrupted sending dispatch",
+    );
+    const failureCheck = upstream.state.checkRuns.at(-1);
+    assert.equal(failureCheck.conclusion, "failure");
+    assert.deepEqual(
+      failureCheck.actions.map((a) => a.identifier),
+      ["retry", "abandon"],
+    );
+
+    // Human presses Retry dispatch on the new failure check run -> dispatches promote.yml once.
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...retryPressed,
+            check_run: {
+              ...retryPressed.check_run,
+              id: recovered.check_run_id,
+            },
+          }),
+        )
+      ).status,
+      202,
+    );
+
+    const retried = await until(async () => {
+      const row = (
+        await storage.exec(
+          "SELECT * FROM approvals WHERE release = ?",
+          approvalBase.release,
+        )
+      )[0];
+      return row?.dispatch_state === "dispatched" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "retry dispatch to succeed");
+    assert.equal(retried.dispatch_run_id, 9001);
+    assert.equal(upstream.state.dispatches.length, 1);
+    assert.equal(upstream.state.checkRuns.at(-1).conclusion, "success");
+  } catch (error) {
+    harness.debug();
+    throw error;
+  } finally {
+    await harness.close();
+    await upstream.close();
+  }
+});
+
+test("dispatch 5xx/timeout transitions to unconfirmed without retry, 4xx transitions to failed, and 429 retries with Retry-After", {
+  timeout: 60_000,
+}, async () => {
+  const upstream = await startUpstreamMock();
+  const harness = await startWorker(upstream.baseUrl);
+  try {
+    const worker = harness.getWorker("intentional-release");
+    const storage = await worker.getDurableObjectStorage(
+      "REPOSITORY_APPROVALS",
+      { name: String(repositoryId) },
+    );
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", installed),
+        )
+      ).status,
+      204,
+    );
+
+    const requestRelease = async (tag, sha) => {
+      const body = structuredClone(approvalBase);
+      body.release = tag;
+      body.commit = sha;
+      body.plan.units[0].tag = tag;
+      const token = await signOidc({
+        workflow_ref: `${fullName}/.github/workflows/release.yml@refs/tags/${tag}`,
+        ref: `refs/tags/${tag}`,
+        sha,
+      });
+      assert.equal(
+        (
+          await worker.fetch("/v1/approvals", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(body),
+          })
+        ).status,
+        202,
+      );
+      return until(async () => {
+        const row = (
+          await storage.exec("SELECT * FROM approvals WHERE release = ?", tag)
+        )[0];
+        return row?.check_run_id && row.check_run_dirty === 0 ? row : undefined;
+      }, `waiting check run for ${tag}`);
+    };
+
+    // Case A: HTTP 502 -> unconfirmed (no auto-retry).
+    const row502 = await requestRelease("0.6.1", "1".repeat(40));
+    upstream.state.dispatchResponder = async () => ({
+      status: 502,
+      body: { message: "Bad Gateway" },
+    });
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...approvePressed,
+            check_run: { ...approvePressed.check_run, id: row502.check_run_id },
+          }),
+        )
+      ).status,
+      202,
+    );
+    const after502 = await until(async () => {
+      const row = (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.1")
+      )[0];
+      return row?.dispatch_state === "unconfirmed" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.1 unconfirmed after 502");
+    assert.equal(after502.dispatch_attempts, 1);
+
+    // Case B: HTTP 404 -> failed immediately (no retry), then Abandon button dispatches abandon.yml on default branch.
+    const row404 = await requestRelease("0.6.2", "2".repeat(40));
+    upstream.state.dispatchResponder = async () => ({
+      status: 404,
+      body: { message: "Workflow promote.yml not found" },
+    });
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...approvePressed,
+            check_run: { ...approvePressed.check_run, id: row404.check_run_id },
+          }),
+        )
+      ).status,
+      202,
+    );
+    const after404 = await until(async () => {
+      const row = (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.2")
+      )[0];
+      return row?.dispatch_state === "failed" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.2 failed after 404");
+    assert.match(after404.dispatch_error, /404/);
+
+    upstream.state.dispatchResponder = null;
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...abandonPressed,
+            check_run: {
+              ...abandonPressed.check_run,
+              id: after404.check_run_id,
+            },
+          }),
+        )
+      ).status,
+      202,
+    );
+    const afterAbandon = await until(async () => {
+      const row = (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.2")
+      )[0];
+      return row?.state === "abandoned" &&
+        row.dispatch_state === "dispatched" &&
+        row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.2 abandoned via button");
+    assert.equal(afterAbandon.state, "abandoned");
+    const lastDispatch = upstream.state.dispatches.at(-1);
+    assert.equal(lastDispatch.workflow, "abandon.yml");
+    assert.equal(lastDispatch.body.ref, "refs/heads/main");
+    assert.deepEqual(lastDispatch.body.inputs, { release: "0.6.2" });
+    assert.equal(upstream.state.checkRuns.at(-1).conclusion, "neutral");
+
+    // Case C: HTTP 429 with Retry-After: 1 retries automatically and succeeds on attempt 2.
+    const row429 = await requestRelease("0.6.3", "3".repeat(40));
+    let rateLimitedOnce = false;
+    upstream.state.dispatchResponder = async () => {
+      if (!rateLimitedOnce) {
+        rateLimitedOnce = true;
+        return {
+          status: 429,
+          body: { message: "API rate limit exceeded" },
+          headers: { "retry-after": "1" },
+        };
+      }
+      return null;
+    };
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...approvePressed,
+            check_run: { ...approvePressed.check_run, id: row429.check_run_id },
+          }),
+        )
+      ).status,
+      202,
+    );
+    const after429 = await until(async () => {
+      const row = (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.3")
+      )[0];
+      return row?.dispatch_state === "dispatched" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.3 dispatched after 429 backoff");
+    assert.equal(after429.dispatch_attempts, 2);
+
+    // Case D: network error and timeout both transition to unconfirmed without auto-retry.
+    const rowTimeout = await requestRelease("0.6.4", "4".repeat(40));
+    upstream.state.dispatchResponder = async () => ({
+      status: 200,
+      body: {},
+      headers: { "x-test-timeout-error": "1" },
+    });
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...approvePressed,
+            check_run: {
+              ...approvePressed.check_run,
+              id: rowTimeout.check_run_id,
+            },
+          }),
+        )
+      ).status,
+      202,
+    );
+    const afterTimeout = await until(async () => {
+      const row = (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.4")
+      )[0];
+      return row?.dispatch_state === "unconfirmed" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.4 unconfirmed after timeout");
+    assert.equal(afterTimeout.dispatch_attempts, 1);
+
+    const rowNetwork = await requestRelease("0.6.5", "5".repeat(40));
+    upstream.state.dispatchResponder = async () => ({
+      status: 200,
+      body: {},
+      headers: { "x-test-network-error": "1" },
+    });
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...approvePressed,
+            check_run: {
+              ...approvePressed.check_run,
+              id: rowNetwork.check_run_id,
+            },
+          }),
+        )
+      ).status,
+      202,
+    );
+    const afterNetwork = await until(async () => {
+      const row = (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.5")
+      )[0];
+      return row?.dispatch_state === "unconfirmed" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.5 unconfirmed after network error");
+    assert.equal(afterNetwork.dispatch_attempts, 1);
+
+    // Case E: failed abandon.yml dispatch recovers via manual POST /v1/approvals/abandon.
+    const rowAbandonFail = await requestRelease("0.6.6", "6".repeat(40));
+    upstream.state.dispatchResponder = async () => ({
+      status: 404,
+      body: { message: "abandon.yml not found" },
+    });
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...abandonPressed,
+            check_run: {
+              ...abandonPressed.check_run,
+              id: rowAbandonFail.check_run_id,
+            },
+          }),
+        )
+      ).status,
+      202,
+    );
+    const failedAbandon = await until(async () => {
+      const row = (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.6")
+      )[0];
+      return row?.state === "abandoned" &&
+        row.dispatch_state === "failed" &&
+        row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.6 abandon dispatch failed");
+    assert.equal(failedAbandon.state, "abandoned");
+    assert.deepEqual(
+      upstream.state.checkRuns.at(-1).actions.map((a) => a.identifier),
+      ["retry"],
+    );
+
+    const abandonToken = await signOidc({
+      workflow_ref: `${fullName}/.github/workflows/abandon.yml@refs/heads/main`,
+      ref: "refs/heads/main",
+      sha: "8".repeat(40),
+      actor: "manual-maintainer",
+    });
+    assert.equal(
+      (
+        await worker.fetch("/v1/approvals/abandon", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${abandonToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            release: "0.6.6",
+            commit: "6".repeat(40),
+          }),
+        })
+      ).status,
+      202,
+    );
+    const settledAbandon = await until(async () => {
+      const row = (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.6")
+      )[0];
+      return row?.dispatch_state === "dispatched" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.6 settled by manual abandon");
+    assert.equal(settledAbandon.state, "abandoned");
+    assert.equal(upstream.state.checkRuns.at(-1).conclusion, "neutral");
+
+    // Case F: check run creation transient 429 retries and eventually publishes.
+    let checkRunRateLimitedOnce = false;
+    upstream.state.checkRunResponder = async () => {
+      if (!checkRunRateLimitedOnce) {
+        checkRunRateLimitedOnce = true;
+        return {
+          status: 429,
+          body: { message: "secondary rate limit" },
+          headers: { "retry-after": "1" },
+        };
+      }
+      return null;
+    };
+    const rowCheckRetry = await requestRelease("0.6.7", "7".repeat(40));
+    assert.equal(rowCheckRetry.check_run_dirty, 0);
+    assert.ok(rowCheckRetry.check_run_id > 0);
+    upstream.state.checkRunResponder = null;
+
+    // Case G: dispatch 429 exhausting 5 attempts transitions to failed.
+    const rowExhaust = await requestRelease("0.6.8", "8".repeat(40));
+    upstream.state.dispatchResponder = async () => ({
+      status: 429,
+      body: { message: "rate limit" },
+      headers: { "retry-after": "1" },
+    });
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("check_run", {
+            ...approvePressed,
+            check_run: {
+              ...approvePressed.check_run,
+              id: rowExhaust.check_run_id,
+            },
+          }),
+        )
+      ).status,
+      202,
+    );
+    const exhausted = await until(async () => {
+      const row = (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", "0.6.8")
+      )[0];
+      return row?.dispatch_state === "failed" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "0.6.8 failed after 5 rate-limited attempts");
+    assert.equal(exhausted.dispatch_attempts, 5);
+  } catch (error) {
+    harness.debug();
+    throw error;
+  } finally {
+    await harness.close();
+    await upstream.close();
+  }
+});
+
+test("multi-unit secondary-tag abandonment via POST /v1/approvals/abandon matches by sha = commit and replaces waiting check run with neutral", {
+  timeout: 60_000,
+}, async () => {
+  const upstream = await startUpstreamMock();
+  const harness = await startWorker(upstream.baseUrl);
+  try {
+    const worker = harness.getWorker("intentional-release");
+    const storage = await worker.getDurableObjectStorage(
+      "REPOSITORY_APPROVALS",
+      { name: String(repositoryId) },
+    );
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", installed),
+        )
+      ).status,
+      204,
+    );
+
+    const multiUnit = structuredClone(approvalBase);
+    multiUnit.release = "app@0.6.0";
+    multiUnit.plan.units = [
+      { id: "truename", version: "0.6.0", tag: "app@0.6.0" },
+      { id: "docs", version: "0.2.0", tag: "docs@0.2.0" },
+    ];
+    const token = await signOidc({
+      workflow_ref: `${fullName}/.github/workflows/release.yml@refs/tags/app@0.6.0`,
+      ref: "refs/tags/app@0.6.0",
+    });
+    assert.equal(
+      (
+        await worker.fetch("/v1/approvals", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(multiUnit),
+        })
+      ).status,
+      202,
+    );
+    await until(async () => {
+      const row = (
+        await storage.exec(
+          "SELECT check_run_id, check_run_dirty FROM approvals WHERE release = ?",
+          "app@0.6.0",
+        )
+      )[0];
+      return row?.check_run_id && row.check_run_dirty === 0 ? row : undefined;
+    }, "multi-unit waiting check run");
+
+    // Manual abandon.yml runs on default branch with the SECONDARY tag `docs@0.2.0`
+    // and the shared commit SHA.
+    const abandonToken = await signOidc({
+      workflow_ref: `${fullName}/.github/workflows/abandon.yml@refs/heads/main`,
+      ref: "refs/heads/main",
+      sha: "9".repeat(40),
+      actor: "manual-maintainer",
+    });
+    const abandonRes = await worker.fetch("/v1/approvals/abandon", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${abandonToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        release: "docs@0.2.0",
+        commit: multiUnit.commit,
+      }),
+    });
+    assert.equal(abandonRes.status, 202);
+
+    const abandoned = await until(async () => {
+      const row = (
+        await storage.exec(
+          "SELECT * FROM approvals WHERE release = ?",
+          "app@0.6.0",
+        )
+      )[0];
+      return row?.state === "abandoned" && row.check_run_dirty === 0
+        ? row
+        : undefined;
+    }, "multi-unit approval abandoned by secondary tag");
+    assert.equal(abandoned.dispatch_state, "dispatched");
+    assert.equal(abandoned.decided_by_login, "manual-maintainer");
+    assert.equal(upstream.state.dispatches.length, 0);
+    const neutralCheck = upstream.state.checkRuns.at(-1);
+    assert.equal(neutralCheck.conclusion, "neutral");
+    assert.deepEqual(neutralCheck.actions, []);
+
+    // Abandoning an unknown release/commit still returns 202 cleanly.
+    const unknownAbandon = await worker.fetch("/v1/approvals/abandon", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${abandonToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        release: "unknown@0.1.0",
+        commit: "0".repeat(40),
+      }),
+    });
+    assert.equal(unknownAbandon.status, 202);
+  } catch (error) {
+    harness.debug();
+    throw error;
+  } finally {
+    await harness.close();
+    await upstream.close();
+  }
+});
+
+test("installation registration, allowlist enforcement, repository removals, and uninstall tombstones persist in SQLite", {
+  timeout: 60_000,
+}, async () => {
+  const upstream = await startUpstreamMock();
+  const harness = await startWorker(upstream.baseUrl, String(ownerId));
+  try {
+    const worker = harness.getWorker("intentional-release");
+    const env = await worker.getEnv();
+    const registrations = env.REPOSITORY_REGISTRATIONS.getByName("github");
+    const firstId = repositoryId;
+    const secondId = repositoriesAdded.repositories_added[0].id;
+
+    const readReg = async (id) => {
+      const row = await registrations.getRegistration(id);
+      if (!row) return undefined;
+      return {
+        installationId: await row.installationId,
+        repositoryId: await row.repositoryId,
+        repositoryOwnerId: await row.repositoryOwnerId,
+      };
+    };
+
+    // Unallowed owner installation is refused and writes nothing.
+    const unallowedInstall = {
+      ...installed,
+      installation: { id: 777777, account: { id: 999999 } },
+      repositories: [{ id: 888888, full_name: "Other/Repo" }],
+    };
+    const deniedRes = await worker.fetch(
+      "/webhooks/github",
+      webhookInit("installation", unallowedInstall),
+    );
+    assert.equal(deniedRes.status, 403);
+    assert.equal((await deniedRes.json()).error, "account-not-allowed");
+    assert.equal(await readReg(888888), undefined);
+
+    // Allowed owner installation + add + remove + duplicate delivery.
+    const createdInit = webhookInit("installation", installed);
+    const addedInit = webhookInit(
+      "installation_repositories",
+      repositoriesAdded,
+    );
+    assert.equal(
+      (await worker.fetch("/webhooks/github", createdInit)).status,
+      204,
+    );
+    assert.deepEqual(await readReg(firstId), {
+      installationId,
+      repositoryId: firstId,
+      repositoryOwnerId: ownerId,
+    });
+    assert.equal(
+      (await worker.fetch("/webhooks/github", addedInit)).status,
+      204,
+    );
+    assert.equal((await readReg(secondId)).repositoryId, secondId);
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation_repositories", repositoriesRemoved),
+        )
+      ).status,
+      204,
+    );
+    assert.equal(await readReg(secondId), undefined);
+
+    // Replaying the earlier `added` delivery ID is a no-op.
+    assert.equal(
+      (await worker.fetch("/webhooks/github", addedInit)).status,
+      204,
+    );
+    assert.equal(await readReg(secondId), undefined);
+
+    // Uninstall records tombstone so late deliveries for that installation ID cannot restore it.
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", uninstalled),
+        )
+      ).status,
+      204,
+    );
+    assert.equal(await readReg(firstId), undefined);
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", installed),
+        )
+      ).status,
+      204,
+    );
+    assert.equal(await readReg(firstId), undefined);
+
+    // Reinstalling with a new installation ID succeeds, and an old uninstall cannot remove it.
+    const reinstalled = {
+      ...installed,
+      installation: { ...installed.installation, id: 42 },
+    };
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", reinstalled),
+        )
+      ).status,
+      204,
+    );
+    assert.equal((await readReg(firstId)).installationId, 42);
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", uninstalled),
+        )
+      ).status,
+      204,
+    );
+    assert.equal((await readReg(firstId)).installationId, 42);
+  } catch (error) {
+    harness.debug();
+    throw error;
+  } finally {
+    await harness.close();
+    await upstream.close();
+  }
+});

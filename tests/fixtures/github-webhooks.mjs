@@ -31,7 +31,7 @@ export const repositoriesRemoved = {
 // The installation.deleted schema allows GitHub to omit repositories.
 export const uninstalled = { action: "deleted", installation };
 
-export const retryPressed = {
+const baseCheckRunAction = {
   action: "requested_action",
   installation: { id: installation.id },
   repository,
@@ -41,6 +41,20 @@ export const retryPressed = {
     name: "Intentional Release",
     external_id: "untrusted",
   },
-  requested_action: { identifier: "retry" },
   sender: { login: "octo-maintainer", id: 2036040, type: "User" },
+};
+
+export const approvePressed = {
+  ...baseCheckRunAction,
+  requested_action: { identifier: "approve" },
+};
+
+export const abandonPressed = {
+  ...baseCheckRunAction,
+  requested_action: { identifier: "abandon" },
+};
+
+export const retryPressed = {
+  ...baseCheckRunAction,
+  requested_action: { identifier: "retry" },
 };
