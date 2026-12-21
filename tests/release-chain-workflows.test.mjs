@@ -1453,7 +1453,7 @@ const reviewedTemplate = {
   "template/.github/workflows/version.yml":
     "dbb61d340a408afb67d6ca70888fe1a8a0259db90e8a59ea34534392210d7cfb",
   "template/.github/workflows/build.yml":
-    "9fef3bca28737d3d671a8879e2e620bd2cd8ff71a3fd0dbb8d111f496168d1c5",
+    "189eca3a31393e718a516e63b09126a1d11f95374c2555609124ebc310ef3ff2",
   "template/.github/workflows/release.yml":
     "f9d4c1981f449f67545f11266fb009d8df20471646571684fd466ee0f80e1653",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
@@ -1463,7 +1463,7 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "e8c153f8b47ff67de23c3a131e5ca438045d4cdf7b793a85afc84234ff8a6f65",
+    "cf74d349084f221d493a87bf5205dc932f06d9048852ac31da01d1e6152b33f2",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
     "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
@@ -1483,7 +1483,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets %}npm.sh{% endif %}":
     "7d137d9ca85a4f61c10e04d809ce8213a9756cf5d9cef7d397961e5001e5a8d1",
   "template/.github/actions/intentional-release/publish/{% if 'ghcr' in targets %}ghcr.sh{% endif %}":
-    "eb660336c24306091650fa4f0ea471536703bc814052ff447d4e041c2dd845fa",
+    "463eb34a1ae227debca20f9fac904e2d36b2c284a83b1a1f086c6b9a6a309aef",
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}":
     "d64fed0336784115c0f41ee7163030049212f44a9f9cfd6dc8bdd6b6b17e8df3",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":

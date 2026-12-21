@@ -328,6 +328,11 @@ jobs:
             echo "name=$image"
             echo "digest=$digest"
           } >>"$GITHUB_OUTPUT"
+      - name: Log in to ghcr.io
+        if: steps.ghcr-subject.outputs.digest != ''
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - name: Attest the container image's build provenance
         if: steps.ghcr-subject.outputs.digest != ''
         uses: actions/attest-build-provenance@{{ actions["attest-build-provenance"] }}

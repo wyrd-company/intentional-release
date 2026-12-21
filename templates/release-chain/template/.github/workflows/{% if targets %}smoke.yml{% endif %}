@@ -353,7 +353,7 @@ jobs:
       - id: image
         name: Read the staged container image reference
         run: |
-          descriptor="$RUNNER_TEMP/staged/ghcr/intentional-release-ghcr-image.json"
+          descriptor="$RUNNER_TEMP/staged/intentional-release-ghcr-image.json"
           image="$(jq -er '.image' "$descriptor")"
           digest="$(jq -er '.digest' "$descriptor")"
           if [[ "$image" != {{ ("ghcr.io/" ~ ghcr_image) | tojson }} || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
