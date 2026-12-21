@@ -25,7 +25,7 @@ toha apply gh:wyrd-company/intentional-release#templates/release-chain .
 
 The interview asks the questions that apply to your repository.
 
-- “Where do people get what this repository releases?” For each target you choose, name what it publishes, or choose none when the repository only tags releases, deploys through release hooks, or announces. For a GitHub Release, name each build and its runner, the actions that build and test its files, and any archive to extract before the smoke test. For crates.io or npm, name each crate or package. For Homebrew, name the tap, the formula's path and the action that writes it. For the Action at the repository root, say whether it installs its files from the GitHub Release. For GHCR, name the `owner/name` container image, the actions that build/push the candidate image and smoke test it by digest, and whether stable releases also move floating tags.
+- “Where do people get what this repository releases?” For each target you choose, name what it publishes, or choose none when the repository only tags releases, deploys through release hooks, or announces. For a GitHub Release, name each build and its runner, the actions that build and test its files, and any archive to extract before the smoke test. For crates.io or npm, name each crate or package. For npm, optionally choose a build action (`npm_build_recipe`) and a Node.js version (`npm_node_version`). For Homebrew, name the tap, the formula's path and the action that writes it. For the Action at the repository root, say whether it installs its files from the GitHub Release. For GHCR, name the `owner/name` container image, the actions that build/push the candidate image and smoke test it by digest, and whether stable releases also move floating tags.
 - “Announce each release once every target serves it?” If you do, name the action that announces the release.
 - “Name a workflow of this repository's own to run in each release as a release hook (empty to finish).” Name the release unit the hook runs for and any publish targets it waits for.
 - “Which workflow builds and tests each push to the default branch?”
@@ -39,7 +39,11 @@ Commit what it writes and `.toha.json`, then do the setup it lists. Retire your 
 
 For GitHub environment approval, create the environment with required reviewers, disable administrator bypass and allow deployment from version tags. For service approval, install the Intentional Release GitHub App and set npm and crates.io trusted publishers to use `promote.yml`. Use `release.yml` for trusted publishing with GitHub environment approval or with approval off.
 
-If you use Renovate, add this object to the `packageRules` array in your Renovate configuration (create the array if needed). The template owns the Node version in these generated workflows; update it by applying a newer template instead of accepting a change to the rendered files.
+By default, the release chain runs `npm pack` on the package folders from the release model. Set `npm_build_recipe` to a composite action if the packages need to be assembled before packing. The action receives `version` and `output-directory`. It writes one tarball per named package directly into that directory, using npm's filename convention, such as `scope-package-1.2.3.tgz` for `@scope/package` at `1.2.3`. The chain verifies the set of tarballs, then stages, smoke tests and publishes those bytes. Set `npm_node_version` to use the same Node.js selector in the npm build, smoke test and publisher. Leave it empty to use the template's Node.js version. Choose a Node.js version compatible with the npm CLI pinned for trusted publishing.
+
+For a brand-new npm package, complete the one-time first publish before adding a Trusted Publisher. [First-publish bootstrap for npm](https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm).
+
+If you use Renovate, add this object to the `packageRules` array in your Renovate configuration (create the array if needed). Update the generated workflows by applying a newer template or by changing the npm Node.js answer in the interview.
 
 ```json
 {

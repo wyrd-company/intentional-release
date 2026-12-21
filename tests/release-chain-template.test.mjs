@@ -167,6 +167,7 @@ const intentionalSetup = [
   "- Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.",
   "- On crates.io, add a trusted publisher for this repository and the workflow release.yml to each crate: intentional-core, intentional-cli. crates.io trusts the workflow that calls publish-crates-io.yml.",
   "- Keep .cargo/config.toml and .cargo/config out of the repository's root. publish-crates-io.yml runs Cargo there with the crates.io token and refuses to publish when the tagged commit has either, because a Cargo config can choose a credential provider, proxy or registry that receives the token.",
+  "- For each brand-new npm package, complete the one-time first-publish bootstrap before adding its Trusted Publisher. See https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, and let it publish with npm publish: @wyrd-company/intentional. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this repository's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.",
   "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.",
   "- Let publish-homebrew.yml push to wyrd-company/homebrew-tools: the step needs an SSH key with write access to that repository, saved as the Actions secret FORMULAE_PUBLISH_KEY. It can be an organization secret shared by every product that publishes to the tap.",
@@ -398,6 +399,73 @@ describe("release chain template", () => {
         .packages,
       npm_packages,
     );
+  });
+
+  test("renders the same workflows and plan with npm options omitted, empty or null", () => {
+    const answers = withModel({
+      ...intentionalAnswers,
+      approval: true,
+      approval_path: "service",
+    });
+    const defaults = applied(answers);
+    assert.match(
+      defaults.text(".github/workflows/build.yml"),
+      /name: Pack the npm packages/,
+    );
+    for (const empty of ["", null]) {
+      const run = applied({
+        ...answers,
+        npm_build_recipe: empty,
+        npm_node_version: empty,
+      });
+      for (const path of filesIn(defaults.target).filter((path) =>
+        path.startsWith(".github/"),
+      )) {
+        assert.equal(run.text(path), defaults.text(path), path);
+      }
+    }
+  });
+
+  test("accepts an npm recipe and a Node.js selector independently", () => {
+    const answers = withModel(intentionalAnswers);
+    const defaults = applied(answers);
+    const recipe = "example-org/builds/npm@v1";
+    const custom = applied({ ...answers, npm_build_recipe: recipe });
+    const build = custom.text(".github/workflows/build.yml");
+    assert.ok(build.includes('uses: "example-org/builds/npm@v1"'));
+    assert.doesNotMatch(build, /name: Pack the npm packages/);
+    assert.equal(
+      custom.text(".github/workflows/publish-npm.yml"),
+      defaults.text(".github/workflows/publish-npm.yml"),
+    );
+    assert.ok(
+      setupList(custom.result).some((line) =>
+        line.startsWith(
+          "- Set up example-org/builds/npm@v1 with the version and output-directory inputs.",
+        ),
+      ),
+    );
+    for (const version of ["26", "26.x", "26.14.0", "lts/*"]) {
+      const nodeOnly = applied({ ...answers, npm_node_version: version });
+      const build = nodeOnly.text(".github/workflows/build.yml");
+      assert.match(build, /name: Pack the npm packages/);
+      assert.ok(build.includes(`node-version: ${JSON.stringify(version)}`));
+    }
+  });
+
+  test("refuses invalid npm recipe references and Node.js selectors", () => {
+    const cases = {
+      npm_build_recipe: ["./../build", "example-org/builds/npm"],
+      npm_node_version: ["26..14", "lts/", `26 \${{ env.NODE_VERSION }}`],
+    };
+    for (const [id, values] of Object.entries(cases)) {
+      for (const value of values) {
+        const run = render(withModel({ ...intentionalAnswers, [id]: value }));
+        assert.equal(run.exit, 4, value);
+        assert.match(run.result.errors[id][0], /^must match /, value);
+        assert.deepEqual(filesIn(run.target), [], value);
+      }
+    }
   });
 
   describe("a release model without an npm projection", () => {

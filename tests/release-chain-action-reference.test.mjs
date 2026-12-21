@@ -238,7 +238,7 @@ const yamlCarries = (text) =>
 // surrogate as a character the pattern allows, but Toha never sees one: no
 // JSON or YAML answers document can hold it.
 const takes = (answer) =>
-  !/\p{Surrogate}/u.test(answer) && pattern.test(answer);
+  answer !== "" && !/\p{Surrogate}/u.test(answer) && pattern.test(answer);
 
 const git = (name) =>
   spawnSync("git", ["check-ref-format", "--allow-onelevel", name]).status === 0;
@@ -431,7 +431,7 @@ describe("recipe action answers", () => {
     const anchored = text.match(/regex: &action-reference '([^']*)'\n/);
     assert.ok(anchored, "the build action's pattern is the anchor");
     assert.equal(anchored[1], actionReference);
-    assert.equal(text.match(/regex: \*action-reference\n/g)?.length, 5);
+    assert.equal(text.match(/regex: \*action-reference\n/g)?.length, 6);
   });
 
   test("take and refuse the answers the table lists, each reading back as itself", () => {
