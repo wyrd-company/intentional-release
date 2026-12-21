@@ -15,6 +15,10 @@ inputs:
     description: A command to run after intentional apply, such as one that updates a lockfile. What it changes is committed with the version commit.
     required: false
     default: ""
+  approval-environment:
+    description: The GitHub environment with required reviewers to verify before tagging a release.
+    required: false
+    default: ""
 outputs:
   release:
     description: The release's dispatch tag, the version tag of the release unit named first in its plan, once its tags are confirmed on origin.
@@ -54,5 +58,6 @@ runs:
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
         CI_WORKFLOW: ${{ inputs.ci-workflow }}
         AFTER_APPLY: ${{ inputs.after-apply }}
+        APPROVAL_ENVIRONMENT: ${{ inputs.approval-environment }}
         GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/cut.sh" "$ROUTE" "$DEFAULT_BRANCH" "$RUNNER_TEMP/intentional-release-cut"

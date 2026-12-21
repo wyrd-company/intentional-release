@@ -68,6 +68,7 @@ data:
   chain_workflows:
     - version.yml
     - release.yml
+    - promote.yml
     - build.yml
     - abandon.yml
     - smoke.yml
@@ -519,6 +520,35 @@ interview:
     default: false
     when: requires_pull_requests
 
+  - id: approval
+    type: confirm
+    prompt: Require human approval before publishing each release?
+    description: >-
+      When enabled, each release builds, stages and smoke tests as usual, then pauses with zero active runner minutes while holding intentional-release/in-flight until a person approves production. Choose GitHub environment required reviewers (public repositories and GitHub Enterprise Cloud, with no service) or the Intentional Release approval service (private repositories on GitHub Free, Pro or Team plans).
+    default: false
+
+  - id: approval_path
+    type: select
+    prompt: How should production approval be enforced?
+    description: >-
+      Choose github-environment for public repositories (or private repositories on GitHub Enterprise Cloud) to pause at an inline approve job using GitHub environment required reviewers with no service. Choose service for private repositories on GitHub Free, Pro or Team plans to hold approval on an Intentional Release check run and promote through promote.yml.
+    options: [github-environment, service]
+    default: github-environment
+    required: true
+    when: approval
+
+  - id: approval_environment
+    type: text
+    prompt: Which GitHub environment holds production approval?
+    description: >-
+      The GitHub environment with required reviewers that release.yml's approve job targets. Create this environment with required reviewers and administrator bypass disabled before enabling releases; version.yml and release.yml refuse to tag or proceed if it is missing or has no required reviewers.
+    default: production
+    required: true
+    when: approval and approval_path == 'github-environment'
+    validate:
+      regex: '^[^\x00-\x20\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}](?:[^\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}]*[^\x00-\x20\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}])?$'
+      max: 255
+
   # This version of the template asks for no deployment environments.
   - id: environments
     computed: "[]"
@@ -555,17 +585,23 @@ messages:
     {%- if release_contents_check %}
     - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
     {%- endif %}
+    {%- if approval and approval_path == 'github-environment' %}
+    - Before merging or enabling release workflows, create the GitHub environment {{ approval_environment }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ approval_environment }} is missing or lacks required reviewers.
+    {%- endif %}
+    {%- if approval and approval_path == 'service' %}
+    - Install the Intentional Release GitHub App on this repository (its owner account ID must be in the approval service's configured allowlist). The App holds Actions write, Checks write and Metadata read, and dispatches promote.yml or abandon.yml from the Intentional Release check run on each tagged commit.
+    {%- endif %}
     - Reserve intentional-release/ for the release chain. In your branch protection rules and rulesets, allow GitHub Actions to create, force-push and delete intentional-release/in-flight{% if requires_pull_requests %}, intentional-release/next and intentional-release/candidate{% endif %}. A rule blocking creation of intentional-release/in-flight also refuses the release tags pushed with it.
     {%- if requires_pull_requests %}
     - You can delete intentional-release/candidate once no release pull request is open and the latest release on the default branch is tagged.
     {%- endif %}
     - Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.
     {%- if 'crates-io' in targets %}
-    - On crates.io, add a trusted publisher for this repository and the workflow release.yml to each crate: {{ crates_io_packages | join(', ') }}. crates.io trusts the workflow that calls publish-crates-io.yml.
+    - On crates.io, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} to each crate: {{ crates_io_packages | join(', ') }}. crates.io trusts the workflow that calls publish-crates-io.yml.
     - Keep .cargo/config.toml and .cargo/config out of the repository's root. publish-crates-io.yml runs Cargo there with the crates.io token and refuses to publish when the tagged commit has either, because a Cargo config can choose a credential provider, proxy or registry that receives the token.
     {%- endif %}
     {%- if 'npm' in targets %}
-    - On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this repository's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
+    - On npmjs.com, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this repository's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
     {%- if npm_from_release %}
     - Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.
     {%- endif %}
@@ -578,7 +614,7 @@ messages:
     {%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | replace(",", ", ") %}
     {%- set hook_secrets = ((parts | select("startingwith", "secrets=") | first) or "secrets=")[8:] | replace(",", ", ") %}
     {%- set tag_input = ((parts | select("startingwith", "tag-input=") | first) or "tag-input=")[10:] %}
-    - Add workflow_call to .github/workflows/{{ parts[1] }} with no required inputs.{% if tag_input %} Declare {{ tag_input }} as an optional string input and read it for the tag of {{ parts[2] }}.{% endif %} Remove triggers for tag pushes, tag creation and GitHub Releases. Make its event checks and payload reads work when release.yml calls it in a workflow_dispatch run. Use github.ref_name for the run's dispatch tag and github.sha for the release commit. The call grants {{ permissions }}.{% if hook_secrets %} Declare {{ hook_secrets }} under workflow_call.secrets so release.yml can pass them by name.{% endif %}
+    - Add workflow_call to .github/workflows/{{ parts[1] }} with no required inputs.{% if tag_input %} Declare {{ tag_input }} as an optional string input and read it for the tag of {{ parts[2] }}.{% endif %} Remove triggers for tag pushes, tag creation and GitHub Releases. Make its event checks and payload reads work when {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} calls it in a workflow_dispatch run. Use github.ref_name for the run's dispatch tag and github.sha for the release commit. The call grants {{ permissions }}.{% if hook_secrets %} Declare {{ hook_secrets }} under workflow_call.secrets so {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} can pass them by name.{% endif %}
     {%- endfor %}
     {%- if announce %}
     - Add the action {{ announce_recipe }}. It takes release (the release's tag), release-url (the public GitHub Release URL, or empty when there is no GitHub Release target), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.

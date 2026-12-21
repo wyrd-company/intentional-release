@@ -1280,6 +1280,22 @@ describe("the secrets the rendered workflows pass", () => {
     });
   });
 
+  test("move destination secrets out of release.yml and into promote.yml on the service approval path", () => {
+    const rendered = renderIntentional({
+      ...everyWorkflowAnswers,
+      approval: true,
+      approval_path: "service",
+    });
+    assert.deepEqual(secretsPassed(rendered), {
+      inherit: [],
+      named: {
+        "promote.yml publish-homebrew": ["FORMULAE_PUBLISH_KEY"],
+        "promote.yml hook-product-page": ["DOCS_PUBLISHER_KEY"],
+        "promote.yml announce": ["INTENTIONAL_ANNOUNCEMENT_SECRET"],
+      },
+    });
+  });
+
   test("are passed by name to Homebrew and the announcement", () => {
     assert.deepEqual(
       secretsPassed(
@@ -1352,7 +1368,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "9f980840ec466443233d3018c03037a7470a0ad7c24f410d74aff9eea94b630c",
+    "cd93701b2772901066fb3d9b10df7c740d1c4f81638a1ef3144e071180deeaa3",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1382,21 +1398,23 @@ const reviewedTemplate = {
   "template/.github/actions/intentional/action.yml":
     "32a32a0623c677cad0be981af7fa760dd0610b9de74c226879ee62a3f3a59368",
   "template/.github/actions/intentional-release/cut/action.yml":
-    "d5dc5ed0d0249cfd479941e451cee1be1e32cda930aa505d6266c0b241eb5689",
+    "38ad8a391d542bd850243272925fb1b10e7b546d843e3f2066bd34e15ba9fa1a",
   "template/.github/actions/intentional-release/cut/cut.sh":
-    "f3d8a72583929b26a5f21e6b29f1a8b548c67a0065c86f91e4686770b37b03ab",
+    "bc33945d21ac7ef6a2baa063f98886c6d235010a7d8f11cf50fa5d2441c2b9bb",
   "template/.github/actions/intentional-release/cut/hooks.sh":
-    "8203c237a83432a19bbf1866baa8953a3b3247ac352ceb0b7ec83c1364653bbe",
+    "7403cb090ba201b38aec8a2930e04cf138a691fce577d2a0674f5311e14e7c63",
   "template/.github/actions/intentional-release/standalone-refs.sh":
-    "80bed01097aa346b62fafeab968068c077c06f3874d3b9a8dfdf1af7498bd721",
+    "ceb340a21bee61006e88744c35f6428473abccfb1dee39e51c98a4ceffe0b149",
   "template/.github/actions/intentional-release/start/start.sh":
     "8b51183e505c8393a8e8f9183380cd0dab67b7610b51a63c32ce63d8e9858ed9",
   "template/.github/actions/intentional-release/release/claim.sh":
-    "08d18469ff35620b45aebbb1091ba5efed4352c51ba1ec4bc83c87586755c5e6",
+    "d07e1ba4a99e0fbb47bc31319ab3e90837777815d72df4f1e110fd20cef3bc4d",
   "template/.github/actions/intentional-release/release/end.sh":
-    "8475185dd951d432b5a1fd133b6986ae8932bef88e303f9af565e77f0fbf7c68",
+    "849a1e52d07bffd084be1681111e1183e43f3cb54e37ee4fe21b9b13c2305830",
   "template/.github/actions/intentional-release/release/refs.sh":
     "c1725bf932e5b95136738faa2beecbba49f1430afd8f1d8303edee11cc02429e",
+  "template/.github/actions/intentional-release/release/{% if approval and approval_path == 'github-environment' %}check-environment.sh{% endif %}":
+    "473dd81096d75d844ef6a300fd46ba1d378a7a8c63691bdf0505f5fc88846b50",
   "template/.github/actions/intentional-release/service.mjs":
     "69039f3b534a59d10c079f6a07bed70a90a0a499ce60ab2dc34fba6ff7bdd37e",
   "template/.github/actions/intentional-release/staged/check-draft.sh":
@@ -1414,15 +1432,17 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/workflows/version.yml":
-    "00545382073a589b518eae28c818be06ad4821663c0525cee38cd2664c4d5cd8",
+    "ef025b98a8ebcbc87f62b3ceeefb07adf6bbb434f0354c6b69376bd8def42d81",
   "template/.github/workflows/build.yml":
     "87fbb9cb9a63eb6e2a897219d75db6a4e7e0f2aa171e7d8dbebc4948c14194e6",
   "template/.github/workflows/release.yml":
-    "a201eefd39beea8baf2bb369cae983267855bd83d5361dc55c8d18c22bda6283",
+    "e68c6aea343141f27d1630188093b70c09ced1beeb90b4d1f84c8d4148bfd017",
+  "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
+    "a316ef6317575330de205a57bab034a02bd121fb575b0af6f56e96430d616b3c",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "98fd07761e66fa38fa66f3ef8fcc4768edb4c7b176b913bc3df62e47f9ca72ec",
   "template/.github/workflows/abandon.yml":
-    "5b3ab5c6b828840688b2230c21eddb726f4568cd66c9b888d62f4919101a4acd",
+    "0f2f65ec3c60dd0621472ba485703b262e7389bc8aebb5c3923b61ded5a20642",
   "template/.github/workflows/smoke.yml":
     "c04ae5dbd9d2f8fa29bbd4ae6e3c4ba5bc16c92978ee79dfbc3e5b3cd3ca1552",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
@@ -1577,6 +1597,41 @@ const actions = ".github/actions/intentional-release";
 describe("the OIDC tokens the rendered workflows can mint", () => {
   test("are held only by the jobs listed, and the reviewed ones run nothing from outside the template", () => {
     assert.deepEqual(tokenInventory(renderedEveryWorkflow()), listedInventory);
+  });
+
+  test("isolate OIDC grants to template-owned code on both approval paths", () => {
+    assert.deepEqual(
+      tokenInventory(
+        renderIntentional({
+          ...everyWorkflowAnswers,
+          approval: true,
+          approval_path: "github-environment",
+        }),
+      ),
+      listedInventory,
+    );
+    assert.deepEqual(
+      tokenInventory(
+        renderIntentional({
+          ...everyWorkflowAnswers,
+          approval: true,
+          approval_path: "service",
+        }),
+      ),
+      {
+        jobs: [
+          "abandon.yml abandon",
+          "build.yml stage",
+          "promote.yml publish-crates-io",
+          "promote.yml publish-npm",
+          "publish-crates-io.yml publish",
+          "publish-npm.yml publish",
+          "release.yml build",
+          "release.yml request-approval",
+        ],
+        outside: {},
+      },
+    );
   });
 
   test("are held without hooks or the release pull request route only by the build provenance and registry publish jobs", () => {

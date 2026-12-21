@@ -24,13 +24,136 @@ jobs:
     permissions:
       contents: write # deletes the in-flight mark and the release's claim
       actions: write # starts version.yml for the next release
+{%- if approval and approval_path == 'service' %}
+      id-token: write # notifies the approval service that the release was abandoned
+{%- endif %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
           sparse-checkout: .github/actions/intentional-release
-      - env:{% raw %}
+      -{% if approval and approval_path == 'service' %} id: abandon
+        env:{% else %} env:{% endif %}{% raw %}
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.release }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}{% endraw %}
         run: bash .github/actions/intentional-release/release/end.sh "$RELEASE" "$DEFAULT_BRANCH" abandon
+{%- if approval and approval_path == 'service' %}
+      - name: Notify approval service of abandonment
+        env:{% raw %}
+          RELEASE: ${{ inputs.release }}
+          COMMIT: ${{ steps.abandon.outputs.commit }}{% endraw %}
+        run: |{% raw %}
+          node --input-type=module <<'EOF'
+          import { appendFileSync } from "node:fs";
+
+          const SERVICE = "https://release.intentional.foo";
+          const AUDIENCE = "https://release.intentional.foo";
+          const MAX_ATTEMPTS = 3;
+
+          const escapeData = (text) =>
+            String(text)
+              .replaceAll("%", "%25")
+              .replaceAll("\r", "%0D")
+              .replaceAll("\n", "%0A");
+          const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+          const warn = (message) => {
+            console.log(`::warning::${escapeData(message)}`);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${message}\n\n`);
+            }
+          };
+
+          const parseRefusal = async (response) => {
+            const text = await response.text();
+            try {
+              const parsed = JSON.parse(text);
+              if (parsed && typeof parsed.error === "string" && typeof parsed.detail === "string") {
+                return `${parsed.error}: ${parsed.detail}`;
+              }
+            } catch {}
+            return text.trim() || response.statusText || "no error detail";
+          };
+
+          const requestOidcToken = async () => {
+            const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+            if (!requestUrl || !requestToken) {
+              throw Object.assign(
+                new Error("GitHub Actions OIDC credentials are unavailable; abandoning in the service requires id-token: write."),
+                { retryable: false },
+              );
+            }
+            const url = new URL(requestUrl);
+            url.searchParams.set("audience", AUDIENCE);
+            const response = await fetch(url, {
+              headers: { Authorization: `Bearer ${requestToken}` },
+              signal: AbortSignal.timeout(30_000),
+            });
+            if (!response.ok) {
+              const detail = (await response.text()).trim();
+              throw Object.assign(
+                new Error(`OIDC token request failed with HTTP ${response.status}${detail ? `: ${detail}` : ""}`),
+                { retryable: response.status === 429 || response.status >= 500 },
+              );
+            }
+            const data = await response.json();
+            if (!data || typeof data.value !== "string" || data.value === "") {
+              throw new Error("OIDC token response did not include a token.");
+            }
+            return data.value;
+          };
+
+          const main = async () => {
+            const release = process.env.RELEASE ?? "";
+            const commit = process.env.COMMIT ?? "";
+            if (!release || !commit) {
+              warn("Skipped notifying the approval service because release or commit was empty. The in-flight mark is already deleted.");
+              return;
+            }
+            const payload = JSON.stringify({ release, commit });
+            let lastError = "unknown error";
+            for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+              let response;
+              try {
+                const token = await requestOidcToken();
+                response = await fetch(`${SERVICE}/v1/approvals/abandon`, {
+                  method: "POST",
+                  headers: {
+                    Authorization: `Bearer ${token}`,
+                    "Content-Type": "application/json",
+                    Accept: "application/json",
+                  },
+                  body: payload,
+                  signal: AbortSignal.timeout(30_000),
+                });
+              } catch (error) {
+                lastError = error.message;
+                if (error.retryable !== false && attempt < MAX_ATTEMPTS) {
+                  await wait(2000 * attempt);
+                  continue;
+                }
+                warn(`Could not notify the approval service that ${release} (${commit}) was abandoned (${lastError}). The in-flight mark is already deleted, so promote.yml will refuse to promote.`);
+                return;
+              }
+              if (response.status === 202) {
+                console.log(`Notified approval service that ${release} (${commit}) was abandoned.`);
+                return;
+              }
+              const detail = await parseRefusal(response);
+              lastError = `HTTP ${response.status} (${detail})`;
+              if ((response.status === 429 || response.status >= 500) && attempt < MAX_ATTEMPTS) {
+                await wait(2000 * attempt);
+                continue;
+              }
+              warn(`Approval service did not record abandonment of ${release} (${commit}): ${lastError}. The in-flight mark is already deleted, so promote.yml will refuse to promote.`);
+              return;
+            }
+          };
+
+          main().catch((error) => {
+            warn(`Could not notify the approval service of abandonment (${error.message}). The in-flight mark is already deleted, so promote.yml will refuse to promote.`);
+          });
+          EOF{% endraw %}
+{%- endif %}

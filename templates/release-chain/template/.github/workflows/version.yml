@@ -70,6 +70,9 @@ jobs:
 {%- if after_apply %}
           after-apply: {{ after_apply | tojson }}
 {%- endif %}
+{%- if approval and approval_path == 'github-environment' %}
+          approval-environment: {{ approval_environment | tojson }}
+{%- endif %}
 {%- if requires_pull_requests %}
       - name: Open or update the release pull request
         if: steps.cut.outputs.pull-request == 'true'

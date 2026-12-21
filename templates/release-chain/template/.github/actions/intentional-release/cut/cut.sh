@@ -157,6 +157,9 @@ tag_and_push() {
     release_notice error "The inputs of release.yml's dispatch for $release would be $length characters, and GitHub accepts at most $max_inputs. This cut tags nothing and leaves the release's intents pending; shorten the plan data in $plan_data, such as its release hooks, and the next cut applies them again."
     return 1
   fi
+  if [[ -n "${APPROVAL_ENVIRONMENT:-}" ]]; then
+    bash "$here/../release/check-environment.sh" "$APPROVAL_ENVIRONMENT"
+  fi
   intentional --directory "$directory" tag --plan "$plan"
   while IFS= read -r tag; do
     tags+=("refs/tags/$tag")

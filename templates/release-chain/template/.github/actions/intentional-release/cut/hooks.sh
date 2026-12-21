@@ -101,6 +101,12 @@ called_jobs() {
   jq --raw-output 'to_entries[] | select(.value.uses != null) | [.key, .value.uses] | @tsv'
 }
 
+caller_file="release.yml"
+if [[ -f "$workflows/promote.yml" ]]; then
+  caller_file="promote.yml"
+fi
+caller_path=".github/workflows/$caller_file"
+
 # The caller is level one. Charge each distinct called workflow once, but
 # visit its children again when reached by a deeper path. External workflow
 # references count once each; only GitHub checks what they call in turn.
@@ -108,7 +114,7 @@ check_call() {
   local uses="$1" depth="$2" path="$3" caller="$4"
   local previous="${call_depth[$uses]:-0}" child_calls job child
   if ((depth > 10)); then
-    refuse "$path" "$caller reaches $uses at reusable-workflow level $depth. GitHub allows at most ten levels including release.yml."
+    refuse "$path" "$caller reaches $uses at reusable-workflow level $depth. GitHub allows at most ten levels including $caller_file."
     return
   fi
   if ((previous == 0 && ${#call_depth[@]} >= 50)); then
@@ -131,14 +137,14 @@ check_call() {
   fi
 }
 
-if release_jobs="$(workflow_jobs "$workflows/release.yml")" &&
+if release_jobs="$(workflow_jobs "$workflows/$caller_file")" &&
   release_calls="$(called_jobs <<<"$release_jobs")"; then
   while IFS=$'\t' read -r job uses; do
     [[ -n "$job" && "$job" != hook-* ]] || continue
-    check_call "$uses" 2 ".github/workflows/release.yml" "The release job $job"
+    check_call "$uses" 2 "$caller_path" "The release job $job"
   done <<<"$release_calls"
 else
-  refuse ".github/workflows/release.yml" "version.yml cannot read release.yml's jobs. Apply the release chain template again."
+  refuse "$caller_path" "version.yml cannot read $caller_file's jobs. Apply the release chain template again."
   exit 1
 fi
 
@@ -160,7 +166,7 @@ while IFS= read -r name; do
     continue
   fi
   if [[ "$(jq '.call' <<<"$on")" != true ]]; then
-    refuse "$path" "$path, the workflow of the release hook $name, does not declare workflow_call. Add it to the on: key so release.yml can call it."
+    refuse "$path" "$path, the workflow of the release hook $name, does not declare workflow_call. Add it to the on: key so $caller_file can call it."
   fi
   required="$(jq --raw-output '.required_inputs | join(", ")' <<<"$on")"
   if [[ -n "$required" ]]; then
