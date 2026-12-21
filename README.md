@@ -1,6 +1,6 @@
 # Intentional Release
 
-Intentional Release builds, tests and publishes a version in one GitHub Actions run. Publish to a GitHub Release, a Homebrew tap, the floating major tag of a GitHub Action, crates.io or npm.
+Intentional Release builds, tests and publishes a version in GitHub Actions, with optional human approval before publishing. Publish to a GitHub Release, a Homebrew tap, the floating major tag of a GitHub Action, crates.io or npm.
 
 It is the release half of [Intentional](https://github.com/wyrd-company/intentional). With the [Intentional CLI](https://github.com/wyrd-company/intentional-cli), each change carries a change intent with the release units it affects, its significance and its changelog text. The version workflow turns the pending intents into a version, a changelog and a tag, then starts the release run at that tag.
 
@@ -8,7 +8,8 @@ It is the release half of [Intentional](https://github.com/wyrd-company/intentio
 
 - The release chain stages the build's files with their SHA-256 digests and smoke tests them before publishing. For a public repository, it adds GitHub build attestations to the staged files.
 - When a release publishes to npm or crates.io, the run waits until each of those registries serves the staged bytes before its dependent hooks and the announcement can run.
-- Your own workflows, such as one that publishes your documentation, run as release hooks inside the same run. The announcement, when enabled, follows publication and hooks.
+- Your own workflows, such as one that publishes your documentation, run as release hooks inside the publishing run. The announcement, when enabled, follows publication and hooks.
+- For approval, use GitHub environment reviewers on a public repository or a private repository on GitHub Enterprise Cloud. Private repositories on GitHub Free, Pro or Team can use the Intentional Release approval service. Either path waits after smoke tests without holding a runner. [Release approval](https://intentional.foo/docs/release/release-chain/#release-approval)
 - One release runs at a time. Use **Re-run failed jobs** in GitHub Actions to retry from the failure. [Recover a release](https://intentional.foo/docs/release/recover-standalone/)
 - If you enable rehearsal, the chain builds and smoke tests each GitHub Release build on pull requests, on pushes to the default branch and every week. [Rehearsal](https://intentional.foo/docs/release/release-chain/#rehearsal)
 
@@ -30,8 +31,13 @@ The interview asks the questions that apply to your repository.
 - “Which workflow builds and tests each push to the default branch?”
 - “Which command brings files that follow the versions, such as a lockfile, up to date? (empty for none)” After `intentional apply` writes a release's new versions, files that record them, such as `Cargo.lock`, can be out of date. `version.yml` runs this command next and commits what it changes with the version commit. For a Rust workspace with a `Cargo.lock`, answer `cargo update --workspace`.
 - “Does the default branch require a pull request for every change?” If it does, “Should the release pull request wait until it is up to date before it merges?”
+- “Require human approval before publishing each release?” (`approval`, default No).
+- “How should production approval be enforced?” (`approval_path`). If you enable approval, choose `github-environment` (the default) or `service`. The GitHub environment path adds an approval job to `release.yml`. The service path ends `release.yml` after requesting approval and adds `promote.yml` to publish the staged build after approval.
+- “Which GitHub environment holds production approval?” (`approval_environment`, default `production`). This question applies to the GitHub environment path.
 
 Commit what it writes and `.toha.json`, then do the setup it lists. Retire your previous release and publication workflows, and turn any that still need to run with each release into release hooks. The [adoption guide](https://intentional.foo/docs/release/adopt/) walks through the interview and setup.
+
+For GitHub environment approval, create the environment with required reviewers, disable administrator bypass and allow deployment from version tags. For service approval, install the Intentional Release GitHub App and set npm and crates.io trusted publishers to use `promote.yml`. Use `release.yml` for trusted publishing with GitHub environment approval or with approval off.
 
 If you use Renovate, add this object to the `packageRules` array in your Renovate configuration (create the array if needed). The template owns the Node version in these generated workflows; update it by applying a newer template instead of accepting a change to the rendered files.
 
@@ -56,7 +62,26 @@ The [release hooks guide](https://intentional.foo/docs/release/hooks/) shows how
 
 To take a newer version of the template, or to change your answers, see [Update the template](https://intentional.foo/docs/release/adopt/#update-the-template).
 
+## Approval service
+
+A single Cloudflare Worker at `release.intentional.foo` handles approval requests from Actions and webhooks from GitHub. It records decisions in the **Intentional Release** check run and asks GitHub Actions to start `promote.yml` or `abandon.yml`. The repository's workflows build, test and publish the release.
+
+The [Worker configuration](src/wrangler.json) binds two SQLite-backed Durable Objects. `RepositoryRegistrations` records which repositories have installed the App. `RepositoryApprovals` stores approval and dispatch state and schedules dispatch and check-run updates with Durable Object alarms. The Worker needs no Cloudflare Queue.
+
+The deployment sets `ALLOWED_GITHUB_ACCOUNT_IDS` to a comma-separated list of numeric GitHub account IDs. An empty, missing or malformed list permits no accounts. The Intentional Release GitHub App uses repository permissions **Actions: write**, **Checks: write** and **Metadata: read**.
+
+## Local development
+
+After installing the prerequisites in [CONTRIBUTING.md](CONTRIBUTING.md#setting-up), run:
+
+```sh
+task setup
+task dev
+```
+
+`task dev` starts the Worker locally with Wrangler and `src/wrangler.json`. Run `task test` for the approval service and template tests. The local Worker tests exercise both Durable Objects against a simulated GitHub API. Run `task check` and `intentional check` before opening a pull request.
+
 ## Credits
 
-- [Cloudflare Workers](https://developers.cloudflare.com/workers/), with Queues and Durable Objects, run the deployed service.
+- [Cloudflare Workers](https://developers.cloudflare.com/workers/) and Durable Objects run the approval service.
 - [Toha](https://wyrd.foo/docs/toha/) renders the release chain template.
