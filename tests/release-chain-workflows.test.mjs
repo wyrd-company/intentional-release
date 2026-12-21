@@ -1398,11 +1398,11 @@ const reviewedTemplate = {
   "template/.github/actions/intentional/action.yml":
     "32a32a0623c677cad0be981af7fa760dd0610b9de74c226879ee62a3f3a59368",
   "template/.github/actions/intentional-release/cut/action.yml":
-    "38ad8a391d542bd850243272925fb1b10e7b546d843e3f2066bd34e15ba9fa1a",
+    "d571ce9582a26381334eb834568e23b769b7ce1ce20cf2f0d7c91f176f9a614c",
   "template/.github/actions/intentional-release/cut/cut.sh":
-    "bc33945d21ac7ef6a2baa063f98886c6d235010a7d8f11cf50fa5d2441c2b9bb",
+    "c2921ba0cf7458bf56e16bec0dbcb379e30846f9bc95b2977ff4cd43e594e715",
   "template/.github/actions/intentional-release/cut/hooks.sh":
-    "7403cb090ba201b38aec8a2930e04cf138a691fce577d2a0674f5311e14e7c63",
+    "9a1f68118f9232511d89ce83b03623fe7fae1a61c23cb67c58657f5f214fb1e2",
   "template/.github/actions/intentional-release/standalone-refs.sh":
     "ceb340a21bee61006e88744c35f6428473abccfb1dee39e51c98a4ceffe0b149",
   "template/.github/actions/intentional-release/start/start.sh":
@@ -1432,17 +1432,17 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/workflows/version.yml":
-    "ef025b98a8ebcbc87f62b3ceeefb07adf6bbb434f0354c6b69376bd8def42d81",
+    "dbb61d340a408afb67d6ca70888fe1a8a0259db90e8a59ea34534392210d7cfb",
   "template/.github/workflows/build.yml":
     "87fbb9cb9a63eb6e2a897219d75db6a4e7e0f2aa171e7d8dbebc4948c14194e6",
   "template/.github/workflows/release.yml":
-    "e68c6aea343141f27d1630188093b70c09ced1beeb90b4d1f84c8d4148bfd017",
+    "3767d88fc312033936d08b128efc81dcac57faa5aaa055b95b4931de989ac99f",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
     "a316ef6317575330de205a57bab034a02bd121fb575b0af6f56e96430d616b3c",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "98fd07761e66fa38fa66f3ef8fcc4768edb4c7b176b913bc3df62e47f9ca72ec",
   "template/.github/workflows/abandon.yml":
-    "0f2f65ec3c60dd0621472ba485703b262e7389bc8aebb5c3923b61ded5a20642",
+    "da9d10cb28ba82cfda456592d086d565cad5472d4e4b5168dfeefe216f3f4cd1",
   "template/.github/workflows/smoke.yml":
     "c04ae5dbd9d2f8fa29bbd4ae6e3c4ba5bc16c92978ee79dfbc3e5b3cd3ca1552",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":

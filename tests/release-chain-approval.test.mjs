@@ -145,6 +145,7 @@ describe("github-environment approval path rendering", () => {
     const version = workflowOf(rendered, "version.yml");
     const cutStep = version.jobs.cut.steps.find((step) => step.id === "cut");
     assert.equal(cutStep.with["approval-environment"], "production");
+    assert.equal(cutStep.with["hooks-caller"], undefined);
     assert.equal(version.jobs.cut.permissions.actions, "read");
 
     const release = workflowOf(rendered, "release.yml");
@@ -219,6 +220,7 @@ describe("service approval path rendering", () => {
     const version = workflowOf(rendered, "version.yml");
     const cutStep = version.jobs.cut.steps.find((step) => step.id === "cut");
     assert.equal(cutStep.with["approval-environment"], undefined);
+    assert.equal(cutStep.with["hooks-caller"], "promote.yml");
 
     const smokes = intentionalAnswers.targets.map(
       (target) => `smoke-${target}`,
@@ -347,7 +349,7 @@ describe("service approval path rendering", () => {
     });
   });
 
-  test("hooks.sh checks hook secrets and limits against promote.yml on the service path", () => {
+  test("hooks.sh checks hook secrets and limits against promote.yml on the service path and ignores unrelated promote.yml on non-service paths", () => {
     const workflows = join(rendered.target, ".github/workflows");
     const docs = join(workflows, "publish-docs.yml");
     const hooksScript = join(
@@ -373,7 +375,12 @@ describe("service approval path rendering", () => {
         "",
       ].join("\n"),
     );
-    const valid = run("bash", [hooksScript, rendered.target, "direct"]);
+    const valid = run("bash", [
+      hooksScript,
+      rendered.target,
+      "direct",
+      "promote.yml",
+    ]);
     assert.equal(valid.status, 0, valid.stdout + valid.stderr);
 
     writeFileSync(
@@ -397,9 +404,70 @@ describe("service approval path rendering", () => {
         "",
       ].join("\n"),
     );
-    const missing = run("bash", [hooksScript, rendered.target, "direct"]);
+    const missing = run("bash", [
+      hooksScript,
+      rendered.target,
+      "direct",
+      "promote.yml",
+    ]);
     assert.equal(missing.status, 1);
     assert.match(missing.stdout, /omits required secrets: EXTRA_REQUIRED/);
+
+    // On approval: false and github-environment, an unrelated or retained
+    // promote.yml on disk must NOT cause hooks.sh to check promote.yml instead
+    // of release.yml.
+    for (const overrides of [
+      { approval: false },
+      { approval: true, approval_path: "github-environment" },
+    ]) {
+      const nonService = renderApproval({ ...overrides, hooks });
+      const nonServiceWorkflows = join(nonService.target, ".github/workflows");
+      const nonServiceHooks = join(
+        nonService.target,
+        ".github/actions/intentional-release/cut/hooks.sh",
+      );
+      writeFileSync(
+        join(nonServiceWorkflows, "publish-docs.yml"),
+        [
+          "on:",
+          "  workflow_call:",
+          "    inputs:",
+          "      ref:",
+          "        type: string",
+          "    secrets:",
+          "      DOCS_KEY:",
+          "        required: true",
+          "jobs:",
+          "  docs:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - run: echo docs",
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(nonServiceWorkflows, "promote.yml"),
+        [
+          "on: workflow_dispatch",
+          "jobs:",
+          "  unrelated:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - run: echo unrelated",
+          "",
+        ].join("\n"),
+      );
+      const checked = run("bash", [
+        nonServiceHooks,
+        nonService.target,
+        "direct",
+      ]);
+      assert.equal(
+        checked.status,
+        0,
+        `${JSON.stringify(overrides)}: ${checked.stdout}${checked.stderr}`,
+      );
+    }
   });
 });
 
@@ -908,6 +976,21 @@ const createMockApprovalHarness = async () => {
         req.socket.destroy();
         return;
       }
+      if (
+        outcome &&
+        typeof outcome === "object" &&
+        !Array.isArray(outcome) &&
+        outcome.truncate
+      ) {
+        const headers = Object.entries(outcome.headers ?? {})
+          .map(([k, v]) => `${k}: ${v}\r\n`)
+          .join("");
+        req.socket.write(
+          `HTTP/1.1 ${outcome.status} Error\r\nContent-Type: application/json\r\nContent-Length: 200\r\n${headers}\r\n{"error":"part`,
+          () => req.socket.destroy(),
+        );
+        return;
+      }
       const [status, body, headers = {}] = outcome;
       res.writeHead(status, {
         "Content-Type": "application/json",
@@ -1092,6 +1175,31 @@ describe("service approval request and best-effort abandon scripts", async () =>
     assert.equal(res.status, 0, res.stdout + res.stderr);
     assert.equal(calls, 4);
     assert.match(res.stdout, /retrying/);
+  });
+
+  test("request-approval retries truncated 429 and 503 responses whose body read fails and succeeds on 202", async () => {
+    for (const status of [429, 503]) {
+      harness.reset();
+      let calls = 0;
+      harness.setServiceHandler(() => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            truncate: true,
+            status,
+            headers: status === 429 ? { "Retry-After": "1" } : {},
+          };
+        }
+        return [202, { status: "waiting" }];
+      });
+      const res = await runRequest();
+      assert.equal(res.status, 0, `${status}: ${res.stdout}${res.stderr}`);
+      assert.equal(calls, 2, `retried after truncated ${status}`);
+      assert.match(
+        res.stdout,
+        new RegExp(`HTTP ${status} \\(response body unreadable:.*retrying`),
+      );
+    }
   });
 
   test("request-approval fails after exhausting retries on persistent 5xx", async () => {

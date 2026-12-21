@@ -19,6 +19,10 @@ inputs:
     description: The GitHub environment with required reviewers to verify before tagging a release.
     required: false
     default: ""
+  hooks-caller:
+    description: The workflow that calls the release hooks (release.yml by default, or promote.yml on the service approval path).
+    required: false
+    default: release.yml
 outputs:
   release:
     description: The release's dispatch tag, the version tag of the release unit named first in its plan, once its tags are confirmed on origin.
@@ -59,5 +63,6 @@ runs:
         CI_WORKFLOW: ${{ inputs.ci-workflow }}
         AFTER_APPLY: ${{ inputs.after-apply }}
         APPROVAL_ENVIRONMENT: ${{ inputs.approval-environment }}
+        HOOKS_CALLER: ${{ inputs.hooks-caller }}
         GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/cut.sh" "$ROUTE" "$DEFAULT_BRANCH" "$RUNNER_TEMP/intentional-release-cut"

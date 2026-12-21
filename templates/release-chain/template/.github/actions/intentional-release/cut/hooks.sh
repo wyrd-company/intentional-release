@@ -4,7 +4,7 @@
 # hook-triggers says. Reads the plan data and the workflows at that commit
 # with yq and jq.
 #
-# Usage: hooks.sh <directory> <direct|candidate|landed>
+# Usage: hooks.sh <directory> <direct|candidate|landed> [release.yml|promote.yml]
 #
 # The phase names the commit checked: direct, the version commit the cut has
 # just made on the default branch route; candidate, the version commit on
@@ -27,6 +27,7 @@ set -euo pipefail
 
 directory="${1:?a directory is required}"
 phase="${2:?a phase is required: direct, candidate or landed}"
+caller_file="${3:-${HOOKS_CALLER:-release.yml}}"
 plan_data="$directory/.github/intentional/plan.json"
 workflows="$directory/.github/workflows"
 
@@ -37,6 +38,15 @@ case "$phase" in
     exit 2
     ;;
 esac
+
+case "$caller_file" in
+  release.yml | promote.yml) ;;
+  *)
+    echo "Unknown hooks caller $caller_file: use release.yml or promote.yml." >&2
+    exit 2
+    ;;
+esac
+caller_path=".github/workflows/$caller_file"
 
 # What a workflow starts on, from its on: key, which names one event, a list
 # of events or a map of events. A push starts on a tag push unless it filters
@@ -100,12 +110,6 @@ workflow_jobs() {
 called_jobs() {
   jq --raw-output 'to_entries[] | select(.value.uses != null) | [.key, .value.uses] | @tsv'
 }
-
-caller_file="release.yml"
-if [[ -f "$workflows/promote.yml" ]]; then
-  caller_file="promote.yml"
-fi
-caller_path=".github/workflows/$caller_file"
 
 # The caller is level one. Charge each distinct called workflow once, but
 # visit its children again when reached by a deeper path. External workflow
