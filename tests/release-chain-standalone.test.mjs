@@ -107,7 +107,7 @@ const permissionsAskedFor = (workflow) => {
 };
 
 const targetSets = [];
-for (let mask = 1; mask < 2 ** offered.length; mask += 1)
+for (let mask = 0; mask < 2 ** offered.length; mask += 1)
   targetSets.push(offered.filter((_, index) => mask & (2 ** index)));
 
 describe("the standalone release's run", () => {

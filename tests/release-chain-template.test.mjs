@@ -541,7 +541,6 @@ describe("release chain template", () => {
       "homebrew_unit",
       "npm_packages",
       "npm_unit",
-      "targets",
     ]);
   });
 
@@ -600,7 +599,7 @@ describe("release chain template", () => {
       npm_packages: ["@example/cli"],
       homebrew_tap: "example/homebrew-tap",
     };
-    for (let mask = 1; mask < 2 ** offered.length; mask += 1) {
+    for (let mask = 0; mask < 2 ** offered.length; mask += 1) {
       const targets = offered.filter((_, index) => mask & (2 ** index));
       const announce = mask % 2 === 0;
       const run = applied(withModel({ ...answers, targets, announce }));
@@ -611,6 +610,11 @@ describe("release chain template", () => {
       assert.equal(Object.hasOwn(application.answers, "level"), false);
       assert.deepEqual(Object.keys(plan.targets), targets, `${targets}`);
       const workflowFiles = filesIn(run.target);
+      assert.equal(
+        workflowFiles.includes(".github/workflows/smoke.yml"),
+        targets.length > 0,
+        `${targets}`,
+      );
       assert.equal(
         workflowFiles.some((path) => /^\.github\/workflows\/run-/.test(path)),
         false,
@@ -655,6 +659,92 @@ describe("release chain template", () => {
         announce,
       );
     }
+  });
+
+  test("applies with no publish targets for tag-only, hook-driven or approval-gated repositories", () => {
+    const repoModel = JSON.parse(
+      readFileSync(
+        new URL("../.intentional/release-model.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const repoUnits = Object.keys(repoModel.release_units);
+    // Omitted targets defaults to [] and skips all target-specific questions.
+    const tagOnly = applied(
+      withModel(
+        {
+          announce: false,
+          ci_workflow: "Check",
+          requires_pull_requests: true,
+        },
+        repoModel,
+      ),
+    );
+    const plan = tagOnly.read(".github/intentional/plan.json");
+    assertValidPlan(plan, repoUnits);
+    assert.deepEqual(plan, {
+      targets: {},
+      environments: [],
+      workflows: { built: "build.yml" },
+    });
+    const rendered = filesIn(tagOnly.target);
+    assert.equal(rendered.includes(".github/workflows/smoke.yml"), false);
+    assert.equal(
+      rendered.some((path) => path.startsWith(".github/workflows/publish-")),
+      false,
+    );
+    assert.equal(rendered.includes(".github/workflows/rehearse.yml"), false);
+    assert.equal(rendered.includes(".github/workflows/announce.yml"), false);
+    assert.deepEqual(
+      tagOnly.read(".toha.json").applications[0].answers.targets,
+      [],
+    );
+
+    // With release hooks and approval enabled, no publish target is required.
+    for (const approval_path of ["github-environment", "service"]) {
+      const withHook = applied(
+        withModel(
+          {
+            targets: [],
+            announce: false,
+            hooks: ["deploy deploy.yml service"],
+            ci_workflow: "Check",
+            requires_pull_requests: true,
+            approval: true,
+            approval_path,
+          },
+          repoModel,
+        ),
+      );
+      const hookPlan = withHook.read(".github/intentional/plan.json");
+      assertValidPlan(hookPlan, repoUnits);
+      assert.deepEqual(hookPlan, {
+        targets: {},
+        hooks: { deploy: { release_unit: "service", follows: [] } },
+        environments: [],
+        workflows: { built: "build.yml", "ran:deploy": "deploy.yml" },
+      });
+      assert.equal(
+        filesIn(withHook.target).includes(".github/workflows/promote.yml"),
+        approval_path === "service",
+      );
+    }
+
+    // A hook that follows a publish target is still refused when no targets are chosen.
+    const badHook = render(
+      withModel(
+        {
+          targets: [],
+          announce: false,
+          hooks: ["deploy deploy.yml service follows=github-release"],
+          ci_workflow: "Check",
+        },
+        repoModel,
+      ),
+    );
+    assert.equal(badHook.result.status, "ended");
+    assert.equal(badHook.result.kind, "stop");
+    assert.match(badHook.result.label, /does not release to/);
   });
 
   test("renders the standalone plan and setup for a GitHub Release and Homebrew", () => {
