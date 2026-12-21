@@ -87,6 +87,9 @@ jobs:
 {%- if target.kind == "ghcr" %}
       packages: write # tags the verified container digest on GHCR
 {%- endif %}
+{%- if target.kind == "devcontainer-feature" %}
+      packages: write # tags the verified Feature and collection digests on GHCR
+{%- endif %}
     uses: ./.github/workflows/publish-{{ target.name }}.yml
     with:{% raw %}
       release: ${{ inputs.release }}{% endraw %}

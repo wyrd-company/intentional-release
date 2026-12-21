@@ -103,7 +103,20 @@ const everyStandaloneTarget = [
   "homebrew",
   "github-action-major-tag",
   "ghcr",
+  "devcontainer-feature",
 ];
+
+// The answers of the targets on GHCR, both of which follow npm, so that
+// build.yml packs the npm packages in a job of their own.
+const ghcrAnswers = {
+  ghcr_unit: "intentional",
+  ghcr_image: "wyrd-company/intentional",
+  ghcr_from_npm: true,
+  devcontainer_feature_unit: "intentional",
+  devcontainer_feature_namespace: "wyrd-company/intentional-features",
+  devcontainer_feature_id: "intentional",
+  devcontainer_feature_from_npm: true,
+};
 
 // Renders Intentional's answers, with Intentional's own build and formula
 // actions beside them, as adopting the template in wyrd-company/intentional
@@ -1121,12 +1134,7 @@ const intentionalHooks = [
 const everyWorkflowAnswers = {
   ...intentionalAnswers,
   targets: everyStandaloneTarget,
-  ghcr_unit: "intentional",
-  ghcr_image: "wyrd-company/intentional",
-  ghcr_build_recipe: "./.github/actions/build-image",
-  ghcr_smoke_recipe: "./.github/actions/smoke-image",
-  ghcr_floating_tags: true,
-  ghcr_from_release: false,
+  ...ghcrAnswers,
   requires_pull_requests: true,
   release_contents_check: true,
   hooks: intentionalHooks,
@@ -1253,6 +1261,8 @@ test("every workflow the template renders is read", () => {
     "announce.yml",
     "build.yml",
     "publish-crates-io.yml",
+    "publish-devcontainer-feature.yml",
+    "publish-ghcr.yml",
     "publish-github-action-major-tag.yml",
     "publish-github-release.yml",
     "publish-homebrew.yml",
@@ -1312,12 +1322,7 @@ describe("the secrets the rendered workflows pass", () => {
         renderIntentional({
           ...intentionalAnswers,
           targets: everyStandaloneTarget,
-          ghcr_unit: "intentional",
-          ghcr_image: "wyrd-company/intentional",
-          ghcr_build_recipe: "./.github/actions/build-image",
-          ghcr_smoke_recipe: "./.github/actions/smoke-image",
-          ghcr_floating_tags: true,
-          ghcr_from_release: false,
+          ...ghcrAnswers,
         }),
       ),
       {
@@ -1385,7 +1390,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "2acbb94a7f5d641def353546b06731d9709c9fd652942af83cc440a8e5d386f9",
+    "8806b59821f525c615060950f5cda80e3c520a826e41d7fd88f430a55e295459",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1396,6 +1401,10 @@ const reviewedTemplate = {
     "017a1e06305cf60eed54331d68894650daab0db661b6d4b302804ee79f5f567c",
   "template/.github/actions/intentional-release/builds/{% if 'ghcr' in targets %}stage-image.sh{% endif %}":
     "330aec45fef8b7d14ec45e07a6609c7d2d595700bc7c6cd655d0d2e1937e7d55",
+  "template/.github/actions/intentional-release/builds/{% if npm_handoff %}npm-directory.sh{% endif %}":
+    "7148321c8745e387902e920aef7c44cebcdb9be10dfe955b385defa19be0209c",
+  "template/.github/actions/intentional-release/builds/{% if 'devcontainer-feature' in targets %}stage-devcontainer-feature.sh{% endif %}":
+    "a46eb03c62e29a084716c86b91aeb06a1d9029d47949d607498744200e3e0f3e",
   "template/.github/actions/intentional-release/describe/action.yml":
     "89ea20c0953db42ac23336aa057d64555d942e64a3c3e99826934e5a7de270e0",
   "template/.github/actions/intentional-release/describe/describe.sh":
@@ -1453,19 +1462,21 @@ const reviewedTemplate = {
   "template/.github/workflows/version.yml":
     "dbb61d340a408afb67d6ca70888fe1a8a0259db90e8a59ea34534392210d7cfb",
   "template/.github/workflows/build.yml":
-    "b46ebb3df21e6750e437d7beac963e54c5ac1843e0f9ded56a51be7424d5041b",
+    "02ebce1880fd7a033b9ab57bc6c8597dba356d9cd5fcdb1c7b89c7b1cc6a6f2e",
   "template/.github/workflows/release.yml":
-    "f9d4c1981f449f67545f11266fb009d8df20471646571684fd466ee0f80e1653",
+    "836c1d328730ceed00aa97f1db54155ca6dba293440c60f0f366965842b7caec",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "e8f4e5bd87c3fe82aa45c891126f73ef27d892757883445ddddae97ad3510496",
+    "8d7b3aae9dc48b1ff2c756a1897cc4a4a3a2ef35ad160e8995837a7d039135bd",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "98fd07761e66fa38fa66f3ef8fcc4768edb4c7b176b913bc3df62e47f9ca72ec",
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "3cd95bfc730ddad825fc7fb46dbf125e69305b4382e0d41052f801733ee48e90",
+    "d90acfab35dc9c4fafd19b2085ba9a1e134a86a7b910883bed0b44875676e42c",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
     "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
+  "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
+    "2c13c3ca9061c02c610823e5df79042f3bcde3344ab45be70e55c02889ecfbf7",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
     "9e1d669e49eee2c93a589370d4dddabf155b9c4ff7353e062e94b21d3ea1e0c4",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
@@ -1484,6 +1495,8 @@ const reviewedTemplate = {
     "7d137d9ca85a4f61c10e04d809ce8213a9756cf5d9cef7d397961e5001e5a8d1",
   "template/.github/actions/intentional-release/publish/{% if 'ghcr' in targets %}ghcr.sh{% endif %}":
     "463eb34a1ae227debca20f9fac904e2d36b2c284a83b1a1f086c6b9a6a309aef",
+  "template/.github/actions/intentional-release/publish/{% if 'devcontainer-feature' in targets %}devcontainer-feature.sh{% endif %}":
+    "296f5a692af3d017102a2d88bd2d7cfadf069afdcda170823dc93259c04dc231",
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}":
     "d64fed0336784115c0f41ee7163030049212f44a9f9cfd6dc8bdd6b6b17e8df3",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
@@ -1684,12 +1697,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         renderIntentional({
           ...intentionalAnswers,
           targets: everyStandaloneTarget,
-          ghcr_unit: "intentional",
-          ghcr_image: "wyrd-company/intentional",
-          ghcr_build_recipe: "./.github/actions/build-image",
-          ghcr_smoke_recipe: "./.github/actions/smoke-image",
-          ghcr_floating_tags: true,
-          ghcr_from_release: false,
+          ...ghcrAnswers,
         }),
       ),
       listedInventory,

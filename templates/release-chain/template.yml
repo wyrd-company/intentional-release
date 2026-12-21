@@ -81,6 +81,7 @@ data:
     - publish-homebrew.yml
     - publish-github-action-major-tag.yml
     - publish-ghcr.yml
+    - publish-devcontainer-feature.yml
 
 interview:
   - message: >-
@@ -101,10 +102,11 @@ interview:
     type: multiselect
     prompt: Where do people get what this repository releases?
     description: >-
-      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, github-action-major-tag for a floating major version tag of the Action at this repository's root, and ghcr for a container image on GitHub Container Registry (ghcr.io). Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets.
-    # In chain order. A target can follow only the GitHub Release, which
-    # follows nothing, so no target follows itself.
-    options: [github-release, crates-io, npm, homebrew, github-action-major-tag, ghcr]
+      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, github-action-major-tag for a floating major version tag of the Action at this repository's root, ghcr for a container image on GitHub Container Registry (ghcr.io), and devcontainer-feature for a Dev Container Feature on ghcr.io. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets.
+    # In chain order. A target can follow only targets before it: the GitHub
+    # Release, which follows nothing, and for the GHCR targets npm too, so no
+    # target follows itself.
+    options: [github-release, crates-io, npm, homebrew, github-action-major-tag, ghcr, devcontainer-feature]
     default: []
 
   # Each target's group ends with a computed node that holds the target's
@@ -463,14 +465,106 @@ interview:
           If it does, the container image's release tags are published only once the GitHub Release is public.
         default: false
         when: "'github-release' in targets"
+      - id: ghcr_from_npm
+        type: confirm
+        prompt: Does the container image install the npm packages this release publishes?
+        description: >-
+          If it does, build.yml packs the npm packages first and gives the build action the input npm-directory, and the container image's release tags are published only once npm serves the packages. npm-directory is a folder with the exact tarballs npm will publish and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity (sha512-<base64>), so the image can install and pin them before npm has them. It is empty in a release that does not carry the npm packages.
+        default: false
+        when: "'npm' in targets"
       - id: ghcr_target
         computed: >-
-          {"name": "ghcr", "kind": "ghcr", "release_unit": ghcr_unit, "follows": ["github-release"] if ghcr_from_release and 'github-release' in targets else [], "consumer_path": {"registry": "ghcr.io", "image": ghcr_image}}
+          {"name": "ghcr", "kind": "ghcr", "release_unit": ghcr_unit, "follows": (["github-release"] if ghcr_from_release and 'github-release' in targets else []) + (["npm"] if ghcr_from_npm and 'npm' in targets else []), "consumer_path": {"registry": "ghcr.io", "image": ghcr_image}}
+
+  - group: devcontainer_feature
+    when: "'devcontainer-feature' in targets"
+    nodes:
+      - id: devcontainer_feature_unit
+        type: select
+        prompt: Which release unit's version does the Dev Container Feature carry?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        required: true
+        when: release_units | length > 1
+      - id: devcontainer_feature_namespace
+        type: text
+        prompt: Which namespace on ghcr.io holds the Dev Container Feature?
+        description: >-
+          As owner/name in lowercase without the ghcr.io/ prefix, such as wyrd-company/app-features. People install the Feature from ghcr.io/<namespace>/<feature ID>, and tools that list Features read the collection metadata at ghcr.io/<namespace>:latest. Give the namespace a package name of its own, apart from the container image.
+        required: true
+        validate:
+          regex: '^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+$'
+          max: 128
+      - flow: stop
+        label: Write the Dev Container Feature's namespace as owner/name without the ghcr.io/ prefix (for example wyrd-company/app-features).
+        when: devcontainer_feature_namespace is startingwith('ghcr.io/')
+      - flow: stop
+        label: The Dev Container Feature's namespace is also the container image, so the Feature's collection metadata would overwrite the image's latest tag. Start the interview again and give the namespace a package name of its own (for example wyrd-company/app-features).
+        when: "'ghcr' in targets and devcontainer_feature_namespace == ghcr_image"
+      - id: devcontainer_feature_id
+        type: text
+        prompt: What is the Dev Container Feature's ID?
+        description: >-
+          The id in its devcontainer-feature.json, in lowercase, such as app.
+        required: true
+        validate:
+          regex: '^[a-z0-9]+(?:[._-][a-z0-9]+)*$'
+          max: 64
+      - flow: stop
+        label: The Dev Container Feature and the container image would publish to the same package on ghcr.io. Start the interview again and give the Feature another namespace or ID.
+        when: "'ghcr' in targets and devcontainer_feature_namespace ~ '/' ~ devcontainer_feature_id == ghcr_image"
+      - id: devcontainer_feature_build_recipe
+        type: text
+        prompt: Which action builds and pushes the candidate Dev Container Feature?
+        description: >-
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository[/folder]@ref. build.yml logs in to ghcr.io with GITHUB_TOKEN (packages: write) and runs this action in a checkout of the tagged commit with the inputs feature (ghcr.io/<namespace>/<feature ID>), collection (ghcr.io/<namespace>), tag (candidate-<commit>), version (the release unit's version), digest-file and collection-digest-file. Push the packaged Feature to feature:tag and its devcontainer-collection.json to collection:tag, and write each pushed manifest's sha256:<64-hex> digest to its file. Push {} as each manifest's config, as the Dev Container CLI does, because an empty config cannot be tagged at publish. Push only the candidate tag, never a release tag or latest.
+        default: ./.github/actions/build-devcontainer-feature
+        required: true
+        validate:
+          regex: *action-reference
+      - id: devcontainer_feature_smoke_recipe
+        type: text
+        prompt: Which action smoke tests the candidate Dev Container Feature by digest?
+        description: >-
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository[/folder]@ref. smoke.yml logs in to ghcr.io with GITHUB_TOKEN (packages: read) and runs this action with the inputs feature (ghcr.io/<namespace>/<feature ID>), digest (sha256:<64-hex>), feature-ref (the Feature at that digest), collection-ref (its collection metadata at the staged digest) and version (the release unit's version).
+        default: ./.github/actions/smoke-devcontainer-feature
+        required: true
+        validate:
+          regex: *action-reference
+      - id: devcontainer_feature_floating_tags
+        type: confirm
+        prompt: Also move the Feature's floating tags and its collection metadata on stable releases?
+        description: >-
+          Every release publishes the exact version tag (<version>). On stable releases (no prerelease suffix), turning this on also moves the Feature's <major>.<minor>, <major> once at 1.0.0 or later, and latest tags, and the collection metadata's latest tag, to the verified digests. Prereleases publish only the exact version tag.
+        default: true
+      - id: devcontainer_feature_from_release
+        type: confirm
+        prompt: Does the Dev Container Feature download files from the GitHub Release when it installs?
+        description: >-
+          If it does, smoke.yml gives the smoke action the input files-directory, the folder with the GitHub Release's staged files and SHA256SUMS, and the Feature's release tags are published only once the GitHub Release is public. files-directory is empty in a release that does not carry the GitHub Release.
+        default: false
+        when: "'github-release' in targets"
+      - id: devcontainer_feature_from_npm
+        type: confirm
+        prompt: Does the Dev Container Feature install the npm packages this release publishes?
+        description: >-
+          If it does, build.yml packs the npm packages first and gives the build and smoke actions the input npm-directory, and the Feature's release tags are published only once npm serves the packages. npm-directory is a folder with the exact tarballs npm will publish and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity (sha512-<base64>). The build action can pin them, and the smoke action can install them from there, because npm does not have them yet. It is empty in a release that does not carry the npm packages.
+        default: false
+        when: "'npm' in targets"
+      - id: devcontainer_feature_target
+        computed: >-
+          {"name": "devcontainer-feature", "kind": "devcontainer-feature", "release_unit": devcontainer_feature_unit, "follows": (["github-release"] if devcontainer_feature_from_release and 'github-release' in targets else []) + (["npm"] if devcontainer_feature_from_npm and 'npm' in targets else []), "consumer_path": {"registry": "ghcr.io", "namespace": devcontainer_feature_namespace, "feature_id": devcontainer_feature_id}}
 
   # The plan's publish targets, in chain order.
   - id: plan_targets
     computed: >-
-      [github_release_target, crates_io_target, npm_target, homebrew_target, github_action_target, ghcr_target] | select | list
+      [github_release_target, crates_io_target, npm_target, homebrew_target, github_action_target, ghcr_target, devcontainer_feature_target] | select | list
+
+  # Whether build.yml packs the npm packages before the builds of the targets
+  # that follow npm, and hands those builds the tarballs.
+  - id: npm_handoff
+    computed: >-
+      'npm' in targets and (('ghcr' in targets and ghcr_from_npm) or ('devcontainer-feature' in targets and devcontainer_feature_from_npm))
 
   - id: announce
     type: confirm
@@ -502,8 +596,8 @@ interview:
       regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
   - flow: stop
-    label: The release chain allows at most 41 release hooks, for every repository whatever its targets. A release's run can call at most 50 reusable workflows, and its build, smoke test, six publishers and announcement take nine of them. Start the interview again and name at most 41 hooks.
-    when: hooks | length > 41
+    label: The release chain allows at most 40 release hooks, for every repository whatever its targets. A release's run can call at most 50 reusable workflows, and its build, smoke test, seven publishers and announcement take ten of them. Start the interview again and name at most 40 hooks.
+    when: hooks | length > 40
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
   - id: hook_workflows
@@ -653,6 +747,19 @@ messages:
     {%- if 'ghcr' in targets %}
     - Add the action {{ ghcr_build_recipe }}, which builds and pushes the candidate container image to ghcr.io/{{ ghcr_image }}: given the inputs image, tag, version and digest-file, it pushes only image:tag (never a release tag or latest) and writes the pushed manifest or index sha256:<64-hex> digest to digest-file.
     - Add the action {{ ghcr_smoke_recipe }}, which smoke tests the candidate container image by digest: given the inputs image, digest, image-ref and version, it tests image-ref (ghcr.io/{{ ghcr_image }}@sha256:...).
+    {%- if ghcr_from_npm and 'npm' in targets %}
+    - Have {{ ghcr_build_recipe }} take the input npm-directory, the folder with this release's packed npm tarballs and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity. Install the packages from there and pin them by those digests, because npm does not have them yet. npm-directory is empty in a release that does not carry the npm packages.
+    {%- endif %}
+    {%- endif %}
+    {%- if 'devcontainer-feature' in targets %}
+    - Add the action {{ devcontainer_feature_build_recipe }}, which builds and pushes the candidate Dev Container Feature: given the inputs feature (ghcr.io/{{ devcontainer_feature_namespace }}/{{ devcontainer_feature_id }}), collection (ghcr.io/{{ devcontainer_feature_namespace }}), tag, version, digest-file and collection-digest-file, it pushes the packaged Feature to feature:tag and devcontainer-collection.json to collection:tag (never a release tag or latest), each with {} as its manifest's config, and writes each manifest's sha256:<64-hex> digest to its file.
+    - Add the action {{ devcontainer_feature_smoke_recipe }}, which smoke tests the candidate Dev Container Feature by digest: given the inputs feature, digest, feature-ref, collection-ref and version, it installs feature-ref (ghcr.io/{{ devcontainer_feature_namespace }}/{{ devcontainer_feature_id }}@sha256:...) in a container and tests it.
+    {%- if devcontainer_feature_from_release and 'github-release' in targets %}
+    - Have {{ devcontainer_feature_smoke_recipe }} take the input files-directory, the folder with the GitHub Release's staged files and SHA256SUMS, and install the Feature's downloads from there, because the GitHub Release is still a draft. files-directory is empty in a release that does not carry the GitHub Release.
+    {%- endif %}
+    {%- if devcontainer_feature_from_npm and 'npm' in targets %}
+    - Have {{ devcontainer_feature_build_recipe }} and {{ devcontainer_feature_smoke_recipe }} take the input npm-directory, the folder with this release's packed npm tarballs and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity. Pin the packages by those digests in the Feature. In the smoke test, install them from that folder, for example through a local registry, because npm does not have them yet. npm-directory is empty in a release that does not carry the npm packages.
+    {%- endif %}
     {%- endif %}
     - .github/actions/intentional/action.yml records the Intentional CLI this chain runs, {{ intentional.version }} at first. This template runs releases in the compatibility line {{ intentional.line }} from {{ intentional.minimum }}; when the file records an older release or another line, move it to such a release in the same pull request as this template, as https://intentional.foo/docs/release/adopt/#the-intentional-cli describes. To let Renovate move it within the line, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. Dependabot is not supported yet; with Dependabot, move the recorded release by hand, as that page describes.
     - If your organization or repository allows only selected actions, allow {{ intentional.repository }}@*, whose Action at the recorded commit installs Intentional in every workflow of this chain. An entry for one commit would block each new pin your dependency bot proposes.
@@ -692,6 +799,9 @@ messages:
     {%- endif %}
     {%- if 'ghcr' in targets %}
     - Let build.yml and publish-ghcr.yml push to ghcr.io/{{ ghcr_image }} with GITHUB_TOKEN (packages: write). If the package already exists in GitHub Packages, confirm this repository has Write access under the package's Actions access settings.
+    {%- endif %}
+    {%- if 'devcontainer-feature' in targets %}
+    - Let build.yml and publish-devcontainer-feature.yml push to ghcr.io/{{ devcontainer_feature_namespace }} and ghcr.io/{{ devcontainer_feature_namespace }}/{{ devcontainer_feature_id }} with GITHUB_TOKEN (packages: write). If either package already exists in GitHub Packages, confirm this repository has Write access under the package's Actions access settings.
     {%- endif %}
     {%- for hook in hooks %}
     {%- set parts = hook | split(" ") | list %}

@@ -724,16 +724,16 @@ describe("the standalone cut's hook check", () => {
     ...standaloneAnswers(offered, { hooks }),
   });
 
-  test("the interview accepts 41 hooks and refuses 42", () => {
+  test("the interview accepts 40 hooks and refuses 41", () => {
     const hooks = Array.from(
-      { length: 42 },
+      { length: 41 },
       (_, index) => `hook-${index} hook.yml intentional`,
     );
     const accepted = render(answers(hooks.slice(1)));
     assert.equal(accepted.result.status, "applied");
     const refused = render(answers(hooks));
     assert.notEqual(refused.result.status, "applied");
-    assert.match(JSON.stringify(refused.result), /at most 41 release hooks/);
+    assert.match(JSON.stringify(refused.result), /at most 40 release hooks/);
   });
 
   test("refuses undeclared or omitted required hook secrets before tagging", () => {
