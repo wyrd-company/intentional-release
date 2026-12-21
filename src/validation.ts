@@ -177,6 +177,13 @@ function normalizeConsumerPath(
       image: consumerPath.image,
     };
   }
+  if (kind === "devcontainer-feature") {
+    return {
+      registry: consumerPath.registry,
+      namespace: consumerPath.namespace,
+      feature_id: consumerPath.feature_id,
+    };
+  }
   if (kind === "github-action-major-tag") {
     return { tag: consumerPath.tag };
   }
