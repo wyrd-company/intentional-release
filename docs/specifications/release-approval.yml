@@ -7,6 +7,8 @@ relationships:
     - release-plan
     - release-hook
     - publish-target
+    - deploy-target
+    - deployment-environment
     - package-index
     - staged-file
     - promotion
@@ -24,9 +26,53 @@ description: >-
 
   When an authorized user approves a release, the service sends a GitHub `workflow_dispatch` for `promote.yml` at the release's version tag with `promote-dispatch-inputs` (`release`, `plan`, `commit` and `staged`, each a string). When an authorized user abandons a release from its check run, the service sends a `workflow_dispatch` for `abandon.yml` on the repository's default branch with `abandon-dispatch-inputs` (`release`).
 format: json-schema
-validation-criteria: >-
+validation-criteria: |-
   A conforming payload validates against its entry in `docs/specifications/release-approval.schema.v1.json` as JSON interpreted by JSON Schema Draft 2020-12. `task test` validates every example against its definition, verifies that the `tag` pattern matches `git check-ref-format`, and verifies that every invalid case in `tests/release-approval-schema.test.mjs` is refused at the expected path and keyword.
 
   Member names use snake_case. Objects admit unrecognized members and readers ignore them, except `promote-dispatch-inputs` and `abandon-dispatch-inputs`, which forbid extra members because GitHub rejects undeclared `workflow_dispatch` inputs. Optional members are omitted, never `null`. Release unit, publish target and release hook names use `[a-z0-9][a-z0-9._-]*`. Versions are Semantic Versioning 2.0.0 without a `v` prefix. Tags follow Git's ref-format rules up to 255 characters and hold no `:`. Commit SHAs are 40 lowercase hexadecimal characters and SHA-256 digests are 64 lowercase hexadecimal characters.
 
-  `plan` holds `units` (ordered, non-empty, first unit's `tag` equal to `release`), `targets` (keyed by target name with `kind`, `release_unit`, `follows` and kind-specific `consumer_path`), optional `hooks` (keyed by hook name with `release_unit`, `follows` and optional `tag_input`), and `workflows` (mapping each step key to its workflow filename). `consumer_path` holds `registry` and `packages` for `npm` and `crates-io`, `repository` and `path` for `homebrew`, `tag` for `github-action-major-tag`, `registry` (`ghcr.io`) and `image` for `ghcr`, `registry` (`ghcr.io`), `namespace` and `feature_id` for `devcontainer-feature`, and nothing for `github-release`. `plan-data` is `plan` without `units` and is what `.github/intentional/plan.json` stores on disk. `staged-files` holds `targets`, mapping each target with staged files to `{ files: [{ name, sha256 }] }`, or `{}` when a release stages no files. In `approval-request`, `release` must equal `plan.units[0].tag`, `commit` must equal the verified OIDC token's `sha`, and the JSON-serialized `promote-dispatch-inputs` object must be at most 65,535 characters.
+  `plan` holds `units` (ordered, non-empty, first unit's `tag` equal to `release`), `targets` (keyed by target name with `kind`, `release_unit`, `follows` and kind-specific `consumer_path`), optional `hooks` (keyed by hook name with `release_unit`, `follows` and optional `tag_input`), and `workflows` (mapping each step key to its workflow filename). `consumer_path` holds `registry` and `packages` for `npm` and `crates-io`, `repository` and `path` for `homebrew`, `tag` for `github-action-major-tag`, `registry` (`ghcr.io`) and `image` for `ghcr`, `registry` (`ghcr.io`), `namespace` and `feature_id` for `devcontainer-feature`, and nothing for `github-release`. `plan-data` is `plan` without `units` and is what `.github/intentional/plan.json` stores on disk. `staged-files` holds `targets`, mapping each target with staged files to `{ files: [{ name, sha256 }] }`, with an empty `targets` object when a release stages no files. In `approval-request`, `release` must equal `plan.units[0].tag`, `commit` must equal the verified OIDC token's `sha`, and the JSON-serialized `promote-dispatch-inputs` object must be at most 65,535 characters.
+
+  A release can carry one deploy target alongside any publish targets. The following v1 approval request deploys the second unit. Its `plan` without `units` is the complete `plan-data` for a repository with that target alone. Its `staged` is the complete `staged-files` value. The dispatch tag identifies the release throughout approval. The Worker receives the tag of the unit named by `deploy.release_unit`.
+
+  ```json
+  {
+    "release": "release-chain@0.5.0",
+    "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "plan": {
+      "units": [
+        {"id": "release-chain", "version": "0.5.0", "tag": "release-chain@0.5.0"},
+        {"id": "service", "version": "0.3.0", "tag": "service@0.3.0"}
+      ],
+      "targets": {},
+      "deploy": {"kind": "cloudflare-worker", "release_unit": "service"},
+      "environments": ["staging", "production"],
+      "workflows": {
+        "built": "build.yml",
+        "deployed:staging": "deploy-cloudflare-worker.yml",
+        "deployed:production": "deploy-cloudflare-worker.yml"
+      }
+    },
+    "staged": {
+      "targets": {
+        "cloudflare-worker": {
+          "files": [
+            {"name": "cloudflare-worker-production.tar.gz", "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"},
+            {"name": "cloudflare-worker-staging.tar.gz", "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"}
+          ]
+        }
+      }
+    }
+  }
+  ```
+
+  The v1 schema defines these additions under `$defs` in both `plan-data` and `plan`.
+
+  - Optional `deploy` references `deploy-target`, an object requiring `kind` (constant `cloudflare-worker`) and `release_unit` (reference to `name`). The publish target kinds, consumer paths and `follows` graph stay separate.
+  - Optional `environments` is an array of unique strings referencing `deployment-environment` (pattern `^[a-z][a-z0-9-]{0,62}$`). When `deploy` is present, require `environments` with at least two entries including `production`. Without `deploy`, only an empty array is valid when supplied. Absent and empty are equivalent without deployment. The static renderer writes the empty array in that case.
+  - Extend the anchored `step` alternatives with `deployed:[a-z][a-z0-9-]{0,62}`. Each such step covers deployment and live verification in one called workflow. Configuration paths, recipes and database bindings belong to the tagged workflows and Wrangler configuration.
+  - `staged-files` uses the existing target map and file schema unchanged. The deploy target uses its kind as the key. Every file has a name and SHA-256 digest. The service validates the correspondence to the plan across fields.
+
+  For both plan forms, the deploy unit must exist in the corresponding release model or carried units, `production` must be last when deploying, and the workflow map must include exactly one `deployed:<environment>` entry per environment pointing to `deploy-cloudflare-worker.yml`. Reject stray deployment steps and a publish target sharing the deploy key. Existing build, publish, smoke, hook and announcement rules apply independently. A Worker adds no smoke or publish step.
+
+  In an approval request with a deploy target, require `staged.targets["cloudflare-worker"].files` to contain exactly one `cloudflare-worker-<environment>.tar.gz` per planned environment, including those already verified, without duplicate or extra names. File order does not select deployment order. Each other staged key must name a planned publish target. Without a deploy target the existing publish-only checks apply. Cross-field violations return `400` `invalid-message` before persistence.
