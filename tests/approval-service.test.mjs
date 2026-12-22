@@ -314,6 +314,25 @@ describe("account allowlist", () => {
 });
 
 describe("routing and method enforcement", () => {
+  test("GET /health reports the serving version without credentials or storage", async () => {
+    const worker = createWorker(assert.fail);
+    const url = `${origin}/health`;
+    const response = await worker.fetch(new Request(url), {
+      VERSION: { id: "deployed-version", tag: "service@0.3.0" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), {
+      status: "ok",
+      version: "deployed-version",
+      tag: "service@0.3.0",
+    });
+
+    const post = await worker.fetch(new Request(url, { method: "POST" }), {});
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.get("allow"), "GET");
+  });
+
   test("returns 404 for unknown paths and 405 for non-POST methods", async () => {
     const h = createHarness();
     for (const path of [

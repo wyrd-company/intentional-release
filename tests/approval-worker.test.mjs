@@ -246,6 +246,18 @@ async function startWorker(upstreamBaseUrl, allowedAccounts = String(ownerId)) {
   return harness;
 }
 
+test("the Worker exposes its version metadata over GET /health", async (t) => {
+  const harness = await startWorker("");
+  t.after(() => harness.close());
+  const worker = harness.getWorker("intentional-release");
+  const response = await worker.fetch("/health");
+  assert.equal(response.status, 200);
+  const health = await response.json();
+  assert.equal(health.status, "ok");
+  assert.match(health.version, /^[0-9a-f-]{36}$/);
+  assert.equal(health.tag, "");
+});
+
 test("end-to-end approval lifecycle: register, request approval, idempotent replay vs 409 conflict, approve button, promote dispatch, and superseded check ignore", {
   timeout: 60_000,
 }, async () => {

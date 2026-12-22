@@ -1,0 +1,40 @@
+name: Verify the approval service
+description: Check that the public endpoint serves the deployed Worker version.
+inputs:
+  environment:
+    description: The deployed Wrangler environment.
+    required: true
+  tag:
+    description: The service release tag.
+    required: true
+  version-id:
+    description: The active Cloudflare Worker version ID.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+        TAG: ${{ inputs.tag }}
+        VERSION: ${{ inputs.version-id }}
+      run: |
+        set -euo pipefail
+        case "$ENVIRONMENT" in
+          staging) host=staging.release.intentional.foo ;;
+          production) host=release.intentional.foo ;;
+          *) echo "Unknown environment: $ENVIRONMENT" >&2; exit 1 ;;
+        esac
+        # Allow time for the new version to reach the edge.
+        body="$RUNNER_TEMP/health.json"
+        for attempt in {1..6}; do
+          if code=$(curl -sS --max-time 10 -o "$body" -w "%{http_code}" "https://$host/health") &&
+            [[ "$code" == 200 ]] &&
+            jq -e --arg version "$VERSION" --arg tag "$TAG" \
+              '.status == "ok" and .version == $version and .tag == $tag' "$body"; then
+            exit 0
+          fi
+          echo "Attempt $attempt: $host did not serve $TAG ($VERSION)" >&2
+          sleep 5
+        done
+        exit 1
