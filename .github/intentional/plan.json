@@ -1,0 +1,11 @@
+{
+  "targets": {
+  },
+  "deploy": {"kind": "cloudflare-worker", "release_unit": "service"},
+  "environments": ["staging","production"],
+  "workflows": {
+    "built": "build.yml",
+    "deployed:staging": "deploy-cloudflare-worker.yml",
+    "deployed:production": "deploy-cloudflare-worker.yml"
+  }
+}

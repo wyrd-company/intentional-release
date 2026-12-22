@@ -21,16 +21,10 @@ tasks:
       - pnpm install --frozen-lockfile
 
   build:
-    desc: Bundle the approval service Worker with Wrangler without deploying
+    desc: Bundle each approval service environment without deploying
     cmds:
-      - task: message-validators
-      - "{{.WRANGLER}} deploy --dry-run --config src/wrangler.json --outdir '{{.ROOT_DIR}}/dist/intentional-release'"
-
-  deploy:
-    desc: Deploy the approval service Worker
-    cmds:
-      - task: message-validators
-      - "{{.WRANGLER}} deploy --config src/wrangler.json"
+      - for: [staging, production]
+        cmd: "{{.WRANGLER}} deploy --dry-run --config src/wrangler.json --env {{.ITEM}} --outdir '{{.ROOT_DIR}}/dist/{{.ITEM}}'"
 
   message-validators:
     internal: true
@@ -42,12 +36,15 @@ tasks:
     cmds:
       - task: message-validators
       - mkdir -p .wrangler
-      - "{{.WRANGLER}} types --config src/wrangler.json --include-env false .wrangler/runtime.d.ts"
+      - "{{.WRANGLER}} types --config src/wrangler.json --env staging --include-env false .wrangler/runtime.d.ts"
       - pnpm exec tsc
 
   lint:
     desc: Check source, Markdown and YAML lint and formatting
     cmds:
+      # actionlint 1.7.12 predates concurrency.queue and the Ubuntu 26.04 runner.
+      - actionlint -ignore 'unexpected key "queue" for "concurrency" section' -ignore 'label "ubuntu-26\.04" is unknown' .github/workflows/*.yml
+      - shellcheck .github/actions/intentional-release/*.sh .github/actions/intentional-release/*/*.sh .github/intentional/wrangler/install.sh
       - pnpm exec biome ci .
       - "{{.RUMDL}} check ."
       - "{{.RYL}} check ."
@@ -105,4 +102,4 @@ tasks:
   dev:
     desc: Run the approval service Worker locally with Wrangler
     cmds:
-      - "{{.WRANGLER}} dev --config src/wrangler.json"
+      - "{{.WRANGLER}} dev --config src/wrangler.json --env staging"

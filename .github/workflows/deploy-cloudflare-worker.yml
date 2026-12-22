@@ -1,0 +1,115 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+name: Deploy Cloudflare Worker
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      tag:
+        required: true
+        type: string
+      draft-tag:
+        required: true
+        type: string
+      staged:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # draft release access
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/intentional-release/publish
+            .github/intentional/wrangler
+      - name: Download the Worker archive from the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_TAG: ${{ inputs.draft-tag }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          STAGED: ${{ inputs.staged }}
+        run: |
+          bash .github/actions/intentional-release/publish/download.sh --draft "$DRAFT_TAG" "$RUNNER_TEMP" "cloudflare-worker-$ENVIRONMENT.tar.gz" ||
+            { node .github/intentional/wrangler/check.mjs; exit 1; }
+          node .github/intentional/wrangler/check.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-deploy-${{ inputs.environment }}
+          path: ${{ runner.temp }}/cloudflare-worker-${{ inputs.environment }}.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  deploy:
+    needs: download
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    outputs:
+      version-id: ${{ steps.deploy.outputs.version-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/intentional/wrangler
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - id: install
+        run: bash .github/intentional/wrangler/install.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: worker-deploy-${{ inputs.environment }}
+          path: ${{ runner.temp }}
+      - id: check
+        name: Check the staged digest and deployment configuration
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          STAGED: ${{ inputs.staged }}
+        run: node .github/intentional/wrangler/check.mjs extract
+      - id: deploy
+        name: Deploy and check the active Worker version
+        working-directory: ${{ steps.check.outputs.directory }}
+        env:
+          TOOLS: ${{ steps.install.outputs.tools }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          TAG: ${{ inputs.tag }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          D1: ""
+          CI: "true"
+          WRANGLER_SEND_METRICS: "false"
+        run: node "$GITHUB_WORKSPACE/.github/intentional/wrangler/deploy.mjs"
+
+  verify:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Identify the live deployment
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.deploy.outputs.version-id }}
+        run: echo "$ENVIRONMENT runs $TAG at version $VERSION" >>"$GITHUB_STEP_SUMMARY"
+      - name: Verify the live Worker
+        uses: "./.github/actions/verify-worker"
+        with:
+          environment: ${{ inputs.environment }}
+          tag: ${{ inputs.tag }}
+          version-id: ${{ needs.deploy.outputs.version-id }}

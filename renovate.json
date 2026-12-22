@@ -1,6 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>wyrd-company/.github:renovate-config"],
+  "extends": [
+    "github>wyrd-company/.github:renovate-config",
+    "local>wyrd-company/intentional-release//.github/intentional/renovate"
+  ],
   "minimumReleaseAge": "3 days",
   "customManagers": [
     {
@@ -21,9 +24,26 @@
       "allowedVersions": "/^0\\.6\\.\\d+$/"
     },
     {
+      "description": "Keep the repository's three-day cooldown for the generated CLI action pin.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["wyrd-company/intentional-cli"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
       "description": "Review Wrangler, its bundled parser versions and the npm lock together in the release template.",
       "matchFileNames": [
         "templates/release-chain/template/.github/intentional/**"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The release-chain template owns the Node.js version in generated workflows.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchPackageNames": ["actions/node-versions"],
+      "matchFileNames": [
+        ".github/workflows/build.yml",
+        ".github/workflows/deploy-cloudflare-worker.yml"
       ],
       "enabled": false
     }

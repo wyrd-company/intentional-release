@@ -2,6 +2,8 @@ name: Check
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -37,25 +39,6 @@ jobs:
           tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/toha" ./toha
           echo "$RUNNER_TEMP/toha" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/toha/toha" --version
-      - name: Render the release chain installer
-        shell: bash
-        run: |
-          template="$(pwd -P)/templates/release-chain"
-          fixture=tests/fixtures/release-chain
-          rendered="$(mktemp -d "$RUNNER_TEMP/release-chain.XXXXXXXX")"
-          git init --quiet "$rendered"
-          jq -n --arg template "$template" \
-            --slurpfile answers "$fixture/intentional-answers.json" \
-            --slurpfile model "$fixture/intentional-release-model.json" \
-            '{template: $template, answers: ($answers[0] + {release_model: $model[0]})}' |
-            toha apply "$template" "$rendered" --answers -
-          for file in \
-            .github/actions/intentional-release/install/action.yml \
-            .github/actions/intentional-release/install/check-pin.sh \
-            .github/actions/intentional/action.yml; do
-            mkdir -p "$(dirname "$file")"
-            cp "$rendered/$file" "$file"
-          done
       - uses: ./.github/actions/intentional-release/install
         with:
           yq: "true"
