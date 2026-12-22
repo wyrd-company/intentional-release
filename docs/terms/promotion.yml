@@ -5,5 +5,4 @@ relationships:
     - release-workflow-templates
 title: Promotion
 description: >-
-  Moving a release's one build from staging to production, without building
-  it again.
+  Continuing a staged release into production with the files built for it at the tagged commit, without rebuilding them.

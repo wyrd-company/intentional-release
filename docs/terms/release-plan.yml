@@ -5,5 +5,4 @@ relationships:
     - release-workflow-templates
 title: Release plan
 description: >-
-  What a release contains and where it goes: its release units, publish
-  targets, deployment environments and gates.
+  The release units a release carries, their publish targets, deploy target and ordered deployment environments, the release hooks and the workflow for each step.

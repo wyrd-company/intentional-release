@@ -4,5 +4,4 @@ relationships:
     - release-workflow-templates
 title: Staged file
 description: >-
-  A file from a release's one build, held where it can be tested before it
-  is published.
+  A file from the tagged build, held on the draft GitHub Release with its SHA-256 digest for testing, deployment or publication.
