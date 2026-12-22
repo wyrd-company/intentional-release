@@ -467,7 +467,7 @@ jobs:
   stage:
     name: Stage
     needs: prepare
-{%- if npm_handoff or 'devcontainer-feature' in targets %}
+{%- if builds.jobs %}
     # Without a condition of its own, GitHub skips this job when any job before
     # it was skipped, as the build of a target the release leaves out is.
     if: >-{% raw %}
