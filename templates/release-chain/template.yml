@@ -566,6 +566,67 @@ interview:
     computed: >-
       'npm' in targets and (('ghcr' in targets and ghcr_from_npm) or ('devcontainer-feature' in targets and devcontainer_feature_from_npm))
 
+  - id: cloudflare_worker
+    type: confirm
+    prompt: Deploy a Cloudflare Worker?
+    default: false
+
+  - group: worker
+    when: cloudflare_worker
+    nodes:
+      - id: cloudflare_worker_unit
+        type: select
+        prompt: Which release unit deploys the Worker?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        required: true
+        when: release_units | length > 1
+      - id: cloudflare_worker_config
+        type: text
+        prompt: Where is the module Worker's Wrangler configuration, relative to the repository root?
+        default: wrangler.json
+        required: true
+        validate:
+          regex: '^(?:[^/\\\x00-\x1f]+/)*wrangler\.(?:jsonc?|toml)$'
+      - flow: stop
+        label: Use a repository-relative Wrangler path without dot or parent components or a drive letter.
+        when: >-
+          '.' in cloudflare_worker_config | split('/') or '..' in cloudflare_worker_config | split('/') or ':' in cloudflare_worker_config | split('/') | first
+      - id: environments
+        type: text
+        prompt: Which environments should receive the Worker, in order, ending with production?
+        default: staging production
+        required: true
+        validate:
+          regex: '^(?:[a-z][a-z0-9-]{0,62} )+production$'
+      - flow: stop
+        label: Name each deployment environment only once.
+        when: environments | split(' ') | unique | list | length != environments | split(' ') | list | length
+      - id: cloudflare_worker_build
+        type: text
+        prompt: Which action prepares dependencies and assets before Wrangler bundles the Worker? (empty for none)
+        default: ""
+        validate:
+          regex: *action-reference
+      - id: cloudflare_worker_verify
+        type: text
+        prompt: Which action verifies the live Worker after deployment?
+        required: true
+        validate:
+          regex: *action-reference
+      - id: cloudflare_worker_d1
+        type: text
+        prompt: Which D1 bindings need migrations before upload, separated by spaces in migration order? (empty for none)
+        default: ""
+        validate:
+          regex: '^(?:[A-Za-z_][A-Za-z_0-9]*(?: [A-Za-z_][A-Za-z_0-9]*)*)?$'
+      - flow: stop
+        label: Name each D1 binding only once.
+        when: cloudflare_worker_d1 and cloudflare_worker_d1 | split(' ') | unique(case_sensitive=true) | list | length != cloudflare_worker_d1 | split(' ') | list | length
+
+  - id: destinations
+    computed: environments | split(' ') | list if cloudflare_worker else []
+
   - id: announce
     type: confirm
     prompt: Announce each release once every target serves it?
@@ -596,7 +657,10 @@ interview:
       regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
   - flow: stop
-    label: The release chain allows at most 40 release hooks, for every repository whatever its targets. A release's run can call at most 50 reusable workflows, and its build, smoke test, seven publishers and announcement take ten of them. Start the interview again and name at most 40 hooks.
+    label: The release chain allows at most 39 release hooks with a Worker. The deploy workflow uses one of GitHub's 50 reusable workflow slots.
+    when: cloudflare_worker and hooks | length > 39
+  - flow: stop
+    label: The release chain allows at most 40 release hooks without a Worker. Build, smoke, seven publishers and announcement reserve ten of GitHub's 50 reusable workflow slots.
     when: hooks | length > 40
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
@@ -649,10 +713,8 @@ interview:
     when: "'github-release' in targets and github_release_rehearse and ((default_branch | default('')) == 'HEAD' or (default_branch | default('')) is startingwith('-'))"
   - flow: stop
     label: A release hook names a workflow the template writes. Start the interview again and name the repository's own workflow.
-    # rehearse.yml is the chain's only when the template writes it, so an
-    # owner's own rehearse.yml stays a valid hook until the rehearsal is
-    # chosen.
-    when: hook_workflows | select('in', chain_workflows + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else [])) | list | length > 0
+    # Reserve rehearsal and Worker workflow names only when rendered.
+    when: hook_workflows | select('in', chain_workflows + (['deploy-cloudflare-worker.yml'] if cloudflare_worker else []) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else [])) | list | length > 0
 
   - id: ci_workflow
     type: text
@@ -689,16 +751,16 @@ interview:
 
   - id: approval
     type: confirm
-    prompt: Require human approval before publishing each release?
+    prompt: Require human approval before production deployment or publishing?
     description: >-
-      When enabled, each release builds, stages and smoke tests as usual, then pauses with zero active runner minutes while holding intentional-release/in-flight until a person approves production. Choose GitHub environment required reviewers (public repositories and GitHub Enterprise Cloud, with no service) or the Intentional Release approval service (private repositories on GitHub Free, Pro or Team plans).
+      When enabled, each release waits for builds, smoke tests and any pre-production deployments and live checks, then pauses with zero active runner minutes while holding intentional-release/in-flight until a person approves production. Choose GitHub environment required reviewers (public repositories and GitHub Enterprise Cloud, with no service) or the Intentional Release approval service (private repositories on GitHub Free, Pro or Team plans).
     default: false
 
   - id: approval_path
     type: select
     prompt: How should production approval be enforced?
     description: >-
-      Choose github-environment for public repositories (or private repositories on GitHub Enterprise Cloud) to pause at an inline approve job using GitHub environment required reviewers with no service. Choose service for private repositories on GitHub Free, Pro or Team plans to hold approval on an Intentional Release check run and promote through promote.yml.
+      Choose github-environment for public repositories (or private repositories on GitHub Enterprise Cloud) to pause before production using GitHub environment required reviewers with no service. Choose service for private repositories on GitHub Free, Pro or Team plans to hold approval on an Intentional Release check run and promote through promote.yml.
     options: [github-environment, service]
     default: github-environment
     required: true
@@ -711,20 +773,25 @@ interview:
       The GitHub environment with required reviewers that release.yml's approve job targets. Create this environment with required reviewers and administrator bypass disabled before enabling releases; version.yml and release.yml refuse to tag or proceed if it is missing or has no required reviewers.
     default: production
     required: true
-    when: approval and approval_path == 'github-environment'
+    when: approval and approval_path == 'github-environment' and not cloudflare_worker
     validate:
       regex: '^[^\x00-\x20\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}](?:[^\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}]*[^\x00-\x20\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}])?$'
       max: 255
-
-  # This version of the template asks for no deployment environments.
-  - id: environments
-    computed: "[]"
 
 messages:
   after-apply: |-
     Commit the rendered files. Then set up, once:
 
     - Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the release hooks guide at https://intentional.foo/docs/release/hooks/ describes.
+    {%- if cloudflare_worker %}
+    - Retire competing deployment workflows. Configure {{ cloudflare_worker_config }} to bundle a module Worker for {{ cloudflare_worker_unit }} with a distinct explicit Worker name in each named environment, in order: {{ environments }}. Provision resources separately, including Terraform if used. Wrangler can manage routes and custom domains. Bind runtime secrets from Cloudflare Secrets Store.
+    - Provide build prerequisites{% if cloudflare_worker_build %} with {{ cloudflare_worker_build }} (inputs environment and tag){% endif %}. Add {{ cloudflare_worker_verify }} to check each live endpoint with inputs environment, tag and version-id. Retain run artifacts for retries.
+    {%- if cloudflare_worker_d1 %}
+    - Configure D1 bindings {{ cloudflare_worker_d1 }} in every environment with database IDs and migration directories (default migrations). Migrations run in this order before upload and must work with the previous Worker.
+    {%- endif %}
+    - Create a GitHub environment for each of {{ environments }} on a plan supporting environment secrets. Allow all release dispatch tags, including other units' tags. Set environment secret CLOUDFLARE_API_TOKEN and variable CLOUDFLARE_ACCOUNT_ID in each. Scope tokens to the destination account for Worker deployment and version reads, Workers Scripts Write and any D1, route and custom domain edits.
+    - Leave pre-production environments without required reviewers.{% if not approval or approval_path == 'service' %} Leave production without required reviewers too.{% endif %}
+    {%- endif %}
     - If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.
     {%- if 'github-release' in targets %}
     - Add the action {{ github_release_recipe }}, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. build.yml runs it for each of {{ github_release_builds | map('split', ' ') | map('first') | join(', ') }}.
@@ -770,7 +837,7 @@ messages:
     - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
     {%- endif %}
     {%- if approval and approval_path == 'github-environment' %}
-    - Before merging or enabling release workflows, create the GitHub environment {{ approval_environment }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ approval_environment }} is missing or lacks required reviewers.
+    - Before merging or enabling release workflows, create the GitHub environment {{ ('production' if cloudflare_worker else approval_environment) }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ ('production' if cloudflare_worker else approval_environment) }} is missing or lacks required reviewers.
     {%- endif %}
     {%- if approval and approval_path == 'service' %}
     - Install the Intentional Release GitHub App on this repository (its owner account ID must be in the approval service's configured allowlist). The App holds Actions write, Checks write and Metadata read, and dispatches promote.yml or abandon.yml from the Intentional Release check run on each tagged commit.

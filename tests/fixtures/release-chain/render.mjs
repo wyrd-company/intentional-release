@@ -201,12 +201,13 @@ export const planProblems = (plan, releaseUnits) => {
   const environments = Array.isArray(plan.environments)
     ? plan.environments
     : [];
-  const names = [
-    ...targets.map(([name]) => name),
-    ...environments.map(({ name }) => name),
-  ];
-  if (new Set(names).size !== names.length) {
-    problems.push(`environment and target names repeat: ${names}`);
+  if (plan.deploy) {
+    if (!releaseUnits.includes(plan.deploy.release_unit))
+      problems.push("Worker deploys an unknown unit");
+    if (environments.at(-1) !== "production")
+      problems.push("production must be last");
+    if (plan.deploy.kind in plan.targets)
+      problems.push("a publisher shares the deploy key");
   }
   for (const [name, target] of targets) {
     if (!releaseUnits.includes(target.release_unit)) {
@@ -273,11 +274,10 @@ export const planProblems = (plan, releaseUnits) => {
     if (followsItself(name)) problems.push(`${name} follows itself`);
   }
   const steps = ["built"];
-  for (const { name, kind } of environments) {
-    steps.push(
-      kind === "staging" ? `staged:${name}` : `deployed:${name}`,
-      `smoked:${name}`,
-    );
+  for (const name of environments) {
+    steps.push(`deployed:${name}`);
+    if (plan.workflows[`deployed:${name}`] !== "deploy-cloudflare-worker.yml")
+      problems.push(`wrong deployment workflow for ${name}`);
   }
   for (const [name] of targets)
     steps.push(`smoked:${name}`, `published:${name}`);

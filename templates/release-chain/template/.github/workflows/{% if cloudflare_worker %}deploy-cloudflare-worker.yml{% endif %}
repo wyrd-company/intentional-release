@@ -1,0 +1,115 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+name: Deploy Cloudflare Worker
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      tag:
+        required: true
+        type: string
+      draft-tag:
+        required: true
+        type: string
+      staged:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # draft release access
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/intentional-release/publish
+            .github/intentional/wrangler
+      - name: Download the Worker archive from the draft
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_TAG: ${{ inputs.draft-tag }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: |
+          bash .github/actions/intentional-release/publish/download.sh --draft "$DRAFT_TAG" "$RUNNER_TEMP" "cloudflare-worker-$ENVIRONMENT.tar.gz" ||
+            { node .github/intentional/wrangler/check.mjs; exit 1; }
+          node .github/intentional/wrangler/check.mjs
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: worker-deploy-${{ inputs.environment }}
+          path: ${{ runner.temp }}/cloudflare-worker-${{ inputs.environment }}.tar.gz{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  deploy:
+    needs: download
+    runs-on: ubuntu-latest
+    environment: {% raw %}${{ inputs.environment }}{% endraw %}
+    permissions:
+      contents: read
+    outputs:{% raw %}
+      version-id: ${{ steps.deploy.outputs.version-id }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/intentional/wrangler
+      - uses: actions/setup-node@{{ actions["setup-node"] }}
+        with:
+          node-version: {{ node_version | tojson }}
+          package-manager-cache: false
+      - id: install
+        run: bash .github/intentional/wrangler/install.sh
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: worker-deploy-${{ inputs.environment }}
+          path: ${{ runner.temp }}
+      - id: check
+        name: Check the staged digest and deployment configuration
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          STAGED: ${{ inputs.staged }}
+        run: node .github/intentional/wrangler/check.mjs extract
+      - id: deploy
+        name: Deploy and check the active Worker version
+        working-directory: ${{ steps.check.outputs.directory }}
+        env:
+          TOOLS: ${{ steps.install.outputs.tools }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          TAG: ${{ inputs.tag }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}{% endraw %}
+          D1: {{ (cloudflare_worker_d1 or "") | tojson }}
+          CI: "true"
+          WRANGLER_SEND_METRICS: "false"
+        run: node "$GITHUB_WORKSPACE/.github/intentional/wrangler/deploy.mjs"
+
+  verify:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - name: Identify the live deployment
+        env:{% raw %}
+          ENVIRONMENT: ${{ inputs.environment }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.deploy.outputs.version-id }}{% endraw %}
+        run: echo "$ENVIRONMENT runs $TAG at version $VERSION" >>"$GITHUB_STEP_SUMMARY"
+      - name: Verify the live Worker
+        uses: {{ cloudflare_worker_verify | tojson }}
+        with:{% raw %}
+          environment: ${{ inputs.environment }}
+          tag: ${{ inputs.tag }}
+          version-id: ${{ needs.deploy.outputs.version-id }}{% endraw %}

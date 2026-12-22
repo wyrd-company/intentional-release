@@ -109,6 +109,7 @@
 {%- endmacro %}
 {#- The jobs that build the files or artifacts prepare stages. #}
 {%- set builds = namespace(jobs=[]) %}
+{%- if cloudflare_worker %}{% set builds.jobs = builds.jobs + ["build-worker"] %}{% endif %}
 {%- if 'github-release' in targets %}{% set builds.jobs = builds.jobs + ["build"] %}{% endif %}
 {%- if npm_handoff %}{% set builds.jobs = builds.jobs + ["build-npm"] %}{% endif %}
 {%- if 'ghcr' in targets %}{% set builds.jobs = builds.jobs + ["build-image"] %}{% endif %}
@@ -151,6 +152,9 @@ jobs:
     outputs:{% raw %}
       commit: ${{ steps.describe.outputs.commit }}
       targets: ${{ steps.describe.outputs.targets }}{% endraw %}
+{%- if cloudflare_worker %}{% raw %}
+      worker-tag: ${{ steps.worker.outputs.tag }}{% endraw %}
+{%- endif %}
 {%- if 'ghcr' in targets or 'devcontainer-feature' in targets %}{% raw %}
       versions: ${{ steps.describe.outputs.versions }}{% endraw %}
 {%- endif %}
@@ -163,6 +167,63 @@ jobs:
         uses: ./.github/actions/intentional-release/describe
         with:{% raw %}
           release: ${{ inputs.release }}{% endraw %}
+{%- if cloudflare_worker %}
+      - id: worker
+        env:{% raw %}
+          UNITS: ${{ steps.describe.outputs.units }}{% endraw %}
+          UNIT: {{ cloudflare_worker_unit | tojson }}
+        run: |
+          jq -r --arg unit "$UNIT" '.[] | select(.id == $unit) | "tag=" + .tag' <<<"$UNITS" >>"$GITHUB_OUTPUT"
+
+  build-worker:
+    needs: describe
+    if: needs.describe.outputs.worker-tag != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: {{ destinations | tojson }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CONFIG: {{ cloudflare_worker_config | tojson }}
+      DESTINATIONS: {{ environments | tojson }}
+      D1: {{ (cloudflare_worker_d1 or "") | tojson }}{% raw %}
+      ENVIRONMENT: ${{ matrix.environment }}{% endraw %}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@{{ actions["setup-node"] }}
+        with:
+          node-version: {{ node_version | tojson }}
+          package-manager-cache: false
+      - id: install
+        run: bash .github/intentional/wrangler/install.sh
+      - name: Check the tagged Wrangler configuration
+        env:{% raw %}
+          TOOLS: ${{ steps.install.outputs.tools }}{% endraw %}
+        run: node "$TOOLS/build.mjs" check
+{%- if cloudflare_worker_build %}
+      - name: Prepare the Worker
+        uses: {{ cloudflare_worker_build | tojson }}
+        with:{% raw %}
+          environment: ${{ matrix.environment }}
+          tag: ${{ needs.describe.outputs.worker-tag }}{% endraw %}
+{%- endif %}
+      - name: Bundle the Worker and its deployment inputs
+        env:{% raw %}
+          TOOLS: ${{ steps.install.outputs.tools }}{% endraw %}
+        run: node "$TOOLS/build.mjs" bundle
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: worker-build-${{ matrix.environment }}
+          path: ${{ runner.temp }}/cloudflare-worker-${{ matrix.environment }}.tar.gz{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+{%- endif %}
 {%- if 'github-release' in targets %}
 
   build:
@@ -455,6 +516,14 @@ jobs:
           name: devcontainer-feature-descriptor
           path: {% raw %}${{ env.STAGED }}{% endraw %}/devcontainer-feature
 {%- endif %}
+{%- for destination in destinations %}
+      - name: Collect the {{ destination }} Worker
+        if: needs.describe.outputs.worker-tag != ''
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: worker-build-{{ destination }}
+          path: {% raw %}${{ env.STAGED }}{% endraw %}/cloudflare-worker
+{%- endfor %}
       - name: Save the prepared files for the staging job
         uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
         with:{% raw %}

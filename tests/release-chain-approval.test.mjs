@@ -1602,3 +1602,190 @@ describe("actionlint validation of approval paths", () => {
     }
   });
 });
+
+describe("ordered Worker deployment", () => {
+  for (const path of [false, "github-environment", "service"]) {
+    test(`orders verified environments and gates all production work with approval ${path}`, () => {
+      const rendered = renderApproval({
+        approval: !!path,
+        ...(path ? { approval_path: path } : {}),
+        cloudflare_worker: true,
+        cloudflare_worker_unit: "intentional-docs",
+        cloudflare_worker_verify: "./verify",
+        environments: "qa staging production",
+        hooks: ["docs docs.yml intentional-docs"],
+      });
+      writeFileSync(
+        join(rendered.target, ".github/workflows/docs.yml"),
+        "on: workflow_call\njobs:\n  docs:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo docs\n",
+      );
+      actionlint(rendered.target);
+      const release = workflowOf(rendered, "release.yml").jobs;
+      const service = path === "service";
+      const finish = service
+        ? workflowOf(rendered, "promote.yml").jobs
+        : release;
+      const production = finish["deploy-production"];
+      assert.deepEqual(release["deploy-qa"].needs, [
+        "claim",
+        "build",
+        ...intentionalAnswers.targets.map((target) => `smoke-${target}`),
+      ]);
+      assert.deepEqual(release["deploy-staging"].needs, [
+        "claim",
+        "build",
+        "deploy-qa",
+      ]);
+      assert.match(
+        release["deploy-staging"].if,
+        /needs.deploy-qa.result == 'success'/,
+      );
+      for (const name of ["qa", "staging", "production"]) {
+        const job = (name === "production" ? finish : release)[
+          `deploy-${name}`
+        ];
+        assert.equal(
+          job.uses,
+          "./.github/workflows/deploy-cloudflare-worker.yml",
+        );
+        assert.deepEqual(job.permissions, { contents: "write" });
+        assert.equal(job.secrets, undefined);
+        assert.match(job.if, /needs.claim.outputs.claimed == 'true'/);
+        assert.match(
+          job.if,
+          /fromJSON\(inputs.plan\).deploy.kind == 'cloudflare-worker'/,
+        );
+        assert.equal(job.with.environment, name);
+        assert.equal(
+          job.with.tag,
+          `\${{ fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).deploy.release_unit] }}`,
+        );
+        assert.equal(
+          job.with["draft-tag"],
+          `\${{ fromJSON(inputs.plan).targets['github-release'] && fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).targets['github-release'].release_unit] || inputs.release }}`,
+        );
+        assert.equal(
+          job.with.staged,
+          service && name === "production"
+            ? `\${{ inputs.staged }}`
+            : `\${{ needs.build.outputs.staged }}`,
+        );
+      }
+      if (service) {
+        assert.equal(release["deploy-production"], undefined);
+        assert.equal(finish["deploy-staging"], undefined);
+        assert.equal(production.needs, "claim");
+        const request = release["request-approval"];
+        assert.ok(request.needs.includes("deploy-staging"));
+        assert.match(
+          request.if,
+          /!fromJSON\(inputs.plan\).deploy \|\| needs.deploy-staging.result == 'success'/,
+        );
+      } else {
+        assert.deepEqual(production.needs, [
+          "claim",
+          "build",
+          "deploy-staging",
+        ]);
+        assert.match(production.if, /needs.deploy-staging.result == 'success'/);
+        assert.equal(release["request-approval"], undefined);
+      }
+      if (path === "github-environment") {
+        assert.equal(release.approve.environment, "production");
+        assert.match(release.approve.if, /&& !fromJSON\(inputs.plan\).deploy$/);
+        assert.equal(
+          release.claim.steps.at(-1).env.APPROVAL_ENVIRONMENT,
+          "production",
+        );
+        assert.match(
+          rendered.text(".github/workflows/version.yml"),
+          /approval-environment: "production"/,
+        );
+      } else assert.equal(release.approve, undefined);
+      for (const id of [
+        ...intentionalAnswers.targets.map((t) => `publish-${t}`),
+        "hook-docs",
+        "announce",
+        "end",
+      ]) {
+        const job = finish[id];
+        assert.ok(job.needs.includes("deploy-production"), id);
+        assert.match(job.if, /needs.deploy-production.result == 'success'/);
+        if (path === "github-environment") {
+          assert.ok(job.needs.includes("approve"));
+          assert.match(
+            job.if,
+            /!fromJSON\(inputs.plan\).deploy && needs.approve.result == 'success'/,
+          );
+        } else
+          assert.match(
+            job.if,
+            /!fromJSON\(inputs.plan\).deploy \|\| needs.deploy-production/,
+          );
+      }
+    });
+  }
+  test("the service receives both archives for a deploy-only release and refuses a missing staged output", async () => {
+    const rendered = renderApproval({
+      targets: [],
+      announce: false,
+      approval: true,
+      approval_path: "service",
+      cloudflare_worker: true,
+      cloudflare_worker_unit: "intentional-docs",
+      cloudflare_worker_verify: "./verify",
+    });
+    const request = workflowOf(rendered, "release.yml").jobs[
+      "request-approval"
+    ];
+    const plan = {
+      ...rendered.read(".github/intentional/plan.json"),
+      units: [
+        { id: "intentional", version: "1.0.0", tag: "1.0.0" },
+        {
+          id: "intentional-docs",
+          version: "1.2.0",
+          tag: "intentional-docs@1.2.0",
+        },
+      ],
+    };
+    const staged = {
+      targets: {
+        "cloudflare-worker": {
+          files: plan.environments.map((e) => ({
+            name: `cloudflare-worker-${e}.tar.gz`,
+            sha256: sha256(e),
+          })),
+        },
+      },
+    };
+    const harness = await createMockApprovalHarness();
+    try {
+      const submit = (STAGED) =>
+        runAsync("bash", ["-ec", request.steps[0].run], {
+          env: {
+            NODE_OPTIONS: `--import=${harness.preloadFile}`,
+            ACTIONS_ID_TOKEN_REQUEST_URL: `${harness.baseUrl}/oidc`,
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gh-actions-oidc-bearer",
+            RELEASE: "1.0.0",
+            PLAN: JSON.stringify(plan),
+            COMMIT: "a".repeat(40),
+            STAGED,
+          },
+        });
+      const missing = await submit("");
+      assert.equal(missing.status, 1);
+      assert.match(missing.stdout, /Missing required staged output/);
+      const sent = await submit(JSON.stringify(staged));
+      assert.equal(sent.status, 0, sent.stdout + sent.stderr);
+      const { body } = harness.requests.find(
+        (r) => r.pathname === "/v1/approvals",
+      );
+      assertSchema("approval-request", body);
+      assert.deepEqual(body.plan, plan);
+      assert.deepEqual(body.staged, staged);
+    } finally {
+      await harness.close();
+    }
+  });
+});
