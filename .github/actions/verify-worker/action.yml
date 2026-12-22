@@ -25,9 +25,10 @@ runs:
           production) host=release.intentional.foo ;;
           *) echo "Unknown environment: $ENVIRONMENT" >&2; exit 1 ;;
         esac
-        # Allow time for the new version to reach the edge.
+        # Allow about five minutes for first-deploy DNS, TLS and Worker propagation.
         body="$RUNNER_TEMP/health.json"
-        for attempt in {1..6}; do
+        attempts=30
+        for ((attempt = 1; attempt <= attempts; attempt++)); do
           if code=$(curl -sS --max-time 10 -o "$body" -w "%{http_code}" "https://$host/health") &&
             [[ "$code" == 200 ]] &&
             jq -e --arg version "$VERSION" --arg tag "$TAG" \
@@ -35,6 +36,6 @@ runs:
             exit 0
           fi
           echo "Attempt $attempt: $host did not serve $TAG ($VERSION)" >&2
-          sleep 5
+          if ((attempt < attempts)); then sleep 10; fi
         done
         exit 1

@@ -1649,7 +1649,9 @@ describe("ordered Worker deployment", () => {
           "./.github/workflows/deploy-cloudflare-worker.yml",
         );
         assert.deepEqual(job.permissions, { contents: "write" });
-        assert.equal(job.secrets, undefined);
+        assert.deepEqual(job.secrets, {
+          CLOUDFLARE_API_TOKEN: `\${{ secrets.CLOUDFLARE_API_TOKEN }}`,
+        });
         assert.match(job.if, /needs.claim.outputs.claimed == 'true'/);
         assert.match(
           job.if,

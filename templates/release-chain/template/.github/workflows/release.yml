@@ -126,7 +126,9 @@ jobs:
       environment: {{ destination | tojson }}{% raw %}
       tag: ${{ fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).deploy.release_unit] }}
       draft-tag: ${{ fromJSON(inputs.plan).targets['github-release'] && fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).targets['github-release'].release_unit] || inputs.release }}
-      staged: ${{ needs.build.outputs.staged }}{% endraw %}
+      staged: ${{ needs.build.outputs.staged }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}{% endraw %}
 {%- set previous.job = "deploy-" ~ destination %}
 {%- endfor %}
 {%- if service %}

@@ -789,7 +789,7 @@ messages:
     {%- if cloudflare_worker_d1 %}
     - Configure D1 bindings {{ cloudflare_worker_d1 }} in every environment with database IDs and migration directories (default migrations). Migrations run in this order before upload and must work with the previous Worker.
     {%- endif %}
-    - Create a GitHub environment for each of {{ environments }} on a plan supporting environment secrets. Allow all release dispatch tags, including other units' tags. Set environment secret CLOUDFLARE_API_TOKEN and variable CLOUDFLARE_ACCOUNT_ID in each. Scope tokens to the destination account for Worker deployment and version reads, Workers Scripts Write and any D1, route and custom domain edits.
+    - Create a GitHub environment for each of {{ environments }} on a plan supporting environment secrets. Allow all release dispatch tags, including other units' tags. Set environment secret CLOUDFLARE_API_TOKEN and variable CLOUDFLARE_ACCOUNT_ID in each. Scope tokens to the destination account for Worker deployment and version reads, Workers Scripts Write and any D1, route and custom domain edits. Grant Account › Secrets Store › Edit when the Worker binds Secrets Store secrets.
     - Leave pre-production environments without required reviewers.{% if not approval or approval_path == 'service' %} Leave production without required reviewers too.{% endif %}
     {%- endif %}
     - If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.{% if cloudflare_worker %} Renovate must also ignore .github/intentional/wrangler/ so the template can update Wrangler and its parsers together. Extending .github/intentional/renovate applies this exclusion automatically.{% endif %}

@@ -1537,7 +1537,7 @@ describe("Worker interview", () => {
       "DB DB2",
       "CLOUDFLARE_API_TOKEN",
       "CLOUDFLARE_ACCOUNT_ID",
-      "Secrets Store",
+      "Account › Secrets Store › Edit",
       "dispatch tags",
       "production without required reviewers",
     ])

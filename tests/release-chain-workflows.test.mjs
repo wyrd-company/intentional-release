@@ -1316,6 +1316,37 @@ describe("the secrets the rendered workflows pass", () => {
     });
   });
 
+  for (const path of [null, "github-environment", "service"]) {
+    test(`pass only the environment token to each Worker deployment with ${path ?? "no"} approval`, () => {
+      const rendered = renderIntentional({
+        targets: [],
+        announce: false,
+        cloudflare_worker: true,
+        cloudflare_worker_verify: "./verify",
+        approval: path !== null,
+        ...(path && { approval_path: path }),
+      });
+      const production = path === "service" ? "promote.yml" : "release.yml";
+      assert.deepEqual(secretsPassed(rendered), {
+        inherit: [],
+        named: {
+          "release.yml deploy-staging": ["CLOUDFLARE_API_TOKEN"],
+          [`${production} deploy-production`]: ["CLOUDFLARE_API_TOKEN"],
+        },
+      });
+      actionlint(rendered.target);
+      editYaml(
+        rendered,
+        `.github/workflows/${production}`,
+        "del(.jobs.deploy-production.secrets)",
+      );
+      assert.throws(
+        () => actionlint(rendered.target),
+        /secret "CLOUDFLARE_API_TOKEN" is required/,
+      );
+    });
+  }
+
   test("are passed by name to Homebrew and the announcement", () => {
     assert.deepEqual(
       secretsPassed(
@@ -1390,7 +1421,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "9f001deff0defc0f576f8143df1c14e87183fc1b6cdfcf7781b42c13bc784233",
+    "69326fe667c37acff285bd89ff8f5f960613d781bd7560eb40ee1fe12126123b",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1464,9 +1495,9 @@ const reviewedTemplate = {
   "template/.github/workflows/build.yml":
     "8acdd692ea9de15a665e8e2126f5f8029a13978eb608df0543d3619da24ef07b",
   "template/.github/workflows/release.yml":
-    "ae3b9f36ff19b1cbb21d3f5a1d743d6f883ac8151251574d0ec041762e3ea84f",
+    "c23caf889afcc199e06fddf699f7404dde6695bb96302bce75c6a5421da00eb6",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "cb2b62c6c9cd319484bd16d75caa0557202ae947ab0e862271691fc065aa93e0",
+    "a9a12f49d9b74ae67b54dad29a571e5bc9bdf948a7cbdc4d1dbccbe9b74de577",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "98fd07761e66fa38fa66f3ef8fcc4768edb4c7b176b913bc3df62e47f9ca72ec",
   "template/.github/workflows/abandon.yml":
@@ -1516,7 +1547,7 @@ const reviewedTemplate = {
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/package.json":
     "e888f1339d01ec656294b6720c0be3ee8ed6ea06c8e7280c072fa5862daff665",
   "template/.github/workflows/{% if cloudflare_worker %}deploy-cloudflare-worker.yml{% endif %}":
-    "2dfee5d11fd3ad27d02e0895992d226892d7aefbd9d1f1f7fd7dbc3b8546a390",
+    "0bc49c484baf1250eb2132d243d7cec6103cef4fcf3983f4051e1f31402d2b17",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
