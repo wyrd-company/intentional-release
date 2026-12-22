@@ -1476,6 +1476,40 @@ describe("Worker interview", () => {
     cloudflare_worker_unit: "intentional-docs",
     cloudflare_worker_verify: "./verify",
   });
+  test("Renovate leaves the Worker toolchain to the release template", () => {
+    const path = ".github/intentional/renovate.json";
+    const plain = applied(withModel(intentionalAnswers));
+    const deployed = applied(worker);
+    const cliRules = plain.read(path).packageRules;
+    assert.equal(cliRules.length, 1);
+    const rules = deployed.read(path).packageRules;
+    assert.equal(rules.length, 2);
+    assert.deepEqual(rules[0], cliRules[0]);
+    assert.deepEqual(rules.at(-1).matchFileNames, [
+      ".github/intentional/wrangler/**",
+    ]);
+    assert.equal(rules.at(-1).enabled, false);
+    const setup = setupList(deployed.result).join("\n");
+    assert.match(
+      setup,
+      /Renovate.*ignore \.github\/intentional\/wrangler\/.*\.github\/intentional\/renovate/,
+    );
+    assert.doesNotMatch(setupList(plain.result).join("\n"), /wrangler/);
+  });
+  test("Renovate excludes the toolchain in the template source", () => {
+    const config = JSON.parse(
+      readFileSync(new URL("../renovate.json", import.meta.url), "utf8"),
+    );
+    assert.ok(
+      config.packageRules.some(
+        (rule) =>
+          rule.enabled === false &&
+          rule.matchFileNames?.includes(
+            "templates/release-chain/template/.github/intentional/**",
+          ),
+      ),
+    );
+  });
   test("deploy-only plans keep deployment order independent of publishers", () => {
     const result = applied({
       ...worker,

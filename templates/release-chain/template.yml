@@ -792,7 +792,7 @@ messages:
     - Create a GitHub environment for each of {{ environments }} on a plan supporting environment secrets. Allow all release dispatch tags, including other units' tags. Set environment secret CLOUDFLARE_API_TOKEN and variable CLOUDFLARE_ACCOUNT_ID in each. Scope tokens to the destination account for Worker deployment and version reads, Workers Scripts Write and any D1, route and custom domain edits.
     - Leave pre-production environments without required reviewers.{% if not approval or approval_path == 'service' %} Leave production without required reviewers too.{% endif %}
     {%- endif %}
-    - If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.
+    - If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.{% if cloudflare_worker %} Renovate must also ignore .github/intentional/wrangler/ so the template can update Wrangler and its parsers together. Extending .github/intentional/renovate applies this exclusion automatically.{% endif %}
     {%- if 'github-release' in targets %}
     - Add the action {{ github_release_recipe }}, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. build.yml runs it for each of {{ github_release_builds | map('split', ' ') | map('first') | join(', ') }}.
     {%- if github_release_rehearse %}

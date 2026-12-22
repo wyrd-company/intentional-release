@@ -1390,7 +1390,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "5df87c4c546d901ea7924cf62a11981a2dd03f6b6066a29eaa12d2b7197f0d61",
+    "9f001deff0defc0f576f8143df1c14e87183fc1b6cdfcf7781b42c13bc784233",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1454,7 +1454,7 @@ const reviewedTemplate = {
   "template/.github/intentional/plan.json":
     "5e6c4bbfbe991902f5971fbb9c50ccd7803a38ea8f5d7a338f9fabbb80c611f3",
   "template/.github/intentional/renovate.json":
-    "0a95448e84151ddb9c9d99931891b80ec424e4113075334bda1b9e4925e6e645",
+    "a6d265fec950dfa1ab0198c358a77ff4fb13d25e5c36341dfc0a387f87ac04a7",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
     "94c812cac0f7c1b38984a9fe9d57c53290ef5dcc7a22b850985301a0b030e0da",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
