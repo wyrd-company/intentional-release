@@ -208,7 +208,8 @@ async function startUpstreamMock() {
 }
 
 async function startWorker(upstreamBaseUrl, allowedAccounts = String(ownerId)) {
-  const config = structuredClone(wranglerConfig);
+  const { env, ...shared } = structuredClone(wranglerConfig);
+  const config = { ...shared, ...env.production };
   delete config.secrets_store_secrets;
   delete config.routes;
   config.main = "tests/fixtures/approval-github-worker.mjs";

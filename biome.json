@@ -9,6 +9,8 @@
       "!.rumdl_cache",
       "!.ryl_cache",
       "!.intentional/release-model.json",
+      "!.toha.json",
+      "!.github/intentional/plan.json",
       "!templates/release-chain/template/**/*.json",
       "!**/*.md",
       "!**/*.yaml",
