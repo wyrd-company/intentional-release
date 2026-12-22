@@ -1,0 +1,8 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+    - release-workflow-templates
+title: Deployment environment
+description: >-
+  One named destination in the order a deploy target visits. The name selects both the GitHub environment that supplies its credentials and the Wrangler environment that identifies its Worker and bindings.

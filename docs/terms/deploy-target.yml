@@ -1,0 +1,8 @@
+$schema: https://refinery.systems/ontology/term
+relationships:
+  references:
+    - release-orchestration
+    - release-workflow-templates
+title: Deploy target
+description: >-
+  The application a release unit puts into service in each deployment environment. The cloudflare-worker target deploys one Worker and verifies it live.
