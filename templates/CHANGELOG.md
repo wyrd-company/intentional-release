@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.4.1
+
+### Fixes
+
+- Allow larger npm packages through the local registry smoke test.
+
 ## 0.4.0
 
 ### Breaking
