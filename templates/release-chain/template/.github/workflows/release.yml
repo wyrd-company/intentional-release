@@ -60,7 +60,7 @@ jobs:
         if: steps.claim.outputs.claimed == 'true'
         env:{% raw %}
           GH_TOKEN: ${{ github.token }}{% endraw %}
-          APPROVAL_ENVIRONMENT: {{ approval_environment | tojson }}
+          APPROVAL_ENVIRONMENT: {{ ('production' if cloudflare_worker else approval_environment) | tojson }}
         run: bash .github/actions/intentional-release/release/check-environment.sh "$APPROVAL_ENVIRONMENT"
 {%- endif %}
 
@@ -110,13 +110,35 @@ jobs:
       step: {{ ("smoked:" ~ target.name) | tojson }}{% raw %}
       staged: ${{ needs.build.outputs.staged }}{% endraw %}
 {%- endfor %}
-{%- if approval and approval_path == 'service' %}
+{%- set service = approval and approval_path == 'service' %}
+{%- set previous = namespace(job="") %}
+{%- for destination in destinations if not service or destination != "production" %}
+
+  deploy-{{ destination }}:
+    needs: [{{ (["claim", "build"] + ([previous.job] if previous.job else jobs.smoke)) | join(", ") }}]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).deploy.kind == 'cloudflare-worker'{% if previous.job %} && needs.{{ previous.job }}.result == 'success'{% endif %}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/deploy-cloudflare-worker.yml
+    with:
+      environment: {{ destination | tojson }}{% raw %}
+      tag: ${{ fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).deploy.release_unit] }}
+      draft-tag: ${{ fromJSON(inputs.plan).targets['github-release'] && fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).targets['github-release'].release_unit] || inputs.release }}
+      staged: ${{ needs.build.outputs.staged }}{% endraw %}
+{%- set previous.job = "deploy-" ~ destination %}
+{%- endfor %}
+{%- if service %}
 
   request-approval:
     name: Request production approval
-    needs: [{{ (["claim", "build"] + jobs.smoke) | join(", ") }}]
+    needs: [{{ (["claim", "build"] + jobs.smoke + ([previous.job] if previous.job else [])) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}
+{%- if cloudflare_worker %} &&
+      (!fromJSON(inputs.plan).deploy || needs.{{ previous.job }}.result == 'success')
+{%- endif %}
     runs-on: ubuntu-latest
     permissions:
       id-token: write # authenticates this workflow run to the Intentional Release approval service
@@ -224,7 +246,7 @@ jobs:
             } catch (error) {
               throw new Error(`Could not parse plan JSON: ${error.message}`);
             }
-            const needsStaged = Object.values(plan?.targets ?? {}).some(
+            const needsStaged = {% endraw %}{% if cloudflare_worker %}plan.deploy || {% endif %}{% raw %}Object.values(plan?.targets ?? {}).some(
               (target) => target?.kind !== "github-action-major-tag",
             );
             let staged;
@@ -299,14 +321,23 @@ jobs:
           EOF{% endraw %}
 {%- else %}
 {%- set gate = ["approve"] if (approval and approval_path == 'github-environment') else [] %}
+{%- set ready = "" %}
+{%- if cloudflare_worker %}
+{%- set gate = gate + ["deploy-production"] %}
+{%- if approval %}
+{%- set ready = " && ((fromJSON(inputs.plan).deploy && needs.deploy-production.result == 'success') || (!fromJSON(inputs.plan).deploy && needs.approve.result == 'success'))" %}
+{%- else %}
+{%- set ready = " && (!fromJSON(inputs.plan).deploy || needs.deploy-production.result == 'success')" %}
+{%- endif %}
+{%- endif %}
 {%- if approval and approval_path == 'github-environment' %}
 
   approve:
     name: Approve production
     needs: [{{ (["claim", "build"] + jobs.smoke) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}
-    environment: {{ approval_environment | tojson }}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{% if cloudflare_worker %} && !fromJSON(inputs.plan).deploy{% endif %}
+    environment: {{ ('production' if cloudflare_worker else approval_environment) | tojson }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -324,7 +355,7 @@ jobs:
   publish-{{ target.name }}:
     needs: [{{ (["claim", "build"] + jobs.smoke + gate + follows.jobs) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}{% raw %} &&
       {% endraw %}fromJSON(inputs.plan).targets[{{ target.name | tojson | replace('"', "'") }}].kind == {{ target.kind | tojson | replace('"', "'") }}
     permissions:
 {%- if target.kind == "crates-io" %}
@@ -373,7 +404,7 @@ jobs:
   {{ id }}:
     needs: [{{ (["claim", "build"] + jobs.smoke + gate + followed.jobs) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}{% raw %} &&
       {% endraw %}fromJSON(inputs.plan).hooks[{{ name | tojson | replace('"', "'") }}].release_unit == {{ parts[2] | tojson | replace('"', "'") }}
     permissions:
 {%- for permission in permissions %}
@@ -396,7 +427,7 @@ jobs:
   announce:
     needs: [{{ (["claim", "build"] + jobs.smoke + gate + jobs.publish + jobs.hook) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}
     permissions:
       contents: read
     uses: ./.github/workflows/announce.yml
@@ -410,7 +441,7 @@ jobs:
     name: End the release
     needs: [{{ (["claim", "build"] + jobs.smoke + gate + jobs.publish + jobs.hook + (["announce"] if announce else [])) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # deletes the in-flight mark and the release's claim

@@ -1467,3 +1467,103 @@ describe("approval paths in the interview", () => {
     }
   });
 });
+
+describe("Worker interview", () => {
+  const worker = withModel({
+    targets: [],
+    announce: false,
+    cloudflare_worker: true,
+    cloudflare_worker_unit: "intentional-docs",
+    cloudflare_worker_verify: "./verify",
+  });
+  test("deploy-only plans keep deployment order independent of publishers", () => {
+    const result = applied({
+      ...worker,
+      environments: "test staging production",
+      cloudflare_worker_config: "site/wrangler.jsonc",
+      cloudflare_worker_build: "owner/setup@main",
+      cloudflare_worker_d1: "DB DB2",
+    });
+    const plan = result.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(intentionalModel.release_units));
+    assert.deepEqual(plan.targets, {});
+    assert.deepEqual(plan.deploy, {
+      kind: "cloudflare-worker",
+      release_unit: "intentional-docs",
+    });
+    assert.deepEqual(plan.environments, ["test", "staging", "production"]);
+    assert.ok(!filesIn(result.target).includes(".github/workflows/smoke.yml"));
+    const setup = setupList(result.result).join("\n");
+    for (const phrase of [
+      "test staging production",
+      "site/wrangler.jsonc",
+      "owner/setup@main",
+      "./verify",
+      "version-id",
+      "DB DB2",
+      "CLOUDFLARE_API_TOKEN",
+      "CLOUDFLARE_ACCOUNT_ID",
+      "Secrets Store",
+      "dispatch tags",
+      "production without required reviewers",
+    ])
+      assert.ok(setup.includes(phrase), phrase);
+  });
+  test("validates configuration, deployment order, recipes and migration bindings", () => {
+    for (const [key, values] of Object.entries({
+      cloudflare_worker_config: [
+        "../wrangler.json",
+        "/wrangler.toml",
+        "foo//wrangler.jsonc",
+        "a/./wrangler.json",
+        "C:/wrangler.json",
+        "sub\\wrangler.json",
+        "config.json",
+      ],
+      environments: [
+        "production",
+        "production staging",
+        "production staging production",
+        "staging staging production",
+        "Prod production",
+        "qa_us production",
+        `${"x".repeat(64)} production`,
+      ],
+      cloudflare_worker_build: ["../bad"],
+      cloudflare_worker_verify: ["", "org/action"],
+      cloudflare_worker_d1: ["DB DB", "a-b", "3DB"],
+    }))
+      for (const value of values)
+        assert.notEqual(
+          render({ ...worker, [key]: value }).result.status,
+          "applied",
+          key + value,
+        );
+    const defaults = applied({
+      ...worker,
+      cloudflare_worker_build: "",
+      cloudflare_worker_d1: "",
+    });
+    assert.deepEqual(
+      defaults.read(".github/intentional/plan.json").environments,
+      ["staging", "production"],
+    );
+  });
+  test("reserves one workflow slot and file only when deploying", () => {
+    const hooks = Array.from(
+      { length: 40 },
+      (_, i) => `h${i} h${i}.yml intentional`,
+    );
+    applied({ ...worker, hooks: hooks.slice(1) });
+    assert.match(
+      JSON.stringify(render({ ...worker, hooks }).result),
+      /at most 39/,
+    );
+    hooks[0] = "other deploy-cloudflare-worker.yml intentional";
+    assert.match(
+      JSON.stringify(render({ ...worker, hooks: hooks.slice(0, 1) }).result),
+      /workflow the template writes/,
+    );
+    applied(withModel({ hooks, targets: [] }));
+  });
+});

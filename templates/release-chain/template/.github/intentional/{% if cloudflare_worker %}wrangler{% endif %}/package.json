@@ -1,0 +1,9 @@
+{
+  "name": "intentional-worker-tools",
+  "private": true,
+  "dependencies": {
+    "wrangler": "4.176.0",
+    "jsonc-parser": "3.2.0",
+    "smol-toml": "1.9.0"
+  }
+}

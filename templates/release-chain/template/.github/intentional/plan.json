@@ -23,9 +23,15 @@
 {%- endfor %}
   },
 {%- endif %}
-  "environments": {{ environments | tojson }},
+{%- if cloudflare_worker %}
+  "deploy": {"kind": "cloudflare-worker", "release_unit": {{ cloudflare_worker_unit | tojson }}},
+{%- endif %}
+  "environments": {{ destinations | tojson }},
   "workflows": {
     "built": "build.yml"
+{%- for destination in destinations %},
+    "deployed:{{ destination }}": "deploy-cloudflare-worker.yml"
+{%- endfor %}
 {%- for target in plan_targets %},
     {{ ("smoked:" ~ target.name) | tojson }}: "smoke.yml"
 {%- endfor %}

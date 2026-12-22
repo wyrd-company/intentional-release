@@ -60,6 +60,25 @@ jobs:
           PLAN: ${{ inputs.plan }}
           COMMIT: ${{ inputs.commit }}{% endraw %}
         run: bash .github/actions/intentional-release/release/claim.sh "$RELEASE" "$PLAN" promote
+{%- set ready = "" %}
+{%- set gate = [] %}
+{%- if cloudflare_worker %}
+{%- set gate = ["deploy-production"] %}
+{%- set ready = " && (!fromJSON(inputs.plan).deploy || needs.deploy-production.result == 'success')" %}
+
+  deploy-production:
+    needs: claim
+    if: >-
+      needs.claim.outputs.claimed == 'true' && fromJSON(inputs.plan).deploy.kind == 'cloudflare-worker'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/deploy-cloudflare-worker.yml
+    with:
+      environment: production{% raw %}
+      tag: ${{ fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).deploy.release_unit] }}
+      draft-tag: ${{ fromJSON(inputs.plan).targets['github-release'] && fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).targets['github-release'].release_unit] || inputs.release }}
+      staged: ${{ inputs.staged }}{% endraw %}
+{%- endif %}
 {%- set jobs = namespace(publish=[], hook=[]) %}
 {%- for target in plan_targets %}
 {%- set jobs.publish = jobs.publish + ["publish-" ~ target.name] %}
@@ -71,9 +90,9 @@ jobs:
 {%- endfor %}
 
   publish-{{ target.name }}:
-    needs: [{{ (["claim"] + follows.jobs) | join(", ") }}]
+    needs: [{{ (["claim"] + gate + follows.jobs) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' &&
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}{{ ready }}{% raw %} &&
       {% endraw %}fromJSON(inputs.plan).targets[{{ target.name | tojson | replace('"', "'") }}].kind == {{ target.kind | tojson | replace('"', "'") }}
     permissions:
 {%- if target.kind == "crates-io" %}
@@ -120,9 +139,9 @@ jobs:
 {%- set hook_secrets = ((parts | select("startingwith", "secrets=") | first) or "secrets=")[8:] | split(",") | reject("eq", "") | map("upper") | list %}
 
   {{ id }}:
-    needs: [{{ (["claim"] + followed.jobs) | join(", ") }}]
+    needs: [{{ (["claim"] + gate + followed.jobs) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' &&
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}{{ ready }}{% raw %} &&
       {% endraw %}fromJSON(inputs.plan).hooks[{{ name | tojson | replace('"', "'") }}].release_unit == {{ parts[2] | tojson | replace('"', "'") }}
     permissions:
 {%- for permission in permissions %}
@@ -143,9 +162,9 @@ jobs:
 {%- if announce %}
 
   announce:
-    needs: [{{ (["claim"] + jobs.publish + jobs.hook) | join(", ") }}]
+    needs: [{{ (["claim"] + gate + jobs.publish + jobs.hook) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}{{ ready }}
     permissions:
       contents: read
     uses: ./.github/workflows/announce.yml
@@ -157,9 +176,9 @@ jobs:
 
   end:
     name: End the release
-    needs: [{{ (["claim"] + jobs.publish + jobs.hook + (["announce"] if announce else [])) | join(", ") }}]
+    needs: [{{ (["claim"] + gate + jobs.publish + jobs.hook + (["announce"] if announce else [])) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}{{ ready }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # deletes the in-flight mark, claim and promotion claim

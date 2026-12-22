@@ -71,7 +71,7 @@ jobs:
           after-apply: {{ after_apply | tojson }}
 {%- endif %}
 {%- if approval and approval_path == 'github-environment' %}
-          approval-environment: {{ approval_environment | tojson }}
+          approval-environment: {{ ('production' if cloudflare_worker else approval_environment) | tojson }}
 {%- endif %}
 {%- if approval and approval_path == 'service' %}
           hooks-caller: promote.yml

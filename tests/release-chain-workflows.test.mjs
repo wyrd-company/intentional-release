@@ -1390,7 +1390,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "8806b59821f525c615060950f5cda80e3c520a826e41d7fd88f430a55e295459",
+    "5df87c4c546d901ea7924cf62a11981a2dd03f6b6066a29eaa12d2b7197f0d61",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1428,7 +1428,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/cut/action.yml":
     "d571ce9582a26381334eb834568e23b769b7ce1ce20cf2f0d7c91f176f9a614c",
   "template/.github/actions/intentional-release/cut/cut.sh":
-    "c2921ba0cf7458bf56e16bec0dbcb379e30846f9bc95b2977ff4cd43e594e715",
+    "5f16f2da87b39b1c25007b549c4fc179edfd62f50716599de34ef55694e6d30f",
   "template/.github/actions/intentional-release/cut/hooks.sh":
     "9a1f68118f9232511d89ce83b03623fe7fae1a61c23cb67c58657f5f214fb1e2",
   "template/.github/actions/intentional-release/standalone-refs.sh":
@@ -1446,13 +1446,13 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/service.mjs":
     "69039f3b534a59d10c079f6a07bed70a90a0a499ce60ab2dc34fba6ff7bdd37e",
   "template/.github/actions/intentional-release/staged/check-draft.sh":
-    "12fa2d8b7c185f047457d93d5c8f1e6645521bc500490d7149d1fc4cc3effbc6",
+    "09976e9b230ece06800061beae5cfbd37499ba29529676f5eaeaefb7662bc9be",
   "template/.github/actions/intentional-release/staged/check-files.sh":
     "7456e379febc0b3f9c540880c454b4db3c7e73a79d9360233c45114b647bf9d1",
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/intentional/plan.json":
-    "1714757bd83ab8fea519f64b423218bf32c4cf7180c7a206355f731a03488414",
+    "5e6c4bbfbe991902f5971fbb9c50ccd7803a38ea8f5d7a338f9fabbb80c611f3",
   "template/.github/intentional/renovate.json":
     "0a95448e84151ddb9c9d99931891b80ec424e4113075334bda1b9e4925e6e645",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
@@ -1460,13 +1460,13 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/workflows/version.yml":
-    "dbb61d340a408afb67d6ca70888fe1a8a0259db90e8a59ea34534392210d7cfb",
+    "23966ff47e4454e7cd6a3bd6427f4780005903e76dab3c480903a7fb85e88511",
   "template/.github/workflows/build.yml":
-    "1ba45ecc23e6eb950d59a0790f37acfdf2d4b24635daed1ba2007c37988a51eb",
+    "8acdd692ea9de15a665e8e2126f5f8029a13978eb608df0543d3619da24ef07b",
   "template/.github/workflows/release.yml":
-    "836c1d328730ceed00aa97f1db54155ca6dba293440c60f0f366965842b7caec",
+    "ae3b9f36ff19b1cbb21d3f5a1d743d6f883ac8151251574d0ec041762e3ea84f",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "8d7b3aae9dc48b1ff2c756a1897cc4a4a3a2ef35ad160e8995837a7d039135bd",
+    "cb2b62c6c9cd319484bd16d75caa0557202ae947ab0e862271691fc065aa93e0",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "98fd07761e66fa38fa66f3ef8fcc4768edb4c7b176b913bc3df62e47f9ca72ec",
   "template/.github/workflows/abandon.yml":
@@ -1503,6 +1503,20 @@ const reviewedTemplate = {
     "89a1c1fc58efd76b75da33739e4409d60657e41c1be3f598d65a388949b5623e",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
     "f3bfa203468c483a1e9595da6ee842b0029dcdeda4ac3dc3de6813d0202c51e0",
+  "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/build.mjs":
+    "653fbc2ae9fa43b524a96da35644fa17a1e4aa4fe61acd450d7b27a8a6d8b4f4",
+  "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/check.mjs":
+    "9faf6f04070d5e315e87d3e43dd2cb5144c6da70ab089f3b999fa933dc849737",
+  "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/deploy.mjs":
+    "365687588e07bea83946f31a1222894023cbf254f4f7413bd49e00aaf506e227",
+  "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/install.sh":
+    "71db14bfabd2c2618bff4f942444b77a99cbbdaa4039f01dd39ae0f6122e0b9d",
+  "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/package-lock.json":
+    "501148cd32d0c2984ed2dba24e334e9d37194326a73c41f77b67c72806414dd1",
+  "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/package.json":
+    "e888f1339d01ec656294b6720c0be3ee8ed6ea06c8e7280c072fa5862daff665",
+  "template/.github/workflows/{% if cloudflare_worker %}deploy-cloudflare-worker.yml{% endif %}":
+    "2dfee5d11fd3ad27d02e0895992d226892d7aefbd9d1f1f7fd7dbc3b8546a390",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -2037,6 +2051,7 @@ release-units:
 
 let repositories = 0;
 const repository = ({
+  workerUnit,
   githubReleaseUnit = "app",
   githubActionUnit,
   targets = ["github-release", "npm"],
@@ -2071,6 +2086,11 @@ const repository = ({
       github_release_archives: [],
       github_release_builds: ["linux ubuntu-latest"],
       github_release_unit: githubReleaseUnit,
+      ...(workerUnit && {
+        cloudflare_worker: true,
+        cloudflare_worker_unit: workerUnit,
+        cloudflare_worker_verify: "./verify",
+      }),
       npm_from_release: true,
       ci_workflow: "CI",
       requires_pull_requests: requiresPullRequests,
@@ -4368,6 +4388,24 @@ describe("the hook check before a release is tagged", () => {
       /land the fix with an intent for a release unit this release carries/,
     );
   });
+});
+
+test("the cut keeps deployment steps only when it carries the Worker unit", () => {
+  const repo = repository({ workerUnit: "app-docs" });
+  repo.change("app", "patch", "Ship app.");
+  const app = repo.cut("direct");
+  assert.equal(app.status, 0, app.stdout + app.stderr);
+  const skipped = releasePlan(app.outputs);
+  assert.equal(skipped.deploy, undefined);
+  assert.deepEqual(skipped.environments, []);
+  ok("git", ["update-ref", "-d", inFlightRef], { cwd: repo.origin });
+  repo.change("app-docs", "patch", "Ship docs.");
+  const docs = repo.cut("direct");
+  assert.equal(docs.status, 0, docs.stdout + docs.stderr);
+  const carried = releasePlan(docs.outputs);
+  assert.equal(carried.deploy.release_unit, "app-docs");
+  assert.deepEqual(carried.targets, {});
+  assert.deepEqual(carried.environments, ["staging", "production"]);
 });
 
 describe("the cut with release hooks", () => {
