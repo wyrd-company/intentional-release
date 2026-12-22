@@ -210,11 +210,12 @@ describe("release chain template", () => {
       /formula path/,
     );
 
+    // The approval schema checks the wire type before render-specific rules.
     const badEnvs = structuredClone(plan);
     badEnvs.environments = null;
     assert.throws(
       () => assertValidPlan(badEnvs, units),
-      /environments must be an array/,
+      /data\/environments must be array/,
     );
   });
 

@@ -1,4 +1,4 @@
-import type { ApprovalRecord, StagedFiles } from "../types.ts";
+import type { ApprovalRecord, Plan, StagedFiles } from "../types.ts";
 
 export const RELEASE_CHECK_NAME = "Intentional Release";
 const MAX_CHECK_TEXT_CHARS = 65_000;
@@ -109,6 +109,29 @@ export function buildCheckRunPayload(
   ];
 
   if (approval.state === "waiting") {
+    const plan = JSON.parse(approval.planJson) as Plan;
+    let readiness = "passed smoke testing";
+    let deploymentDetails: string[] = [];
+    const { deploy } = plan;
+    if (deploy) {
+      const workerUnit = plan.units.find(
+        ({ id }) => id === deploy.release_unit,
+      );
+      const verified = plan.environments.slice(0, -1).map(markdown).join(", ");
+      const production = markdown(
+        plan.environments[plan.environments.length - 1],
+      );
+      readiness = Object.keys(plan.targets).length
+        ? "passed smoke testing and pre-production deployment verification"
+        : "passed pre-production deployment verification";
+      deploymentDetails = [
+        "",
+        "### Cloudflare Worker deployment",
+        `- Worker unit: ${markdown(deploy.release_unit)} · Tag: ${markdown(workerUnit?.tag ?? "")}`,
+        `- Verified environments: ${verified}`,
+        `- Pending environment: ${production}`,
+      ];
+    }
     return {
       name: RELEASE_CHECK_NAME,
       head_sha: approval.sha,
@@ -116,10 +139,11 @@ export function buildCheckRunPayload(
       conclusion: "action_required",
       output: {
         title: "Waiting for production approval",
-        summary: `Release ${release} passed smoke testing and is waiting for approval before production. Review [build run ${approval.buildRunId}](${buildRunUrl}) and the staged files below, then press **Approve production** or **Abandon**.`,
+        summary: `Release ${release} ${readiness} and is waiting for approval before production. Review [build run ${approval.buildRunId}](${buildRunUrl}) and the staged files below, then press **Approve production** or **Abandon**.`,
         text: truncateText(
           [
             ...baseDetails,
+            ...deploymentDetails,
             "",
             ...formatStagedFilesSection(approval.stagedJson),
           ].join("\n"),

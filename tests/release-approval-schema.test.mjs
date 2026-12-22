@@ -139,6 +139,123 @@ test("a plan with a Dev Container Feature target conforms", () => {
   assert.ok(validate(featurePlan()), ajv.errorsText(validate.errors));
 });
 
+for (const definition of ["plan", "plan-data"]) {
+  describe(`${definition} deployment shape`, () => {
+    const deployPlan = examples(definition).find(({ deploy }) => deploy);
+    const publishPlan = examples(definition)[0];
+
+    test("accepts the deployment example and an explicit empty list for publish-only plans", () => {
+      const validate = validator(definition);
+      assert.ok(validate(deployPlan), ajv.errorsText(validate.errors));
+      assert.ok(
+        validate({ ...publishPlan, environments: [] }),
+        ajv.errorsText(validate.errors),
+      );
+    });
+
+    const { environments, ...withoutEnvironments } = deployPlan;
+    const invalidDeployment = [
+      ["missing environments", withoutEnvironments, "", "required"],
+      [
+        "one environment",
+        { ...deployPlan, environments: ["production"] },
+        "/environments",
+        "minItems",
+      ],
+      [
+        "no production",
+        { ...deployPlan, environments: ["test", "staging"] },
+        "/environments",
+        "contains",
+      ],
+      [
+        "duplicate environments",
+        { ...deployPlan, environments: ["staging", ...environments] },
+        "/environments",
+        "uniqueItems",
+      ],
+      [
+        "null environments",
+        { ...deployPlan, environments: null },
+        "/environments",
+        "type",
+      ],
+      [
+        "invalid environment name",
+        { ...deployPlan, environments: ["bad_name", "production"] },
+        "/environments/0",
+        "pattern",
+      ],
+      [
+        "overlong environment name",
+        { ...deployPlan, environments: ["a".repeat(64), "production"] },
+        "/environments/0",
+        "pattern",
+      ],
+      [
+        "environments without a deploy target",
+        { ...publishPlan, environments },
+        "/environments",
+        "maxItems",
+      ],
+      [
+        "unknown deploy kind",
+        {
+          ...deployPlan,
+          deploy: { ...deployPlan.deploy, kind: "cloudflare-pages" },
+        },
+        "/deploy/kind",
+        "const",
+      ],
+      [
+        "missing deploy unit",
+        { ...deployPlan, deploy: { kind: "cloudflare-worker" } },
+        "/deploy",
+        "required",
+      ],
+      [
+        "invalid deploy unit name",
+        {
+          ...deployPlan,
+          deploy: { ...deployPlan.deploy, release_unit: "Bad/unit" },
+        },
+        "/deploy/release_unit",
+        "pattern",
+      ],
+      [
+        "null deploy target",
+        { ...deployPlan, deploy: null },
+        "/deploy",
+        "type",
+      ],
+      [
+        "malformed deployment step",
+        {
+          ...deployPlan,
+          workflows: {
+            ...deployPlan.workflows,
+            "deployed:bad_name": "deploy-cloudflare-worker.yml",
+          },
+        },
+        "/workflows",
+        "propertyNames",
+      ],
+    ];
+    for (const [name, message, path, keyword] of invalidDeployment) {
+      test(`refuses ${name}`, () => {
+        const validate = validator(definition);
+        assert.equal(validate(message), false);
+        assert.ok(
+          validate.errors.some(
+            (error) => error.instancePath === path && error.keyword === keyword,
+          ),
+          `expected ${path} ${keyword}, got ${JSON.stringify(validate.errors)}`,
+        );
+      });
+    }
+  });
+}
+
 const invalid = [
   {
     name: "approval request missing staged digests",

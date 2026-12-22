@@ -28,12 +28,20 @@ export interface PlanHook {
   tag_input?: string;
 }
 
-export interface Plan {
+export interface PlanDeployTarget {
+  kind: "cloudflare-worker";
+  release_unit: string;
+}
+
+export type Plan = {
   units: ReleaseUnit[];
   targets: Record<string, PlanTarget>;
   hooks?: Record<string, PlanHook>;
   workflows: Record<string, string>;
-}
+} & (
+  | { deploy: PlanDeployTarget; environments: string[] }
+  | { deploy?: never; environments?: [] }
+);
 
 export interface StagedFile {
   name: string;
