@@ -136,6 +136,38 @@ function validatePlanCrossFields(
     steps.add(`ran:${name}`);
   }
 
+  if (plan.deploy) {
+    const { deploy, environments } = plan;
+    if (!unitIds.has(deploy.release_unit)) {
+      return `Deploy target ${deploy.kind} references unknown release unit ${deploy.release_unit}.`;
+    }
+    if (Object.hasOwn(targets, deploy.kind)) {
+      return `Publish target ${deploy.kind} shares the deploy target key.`;
+    }
+    if (environments.at(-1) !== "production") {
+      return "Production must be the last deployment environment.";
+    }
+    for (const environment of environments) {
+      const step = `deployed:${environment}`;
+      if (workflows[step] !== "deploy-cloudflare-worker.yml") {
+        return `Deployment step ${step} must use deploy-cloudflare-worker.yml.`;
+      }
+      steps.add(step);
+    }
+
+    const expectedArchives = new Set(
+      environments.map((environment) => `${deploy.kind}-${environment}.tar.gz`),
+    );
+    for (const { name } of staged.targets[deploy.kind]?.files ?? []) {
+      if (!expectedArchives.delete(name)) {
+        return `Unexpected or duplicate staged deploy archive ${name}.`;
+      }
+    }
+    if (expectedArchives.size > 0) {
+      return `Missing staged deploy archives: ${[...expectedArchives].join(", ")}.`;
+    }
+  }
+
   const plannedSteps = Object.keys(workflows).filter(
     (step) => step !== "announced",
   );
@@ -147,7 +179,10 @@ function validatePlanCrossFields(
   }
 
   for (const stagedTarget of Object.keys(staged.targets)) {
-    if (!Object.hasOwn(targets, stagedTarget)) {
+    if (
+      stagedTarget !== plan.deploy?.kind &&
+      !Object.hasOwn(targets, stagedTarget)
+    ) {
       return `Staged files reference unknown target ${stagedTarget}.`;
     }
   }
@@ -218,11 +253,18 @@ function normalizePlan(plan: Plan): Plan {
     workflows[step] = file;
   }
 
-  return {
+  const common = {
     units: plan.units.map(({ id, version, tag }) => ({ id, version, tag })),
     targets,
     ...(hooks !== undefined ? { hooks } : {}),
     workflows,
+  };
+  if (!plan.deploy) return common;
+  const { kind, release_unit } = plan.deploy;
+  return {
+    ...common,
+    deploy: { kind, release_unit },
+    environments: [...plan.environments],
   };
 }
 
