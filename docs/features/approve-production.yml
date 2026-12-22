@@ -7,6 +7,8 @@ relationships:
     - release-approval
     - release-check
     - promotion
+    - deploy-target
+    - deployment-environment
     - gate
     - release-hook
     - in-flight-mark
@@ -22,7 +24,7 @@ world-schema:
   production: object
 background:
   description: >-
-    `repository`: A GitHub repository that opted into release approval on the release chain, using either the GitHub environment reviewers path (for public repositories or private repositories on GitHub Enterprise Cloud, with no service) or the Intentional Release service path (for private repositories on GitHub Free, Pro or Team plans). `release`: A tagged release whose one build has been staged on the draft GitHub Release and whose smoke tests have passed, holding `intentional-release/in-flight` while waiting for approval. `approver`: On the GitHub environment reviewers path, one of the configured environment's required reviewers; on the service path, any person with write, maintain or admin access to the repository. `production`: The release's publish targets, release hooks and announcement, and whether the release has reached them.
+    `repository`: A GitHub repository that opted into release approval on the release chain, using either the GitHub environment reviewers path (for public repositories or private repositories on GitHub Enterprise Cloud, with no service) or the Intentional Release service path (for private repositories on GitHub Free, Pro or Team plans). `release`: A tagged release whose one build has been staged on the draft GitHub Release and whose smoke tests have passed, holding `intentional-release/in-flight` while waiting for approval. `approver`: On the GitHub environment reviewers path, one of the configured environment's required reviewers; on the service path, any person with write, maintain or admin access to the repository. `production`: The release's production deployment, publish targets, release hooks and announcement, and whether the release has reached them.
   steps:
     - given: >-
         Alice has write access to the repository, and on the GitHub environment reviewers path is a required reviewer for its production environment.
@@ -31,7 +33,7 @@ background:
 rules:
   - rule: Approve what was tested
     description: >-
-      A person approves production only after the release's one build is staged and every smoke test has passed, and what ships after approval is that exact build, verified against its staged SHA-256 digests.
+      A person approves production only after the release's one build is staged and every smoke test and pre-approval verification has passed, and what ships after approval is that exact build, verified against its staged SHA-256 digests.
     scenarios:
       approve-with-github-environment:
         steps:
@@ -56,7 +58,7 @@ rules:
               `request-approval` still runs after `build`, creates the `Intentional Release` check run offering Approve production and Abandon, and holds the release until approved or abandoned.
   - rule: Nothing reaches production first
     description: >-
-      No publish target, release hook or announcement starts before the release is approved, and waiting for approval spends no runner minutes while holding the in-flight mark so later intents wait for the next release. On the GitHub environment path, a missing or unprotected environment fails before tagging or approving so GitHub cannot silently create an unprotected environment and publish without review.
+      No production deployment, publish target, release hook or announcement starts before the release is approved, and waiting for approval spends no runner minutes while holding the in-flight mark so later intents wait for the next release. On the GitHub environment path, a missing or unprotected environment fails before tagging or approving so GitHub cannot silently create an unprotected environment and publish without review.
     scenarios:
       environment-path-waits-without-runner:
         steps:
@@ -151,3 +153,31 @@ rules:
           - given: Alice approved the release on the service path, and a publish job in `promote.yml` failed.
           - when: Alice runs Re-run failed jobs on `promote.yml`.
           - then: Only the failed publish job and downstream jobs run again, checking the original staged digests from Phase 1 without rebuilding or requesting approval again.
+  - rule: Accept a live staging deployment before production
+    description: >-
+      A release carrying a Worker builds each environment's archive before approval. A maintainer can inspect the verified staging Worker for as long as the gate waits. Production uses the staged production archive.
+    scenarios:
+      accept-staging-in-github:
+        steps:
+          - given: A public repository releases both the template and the service with required reviewers on production.
+          - when: The service passes live verification on its dedicated staging Worker.
+          - then: Alice can exercise staging while the production deploy job waits without a runner, holding the release in flight.
+          - and: After Alice approves that job once, the run deploys the service tag to production, verifies it live and finishes the release.
+      accept-staging-on-the-release-check:
+        steps:
+          - given: A private repository with environment secrets uses service approval for a Worker and an npm package.
+          - when: Package smoke tests and live staging verification pass.
+          - then: The release check shows Alice which Worker tag she can try on staging and which archive awaits production.
+          - and: Approval starts promotion at the release tag, verifies the staged production archive and deploys it without repeating staging.
+          - and: The package publishes only after production verification succeeds.
+      staging-check-fails:
+        steps:
+          - given: The staging Worker serves the release tag but fails its live check.
+          - when: Alice inspects the failed run.
+          - then: Neither approval path offers approval, the mark remains and production is unchanged.
+          - and: Re-running failed jobs repeats the check without rebuilding or uploading another Worker version.
+      abandon-after-staging:
+        steps:
+          - given: Alice finds a problem while trying the verified staging Worker.
+          - when: She abandons the waiting release through its approval path.
+          - then: Staging keeps that version and any applied migrations, production stays unchanged and a later release can fix the problem.
