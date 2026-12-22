@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - wrangler-prebuilt-bundle-and-tag
+description: >-
+  A Worker built with Wrangler's dry-run bundle output can be deployed to Cloudflare with `--no-bundle` when the deploy job supplies the complete module tree, the environment's static assets and migration files, and the Wrangler configuration with the custom build command removed.
+end-descendant-type: spike
+evidence:
+  - Wrangler 4.176.0 emitted the same entry and auxiliary module bytes on local replay, with a difference in the auxiliary module's multipart name prefix. Local runtime checks passed for SQLite Durable Objects, Secrets Store, static assets and D1 in both fixture environments.
+  - Wrangler 4.176.0 calls the custom build before checking the bundling flag or authenticating. The no-bundle dry run omitted the additional module when module discovery was disabled.
+  - Live acceptance of the prebuilt upload, SQLite Durable Object migrations, static asset sync, Secrets Store resolution, D1 remote migrations, and named environment custom domains remains unverified.
