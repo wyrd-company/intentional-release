@@ -19,6 +19,13 @@
       "matchManagers": ["custom.regex"],
       "matchPackageNames": ["wyrd-company/intentional-cli"],
       "allowedVersions": "/^0\\.6\\.\\d+$/"
+    },
+    {
+      "description": "Review Wrangler, its bundled parser versions and the npm lock together in the release template.",
+      "matchFileNames": [
+        "templates/release-chain/template/.github/intentional/**"
+      ],
+      "enabled": false
     }
   ]
 }
