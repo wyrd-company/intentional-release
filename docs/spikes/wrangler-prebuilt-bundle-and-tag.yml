@@ -1,0 +1,96 @@
+$schema: https://refinery.systems/ontology/spike
+objective:
+  - Determine whether Wrangler 4.176.0 can deploy a prebuilt Worker unchanged with SQLite Durable Objects, Secrets Store bindings, static assets, and D1 migrations.
+  - Determine whether a custom build runs with `--no-bundle`, how release tags round-trip, and how `--no-bundle` handles named environments with custom domains.
+background:
+  current-design: >-
+    [The Cloudflare Worker deploy target](https://github.com/wyrd-company/intentional-release/issues/173) builds each environment without credentials and deploys the checked bundle in a separate job. The approval service's Wrangler configuration includes a custom build, SQLite Durable Object migrations, Secrets Store bindings, and a custom domain.
+environment:
+  location: Scratch directories on Linux on 2026-12-22 UTC. The fixture used `ir-wrangler-spike-staging` and `ir-wrangler-spike-production` with placeholder resource IDs and hostnames under example.com.
+  tools:
+    - Wrangler 4.176.0 from the release repository's frozen lockfile, Node 26.15.1, and pnpm 12.30.1.
+    - Wrangler's local runtime for SQLite Durable Objects, Secrets Store, assets, and D1. A loopback HTTP fixture supplied the deployments and versions responses.
+  resources:
+    - >-
+        [Wrangler 4.176.0 source](https://github.com/cloudflare/workers-sdk/tree/c813f6802038f4d89d971f2dbeb2458b5db4f09f)
+    - >-
+        [Earlier deploy design](https://github.com/wyrd-company/.github/blob/epic/release-process/docs/technical-designs/deploy-process.yml)
+  credentials:
+    - Cloudflare credential variables were unset. OpenBao returned HTTP 403 for `bao kv list -format=json kv/workspace`. The loopback test used a placeholder token.
+findings:
+  bundle-replay:
+    verdict: Worker module bytes matched on local replay
+    measurements:
+      entry-sha256: a5c8d2a4f376e75bfa0323c14d2250e8123c5c38ea6915a3d4dd4c0ea7dc6873
+      text-module-sha256: f3c635bff2a65d47d2e9f5473021a01a3a676adb9806720ffcd63dd2f71a374c
+    notes: |-
+      The fixture imported a separate `src/payload.txt` containing `separate upload module` followed by a newline. Its module Worker exported `Counter`, a Durable Object that inserted a row into its SQLite table and returned the row count. Each Wrangler environment declared `COUNTER` with `new_sqlite_classes: ["Counter"]`, `TEST_SECRET` as a Secrets Store binding, `ASSETS` with its own static directory, `DB` with its own migration directory, and `SPIKE_ENV` as an environment marker. Each assets directory contained an `index.html` identifying the environment. The build command ran a marker script.
+
+      Using the pinned Wrangler binary, run the first command from the fixture's source directory. For the replay, copy the entire environment output to `bundle/` in an empty directory, copy the assets and D1 migration directories at their original relative paths, and provide a `wrangler.json` with the same environment configuration and `build` removed. Select `staging` with `service@0.3.0` or `production` with `0.1.0`.
+
+      ```bash
+      wrangler deploy --dry-run --outdir "out/$environment" --outfile "$environment-original.multipart" --env "$environment"
+      wrangler deploy bundle/index.js --no-bundle --dry-run --outdir "replay/$environment" --outfile "$environment-replay.multipart" --env "$environment" --tag "$tag" --message "Spike $tag"
+      cmp bundle/index.js "replay/$environment/index.js"
+      ```
+
+      Both dry runs emitted the same JS and text module bytes in the multipart body. The bundled upload named the text part `./50097454dfd021229b64a471e6ae33804b956260-payload.txt`. No-bundle named it `50097454dfd021229b64a471e6ae33804b956260-payload.txt`, leaving the import in the JS unchanged. With `find_additional_modules: false`, a negative control exited successfully but omitted that text part. The assets stayed in their configured directory. Wrangler read one asset per environment, and both upload bodies declared the expected bindings. Cloudflare's live acceptance of the uploaded module names remains open.
+  custom-build:
+    verdict: Wrangler runs the custom build with no-bundle before authentication
+    notes: |-
+      With the fixture's original `"build": {"command": "node build.mjs"}`, the no-bundle dry run printed `[custom build] Running: node build.mjs` and the marker. For the non-dry control, `wrangler-fail.json` changed the build command to `node -e "process.exit(47)"`. The third command stopped at that command's failure with child exit code 47. The separate deploy config without `build` completed its dry run without the marker.
+
+      ```bash
+      wrangler deploy out/staging/index.js --no-bundle --dry-run --outdir build-command-control --env staging
+      jq '.build.command = "node -e \"process.exit(47)\""' wrangler.json > wrangler-fail.json
+      wrangler deploy out/staging/index.js --config wrangler-fail.json --no-bundle --env staging
+      ```
+
+      [Entrypoint resolution](https://github.com/cloudflare/workers-sdk/blob/c813f6802038f4d89d971f2dbeb2458b5db4f09f/packages/wrangler/src/deployment-bundle/entry.ts) invokes the custom build. [Argument merging](https://github.com/cloudflare/workers-sdk/blob/c813f6802038f4d89d971f2dbeb2458b5db4f09f/packages/wrangler/src/deployment-bundle/merge-config-args.ts) does that before it computes the bundling flag and calls authentication. The credentialed job needs a deploy config with no custom build command. Wrangler can pass its environment to the build process when the command is present.
+  bindings-and-migrations:
+    verdict: Both environments ran from the replayed bundle locally
+    notes: |-
+      Each environment had an SQL file named `0001_fixture.sql` that created `fixture(name TEXT)` and inserted that environment's name. The first D1 apply command applied it. The repeat reported `No migrations to apply!`, and the query returned the expected environment name. With a local placeholder secret seeded in the same persistence directory, the replayed Worker returned the right HTML asset, queried the migrated D1 table, read the Secrets Store fixture, returned the imported text and environment marker, and incremented its SQLite Durable Object counter from one to two.
+
+      ```bash
+      wrangler d1 migrations apply DB --local --persist-to "$state" --env "$environment" --force
+      wrangler d1 migrations apply DB --local --persist-to "$state" --env "$environment" --force
+      wrangler d1 execute DB --local --persist-to "$state" --env "$environment" --command 'SELECT name FROM fixture' --json
+      wrangler secrets-store secret create "$store_id" --name "SPIKE_${environment^^}" --scopes workers --value LOCAL-FIXTURE-VALUE --persist-to "$state" --env "$environment"
+      wrangler dev bundle/index.js --no-bundle --local --env "$environment" --persist-to "$state" --ip 127.0.0.1 --port 0 --inspector-port 0
+      ```
+
+      Dry-run multipart metadata omitted the Durable Object migration and the asset upload token. The deploy source resolves [Durable Object migrations](https://github.com/cloudflare/workers-sdk/blob/c813f6802038f4d89d971f2dbeb2458b5db4f09f/packages/deploy-helpers/src/deploy/helpers/durable.ts) from the live script's migration tag and the selected configuration. The [deploy handler](https://github.com/cloudflare/workers-sdk/blob/c813f6802038f4d89d971f2dbeb2458b5db4f09f/packages/deploy-helpers/src/deploy/deploy.ts) calls asset sync on live deploy. [D1 migration apply](https://github.com/cloudflare/workers-sdk/blob/c813f6802038f4d89d971f2dbeb2458b5db4f09f/packages/wrangler/src/d1/migrations/apply.ts) resolves the selected environment's database and migration directory independently of the Worker upload. Applying the SQLite class migration, synchronizing assets, resolving the secret, and applying D1 migrations with `--remote` still require a live check.
+  version-tags:
+    verdict: Wrangler serialized both tag forms unchanged and read them back from a local API fixture
+    notes: |-
+      The no-bundle dry-run multipart annotated the staging upload with `workers/tag: service@0.3.0` and `workers/message: Spike service@0.3.0`. Production serialized `workers/tag: 0.1.0` and `workers/message: Spike 0.1.0`. A loopback API returned one deployment with a version at 100% traffic for each Worker name. Its version response reused the annotations extracted from the matching multipart upload. Both real Wrangler commands returned the expected JSON with that environment selected.
+
+      ```bash
+      deployment=$(wrangler deployments status --env "$environment" --json)
+      version_id=$(jq -er '[.versions[] | select(.percentage == 100)] | select(length == 1) | .[0].version_id' <<<"$deployment")
+      wrangler versions view "$version_id" --env "$environment" --json |
+        jq -e --arg tag "$tag" --arg message "Spike $tag" '.annotations["workers/tag"] == $tag and .annotations["workers/message"] == $message'
+      ```
+
+      Both forms passed CLI parsing. The loopback test checked Wrangler's read-back path and environment selection. Cloudflare's acceptance and persistence of the annotations still require a live deployment.
+  environments-and-domains:
+    verdict: Named environments worked locally and Wrangler handles custom domains in the live trigger stage
+    notes: >-
+      The two environment configs declared distinct Worker names, resource IDs, assets and `routes` entries with `custom_domain: true`. Both configs passed dry-run validation. Runtime responses and requests to the loopback API selected the expected environment. [Wrangler argument merging](https://github.com/cloudflare/workers-sdk/blob/c813f6802038f4d89d971f2dbeb2458b5db4f09f/packages/wrangler/src/deployment-bundle/merge-config-args.ts) carries the selected routes into deploy. [The live trigger stage](https://github.com/cloudflare/workers-sdk/blob/c813f6802038f4d89d971f2dbeb2458b5db4f09f/packages/deploy-helpers/src/triggers/publish-routes.ts) publishes custom domains separately from the module upload. Attaching custom domains and serving traffic over HTTPS still require a live check for both environments.
+  live-deployment:
+    verdict: Blocked on live Cloudflare credentials
+    notes: |-
+      No live Worker, domain, database or secret was created. The live check needs a temporary Cloudflare API token with Workers Scripts Write on the test account, access to two disposable D1 databases, a test Secrets Store binding, and permissions for two unused custom domains on a test zone. Use distinct disposable Worker names and resources and test hostnames in the two environment configs.
+
+      From each prepared deploy directory, capture the result of the D1 apply and confirm an unchanged repeat. Deploy with the tag and message shown below and use the JSON check above against Cloudflare. Confirm the custom domain serves the expected asset, D1 row, SQLite counter, and Secrets Store success marker. Record the Cloudflare version IDs and read-back annotations without logging the token or the secret. Verify each disposable Worker and custom domain are gone after deletion. Delete any temporary D1 databases or Secrets Store resources created for this run and verify their absence.
+
+      ```bash
+      CI=true wrangler d1 migrations apply DB --remote --env "$environment"
+      CI=true wrangler d1 migrations apply DB --remote --env "$environment"
+      CI=true wrangler deploy bundle/index.js --no-bundle --env "$environment" --tag "$tag" --message "Spike $tag"
+      CI=true wrangler delete "$worker_name" --env "$environment"
+      CI=true wrangler d1 delete "$database_name" --env "$environment" --skip-confirmation
+      ```
+conclusion: >-
+  Removing the custom build command is necessary to keep it out of the credentialed job. Local replay preserves the tested module bytes with module discovery enabled and selects the expected environment. Cloudflare upload acceptance, remote migrations, custom-domain routing and version annotation persistence remain unverified.
