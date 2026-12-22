@@ -304,6 +304,7 @@ test("end-to-end approval lifecycle: register, request approval, idempotent repl
     // 3. Identical replay (including with unrecognized nested members) returns 202
     // without resetting state; conflicting replay returns 409.
     const replayWithExtra = structuredClone(approvalBase);
+    replayWithExtra.plan.environments = [];
     replayWithExtra.staged.targets.npm.files[0].media_type = "application/gzip";
     replayWithExtra.plan.targets.npm.consumer_path.extra_field = "ignored";
     const replayRes = await worker.fetch("/v1/approvals", {
@@ -442,6 +443,145 @@ test("end-to-end approval lifecycle: register, request approval, idempotent repl
     const record = await approvalsDo.getApproval(approvalBase.release);
     assert.equal(record.state, "approved");
     assert.equal(record.dispatchState, "dispatched");
+  } catch (error) {
+    harness.debug();
+    throw error;
+  } finally {
+    await harness.close();
+    await upstream.close();
+  }
+});
+
+test("Worker approval preserves deployment inputs across persistence, replay and promotion", {
+  timeout: 60_000,
+}, async () => {
+  const request = structuredClone(
+    schema.$defs["approval-request"].examples.find(({ plan }) => plan.deploy),
+  );
+  const { plan, staged } = request;
+  plan.environments.unshift("preview-east");
+  plan.workflows["deployed:preview-east"] = "deploy-cloudflare-worker.yml";
+  const archives = staged.targets["cloudflare-worker"].files;
+  archives.splice(1, 0, {
+    name: "cloudflare-worker-preview-east.tar.gz",
+    sha256: "c".repeat(64),
+  });
+
+  const upstream = await startUpstreamMock();
+  const harness = await startWorker(upstream.baseUrl);
+  try {
+    const worker = harness.getWorker("intentional-release");
+    const env = await worker.getEnv();
+    const approvals = env.REPOSITORY_APPROVALS.getByName(String(repositoryId));
+    const installation = await worker.fetch(
+      "/webhooks/github",
+      webhookInit("installation", installed),
+    );
+    assert.equal(installation.status, 204);
+
+    const ref = `refs/tags/${request.release}`;
+    const token = await signOidc({
+      ref,
+      workflow_ref: `${fullName}/.github/workflows/release.yml@${ref}`,
+      sha: request.commit,
+    });
+    const post = (body) =>
+      worker.fetch("/v1/approvals", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+
+    const invalid = structuredClone(request);
+    invalid.staged.targets["cloudflare-worker"].files.pop();
+    const refusal = await post(invalid);
+    assert.equal(refusal.status, 400);
+    assert.equal((await refusal.json()).error, "invalid-message");
+    assert.equal(await approvals.getApproval(request.release), undefined);
+    assert.deepEqual(upstream.state.checkRuns, []);
+
+    assert.equal((await post(request)).status, 202);
+    const waiting = await until(async () => {
+      const row = await approvals.getApproval(request.release);
+      return row?.checkRunId && !row.checkRunDirty ? row : undefined;
+    }, "deployment waiting check");
+    assert.equal(waiting.state, "waiting");
+    assert.deepEqual(JSON.parse(waiting.planJson), plan);
+    assert.deepEqual(JSON.parse(waiting.stagedJson), staged);
+    const [check] = upstream.state.checkRuns;
+    assert.equal(check.conclusion, "action_required");
+    assert.match(
+      check.output.summary,
+      /pre-production deployment verification/,
+    );
+    assert.match(check.output.summary, /actions\/runs\/19876549876/);
+    assert.match(
+      check.output.text,
+      /Worker unit: service · Tag: service&#64;0&#46;3&#46;0/,
+    );
+    assert.match(
+      check.output.text,
+      /Verified environments: preview&#45;east, staging\n/,
+    );
+    assert.match(check.output.text, /Pending environment: production\n/);
+    assert.match(
+      check.output.text,
+      /cloudflare&#45;worker&#45;production&#46;tar&#46;gz/,
+    );
+    assert.ok(check.output.text.includes(archives[0].sha256));
+
+    const conflictCases = [
+      (body) => body.plan.environments.splice(0, 2, "staging", "preview-east"),
+      (body) => {
+        body.plan.deploy.release_unit = "release-chain";
+      },
+      (body) => {
+        body.staged.targets["cloudflare-worker"].files[0].sha256 = "f".repeat(
+          64,
+        );
+      },
+    ];
+    for (const change of conflictCases) {
+      const conflicting = structuredClone(request);
+      change(conflicting);
+      const response = await post(conflicting);
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).error, "approval-conflict");
+    }
+
+    const approval = await worker.fetch(
+      "/webhooks/github",
+      webhookInit("check_run", {
+        ...approvePressed,
+        check_run: { ...approvePressed.check_run, id: waiting.checkRunId },
+      }),
+    );
+    assert.equal(approval.status, 202);
+    await until(async () => {
+      const row = await approvals.getApproval(request.release);
+      return row?.dispatchState === "dispatched" && !row.checkRunDirty;
+    }, "Worker promotion dispatch");
+    assert.equal(upstream.state.dispatches.length, 1);
+    const [dispatch] = upstream.state.dispatches;
+    assert.equal(dispatch.workflow, "promote.yml");
+    assert.equal(dispatch.body.ref, ref);
+    assert.deepEqual(dispatch.body.inputs, {
+      release: request.release,
+      plan: waiting.planJson,
+      commit: request.commit,
+      staged: waiting.stagedJson,
+    });
+
+    const replay = structuredClone(request);
+    replay.plan.deploy.config = "ignored";
+    assert.equal((await post(replay)).status, 202);
+    const approved = await approvals.getApproval(request.release);
+    assert.equal(approved.state, "approved");
+    assert.equal(approved.dispatchState, "dispatched");
+    assert.equal(upstream.state.dispatches.length, 1);
   } catch (error) {
     harness.debug();
     throw error;

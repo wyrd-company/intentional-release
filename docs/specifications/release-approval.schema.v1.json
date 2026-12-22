@@ -6,7 +6,7 @@
   "$defs": {
     "approval-request": {
       "title": "Approval request",
-      "description": "The body of POST /v1/approvals, sent by release.yml after build and smoke tests succeed.",
+      "description": "The body of POST /v1/approvals, sent by release.yml after build, any smoke tests, and any pre-approval deployments and verification succeed.",
       "type": "object",
       "required": ["release", "plan", "commit", "staged"],
       "properties": {
@@ -102,6 +102,40 @@
             }
           },
           "staged": { "targets": {} }
+        },
+        {
+          "release": "release-chain@0.5.0",
+          "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "plan": {
+            "units": [
+              { "id": "release-chain", "version": "0.5.0", "tag": "release-chain@0.5.0" },
+              { "id": "service", "version": "0.3.0", "tag": "service@0.3.0" }
+            ],
+            "targets": {},
+            "deploy": { "kind": "cloudflare-worker", "release_unit": "service" },
+            "environments": ["staging", "production"],
+            "workflows": {
+              "built": "build.yml",
+              "deployed:staging": "deploy-cloudflare-worker.yml",
+              "deployed:production": "deploy-cloudflare-worker.yml"
+            }
+          },
+          "staged": {
+            "targets": {
+              "cloudflare-worker": {
+                "files": [
+                  {
+                    "name": "cloudflare-worker-production.tar.gz",
+                    "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"
+                  },
+                  {
+                    "name": "cloudflare-worker-staging.tar.gz",
+                    "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"
+                  }
+                ]
+              }
+            }
+          }
         }
       ]
     },
@@ -199,6 +233,12 @@
           "propertyNames": { "$ref": "#/$defs/name" },
           "additionalProperties": { "$ref": "#/$defs/target-data" }
         },
+        "deploy": { "$ref": "#/$defs/deploy-target" },
+        "environments": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/deployment-environment" }
+        },
         "hooks": {
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/name" },
@@ -209,6 +249,16 @@
           "propertyNames": { "$ref": "#/$defs/step" },
           "additionalProperties": { "$ref": "#/$defs/workflow-file" }
         }
+      },
+      "if": { "required": ["deploy"] },
+      "then": {
+        "required": ["environments"],
+        "properties": {
+          "environments": { "minItems": 2, "contains": { "const": "production" } }
+        }
+      },
+      "else": {
+        "properties": { "environments": { "maxItems": 0 } }
       },
       "examples": [
         {
@@ -240,6 +290,16 @@
             "published:action": "publish-github-action-major-tag.yml",
             "ran:docs": "publish-docs.yml"
           }
+        },
+        {
+          "targets": {},
+          "deploy": { "kind": "cloudflare-worker", "release_unit": "service" },
+          "environments": ["staging", "production"],
+          "workflows": {
+            "built": "build.yml",
+            "deployed:staging": "deploy-cloudflare-worker.yml",
+            "deployed:production": "deploy-cloudflare-worker.yml"
+          }
         }
       ]
     },
@@ -259,6 +319,12 @@
           "propertyNames": { "$ref": "#/$defs/name" },
           "additionalProperties": { "$ref": "#/$defs/target" }
         },
+        "deploy": { "$ref": "#/$defs/deploy-target" },
+        "environments": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/deployment-environment" }
+        },
         "hooks": {
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/name" },
@@ -269,6 +335,16 @@
           "propertyNames": { "$ref": "#/$defs/step" },
           "additionalProperties": { "$ref": "#/$defs/workflow-file" }
         }
+      },
+      "if": { "required": ["deploy"] },
+      "then": {
+        "required": ["environments"],
+        "properties": {
+          "environments": { "minItems": 2, "contains": { "const": "production" } }
+        }
+      },
+      "else": {
+        "properties": { "environments": { "maxItems": 0 } }
       },
       "examples": [
         {
@@ -299,6 +375,20 @@
             "published:github-release": "publish-github-release.yml",
             "published:homebrew": "publish-homebrew.yml"
           }
+        },
+        {
+          "units": [
+            { "id": "release-chain", "version": "0.5.0", "tag": "release-chain@0.5.0" },
+            { "id": "service", "version": "0.3.0", "tag": "service@0.3.0" }
+          ],
+          "targets": {},
+          "deploy": { "kind": "cloudflare-worker", "release_unit": "service" },
+          "environments": ["staging", "production"],
+          "workflows": {
+            "built": "build.yml",
+            "deployed:staging": "deploy-cloudflare-worker.yml",
+            "deployed:production": "deploy-cloudflare-worker.yml"
+          }
         }
       ]
     },
@@ -310,6 +400,18 @@
         "version": { "$ref": "#/$defs/version" },
         "tag": { "$ref": "#/$defs/tag" }
       }
+    },
+    "deploy-target": {
+      "type": "object",
+      "required": ["kind", "release_unit"],
+      "properties": {
+        "kind": { "const": "cloudflare-worker" },
+        "release_unit": { "$ref": "#/$defs/name" }
+      }
+    },
+    "deployment-environment": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,62}$"
     },
     "target-base": {
       "type": "object",
@@ -473,7 +575,7 @@
     },
     "staged-files": {
       "title": "Staged files",
-      "description": "The files staged by build.yml on the draft GitHub Release, keyed by publish target, with SHA-256 digests.",
+      "description": "The files staged by build.yml on the draft GitHub Release, keyed by publish target name or deploy target kind, with SHA-256 digests.",
       "type": "object",
       "required": ["targets"],
       "properties": {
@@ -508,6 +610,22 @@
                 {
                   "name": "app-linux-x86_64.tar.gz",
                   "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "targets": {
+            "cloudflare-worker": {
+              "files": [
+                {
+                  "name": "cloudflare-worker-production.tar.gz",
+                  "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"
+                },
+                {
+                  "name": "cloudflare-worker-staging.tar.gz",
+                  "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"
                 }
               ]
             }
@@ -555,7 +673,7 @@
     },
     "step": {
       "type": "string",
-      "pattern": "^(?:built|announced|(?:smoked|published|ran):[a-z0-9][a-z0-9._-]*)$"
+      "pattern": "^(?:built|announced|(?:smoked|published|ran):[a-z0-9][a-z0-9._-]*|deployed:[a-z][a-z0-9-]{0,62})$"
     },
     "tag": {
       "type": "string",

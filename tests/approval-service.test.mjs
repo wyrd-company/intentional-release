@@ -62,6 +62,9 @@ const metadata = {
 const approvalExample = structuredClone(
   schema.$defs["approval-request"].examples[0],
 );
+const workerApprovalExample = schema.$defs["approval-request"].examples.find(
+  ({ plan }) => plan.deploy,
+);
 const abandonExample = structuredClone(
   schema.$defs["abandon-request"].examples[0],
 );
@@ -477,6 +480,170 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
     const response = await h.postApproval(await signOidc(), approvalExample);
     const refusal = await assertRefusal(response, 409, "approval-conflict");
     assert.match(refusal.detail, /0\.6\.0/);
+  });
+
+  test("normalizes standalone and combined Worker approval plans before persistence", async () => {
+    const standalone = structuredClone(workerApprovalExample);
+    const combined = structuredClone(standalone);
+    combined.plan.units.push(...approvalExample.plan.units);
+    combined.plan.targets = approvalExample.plan.targets;
+    combined.plan.hooks = approvalExample.plan.hooks;
+    Object.assign(combined.plan.workflows, approvalExample.plan.workflows);
+    Object.assign(combined.staged.targets, approvalExample.staged.targets);
+
+    for (const expected of [standalone, combined]) {
+      const h = createHarness();
+      const payload = structuredClone(expected);
+      payload.plan.deploy.config = "wrangler.json";
+      payload.plan.extra = "ignored";
+      payload.staged.targets["cloudflare-worker"].files[0].extra = "ignored";
+      const ref = `refs/tags/${payload.release}`;
+      const token = await signOidc({
+        ref,
+        workflow_ref: `${metadata.full_name}/.github/workflows/release.yml@${ref}`,
+        sha: payload.commit,
+      });
+      assert.equal((await h.postApproval(token, payload)).status, 202);
+      assert.equal(h.approvalRequests.length, 1);
+      assert.equal(
+        h.approvalRequests[0].planJson,
+        canonicalJson(expected.plan),
+      );
+      assert.equal(
+        h.approvalRequests[0].stagedJson,
+        canonicalJson(expected.staged),
+      );
+    }
+  });
+
+  test("normalizes absent and empty publish-only environments to the stored v1 plan", () => {
+    for (const plan of [
+      approvalExample.plan,
+      { ...approvalExample.plan, environments: [] },
+    ]) {
+      const result = validateApprovalRequest(
+        { ...approvalExample, plan },
+        approvalExample.commit,
+      );
+      assert.equal(result.ok, true);
+      assert.equal(result.value.planJson, canonicalJson(approvalExample.plan));
+    }
+  });
+
+  test("refuses inconsistent deployment plans before persistence", async (t) => {
+    const ref = `refs/tags/${workerApprovalExample.release}`;
+    const token = await signOidc({
+      ref,
+      workflow_ref: `${metadata.full_name}/.github/workflows/release.yml@${ref}`,
+      sha: workerApprovalExample.commit,
+    });
+    const cases = [
+      [
+        "unknown deploy unit",
+        /unknown release unit/,
+        ({ plan }) => {
+          plan.deploy.release_unit = "missing";
+        },
+      ],
+      [
+        "production before staging",
+        /last deployment environment/,
+        ({ plan }) => {
+          plan.environments.reverse();
+        },
+      ],
+      [
+        "missing deployment workflow",
+        /deployed:staging must use/,
+        ({ plan }) => {
+          delete plan.workflows["deployed:staging"];
+        },
+      ],
+      [
+        "incorrect deployment workflow",
+        /deployed:production must use/,
+        ({ plan }) => {
+          plan.workflows["deployed:production"] = "custom.yml";
+        },
+      ],
+      [
+        "unplanned deployment workflow",
+        /workflows do not match/,
+        ({ plan }) => {
+          plan.workflows["deployed:preview"] = "deploy-cloudflare-worker.yml";
+        },
+      ],
+      [
+        "deployment workflows without a deploy target",
+        /workflows do not match/,
+        ({ plan }) => {
+          delete plan.deploy;
+          plan.environments = [];
+        },
+      ],
+      [
+        "publish target using the deploy key",
+        /shares the deploy target key/,
+        ({ plan }) => {
+          plan.targets["cloudflare-worker"] = {
+            ...approvalExample.plan.targets["github-release"],
+            release_unit: plan.deploy.release_unit,
+          };
+          plan.workflows["smoked:cloudflare-worker"] = "smoke.yml";
+          plan.workflows["published:cloudflare-worker"] =
+            "publish-github-release.yml";
+        },
+      ],
+      [
+        "missing deploy staging key",
+        /Missing staged deploy archives/,
+        ({ staged }) => {
+          delete staged.targets["cloudflare-worker"];
+        },
+      ],
+      [
+        "missing environment archive",
+        /cloudflare-worker-staging.tar.gz/,
+        ({ staged }) => {
+          staged.targets["cloudflare-worker"].files.pop();
+        },
+      ],
+      [
+        "duplicate environment archive",
+        /duplicate staged deploy archive/,
+        ({ staged }) => {
+          const { files } = staged.targets["cloudflare-worker"];
+          files[1] = { ...files[0], sha256: "a".repeat(64) };
+        },
+      ],
+      [
+        "extra environment archive",
+        /cloudflare-worker-preview.tar.gz/,
+        ({ staged }) => {
+          const { files } = staged.targets["cloudflare-worker"];
+          files.push({ ...files[0], name: "cloudflare-worker-preview.tar.gz" });
+        },
+      ],
+      [
+        "unplanned staged target",
+        /unknown target npm/,
+        ({ staged }) => {
+          staged.targets.npm = approvalExample.staged.targets.npm;
+        },
+      ],
+    ];
+
+    for (const [name, detail, mutate] of cases) {
+      await t.test(name, async () => {
+        const body = structuredClone(workerApprovalExample);
+        mutate(body);
+        const h = createHarness();
+        const response = await h.postApproval(token, body);
+        const refusal = await assertRefusal(response, 400, "invalid-message");
+        assert.match(refusal.detail, detail);
+        assert.deepEqual(h.approvalRequests, []);
+      });
+    }
   });
 
   test("refuses invalid OIDC tokens with 401 unauthenticated before registration lookup", async (t) => {
