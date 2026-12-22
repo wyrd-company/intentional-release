@@ -8,6 +8,7 @@
   "preview_urls": false,
   "send_metrics": false,
   "keep_vars": true,
+  "version_metadata": { "binding": "VERSION" },
   "routes": [
     {
       "pattern": "release.intentional.foo",

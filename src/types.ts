@@ -130,6 +130,7 @@ export interface ApprovalRecord {
 }
 
 export interface ApprovalServiceEnv {
+  VERSION: WorkerVersionMetadata;
   GITHUB_APP_ID: Secret;
   GITHUB_APP_PRIVATE_KEY: Secret;
   GITHUB_WEBHOOK_SECRET: Secret;

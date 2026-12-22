@@ -241,6 +241,15 @@ export function createWorker(
   return {
     async fetch(request: Request, env: ApprovalServiceEnv): Promise<Response> {
       const path = new URL(request.url).pathname;
+      if (path === "/health") {
+        if (request.method !== "GET") {
+          return new Response(null, { status: 405, headers: { Allow: "GET" } });
+        }
+        return Response.json(
+          { status: "ok", version: env.VERSION.id, tag: env.VERSION.tag },
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }
       if (
         path !== APPROVALS_PATH &&
         path !== ABANDON_PATH &&
