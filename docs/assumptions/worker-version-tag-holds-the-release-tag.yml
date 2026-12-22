@@ -1,0 +1,10 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - wrangler-prebuilt-bundle-and-tag
+description: >-
+  Cloudflare preserves both bare SemVer and `<unit>@<version>` at `annotations["workers/tag"]` on the Worker version serving 100% of the selected environment's traffic.
+end-descendant-type: spike
+evidence:
+  - Wrangler 4.176.0 accepted `service@0.3.0` and `0.1.0` and placed both unchanged in dry-run multipart upload annotations.
+  - Deployments status and versions view returned the expected tag via a loopback API fixture for both environment names. Acceptance and persistence by the live Cloudflare API remain unverified.
