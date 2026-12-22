@@ -93,7 +93,7 @@
         "requires_pull_requests": false,
         "targets": []
       },
-      "commit": "0bbdd33d06e2a70207e4685751b94e78dfadbfbd",
+      "commit": "a10763feec20529426b22ba832d74c8baf6e07bb",
       "context": {},
       "generated": "2026-12-21T20:19:50.918626496-08:00[America/Los_Angeles]",
       "parts": [],
@@ -284,12 +284,12 @@
           "origin": "toha"
         },
         ".github/workflows/deploy-cloudflare-worker.yml": {
-          "blob": "6df2cb209f150afb5f264dcd66f131161862025e",
+          "blob": "938e347707b9f0528d80bec0929990e8dba6e2b3",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/workflows/release.yml": {
-          "blob": "e2d680ceb3f6d7443cf4e130e326f31a381f0f21",
+          "blob": "dede8abcf66e078711972c5dfeddc4292a5a75ff",
           "mode": "100644",
           "origin": "toha"
         },
@@ -301,7 +301,7 @@
       },
       "source": "gh:wyrd-company/intentional-release#templates/release-chain",
       "target": ".",
-      "template": "gh:wyrd-company/intentional-release@epic/version-0.5.0#templates/release-chain",
+      "template": "gh:wyrd-company/intentional-release@a10763feec20529426b22ba832d74c8baf6e07bb#templates/release-chain",
       "template_version": "0.4.1"
     }
   ]
