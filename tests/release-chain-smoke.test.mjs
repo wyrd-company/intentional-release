@@ -416,6 +416,8 @@ fi`,
   ]);
 
   const registryDir = calls[0].args[2];
+  const config = readFileSync(join(registryDir, "config.yml"), "utf8");
+  assert.match(config, /^max_body_size: 256mb$/m);
   const windowsWork = `D:/a/_temp/${basename(dirname(registryDir))}`;
   for (const { user, global, cache } of calls) {
     assert.deepEqual(

@@ -31,6 +31,7 @@ if [[ -n "${VERDACCIO_VERSION:-}" ]]; then
   npm install --prefix "$stand_in" --ignore-scripts --no-audit --no-fund "verdaccio@$VERDACCIO_VERSION"
   cat >"$stand_in/config.yml" <<'YAML'
 storage: ./storage
+max_body_size: 256mb
 auth:
   htpasswd:
     file: ./htpasswd
