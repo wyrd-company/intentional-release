@@ -389,6 +389,8 @@ describe("the targets that follow npm or the GitHub Release", () => {
       "devcontainer-feature": "build-devcontainer-feature",
     };
     for (const [targets, overrides] of [
+      [["github-release", "npm"], {}],
+      [["npm", "ghcr"], { ghcr_from_npm: false }],
       [["npm", "ghcr"], {}],
       [["npm", "devcontainer-feature"], {}],
       [
@@ -400,6 +402,7 @@ describe("the targets that follow npm or the GitHub Release", () => {
       const run = applied(
         kiroshiAnswers({
           ...releaseAnswers,
+          github_release_unit: "intentional-docs",
           ghcr_unit: "intentional-docs",
           devcontainer_feature_unit: "intentional-docs",
           targets,
@@ -459,9 +462,10 @@ describe("the targets that follow npm or the GitHub Release", () => {
       "stage",
     ]);
     assert.equal(build["build-image"].needs, "describe");
-    // Renders without the new options stay as they were, and issue 170 covers
-    // the releases they skip staging in.
-    assert.equal("if" in build.stage, false);
+    assert.equal(
+      build.stage.if,
+      "!cancelled() && needs.prepare.result == 'success'",
+    );
     stepNamed(build.prepare, "Build and pack the npm packages");
     assert.doesNotMatch(run.text(".github/workflows/build.yml"), /npm-dir/);
   });
