@@ -14,6 +14,8 @@ relationships:
     - release-pull-request
     - release-check
     - release-approval
+    - deploy-target
+    - deployment-environment
     - standalone-chain
     - in-flight-mark
   assumes:
@@ -38,11 +40,11 @@ background:
     The standalone chain runs each release with GitHub Actions workflow tokens (`GITHUB_TOKEN`) scoped job by job, with no external service. Public repositories and private repositories on GitHub Enterprise Cloud enforce approval natively through GitHub environment required reviewers. Private repositories on GitHub Free, Pro and Team plans opt into the Intentional Release approval service at `https://release.intentional.foo`.
   problems:
     - >-
-      The approval service accepts HTTP requests from GitHub Actions workflows and webhooks from GitHub, and dispatches `promote.yml` or `abandon.yml` back to repositories, so each side must verify identity and authorization.
+        The approval service accepts HTTP requests from GitHub Actions workflows and webhooks from GitHub, and dispatches `promote.yml` or `abandon.yml` back to repositories, so each side must verify identity and authorization.
     - >-
-      Because the Intentional Release GitHub App is installable by any GitHub account to support trial organizations, the service must restrict which GitHub accounts it serves without code changes.
+        Because the Intentional Release GitHub App is installable by any GitHub account to support trial organizations, the service must restrict which GitHub accounts it serves without code changes.
     - >-
-      Starting a workflow and pushing release commits or tags are different powers; the approval service must never hold write access to a repository's code.
+        Starting a workflow and pushing release commits or tags are different powers; the approval service must never hold write access to a repository's code.
 design-challenges:
   separate-dispatch-from-contents: >-
     A `workflow_dispatch` requires only Actions write, whereas `repository_dispatch` requires Contents write. The Intentional Release GitHub App holds Actions write, Checks write and Metadata read, and no Contents permission, so a compromise of the approval service can neither read nor push repository code or tags.
@@ -60,8 +62,8 @@ proposed-design:
 
     - `version.yml`'s `cut` job holds `contents: write` (to push what `workflow-token` lists), `pull-requests: write` on the release pull request route, and `actions: read` (to inspect CI runs on dispatched cuts).
     - `version.yml`'s `start` job holds `actions: write` (to dispatch `release.yml`) and `contents: write` (to delete the cut record).
-    - `release.yml`'s `claim` job holds `contents: write` (to create and delete `refs/intentional-release/claim/<sha>`), and on the `github-environment` path also holds `actions: read` to verify that the configured GitHub environment exists with required reviewers before `approve` is reached.
-    - On the `github-environment` path, `release.yml`'s inline `approve` job holds `permissions: {}` and names `environment: <approval_environment>`, relying on GitHub's environment protection rules.
+    - `release.yml`'s `claim` job holds `contents: write` (to create and delete `refs/intentional-release/claim/<sha>`), and on the `github-environment` path also holds `actions: read` to verify that the configured GitHub environment exists with required reviewers before the approval gate is reached.
+    - On the `github-environment` path without a carried Worker, `release.yml`'s inline `approve` job holds `permissions: {}` and names `environment: <approval_environment>`, relying on GitHub's environment protection rules.
     - `release.yml`'s `end` job and `abandon.yml` hold `contents: write` (to delete the in-flight mark and claim refs) and `actions: write` (to dispatch `version.yml`).
     - `build.yml`'s `Stage` job holds `contents: write`, plus `id-token: write` and `attestations: write` in public repositories for GitHub build provenance.
     - For a container image or a Dev Container Feature on GitHub Container Registry, the target's build job in `build.yml` and its `publish` job hold `packages: write`, its smoke job holds `packages: read`, and `Stage` adds `packages: write` to push the build provenance. The build job runs the repository's own action, and holds no OIDC token.
@@ -70,10 +72,19 @@ proposed-design:
     On the `service` approval path, the same job-scoped permissions apply across `release.yml` and `promote.yml`, with three additions:
 
     - `release.yml`'s `request-approval` job holds `id-token: write` alone and runs only template-owned code to send `POST /v1/approvals` to `https://release.intentional.foo`.
-    - `promote.yml`'s `claim` job holds `contents: write` to check `intentional-release/in-flight` and claim `refs/intentional-release/promote/<sha>`, and `promote.yml` holds all publish permissions and destination secrets (keeping them out of `release.yml`).
+    - `promote.yml`'s `claim` job holds `contents: write` to check `intentional-release/in-flight` and claim `refs/intentional-release/promote/<sha>`, and `promote.yml` holds the publisher permissions and production secrets.
     - `abandon.yml` adds `id-token: write` alongside `contents: write` and `actions: write` (running only template-owned code) to send the best-effort `POST /v1/approvals/abandon` call with `{ release, commit }` after clearing the in-flight mark.
 
     External destination credentials (`FORMULAE_PUBLISH_KEY`, `INTENTIONAL_ANNOUNCEMENT_SECRET`, and hook secrets) are passed by name only to the called workflow that reads each, from `release.yml` (or from `promote.yml` on the `service` approval path).
+  worker-credentials: |-
+    Each deployment name selects a GitHub environment and the same named Wrangler environment. Before enabling releases, the owner creates each GitHub environment with its own `CLOUDFLARE_API_TOKEN` secret and `CLOUDFLARE_ACCOUNT_ID` variable. Use a plan that supports [environment secrets for the repository's visibility](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments). Service approval replaces the reviewer requirement on private repositories, but deployment still requires environment secrets. Scope tokens to the intended account and required operations, including version and deployment reads, Worker deployment and any D1 migrations or route and custom domain changes. The owner provisions runtime secrets through Cloudflare Secrets Store and binds them in Wrangler. Deployment never writes, replaces or deletes runtime secrets.
+
+    Only the GitHub approval path configures required reviewers on `production`, with administrator bypass disabled. Leave pre-approval environments and automatic or service-approved production free of reviewer gates. Allow the release dispatch tags even when another unit owns the first tag. The environment protection pre-flight in `release-workflow-templates` applies whether inline approval or production deployment waits for GitHub review.
+
+    - Worker build and live verification jobs have `contents: read` for checkout without persisted credentials. They have no GitHub environment, destination secrets, write permissions or OIDC grant. Repository recipes, dependency installation and any custom build run only outside the deployment credentials.
+    - The caller grants `deploy-cloudflare-worker.yml` `contents: write` because its template-owned download job needs push access to read the draft. That job has no environment. The deploy job has only `contents: read` for the tagged template scripts and tool lock, with checkout credentials disabled after checkout. Neither job has OIDC. The caller passes no secrets. Only the deploy job names the GitHub environment. Only its Cloudflare step maps the secret and variable into the process environment and fails if either is empty. A service-approved release uses pre-approval credentials in `release.yml` and production credentials in `promote.yml`.
+    - Build and deploy use the same template-owned Wrangler 4.176.0 and dependency lock rendered under `.github/intentional/wrangler/`. Install from the copied manifest and npm lock in a fresh runner temporary directory with `npm ci --ignore-scripts` before exposing credentials. Invoke that binary by absolute path. The credentialed command runs outside the checkout and dependency tree with just the extracted deployment inputs. It runs no repository recipes, package scripts or project-local Wrangler.
+    - Before any Wrangler invocation in the deploy job, parse the archived JSON as data and write a temporary `wrangler.json`. Delete the entire top-level `build` and every `env.<name>.build`, including the selected environment's override. Point `main` and any selected override to the recorded entry, enable `find_additional_modules` at both levels and remove configured account IDs so the environment variable selects the account. Use the prepared configuration explicitly for status, version reads, migrations and upload. A preparation error fails the job. The source config stays intact. The [Wrangler spike](../spikes/wrangler-prebuilt-bundle-and-tag.yml) shows why this matters. Wrangler runs a configured build before authentication even with `--no-bundle`.
   intentional-github-app: >-
     On GitHub the App is named Intentional Release, with slug `intentional-release` and bot account `intentional-release[bot]`. Only repositories choosing the `service` approval path install it. It holds repository permissions Actions write, Checks write and Metadata read, and no others. Actions write dispatches `promote.yml` and `abandon.yml`. Checks write creates `Intentional Release` check runs on tagged commits. Metadata read reads repository metadata (`default_branch`, `full_name`) and checks collaborator permissions. It subscribes to `installation`, `installation_repositories` and `check_run` webhooks, and reads no repository file. The Worker holds the App's private key and webhook secret in Cloudflare Secrets Store (rotated with Elegua), signs App JWTs in Web Crypto, and requests installation tokens scoped to one repository and only the permission each call needs.
   account-allowlist: >-

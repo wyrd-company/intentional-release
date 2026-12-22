@@ -35,20 +35,20 @@ background:
     The standalone release chain runs each release in one GitHub Actions workflow run with one release in flight at a time, waiting inside the run for npm and crates.io to serve what it published. Public repositories and private repositories on GitHub Enterprise Cloud pause for human approval natively with a GitHub environment's required reviewers inside that run. Private repositories on GitHub Free, Pro and Team plans do not have environment required reviewers.
   problems:
     - >-
-      A private repository on GitHub Free, Pro or Team has no GitHub-native way to pause a release after smoke testing for human sign-off without holding an Actions runner open and paying per minute up to GitHub's job time limit.
+        A private repository on GitHub Free, Pro or Team has no GitHub-native way to pause a release after smoke testing for human sign-off without holding an Actions runner open and paying per minute up to GitHub's job time limit.
     - >-
-      GitHub Actions workflows cannot hold approval state outside a running job, verify a human reviewer's click in GitHub, or resume production with the exact staged build digests after an open-ended wait.
+        GitHub Actions workflows cannot hold approval state outside a running job, verify a human reviewer's click in GitHub, or resume production with the exact staged build digests after an open-ended wait.
   principles:
     - >-
-      The service earns its keep only where GitHub cannot provide the wait. Public repositories and repositories without approval never call or install the service.
+        The service earns its keep only where GitHub cannot provide the wait. Public repositories and repositories without approval never call or install the service.
     - >-
-      What ships is what was tested. The service carries the exact commit SHA and staged file SHA-256 digests reported by Phase 1 into Phase 2 without rebuilding.
+        What ships is what was tested. The service carries the exact commit SHA and staged file SHA-256 digests reported by Phase 1 into Phase 2 without rebuilding.
     - >-
-      GitHub handles people. GitHub accounts and repository collaborator permissions decide who may approve, retry dispatch or abandon a release; the service keeps no user directory of its own.
+        GitHub handles people. GitHub accounts and repository collaborator permissions decide who may approve, retry dispatch or abandon a release; the service keeps no user directory of its own.
     - >-
-      One release is in flight per repository at a time, enforced by the repository's `intentional-release/in-flight` branch. The service orders no concurrent releases and performs no dispatch verification.
+        One release is in flight per repository at a time, enforced by the repository's `intentional-release/in-flight` branch. The service orders no concurrent releases and performs no dispatch verification.
     - >-
-      The chain guards only what its own workflows do, not what a person with write access does by hand.
+        The chain guards only what its own workflows do, not what a person with write access does by hand.
 design-challenges:
   fast-webhook-replies: >-
     GitHub enforces a 10-second timeout on webhook deliveries and does not automatically redeliver failed deliveries. Performing outbound GitHub API calls (dispatching `promote.yml` or `abandon.yml` and creating a new check run) inline inside a webhook request risks hitting that timeout and dropping the action. The Worker therefore verifies the signature, checks collaborator write access, records the state transition atomically in SQLite inside the repository's Durable Object, schedules an immediate Durable Object alarm, and replies `202` before outbound dispatches run.
