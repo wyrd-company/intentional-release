@@ -2,6 +2,16 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.5.0
+
+### Breaking
+
+- Deploy a Cloudflare Worker through ordered environments, verify each deployment and gate production with GitHub or service approval. Worker deployments reserve one reusable workflow slot, reducing the release hook limit from 40 to 39 when enabled.
+
+### Fixes
+
+- Stage partial releases when a configured GitHub Release or container image target is omitted.
+
 ## 0.4.1
 
 ### Fixes

@@ -2,6 +2,16 @@
 
 This changelog covers the Intentional Release service, the Cloudflare Workers in `src/` that run at release.intentional.foo. The release chain template has its own, in [`templates/CHANGELOG.md`](templates/CHANGELOG.md).
 
+## 0.3.0
+
+### Breaking
+
+- Deploy the approval service with an explicit staging or production Wrangler environment. The new read-only GET /health endpoint reports the serving Worker version and release tag.
+
+### Features
+
+- Approve staged Cloudflare Worker releases from GitHub, with the Worker release tag, verified environments and pending production deployment shown in the release check.
+
 ## 0.2.1
 
 ### Features
