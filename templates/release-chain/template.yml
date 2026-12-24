@@ -808,6 +808,7 @@ messages:
     {%- endif %}
     {%- endif %}
     {%- if 'github-release' in targets %}
+    - Name the archive for each Windows build to check its .exe files for Visual C++ Redistributable imports before the smoke test. A build with no named archive skips this check.
     - Add the action {{ github_release_smoke_recipe }}, which installs and tests the GitHub Release's staged files for one build, given the inputs target, version and files-directory.
     {%- if github_release_archives | default([], true) %}
     - Have {{ github_release_smoke_recipe }} take the input archive-directory: the folder the chain extracted the build's archive into, for each build you named an archive for ({{ github_release_archives | map('split', ' ') | map('first') | join(', ') }}), and empty for the others. Test the extracted files there instead of extracting the archive again.

@@ -220,6 +220,11 @@ jobs:
 {{ smoke_files("github-release") }}
 {%- if archives %}
 {{ extract_archive("matrix.archive", "needs.download.outputs.version") }}
+      - name: Check Windows runtime imports
+        if: matrix.archive != ''
+        uses: ./.github/actions/intentional-release/windows-imports
+        with:{% raw %}
+          archive-directory: ${{ runner.temp }}/archive{% endraw %}
 {%- endif %}
       - name: Install and test the staged build
         uses: {{ github_release_smoke_recipe | tojson }}

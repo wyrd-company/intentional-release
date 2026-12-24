@@ -198,6 +198,11 @@ jobs:
           ARCHIVE: ${{ matrix.archive }}
           VERSION: ${{ needs.version.outputs.version }}{% endraw %}
         run: bash .github/actions/intentional-release/builds/extract.sh "$RUNNER_TEMP/staged/github-release/${ARCHIVE//\{version\}/$VERSION}" "$RUNNER_TEMP/archive"
+      - name: Check Windows runtime imports
+        if: matrix.archive != ''
+        uses: ./.github/actions/intentional-release/windows-imports
+        with:{% raw %}
+          archive-directory: ${{ runner.temp }}/archive{% endraw %}
 {%- endif %}
       - name: Install and test the build
         uses: {{ github_release_smoke_recipe | tojson }}

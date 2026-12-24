@@ -156,6 +156,15 @@ describe("the rehearsal", () => {
       ({ name }) => name === "Extract the build's archive",
     );
     assert.equal(smokeExtract.run, smokeFiles.run);
+    assert.equal(smoke.steps.at(-3), smokeExtract);
+    assert.deepEqual(
+      smoke.steps.at(-2),
+      workflow(rendered, "smoke").jobs.binaries.steps.at(-2),
+    );
+    assert.equal(
+      smoke.steps.at(-2).uses,
+      "./.github/actions/intentional-release/windows-imports",
+    );
 
     // The version the build reports, read from the committed release unit.
     const bin = mkdtempSync(join(scratch, "rehearse-version-"));

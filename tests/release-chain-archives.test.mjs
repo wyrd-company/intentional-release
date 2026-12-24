@@ -178,6 +178,69 @@ describe("the chain's archive extraction", () => {
   });
 });
 
+// A PE header, one section and one descriptor followed by its zero terminator.
+// These files are data for the reader and are never run.
+function windowsExecutable(dll, delay = false) {
+  const image = Buffer.alloc(0x400);
+  const optional = 0x98;
+  const directories = optional + 112;
+  const section = directories + 16 * 8;
+  image.write("MZ", 0);
+  image.writeUInt32LE(0x80, 0x3c);
+  image.write("PE", 0x80);
+  image.writeUInt16LE(1, 0x86); // one section
+  image.writeUInt16LE(section - optional, 0x94);
+  image.writeUInt16LE(0x20b, optional); // PE32+
+  image.writeUInt32LE(0x200, optional + 60); // size of headers
+  image.writeUInt32LE(16, directories - 4);
+  image.writeUInt32LE(0x1000, section + 12); // section RVA
+  image.writeUInt32LE(0x200, section + 16); // raw data size
+  image.writeUInt32LE(0x200, section + 20); // raw data offset
+  if (dll) {
+    const directory = directories + (delay ? 13 : 1) * 8;
+    image.writeUInt32LE(0x1000, directory);
+    image.writeUInt32LE(delay ? 64 : 40, directory + 4);
+    if (delay) image.writeUInt32LE(1, 0x200); // delay descriptor uses RVAs
+    image.writeUInt32LE(0x1080, 0x200 + (delay ? 4 : 12));
+    image.write(dll, 0x280);
+  }
+  return image;
+}
+
+test("the rendered action refuses C++ imports and allows Windows system DLLs or no imports", () => {
+  const rendered = applied(answers);
+  const action = join(
+    rendered.target,
+    ".github/actions/intentional-release/windows-imports",
+  );
+  const archive = mkdtempSync(join(scratch, "windows-imports-"));
+  const nested = join(archive, "nested folder");
+  mkdirSync(nested);
+  const check = () =>
+    run(process.execPath, [join(action, "index.mjs")], {
+      env: { ...process.env, "INPUT_ARCHIVE-DIRECTORY": archive },
+    });
+
+  writeFileSync(join(archive, "README.txt"), "VCRUNTIME140.dll");
+  writeFileSync(join(archive, "system.exe"), windowsExecutable("msvcrt.dll"));
+  writeFileSync(join(archive, "no-imports.exe"), windowsExecutable());
+  const good = check();
+  assert.equal(good.status, 0, good.stderr);
+
+  writeFileSync(
+    join(nested, "app.EXE"),
+    windowsExecutable("VCRUNTIME140_1.dll"),
+  );
+  writeFileSync(
+    join(archive, "delayed.exe"),
+    windowsExecutable("MSVCP140.dll", true),
+  );
+  const refused = check();
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /app\.EXE imports VCRUNTIME140_1\.dll/);
+  assert.match(refused.stderr, /delayed\.exe imports MSVCP140\.dll/);
+});
+
 describe("the archives in the interview", () => {
   test("smoke.yml extracts each named archive and passes its folder to the smoke action", () => {
     const rendered = applied({
@@ -212,10 +275,13 @@ describe("the archives in the interview", () => {
       recipe.with["archive-directory"],
       `\${{ matrix.archive != '' && format('{0}/archive', runner.temp) || '' }}`,
     );
-    assert.ok(
-      binaries.steps.indexOf(step) < binaries.steps.indexOf(recipe),
-      "the chain extracts before the smoke action runs",
-    );
+    assert.deepEqual(binaries.steps.at(-2), {
+      name: "Check Windows runtime imports",
+      if: "matrix.archive != ''",
+      uses: "./.github/actions/intentional-release/windows-imports",
+      with: { "archive-directory": `\${{ runner.temp }}/archive` },
+    });
+    assert.equal(binaries.steps.at(-3), step);
 
     // The step's command, with the version put into the archive's name.
     const temp = mkdtempSync(join(scratch, "extract-step-"));
@@ -265,6 +331,21 @@ describe("the archives in the interview", () => {
 
   test("with no archive named, the smoke action keeps the inputs it had", () => {
     const rendered = applied({ ...answers, github_release_archives: [] });
+    assert.equal(
+      existsSync(
+        join(
+          rendered.target,
+          ".github/actions/intentional-release/windows-imports",
+        ),
+      ),
+      false,
+    );
+    for (const name of ["smoke", "rehearse"]) {
+      assert.equal(
+        JSON.stringify(workflow(rendered, name)).includes("windows-imports"),
+        false,
+      );
+    }
     const { binaries, action } = workflow(rendered, "smoke").jobs;
     for (const job of [binaries, action]) {
       assert.equal(

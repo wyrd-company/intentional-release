@@ -1421,7 +1421,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "d685d3ec68d4b2bd9a6c5c2401f2739d715706e6cb2e9c1d6f9ec1146f8edf2a",
+    "bf36933a9f727a56f839e327e941f2580668202db28b027fd9851cf39bf94893",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1464,6 +1464,10 @@ const reviewedTemplate = {
     "9a1f68118f9232511d89ce83b03623fe7fae1a61c23cb67c58657f5f214fb1e2",
   "template/.github/actions/intentional-release/standalone-refs.sh":
     "ceb340a21bee61006e88744c35f6428473abccfb1dee39e51c98a4ceffe0b149",
+  "template/.github/actions/intentional-release/{% if 'github-release' in targets and github_release_archives | default([], true) %}windows-imports{% endif %}/action.yml":
+    "38b483220ea5eb55f83f5e3335545ec189734b0b8b436916a9ced4e29353110e",
+  "template/.github/actions/intentional-release/{% if 'github-release' in targets and github_release_archives | default([], true) %}windows-imports{% endif %}/index.mjs":
+    "af44ea5a7dc69a2ee4ad03176da03bba3d61942d306a3700963515f1098ad1e2",
   "template/.github/actions/intentional-release/start/start.sh":
     "8b51183e505c8393a8e8f9183380cd0dab67b7610b51a63c32ce63d8e9858ed9",
   "template/.github/actions/intentional-release/release/claim.sh":
@@ -1489,7 +1493,7 @@ const reviewedTemplate = {
   "template/.github/intentional/renovate.json":
     "a6d265fec950dfa1ab0198c358a77ff4fb13d25e5c36341dfc0a387f87ac04a7",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "94c812cac0f7c1b38984a9fe9d57c53290ef5dcc7a22b850985301a0b030e0da",
+    "cc305df8c7e37549b2b548f10d95ae3f03111e12510947d2b679278391ed4a9d",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/workflows/version.yml":
@@ -1507,7 +1511,7 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "d90acfab35dc9c4fafd19b2085ba9a1e134a86a7b910883bed0b44875676e42c",
+    "10adeb54e03ce8e761f05da6f693bde1d28f850cddc4dad566abe8b4d807d698",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
     "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
