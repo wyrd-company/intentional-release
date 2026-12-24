@@ -2,6 +2,13 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.5.3
+
+### Fixes
+
+- Fail Windows release smoke tests and rehearsals when an extracted executable needs the Visual C++ Redistributable.
+- Check pull requests for Cargo configuration that would block crates.io publishing.
+
 ## 0.5.2
 
 ### Features
