@@ -179,31 +179,42 @@ describe("the chain's archive extraction", () => {
   });
 });
 
-// A PE header, one section and one descriptor followed by its zero terminator.
-// These files are data for the reader and are never run.
+// The import table lives in the second section and lists KERNEL32 before
+// the DLL under test. These files are data for the reader and are never run.
 function windowsExecutable(dll, { delay = false, pe32 = false } = {}) {
-  const image = Buffer.alloc(0x400);
+  const image = Buffer.alloc(0x600);
   const optional = 0x98;
   const directories = optional + (pe32 ? 96 : 112);
   const section = directories + 16 * 8;
   image.write("MZ", 0);
   image.writeUInt32LE(0x80, 0x3c);
   image.write("PE", 0x80);
-  image.writeUInt16LE(1, 0x86); // one section
+  image.writeUInt16LE(2, 0x86); // two sections
   image.writeUInt16LE(section - optional, 0x94);
   image.writeUInt16LE(pe32 ? 0x10b : 0x20b, optional);
   image.writeUInt32LE(0x200, optional + 60); // size of headers
   image.writeUInt32LE(16, directories - 4);
-  image.writeUInt32LE(0x1000, section + 12); // section RVA
-  image.writeUInt32LE(0x200, section + 16); // raw data size
-  image.writeUInt32LE(0x200, section + 20); // raw data offset
+  for (const [index, rva, rawOffset] of [
+    [0, 0x1000, 0x200],
+    [1, 0x2000, 0x400],
+  ]) {
+    const header = section + index * 40;
+    image.writeUInt32LE(rva, header + 12);
+    image.writeUInt32LE(0x200, header + 16); // raw data size
+    image.writeUInt32LE(rawOffset, header + 20);
+  }
   if (dll) {
     const directory = directories + (delay ? 13 : 1) * 8;
-    image.writeUInt32LE(0x1000, directory);
-    image.writeUInt32LE(delay ? 64 : 40, directory + 4);
-    if (delay) image.writeUInt32LE(1, 0x200); // delay descriptor uses RVAs
-    image.writeUInt32LE(0x1080, 0x200 + (delay ? 4 : 12));
-    image.write(dll, 0x280);
+    const stride = delay ? 32 : 20;
+    image.writeUInt32LE(0x2000, directory);
+    image.writeUInt32LE(3 * stride, directory + 4); // two DLLs and a terminator
+    for (const [index, name] of ["KERNEL32.dll", dll].entries()) {
+      const entry = 0x400 + index * stride;
+      const nameOffset = 0x80 + index * 0x20;
+      if (delay) image.writeUInt32LE(1, entry); // delay descriptor uses RVAs
+      image.writeUInt32LE(0x2000 + nameOffset, entry + (delay ? 4 : 12));
+      image.write(name, 0x400 + nameOffset);
+    }
   }
   return image;
 }
@@ -248,10 +259,27 @@ test("the rendered action refuses C++ imports and allows Windows system DLLs or 
     join(archive, "delayed.exe"),
     windowsExecutable("MSVCP140.dll", { delay: true, pe32: true }),
   );
+  const redistributableDlls = [
+    "concrt140.dll",
+    "vccorlib140.dll",
+    "vcomp140.dll",
+    "vcamp140.dll",
+    "mfc140u.dll",
+    "mfcm140.dll",
+  ];
+  for (const dll of redistributableDlls) {
+    writeFileSync(join(archive, `${dll}.exe`), windowsExecutable(dll));
+  }
   const refused = check();
   assert.equal(refused.status, 1, refused.stderr);
   assert.match(refused.stderr, /app\.EXE imports VCRUNTIME140_1\.dll/);
   assert.match(refused.stderr, /delayed\.exe imports MSVCP140\.dll/);
+  for (const dll of redistributableDlls) {
+    assert.ok(
+      refused.stderr.includes(`${dll}.exe imports ${dll}`),
+      `Expected a refusal naming ${dll}.\n${refused.stderr}`,
+    );
+  }
 });
 
 describe("the archives in the interview", () => {

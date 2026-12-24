@@ -1695,6 +1695,12 @@ const templateWithFile = (path, change, base = template) => {
 };
 const actions = ".github/actions/intentional-release";
 
+test("template paths use characters permitted in Windows file names", () => {
+  for (const path of Object.keys(reviewedTemplate)) {
+    assert.doesNotMatch(path, /[<>:"|?*\\]/);
+  }
+});
+
 describe("the OIDC tokens the rendered workflows can mint", () => {
   test("are held only by the jobs listed, and the reviewed ones run nothing from outside the template", () => {
     assert.deepEqual(tokenInventory(renderedEveryWorkflow()), listedInventory);
