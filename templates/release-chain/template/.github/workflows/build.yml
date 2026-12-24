@@ -155,7 +155,7 @@ jobs:
 {%- if cloudflare_worker %}{% raw %}
       worker-tag: ${{ steps.worker.outputs.tag }}{% endraw %}
 {%- endif %}
-{%- if 'ghcr' in targets or 'devcontainer-feature' in targets %}{% raw %}
+{%- if npm_handoff or 'ghcr' in targets or 'devcontainer-feature' in targets %}{% raw %}
       versions: ${{ steps.describe.outputs.versions }}{% endraw %}
 {%- endif %}
     steps:
@@ -445,6 +445,19 @@ jobs:
           BUILDS: {{ github_release_builds | map('split', ' ') | map('first') | join(' ') | tojson }}
         run: bash .github/actions/intentional-release/builds/collect.sh
 {%- endif %}
+{%- if npm_handoff %}
+      - name: Download the packed npm packages
+        if: contains(fromJSON(env.TARGETS), 'npm')
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: npm-packages
+          path: {% raw %}${{ runner.temp }}{% endraw %}/npm-directory
+      - name: Stage the npm tarballs the other builds received
+        if: contains(fromJSON(env.TARGETS), 'npm')
+        run: |
+          mkdir -- "$STAGED/npm"
+          cp -- "$RUNNER_TEMP"/npm-directory/*.tgz "$STAGED/npm/"
+{%- endif %}
 {%- if 'homebrew' in targets %}
       - name: Write the Homebrew formula
         if: contains(fromJSON(env.TARGETS), 'homebrew')
@@ -454,6 +467,9 @@ jobs:
           version: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ homebrew_unit | tojson | replace('"', "'") }}{% raw %}] }}
           files-directory: ${{ env.STAGED }}/github-release
           output: ${{ env.STAGED }}/homebrew/{% endraw %}{{ homebrew_formula | split("/") | last }}
+{%- if homebrew_installs_npm %}{% raw %}
+          npm-directory: ${{ runner.temp }}/npm-directory{% endraw %}
+{%- endif %}
 {%- endif %}
 {%- if 'crates-io' in targets %}
       - name: Set up Cargo {{ cargo_version }}
@@ -485,19 +501,7 @@ jobs:
             cp "${files[0]}" "$STAGED/crates-io/"
           done{% endraw %}
 {%- endif %}
-{%- if npm_handoff %}
-      - name: Download the packed npm packages
-        if: contains(fromJSON(env.TARGETS), 'npm')
-        uses: actions/download-artifact@{{ actions["download-artifact"] }}
-        with:
-          name: npm-packages
-          path: {% raw %}${{ runner.temp }}{% endraw %}/npm-directory
-      - name: Stage the npm tarballs the other builds received
-        if: contains(fromJSON(env.TARGETS), 'npm')
-        run: |
-          mkdir -- "$STAGED/npm"
-          cp -- "$RUNNER_TEMP"/npm-directory/*.tgz "$STAGED/npm/"
-{%- elif 'npm' in targets %}
+{%- if 'npm' in targets and not npm_handoff %}
 {{- pack_npm("steps") }}
 {%- endif %}
 {%- if 'ghcr' in targets %}

@@ -120,6 +120,11 @@ jobs:
 {%- if 'homebrew' in targets %}
             homebrew)
               files="$(jq -c '[.consumer_path.path | split("/") | last]' <<<"$settings")"
+{%- if homebrew_installs_npm %}
+              # The formula installs an npm package, which npm does not have
+              # yet: its smoke test gets the staged tarballs.
+              files="$(jq -c --argjson files "$files" --arg version "$version" '$files + (.targets.npm.consumer_path.packages | map(ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"))' .github/intentional/plan.json)"
+{%- endif %}
 {%- if 'github-release' in targets and homebrew_from_release %}
               # The formula installs the GitHub Release's archives: this
               # release's staged ones when it carries the GitHub Release, and
@@ -323,6 +328,9 @@ jobs:
       - name: Install and test the formula from a local tap
         env:{% raw %}
           STAGING_TAG: ${{ needs.download.outputs.staging-tag }}{% endraw %}
+{%- if homebrew_installs_npm %}{% raw %}
+          NPM_VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+{%- endif %}
 {%- if 'github-release' in targets and homebrew_from_release %}{% raw %}
           INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
 {%- endif %}

@@ -365,13 +365,26 @@ interview:
           If it does, the formula is updated only once the GitHub Release is public. Use a native smoke runner for each archive. The formula is tested on ubuntu-latest when a build names an x86-64 Linux smoke runner ({{ linux_x64_smoke_runners | join(', ') }}). It is also tested on the first macos smoke runner if a build names one.
         default: true
         when: "'github-release' in targets"
+      - id: homebrew_from_npm
+        type: confirm
+        prompt: Does the formula install an npm package this release publishes?
+        description: >-
+          If it does, build.yml packs the npm packages first and gives the formula action the input npm-directory, and the formula is updated only once npm serves the packages. npm-directory is a folder with the exact tarballs npm will publish and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity (sha512-<base64>), so the formula can name a package's npm URL and sha256 before npm serves it. The smoke test installs the formula from the staged tarball on ubuntu-latest and macos-latest. rehearse.yml does not write or test this formula.
+        default: false
+        when: "'npm' in targets and not ('github-release' in targets and homebrew_from_release)"
+      - id: homebrew_installs_npm
+        computed: >-
+          'npm' in targets and homebrew_from_npm and not ('github-release' in targets and homebrew_from_release)
+      - flow: stop
+        label: The Homebrew formula installs an npm package of another release unit. Start the interview again and choose one release unit for both, so the formula's version is the version of the package it installs.
+        when: homebrew_installs_npm and homebrew_unit != npm_unit
       - flow: stop
         label: Homebrew needs an x86-64 Linux or macOS archive from the GitHub Release. Configure a native x86-64 Linux or macOS smoke runner for a build that supplies it.
         when: >-
           'github-release' in targets and homebrew_from_release and not github_release_has_linux_x64 and 'macos' not in github_release_smoke_systems
       - id: homebrew_target
         computed: >-
-          {"name": "homebrew", "kind": "homebrew", "release_unit": homebrew_unit, "follows": ["github-release"] if homebrew_from_release and 'github-release' in targets else [], "consumer_path": {"repository": homebrew_tap, "path": homebrew_formula}}
+          {"name": "homebrew", "kind": "homebrew", "release_unit": homebrew_unit, "follows": ["npm"] if homebrew_installs_npm else (["github-release"] if homebrew_from_release and 'github-release' in targets else []), "consumer_path": {"repository": homebrew_tap, "path": homebrew_formula}}
 
   - group: github_action
     when: "'github-action-major-tag' in targets"
@@ -572,7 +585,7 @@ interview:
   # that follow npm, and hands those builds the tarballs.
   - id: npm_handoff
     computed: >-
-      'npm' in targets and (('ghcr' in targets and ghcr_from_npm) or ('devcontainer-feature' in targets and devcontainer_feature_from_npm))
+      'npm' in targets and (('homebrew' in targets and homebrew_installs_npm) or ('ghcr' in targets and ghcr_from_npm) or ('devcontainer-feature' in targets and devcontainer_feature_from_npm))
 
   - id: cloudflare_worker
     type: confirm
@@ -819,6 +832,9 @@ messages:
     {%- endif %}
     {%- if 'homebrew' in targets %}
     - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version, files-directory and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use release in archive download URLs and version for the formula version; write the formula to output using the files in files-directory.
+    {%- if homebrew_installs_npm %}
+    - Have {{ homebrew_formula_recipe }} take the input npm-directory, the folder with this release's packed npm tarballs and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity. Write the formula's url as the package's tarball URL on https://registry.npmjs.org, such as https://registry.npmjs.org/@scope/package/-/package-1.2.3.tgz, and take its sha256 from the list, because npm does not have the package yet.
+    {%- endif %}
     {%- endif %}
     {%- if 'ghcr' in targets %}
     - Add the action {{ ghcr_build_recipe }}, which builds and pushes the candidate container image to ghcr.io/{{ ghcr_image }}: given the inputs image, tag, version and digest-file, it pushes only image:tag (never a release tag or latest) and writes the pushed manifest or index sha256:<64-hex> digest to digest-file.

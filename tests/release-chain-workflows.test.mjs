@@ -1421,7 +1421,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "bf36933a9f727a56f839e327e941f2580668202db28b027fd9851cf39bf94893",
+    "d101357006103968eb6d45712d46d756a0b6570309c8bfc47a238dc7ca538b0c",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1441,7 +1441,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/describe/describe.sh":
     "3768380191243563d521e944df255dfaad5f338c9a7841a2f78336a875ed6629",
   "template/.github/actions/intentional-release/download/smoke-homebrew.sh":
-    "b0b9950f413d75d91b18579c0ca12de37055518aeda9602253ed2d1942de682a",
+    "f96951712e36400a0489df66f18b464d2538d2ee19b09c306d04368e596786f4",
   "template/.github/actions/intentional-release/install/action.yml":
     "51d1c7dd13caf1c385d344f14148835ba7107190e7fe2e4d3ad04cfcbf0c5ec2",
   "template/.github/actions/intentional-release/install/check-pin.sh":
@@ -1493,13 +1493,13 @@ const reviewedTemplate = {
   "template/.github/intentional/renovate.json":
     "a6d265fec950dfa1ab0198c358a77ff4fb13d25e5c36341dfc0a387f87ac04a7",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "cc305df8c7e37549b2b548f10d95ae3f03111e12510947d2b679278391ed4a9d",
+    "d4ec4d23707279bbc489e72d1e5bb0dfc40884bf606f601fe5b9488c3da64ebc",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/workflows/version.yml":
     "23966ff47e4454e7cd6a3bd6427f4780005903e76dab3c480903a7fb85e88511",
   "template/.github/workflows/build.yml":
-    "8acdd692ea9de15a665e8e2126f5f8029a13978eb608df0543d3619da24ef07b",
+    "ca78cae009ed00f58523e9fd72822921223eb127a82fea5c05ac2b484aed6025",
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
     "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
@@ -1511,7 +1511,7 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "10adeb54e03ce8e761f05da6f693bde1d28f850cddc4dad566abe8b4d807d698",
+    "6a3cbcd478bcdc94fb4a0353548fc13976d000d0ea9d7f307e364311bf49aa56",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
     "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":

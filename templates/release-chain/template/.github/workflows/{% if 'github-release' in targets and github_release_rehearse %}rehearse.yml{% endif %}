@@ -8,6 +8,8 @@
 # repository or to a runner image that breaks a build or its smoke test fails
 # here first. It reports to no one and needs no token beyond reading the
 # repository.
+{#- A formula of an npm package needs the tarballs only a release packs. #}
+{%- set homebrew = 'homebrew' in targets and not homebrew_installs_npm %}
 {%- set archives = github_release_archives | default([], true) %}
 {%- set paths = github_release_rehearsal_paths | default([], true) %}
 {%- macro path_filter() %}
@@ -22,7 +24,7 @@
       - .github/workflows/rehearse.yml
       - .github/actions/intentional-release/**
       - .github/actions/intentional/**
-{%- for recipe in ([github_release_recipe, github_release_smoke_recipe] + ([homebrew_formula_recipe] if 'homebrew' in targets else [])) | unique | select("startingwith", "./") %}
+{%- for recipe in ([github_release_recipe, github_release_smoke_recipe] + ([homebrew_formula_recipe] if homebrew else [])) | unique | select("startingwith", "./") %}
       - {{ ((recipe[2:] | trim("/")) ~ "/**" if recipe != "./" else "action.y*ml") | tojson }}
 {%- endfor %}
 {%- endif %}
@@ -60,7 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:{% raw %}
       version: ${{ steps.version.outputs.version }}{% endraw %}
-{%- if 'homebrew' in targets %}{% raw %}
+{%- if homebrew %}{% raw %}
       tag: ${{ steps.formula.outputs.tag }}
       formula-version: ${{ steps.formula.outputs.version }}{% endraw %}
 {%- endif %}
@@ -81,7 +83,7 @@ jobs:
           version="$(bash .github/actions/intentional-release/builds/version.sh "$UNIT")"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "Rehearsing $UNIT $version."
-{%- if 'homebrew' in targets %}
+{%- if homebrew %}
       - id: formula
         name: Name the release the formula is written for
         env:
@@ -213,7 +215,7 @@ jobs:
 {%- if archives %}{% raw %}
           archive-directory: ${{ matrix.archive != '' && format('{0}/archive', runner.temp) || '' }}{% endraw %}
 {%- endif %}
-{%- if 'homebrew' in targets %}
+{%- if homebrew %}
 
   formula:
     name: Write the Homebrew formula
