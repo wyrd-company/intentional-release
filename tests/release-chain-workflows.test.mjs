@@ -1421,7 +1421,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "312c52ce2b0e20306f6d982de9e98106abfde100f12f9574fc54eb8a50f37d4e",
+    "80f680c491185331052fb3d8fc2c7db96f367420b8609545d1fab96543f75290",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1496,6 +1496,8 @@ const reviewedTemplate = {
     "23966ff47e4454e7cd6a3bd6427f4780005903e76dab3c480903a7fb85e88511",
   "template/.github/workflows/build.yml":
     "8acdd692ea9de15a665e8e2126f5f8029a13978eb608df0543d3619da24ef07b",
+  "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
+    "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
     "779856b7c9399d22fce38ce1b878387ba938e9d9bb80635e15ed270e2f6a226d",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":

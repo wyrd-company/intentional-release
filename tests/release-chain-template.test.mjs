@@ -120,6 +120,7 @@ const intentionalFiles = [
   ".github/workflows/abandon.yml",
   ".github/workflows/announce.yml",
   ".github/workflows/build.yml",
+  ".github/workflows/cargo-config.yml",
   ".github/workflows/publish-crates-io.yml",
   ".github/workflows/publish-github-action-major-tag.yml",
   ".github/workflows/publish-github-release.yml",
@@ -167,6 +168,7 @@ const intentionalSetup = [
   "- Reserve intentional-release/ for the release chain. In your branch protection rules and rulesets, allow GitHub Actions to create, force-push and delete intentional-release/in-flight. A rule blocking creation of intentional-release/in-flight also refuses the release tags pushed with it.",
   "- Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.",
   "- On crates.io, add a trusted publisher for this repository and the workflow release.yml to each crate: intentional-core, intentional-cli. crates.io trusts the workflow that calls publish-crates-io.yml.",
+  "- Require the Cargo config check in the default branch's rules. It runs the crates.io publisher's guard on pull requests.",
   "- Keep .cargo/config.toml and .cargo/config out of the repository's root. publish-crates-io.yml runs Cargo there with the crates.io token and refuses to publish when the tagged commit has either, because a Cargo config can choose a credential provider, proxy or registry that receives the token.",
   "- For each brand-new npm package, complete the one-time first-publish bootstrap before adding its Trusted Publisher. See https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, and let it publish with npm publish: @wyrd-company/intentional. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this repository's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.",
@@ -702,6 +704,10 @@ describe("release chain template", () => {
           targets.includes(name),
         );
       }
+      assert.equal(
+        workflowFiles.includes(".github/workflows/cargo-config.yml"),
+        targets.includes("crates-io"),
+      );
       // The scripts only the registries use come with their targets.
       const registryScripts = {
         "builds/npm-directory.sh": false,

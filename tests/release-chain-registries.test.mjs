@@ -159,6 +159,44 @@ describe("the registry publish workflows release.yml calls", () => {
     assert.equal(JSON.stringify(jobs.served).includes("id-token"), false);
   });
 
+  test("checks every pull request with the crates.io publisher's guard", async () => {
+    const check = workflow("cargo-config.yml");
+    assert.deepEqual(check.on, { pull_request: null });
+    assert.deepEqual(check.permissions, { contents: "read" });
+    const job = check.jobs["cargo-config"];
+    assert.equal(job.name, "Cargo config");
+    const [checkoutStep, guard] = job.steps;
+    assert.match(checkoutStep.uses, /^actions\/checkout@/);
+    assert.deepEqual(checkoutStep.with, { "persist-credentials": false });
+    const publishGuard = workflow(
+      "publish-crates-io.yml",
+    ).jobs.publish.steps.find(({ name }) => name === guard.name);
+    assert.equal(
+      guard.run,
+      "bash .github/actions/intentional-release/publish/cargo-config.sh",
+    );
+    assert.equal(guard.run, publishGuard.run);
+
+    const cwd = checkout({});
+    const checkConfig = () =>
+      exec("bash", ["-c", guard.run], {
+        cwd,
+        env: { GITHUB_WORKSPACE: cwd, CARGO_HOME: "" },
+      });
+    succeeded(await checkConfig());
+    mkdirSync(join(cwd, ".cargo"));
+    for (const config of ["config", "config.toml"]) {
+      writeFileSync(join(cwd, ".cargo", config), "[build]\njobs = 2\n");
+      const result = failed(await checkConfig());
+      assert.ok(
+        result.output.includes(
+          `::error::The checkout holds .cargo/${config}, which Cargo reads`,
+        ),
+        result.output,
+      );
+    }
+  });
+
   test("publish and wait for crates.io, checking before the job signs in", () => {
     const { jobs } = workflow("publish-crates-io.yml");
     assert.deepEqual(Object.keys(jobs), ["publish", "served"]);
