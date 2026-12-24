@@ -447,8 +447,6 @@ jobs:
           PLAN: ${{ inputs.plan }}
           STAGED: ${{ needs.build.outputs.staged }}{% endraw %}
         run: bash .github/actions/intentional-release/staged/publish-notes.sh "$RELEASE"
-{%- if 'github-release' in targets %} --latest=false # leaves GitHub's Latest label on a release with the target's files
-{%- endif %}
 {%- if announce %}
 
   announce:

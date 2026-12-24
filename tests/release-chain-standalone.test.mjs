@@ -235,7 +235,7 @@ describe("the standalone release's run", () => {
             PLAN: `\${{ inputs.plan }}`,
             STAGED: `\${{ needs.build.outputs.staged }}`,
           },
-          run: `bash .github/actions/intentional-release/staged/publish-notes.sh "$RELEASE"${offersFiles ? " --latest=false" : ""}`,
+          run: `bash .github/actions/intentional-release/staged/publish-notes.sh "$RELEASE"`,
         });
         assert.deepEqual(end.needs, [...publishers, "publish-notes"]);
         assert.equal(end.if, after);
@@ -1051,7 +1051,11 @@ describe("publishing a GitHub Release with its notes alone", () => {
         "set -euo pipefail",
         'change() { jq -c "$@" <"$STATE" >"$STATE.new"; mv "$STATE.new" "$STATE"; }',
         'case "$1 $2" in',
-        '  "release view") cat "$STATE" ;;',
+        '  "release view")',
+        '    if [[ "$*" != *" -- "* ]]; then',
+        '      [[ -n "$LATEST" ]] || { echo "release not found" >&2; exit 1; }',
+        '      printf "%s\\n" "$LATEST"',
+        '    else cat "$STATE"; fi ;;',
         '  "release delete-asset")',
         `    if [[ "\${*: -1}" == "\${REFUSE:-}" ]]; then echo "HTTP 502" >&2; exit 1; fi`,
         `    change --arg name "\${*: -1}" '.assets |= map(select(.name != $name))' ;;`,
@@ -1064,38 +1068,35 @@ describe("publishing a GitHub Release with its notes alone", () => {
     chmodSync(join(folder, "gh"), 0o755);
     return {
       read: () => JSON.parse(readFileSync(state, "utf8")),
-      publish: ({ version = "1.0.0", flags = [], env = {} } = {}) =>
-        run(
-          "bash",
-          [script("staged/publish-notes.sh"), "app@1.0.0", ...flags],
-          {
-            env: {
-              STATE: state,
-              PATH: `${folder}:${process.env.PATH}`,
-              GITHUB_REPOSITORY: "example/app",
-              PLAN: JSON.stringify({
-                units: [
-                  { id: "app", version, tag: "app@1.0.0" },
-                  { id: "docs", version: "2.0.0", tag: "docs@2.0.0" },
-                ],
-              }),
-              STAGED: JSON.stringify({
-                targets: {
-                  npm: { files: [{ name: "app-1.0.0.tgz", sha256: "a" }] },
-                  "cloudflare-worker": {
-                    files: [
-                      {
-                        name: "cloudflare-worker-staging.tar.gz",
-                        sha256: "b",
-                      },
-                    ],
-                  },
+      publish: ({ version = "1.0.0", env = {} } = {}) =>
+        run("bash", [script("staged/publish-notes.sh"), "app@1.0.0"], {
+          env: {
+            STATE: state,
+            LATEST: "",
+            PATH: `${folder}:${process.env.PATH}`,
+            GITHUB_REPOSITORY: "example/app",
+            PLAN: JSON.stringify({
+              units: [
+                { id: "app", version, tag: "app@1.0.0" },
+                { id: "docs", version: "2.0.0", tag: "docs@2.0.0" },
+              ],
+            }),
+            STAGED: JSON.stringify({
+              targets: {
+                npm: { files: [{ name: "app-1.0.0.tgz", sha256: "a" }] },
+                "cloudflare-worker": {
+                  files: [
+                    {
+                      name: "cloudflare-worker-staging.tar.gz",
+                      sha256: "b",
+                    },
+                  ],
                 },
-              }),
-              ...env,
-            },
+              },
+            }),
+            ...env,
           },
-        ),
+        }),
     };
   };
   const draft = {
@@ -1119,12 +1120,36 @@ describe("publishing a GitHub Release with its notes alone", () => {
 
   test("deletes every file the build staged, keeps a hook's, and makes the draft public", () => {
     const release = ghRelease(draft);
-    const result = release.publish({ flags: ["--latest=false"] });
+    const result = release.publish();
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.deepEqual(release.read(), {
       isDraft: false,
       assets: [{ name: "from-a-hook.txt" }],
-      edit: edit(false, "--latest=false"),
+      edit: edit(false),
+    });
+  });
+
+  test("leaves GitHub's Latest label with the release unit that has it", () => {
+    for (const [LATEST, ...flags] of [
+      ["app@0.9.0"],
+      ["docs@1.9.0-rc.1"],
+      ["2.4.0", "--latest=false"],
+      ["other-app@0.9.0", "--latest=false"],
+    ]) {
+      const release = ghRelease(draft);
+      const result = release.publish({ env: { LATEST } });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.deepEqual(release.read().edit, edit(false, ...flags), LATEST);
+    }
+  });
+
+  test("only deletes the staged files from a GitHub Release a hook already made public", () => {
+    const release = ghRelease({ ...draft, isDraft: false });
+    const result = release.publish();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(release.read(), {
+      isDraft: false,
+      assets: [{ name: "from-a-hook.txt" }],
     });
   });
 
