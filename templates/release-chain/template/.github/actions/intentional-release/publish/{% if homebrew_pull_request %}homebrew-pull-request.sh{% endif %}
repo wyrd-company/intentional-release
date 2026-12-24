@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Publishes a formula to a tap that takes changes only through pull requests.
+# publish-homebrew.yml runs it in its checkout of the tap, on a commit of the
+# formula on top of the default branch's tip.
+#
+# The formula has one branch in the tap, which each release replaces, so an
+# unmerged pull request moves to the newest release instead of competing with
+# it. The script asks GitHub to merge the pull request once the tap's
+# requirements are met, and does not wait for it.
+#
+# Usage: homebrew-pull-request.sh <blob of the checked formula>
+# Reads TAP, FORMULA, RELEASE, GITHUB_REPOSITORY and GH_TOKEN.
+set -euo pipefail
+
+checked="${1:?the blob of the checked formula is required}"
+: "${TAP:?}" "${FORMULA:?}" "${RELEASE:?}" "${GITHUB_REPOSITORY:?}"
+
+base="$(git symbolic-ref --short HEAD)"
+branch="intentional-release/${FORMULA%.rb}"
+title="Publish $GITHUB_REPOSITORY $RELEASE"
+
+# The branch's pull request, never one from a fork's branch of the same name.
+open_pull_request() {
+  gh pr list --repo "$TAP" --head "$branch" --base "$base" --state open \
+    --json number,url,isCrossRepository \
+    --jq '[.[] | select(.isCrossRepository | not)] | first // empty'
+}
+
+if [[ "$(git rev-parse "HEAD:$FORMULA")" != "$checked" ]]; then
+  echo "::error::The commit's $FORMULA is not the formula the smoke test tested."
+  exit 1
+fi
+
+tip="$(git ls-remote origin "refs/heads/$branch" | cut -f1)"
+if [[ -n "$tip" ]]; then
+  git fetch --quiet --depth 1 origin "$tip"
+fi
+pull_request="$(open_pull_request)"
+if [[ -n "$tip" && -n "$pull_request" && "$(git rev-parse --quiet --verify "$tip:$FORMULA" || true)" == "$checked" ]]; then
+  # A re-run: the pull request keeps its checks and reviews.
+  echo "The tap's branch $branch already holds the staged formula."
+else
+  # The lease refuses the push when the branch moved since it was read.
+  if ! git push --force-with-lease="refs/heads/$branch:$tip" origin "HEAD:refs/heads/$branch"; then
+    echo "::error::$TAP refused the push to $branch. Read the push's output above. The owner of the token FORMULAE_PUBLISH_TOKEN needs write access to the tap's contents, and the tap's branch rules must let them create and force-push that branch."
+    exit 1
+  fi
+  tip="$(git rev-parse HEAD)"
+fi
+
+body="$(mktemp)"
+{
+  echo "Updates \`$FORMULA\` for $GITHUB_REPOSITORY $RELEASE."
+  echo
+  echo "The release installed and tested this formula with \`brew install\` and \`brew test\` before it opened this pull request. A newer release replaces it."
+} >"$body"
+if [[ -z "$pull_request" ]]; then
+  url="$(gh pr create --repo "$TAP" --base "$base" --head "$branch" --title "$title" --body-file "$body")"
+  number="${url##*/}"
+else
+  url="$(jq -er .url <<<"$pull_request")"
+  number="$(jq -er .number <<<"$pull_request")"
+  gh api --silent --method PATCH "repos/$TAP/pulls/$number" --raw-field title="$title" --field body=@"$body"
+fi
+echo "The formula's pull request is $url."
+
+settings="$(gh api "repos/$TAP")"
+if ! jq -e '.allow_auto_merge == true' <<<"$settings" >/dev/null; then
+  echo "::notice::$TAP does not allow auto-merge, so someone has to merge $url before the tap serves the formula."
+  exit 0
+fi
+method="$(jq -r 'if .allow_squash_merge then "--squash" elif .allow_merge_commit then "--merge" else "--rebase" end' <<<"$settings")"
+# GitHub works out whether a new pull request can merge a little after it
+# opens, and refuses auto-merge until then.
+for ((attempt = 1; attempt <= 5; attempt++)); do
+  if gh pr merge "$number" --repo "$TAP" --auto "$method" --match-head-commit "$tip"; then
+    echo "GitHub merges $url once the tap's requirements are met."
+    exit 0
+  fi
+  sleep "${TAP_RETRY_SECONDS:-5}"
+done
+echo "::warning::GitHub did not turn on auto-merge for $url. Someone has to merge it before the tap serves the formula."

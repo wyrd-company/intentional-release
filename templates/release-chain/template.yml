@@ -342,6 +342,12 @@ interview:
         required: true
         validate:
           regex: '^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$'
+      - id: homebrew_pull_request
+        type: confirm
+        prompt: Does the tap take changes only through pull requests?
+        description: >-
+          Answer Yes when the tap's rules refuse a direct push to its default branch, such as a required status check or review. publish-homebrew.yml then pushes the formula to a branch of its own, opens a pull request and asks GitHub to merge it once the tap's requirements are met, when the tap allows auto-merge. Otherwise someone merges it. The release does not wait for the merge, so it can end, and announce itself, before the tap serves the formula. Answer No to push the formula straight to the tap's default branch.
+        default: false
       - id: homebrew_formula
         type: text
         prompt: Where is the formula in the tap?
@@ -892,7 +898,13 @@ messages:
     {%- endif %}
     {%- endif %}
     {%- if 'homebrew' in targets %}
+    {%- if homebrew_pull_request %}
+    - Let publish-homebrew.yml open pull requests on {{ homebrew_tap }}: the step needs a token with write access to that repository's contents and pull requests, such as a fine-grained personal access token limited to it, saved as the Actions secret FORMULAE_PUBLISH_TOKEN. This repository's GITHUB_TOKEN cannot take its place: GitHub holds the workflows of a pull request it opens until someone approves them, so required checks would not run.
+    - Turn on Allow auto-merge in the settings of {{ homebrew_tap }} to have each formula's pull request merge itself once the tap's requirements are met. Without it, someone merges each one.
+    - In the branch rules of {{ homebrew_tap }}, let the token's owner create and force-push branches under intentional-release/, where publish-homebrew.yml keeps one branch for the formula.
+    {%- else %}
     - Let publish-homebrew.yml push to {{ homebrew_tap }}: the step needs an SSH key with write access to that repository, saved as the Actions secret FORMULAE_PUBLISH_KEY. It can be an organization secret shared by every product that publishes to the tap.
+    {%- endif %}
     {%- endif %}
     {%- if 'ghcr' in targets %}
     - Let build.yml and publish-ghcr.yml push to ghcr.io/{{ ghcr_image }} with GITHUB_TOKEN (packages: write). If the package already exists in GitHub Packages, confirm this repository has Write access under the package's Actions access settings.

@@ -1421,7 +1421,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "d101357006103968eb6d45712d46d756a0b6570309c8bfc47a238dc7ca538b0c",
+    "53fcac34cbd3cb0593f02b6208733848bc28209d3dd1c633aa707699d63ed8b7",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1503,9 +1503,9 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
     "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
-    "779856b7c9399d22fce38ce1b878387ba938e9d9bb80635e15ed270e2f6a226d",
+    "d440bebcf35a5d02e16a9c04a5a14eb5ef3072547512a784786883525690c375",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "99ea3e7e8d0e279995799a552decb2213d21a03b13869266a968fae56a96f855",
+    "0695e32c4dddf87194bb26980ee3e6f995ac10aa6707421521e1047ee6bade49",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "6e7133408b11680dbb2ad9e3a90d452fcf2066c0088394c8e52bfb23cfb748ba",
   "template/.github/workflows/abandon.yml":
@@ -1521,11 +1521,13 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "2b7322e980ee477637b01f3958b4df957c6cd2f236fba47bea401114f052c2d9",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "71605ba0917918c8daff3ba0ff8136b61e22c34db91ad6e96095c064bd6771c9",
+    "6516163fe34f12c1b806ce9f236610141fe26a4053c5fac41afa65d644dcf185",
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
     "2a62dcce3e97b30677309676fec8314c9b6843f030af856273eca1fbd91eab17",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
     "6b8996b116cf82ed5cfdb429bf2229e25cdf49dbe1c45675eae57ecc4739c1f5",
+  "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
+    "a0ec6f19bfe9c602086253c5f3b54b8c5d0110332bcf17c40c00069501ebdbea",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
