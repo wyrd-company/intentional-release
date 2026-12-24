@@ -93,7 +93,7 @@
         "requires_pull_requests": false,
         "targets": []
       },
-      "commit": "f8de2d66b32ecf98f1d95e9d5e8b77bd4e873299",
+      "commit": "1570c918c2b2f65a501d6f9310f5da04059dadf5",
       "context": {},
       "generated": "2026-12-21T20:19:50.918626496-08:00[America/Los_Angeles]",
       "parts": [],
@@ -219,7 +219,7 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/staged/publish-notes.sh": {
-          "blob": "4a096f3c08d57c3802cb19e8f6c38d4b55defaa4",
+          "blob": "eba420f08fcf848a3f196eeba0d7a6ff3593c712",
           "mode": "100644",
           "origin": "toha"
         },
@@ -306,7 +306,7 @@
       },
       "source": "gh:wyrd-company/intentional-release#templates/release-chain",
       "target": ".",
-      "template": "gh:wyrd-company/intentional-release@f8de2d66b32ecf98f1d95e9d5e8b77bd4e873299#templates/release-chain",
+      "template": "gh:wyrd-company/intentional-release@1570c918c2b2f65a501d6f9310f5da04059dadf5#templates/release-chain",
       "template_version": "0.5.0"
     }
   ]
