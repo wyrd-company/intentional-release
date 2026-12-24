@@ -205,6 +205,7 @@ describe("service approval path rendering", () => {
   const rendered = renderApproval({
     approval: true,
     approval_path: "service",
+    keep_staged_files: true,
     hooks,
   });
 
@@ -293,6 +294,7 @@ describe("service approval path rendering", () => {
       "!failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && !fromJSON(inputs.plan).targets['github-release']",
     );
     assert.equal(notes.steps[1].env.STAGED, `\${{ inputs.staged }}`);
+    assert.equal(notes.steps[1].env.KEEP_STAGED_FILES, "true");
     for (const id of ["announce", "end"])
       assert.ok(promote.jobs[id].needs.includes("publish-notes"), id);
     assert.deepEqual(promote.jobs.claim.permissions, { contents: "write" });

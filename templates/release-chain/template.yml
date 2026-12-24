@@ -102,12 +102,19 @@ interview:
     type: multiselect
     prompt: Where do people get what this repository releases?
     description: >-
-      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, github-action-major-tag for a floating major version tag of the Action at this repository's root, ghcr for a container image on GitHub Container Registry (ghcr.io), and devcontainer-feature for a Dev Container Feature on ghcr.io. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets. A release that does not carry github-release still ends with a published GitHub Release, which holds its notes and none of the files the build staged.
+      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, github-action-major-tag for a floating major version tag of the Action at this repository's root, ghcr for a container image on GitHub Container Registry (ghcr.io), and devcontainer-feature for a Dev Container Feature on ghcr.io. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets. Every completed release has a published GitHub Release with its notes.
     # In chain order. A target can follow only targets before it: the GitHub
     # Release, which follows nothing, and for the GHCR targets npm too, so no
     # target follows itself.
     options: [github-release, crates-io, npm, homebrew, github-action-major-tag, ghcr, devcontainer-feature]
     default: []
+
+  - id: keep_staged_files
+    type: confirm
+    prompt: Keep build-staged files on the published GitHub Release?
+    description: >-
+      For releases without a github-release publish target, answer Yes to keep the files the build staged, including on releases published by a hook. By default the chain removes those files. Attachments added separately under other names stay either way.
+    default: false
 
   # Each target's group ends with a computed node that holds the target's
   # entry in the plan, with the consumer path its kind calls for.

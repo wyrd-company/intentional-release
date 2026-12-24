@@ -230,6 +230,7 @@ describe("release chain template", () => {
     const [application] = record.applications;
     assert.equal(application.template, template);
     assert.equal(application.template_version, templateVersion);
+    assert.equal(application.answers.keep_staged_files, false);
     for (const [id, answer] of Object.entries(intentionalAnswers)) {
       assert.deepEqual(application.answers[id], answer, id);
     }
