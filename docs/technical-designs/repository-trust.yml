@@ -64,7 +64,7 @@ proposed-design:
     - `version.yml`'s `start` job holds `actions: write` (to dispatch `release.yml`) and `contents: write` (to delete the cut record).
     - `release.yml`'s `claim` job holds `contents: write` (to create and delete `refs/intentional-release/claim/<sha>`), and on the `github-environment` path also holds `actions: read` to verify that the configured GitHub environment exists with required reviewers before the approval gate is reached.
     - On the `github-environment` path without a carried Worker, `release.yml`'s inline `approve` job holds `permissions: {}` and names `environment: <approval_environment>`, relying on GitHub's environment protection rules.
-    - `release.yml`'s inline `publish-notes` job holds `contents: write` (to delete the staged files from the draft GitHub Release and make it public) and runs only template-owned code.
+    - `release.yml`'s inline `publish-notes` job holds `contents: write` to read the draft GitHub Release, remove staged files under the repository's retention choice and publish the draft. It runs only template-owned code.
     - `release.yml`'s `end` job and `abandon.yml` hold `contents: write` (to delete the in-flight mark and claim refs) and `actions: write` (to dispatch `version.yml`).
     - `build.yml`'s `Stage` job holds `contents: write`, plus `id-token: write` and `attestations: write` in public repositories for GitHub build provenance.
     - For a container image or a Dev Container Feature on GitHub Container Registry, the target's build job in `build.yml` and its `publish` job hold `packages: write`, its smoke job holds `packages: read`, and `Stage` adds `packages: write` to push the build provenance. The build job runs the repository's own action, and holds no OIDC token.

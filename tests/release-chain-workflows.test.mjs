@@ -1421,7 +1421,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "356e812772fde8a59655dee9172ca94554da760b9d03fb1dd0fa5ef43b32f83a",
+    "312c52ce2b0e20306f6d982de9e98106abfde100f12f9574fc54eb8a50f37d4e",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1477,11 +1477,11 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/service.mjs":
     "69039f3b534a59d10c079f6a07bed70a90a0a499ce60ab2dc34fba6ff7bdd37e",
   "template/.github/actions/intentional-release/staged/check-draft.sh":
-    "09976e9b230ece06800061beae5cfbd37499ba29529676f5eaeaefb7662bc9be",
+    "897bb20864ed415dfe95fa25bae32579c83a4829068327ede74c4f06d4604c32",
   "template/.github/actions/intentional-release/staged/check-files.sh":
     "7456e379febc0b3f9c540880c454b4db3c7e73a79d9360233c45114b647bf9d1",
   "template/.github/actions/intentional-release/staged/publish-notes.sh":
-    "12ea6ac16dd3d084783d61f7768c7789aed5dd24662744414d65a6ec35ce6e69",
+    "0167e5c546ea41c3918332da4b10c98d4a6e52d0ceb9746e393248ef5fedf1c5",
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/intentional/plan.json":
@@ -1497,9 +1497,9 @@ const reviewedTemplate = {
   "template/.github/workflows/build.yml":
     "8acdd692ea9de15a665e8e2126f5f8029a13978eb608df0543d3619da24ef07b",
   "template/.github/workflows/release.yml":
-    "e83db9ee75f9c2a52a0169eb7d81c7411aeb16b3e0c7149c80d9aa5306112589",
+    "779856b7c9399d22fce38ce1b878387ba938e9d9bb80635e15ed270e2f6a226d",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "550547b14f68b32536cdd5654834630ba3a3bd38dc59d9f4cd415c24e7c693db",
+    "99ea3e7e8d0e279995799a552decb2213d21a03b13869266a968fae56a96f855",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "6e7133408b11680dbb2ad9e3a90d452fcf2066c0088394c8e52bfb23cfb748ba",
   "template/.github/workflows/abandon.yml":

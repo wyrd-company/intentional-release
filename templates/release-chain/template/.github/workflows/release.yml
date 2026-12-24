@@ -435,7 +435,7 @@ jobs:
 {%- endif %}
     runs-on: ubuntu-latest
     permissions:
-      contents: write # deletes the staged files from the draft GitHub Release and makes it public
+      contents: write # publishes the GitHub Release and removes staged files by default
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -446,6 +446,9 @@ jobs:
           RELEASE: ${{ inputs.release }}
           PLAN: ${{ inputs.plan }}
           STAGED: ${{ needs.build.outputs.staged }}{% endraw %}
+{%- if keep_staged_files %}
+          KEEP_STAGED_FILES: "true"
+{%- endif %}
         run: bash .github/actions/intentional-release/staged/publish-notes.sh "$RELEASE"
 {%- if announce %}
 
