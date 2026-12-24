@@ -93,7 +93,7 @@
         "requires_pull_requests": false,
         "targets": []
       },
-      "commit": "a10763feec20529426b22ba832d74c8baf6e07bb",
+      "commit": "f8de2d66b32ecf98f1d95e9d5e8b77bd4e873299",
       "context": {},
       "generated": "2026-12-21T20:19:50.918626496-08:00[America/Los_Angeles]",
       "parts": [],
@@ -139,12 +139,12 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/describe/action.yml": {
-          "blob": "aee55d543d8a4992a1340c2002f5c8903db964f7",
+          "blob": "09a6d0083a11c7bb62693a7f9d4c0d759d9b9eff",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/actions/intentional-release/describe/describe.sh": {
-          "blob": "c6a44e0131bf01e781bea91e812f3dade0a78d4c",
+          "blob": "d3adea5cc9cc6c4f278ff59666d0877c3874a3be",
           "mode": "100644",
           "origin": "toha"
         },
@@ -215,6 +215,11 @@
         },
         ".github/actions/intentional-release/staged/check-files.sh": {
           "blob": "5af5b005fc0d32242566e42477e57abebf97e27e",
+          "mode": "100644",
+          "origin": "toha"
+        },
+        ".github/actions/intentional-release/staged/publish-notes.sh": {
+          "blob": "4a096f3c08d57c3802cb19e8f6c38d4b55defaa4",
           "mode": "100644",
           "origin": "toha"
         },
@@ -289,7 +294,7 @@
           "origin": "toha"
         },
         ".github/workflows/release.yml": {
-          "blob": "dede8abcf66e078711972c5dfeddc4292a5a75ff",
+          "blob": "6e62e2db86736e0a5d4e4c6d65d73f073dd023ae",
           "mode": "100644",
           "origin": "toha"
         },
@@ -301,8 +306,8 @@
       },
       "source": "gh:wyrd-company/intentional-release#templates/release-chain",
       "target": ".",
-      "template": "gh:wyrd-company/intentional-release@a10763feec20529426b22ba832d74c8baf6e07bb#templates/release-chain",
-      "template_version": "0.4.1"
+      "template": "gh:wyrd-company/intentional-release@f8de2d66b32ecf98f1d95e9d5e8b77bd4e873299#templates/release-chain",
+      "template_version": "0.5.0"
     }
   ]
 }

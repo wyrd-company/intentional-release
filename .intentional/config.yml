@@ -12,7 +12,8 @@ release-units:
   # lives in the root package.json and its changelog is the root CHANGELOG.md.
   service:
     path: .
-    # Nothing creates a GitHub Release for a version of this repository yet.
+    # A release of both units has one GitHub Release, at release-chain's tag, so
+    # a version of service can have none at its own tag.
     release-record: none
     projections:
       - adapter: npm
