@@ -1076,6 +1076,16 @@ describe("publishing a GitHub Release without the github-release target", () => 
         `    if [[ "\${*: -1}" == "\${REFUSE:-}" ]]; then echo "HTTP 502" >&2; exit 1; fi`,
         `    change --arg name "\${*: -1}" '.assets |= map(select(.name != $name))' ;;`,
         `  "release edit") change --args '.isDraft = false | .edit = $ARGS.positional' -- "\${@:3}" ;;`,
+        '  "api --paginate")',
+        `    case "\${*: -1}" in`,
+        `      */releases\\?per_page=100) jq '[{id: 7, tag_name: "app@1.0.0", draft: .isDraft}]' "$STATE" ;;`,
+        `      */releases/7/assets\\?per_page=100) jq '.assets | to_entries | map({id: (.key + 1), name: .value.name})' "$STATE" ;;`,
+        '      *) echo "unexpected gh $*" >&2; exit 1 ;;',
+        "    esac ;;",
+        '  "api -H")',
+        `    id="\${*: -1}"; id="\${id##*/}"`,
+        `    [[ "$(jq -r --argjson id "$id" '.assets[$id - 1].name' "$STATE")" == app-1.0.0.tgz ]]`,
+        '    printf "%s" "$TARBALL" ;;',
         '  *) echo "unexpected gh $*" >&2; exit 1 ;;',
         "esac",
         "",
@@ -1090,6 +1100,7 @@ describe("publishing a GitHub Release without the github-release target", () => 
             STATE: state,
             LATEST: "",
             MISSING: "release not found",
+            TARBALL: "npm tarball",
             PATH: `${folder}:${process.env.PATH}`,
             GITHUB_REPOSITORY: "example/app",
             PLAN: JSON.stringify({
@@ -1100,7 +1111,11 @@ describe("publishing a GitHub Release without the github-release target", () => 
             }),
             STAGED: JSON.stringify({
               targets: {
-                npm: { files: [{ name: "app-1.0.0.tgz", sha256: "a" }] },
+                npm: {
+                  files: [
+                    { name: "app-1.0.0.tgz", sha256: sha256("npm tarball") },
+                  ],
+                },
                 "cloudflare-worker": {
                   files: [
                     {
@@ -1171,7 +1186,7 @@ describe("publishing a GitHub Release without the github-release target", () => 
   });
 
   for (const isDraft of [true, false]) {
-    test(`keeps staged and separately added files and notes on a ${isDraft ? "draft" : "hook-published release"} when requested`, () => {
+    test(`keeps staged publish files, separately added files and notes on a ${isDraft ? "draft" : "hook-published release"} when requested`, () => {
       const original = { ...draft, isDraft, body: "Release notes" };
       const release = ghRelease(original);
       const result = release.publish({ env: { KEEP_STAGED_FILES: "true" } });
@@ -1179,10 +1194,30 @@ describe("publishing a GitHub Release without the github-release target", () => 
       assert.deepEqual(release.read(), {
         ...original,
         isDraft: false,
+        assets: [draft.assets[0], draft.assets[2]],
         ...(isDraft ? { edit: edit(false) } : {}),
       });
     });
   }
+
+  test("leaves a draft unpublished if a staged file to be kept is missing or changed", () => {
+    const missing = ghRelease({ ...draft, assets: draft.assets.slice(1) });
+    const changed = ghRelease(draft);
+    const env = { KEEP_STAGED_FILES: "true" };
+    for (const [release, options, error] of [
+      [missing, env, /no longer holds app-1\.0\.0\.tgz/],
+      [
+        changed,
+        { ...env, TARBALL: "replaced" },
+        /app-1\.0\.0\.tgz on the draft has the digest/,
+      ],
+    ]) {
+      const result = release.publish({ env: options });
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stdout, error);
+      assert.equal(release.read().isDraft, true);
+    }
+  });
 
   test("leaves the draft when GitHub cannot say which release is the latest", () => {
     const release = ghRelease(draft);

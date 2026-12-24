@@ -1421,7 +1421,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "4eaf72b370718564b4f5947c66c3d31e67166038476d5119d45017034261efbd",
+    "312c52ce2b0e20306f6d982de9e98106abfde100f12f9574fc54eb8a50f37d4e",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1477,11 +1477,11 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/service.mjs":
     "69039f3b534a59d10c079f6a07bed70a90a0a499ce60ab2dc34fba6ff7bdd37e",
   "template/.github/actions/intentional-release/staged/check-draft.sh":
-    "09976e9b230ece06800061beae5cfbd37499ba29529676f5eaeaefb7662bc9be",
+    "897bb20864ed415dfe95fa25bae32579c83a4829068327ede74c4f06d4604c32",
   "template/.github/actions/intentional-release/staged/check-files.sh":
     "7456e379febc0b3f9c540880c454b4db3c7e73a79d9360233c45114b647bf9d1",
   "template/.github/actions/intentional-release/staged/publish-notes.sh":
-    "3cd6f0957c05cd17ffe45ad962cf1597fcdbf88c050516ff0202f6e315a22185",
+    "0167e5c546ea41c3918332da4b10c98d4a6e52d0ceb9746e393248ef5fedf1c5",
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/intentional/plan.json":

@@ -113,7 +113,7 @@ interview:
     type: confirm
     prompt: Keep build-staged files on the published GitHub Release?
     description: >-
-      For releases without a github-release publish target, answer Yes to keep the files the build staged, including on releases published by a hook. By default the chain removes those files. Attachments added separately under other names stay either way.
+      For releases without a github-release publish target, answer Yes to keep the files the build staged, including on releases published by a hook. The chain always removes Cloudflare Worker deployment bundles. By default it also removes the other staged files. Attachments added separately under other names stay either way.
     default: false
 
   # Each target's group ends with a computed node that holds the target's

@@ -2,11 +2,12 @@
 # Publishes the GitHub Release of a release that does not carry the
 # github-release target. By default, it removes files the build staged for
 # smoke tests, deployments and publishers, including from an already-public
-# release. Attachments with other names stay.
+# release. An opt-in keeps the other staged files after checking a draft and
+# still removes Worker deployment bundles. Attachments with other names stay.
 #
 # Usage: publish-notes.sh <tag>
 # PLAN holds the release's plan, and STAGED the build's staged files, as
-# build.yml outputs them. KEEP_STAGED_FILES=true preserves the staged files.
+# build.yml outputs them. KEEP_STAGED_FILES=true retains staged publish files.
 # GH_TOKEN holds a token with contents write.
 set -euo pipefail
 
@@ -15,19 +16,22 @@ repo="${GITHUB_REPOSITORY:?the repository is required}"
 
 version="$(jq -er --arg tag "$tag" '.units[] | select(.tag == $tag) | .version' <<<"$PLAN")"
 release="$(gh release view --repo "$repo" --json isDraft,assets -- "$tag")"
-if [[ "${KEEP_STAGED_FILES:-false}" != true ]]; then
-  remove="$(jq -r --argjson staged "$STAGED" '
-    [$staged.targets[].files[].name] as $names
-    | .assets[].name | select(. as $name | $names | index($name))
-  ' <<<"$release")"
-  while IFS= read -r name; do
-    [[ -n "$name" ]] || continue
-    gh release delete-asset --repo "$repo" --yes -- "$tag" "$name"
-  done <<<"$remove"
-fi
+keep="${KEEP_STAGED_FILES:-false}"
+remove="$(jq -r --argjson staged "$STAGED" --arg keep "$keep" '
+  ($staged.targets | to_entries
+    | map(select($keep != "true" or .key == "cloudflare-worker") | .value.files[].name)) as $names
+  | .assets[].name | select(. as $name | $names | index($name))
+' <<<"$release")"
+while IFS= read -r name; do
+  [[ -n "$name" ]] || continue
+  gh release delete-asset --repo "$repo" --yes -- "$tag" "$name"
+done <<<"$remove"
 if [[ "$(jq -r .isDraft <<<"$release")" == false ]]; then
   echo "GitHub Release $tag is already public."
   exit 0
+fi
+if [[ "$keep" == true ]]; then
+  bash "$(dirname -- "${BASH_SOURCE[0]}")/check-draft.sh" "$tag" --allow-extra-assets
 fi
 
 prerelease=false

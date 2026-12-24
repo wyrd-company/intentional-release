@@ -209,6 +209,17 @@ describe("service approval path rendering", () => {
     hooks,
   });
 
+  test("omits the staged file retention flag by default", () => {
+    const defaultAnswers = renderApproval({
+      approval: true,
+      approval_path: "service",
+    });
+    const notes = workflowOf(defaultAnswers, "promote.yml").jobs[
+      "publish-notes"
+    ];
+    assert.equal(notes.steps[1].env.KEEP_STAGED_FILES, undefined);
+  });
+
   test("splits release.yml at request-approval and renders promote.yml with all publish, hook, announce and end jobs", () => {
     const paths = filesIn(rendered.target);
     assert.ok(paths.includes(".github/workflows/promote.yml"));

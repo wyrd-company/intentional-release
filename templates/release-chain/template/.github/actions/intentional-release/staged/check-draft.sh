@@ -4,14 +4,16 @@
 # holds: it downloads every asset of the draft and refuses an asset the build
 # did not stage, a staged file the draft no longer holds, and an asset whose
 # SHA-256 digest is not the one the build output for it. A GitHub Release that
-# is already public has nothing left to check.
+# is already public has nothing left to check. With --allow-extra-assets, it
+# checks only files the build staged and allows separately added attachments.
 #
-# Usage: check-draft.sh <tag>
+# Usage: check-draft.sh <tag> [--allow-extra-assets]
 # STAGED holds the build's staged files, as build.yml outputs them. GH_TOKEN
 # holds a token with push access, which GitHub needs to list drafts.
 set -euo pipefail
 
 tag="${1:?the tag of the draft is required}"
+extra_assets="${2:-}"
 repo="repos/${GITHUB_REPOSITORY:?the repository is required}"
 if ! digests="$(jq --compact-output --exit-status '
   del(.targets["cloudflare-worker"]) | [.targets[].files[]] | map({key: .name, value: .sha256}) | from_entries
@@ -55,13 +57,16 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 refused=0
 while IFS=$'\t' read -r id name; do
+  expected="$(jq --raw-output --arg name "$name" '.[$name] // empty' <<<"$digests")"
+  if [[ -z "$expected" && "$extra_assets" == --allow-extra-assets ]]; then
+    continue
+  fi
   if ! gh api -H 'Accept: application/octet-stream' "$repo/releases/assets/$id" >"$work/asset"; then
     echo "::error::Could not download $name from the draft."
     exit 1
   fi
   actual="$(sha256sum <"$work/asset")"
   actual="${actual%% *}"
-  expected="$(jq --raw-output --arg name "$name" '.[$name] // empty' <<<"$digests")"
   if [[ -z "$expected" ]]; then
     echo "::error::The draft holds $name, with the digest $actual, which the build did not stage. Publishing the draft would publish it untested, so abandon the release."
     refused=1
@@ -81,4 +86,8 @@ done < <(jq --raw-output --argjson assets "$assets" '
 if ((refused)); then
   exit 1
 fi
-echo "The draft holds exactly the $(jq length <<<"$digests") files the build staged, with their digests."
+if [[ "$extra_assets" == --allow-extra-assets ]]; then
+  echo "The draft holds all $(jq length <<<"$digests") staged publish files, with their digests."
+else
+  echo "The draft holds exactly the $(jq length <<<"$digests") files the build staged, with their digests."
+fi
