@@ -123,6 +123,9 @@ jobs:
         uses: actions/checkout@{{ actions.checkout }}
         with:{% raw %}
           repository: ${{ needs.download.outputs.tap }}
+          # Without a ref, checkout takes another repository's default branch,
+          # but this repository's release tag, when it is its own tap.
+          ref: ${{ needs.download.outputs.tap == github.repository && github.event.repository.default_branch || '' }}
           path: intentional-release-tap{% endraw %}
 {%- if homebrew_pull_request %}{% raw %}
           token: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}{% endraw %}

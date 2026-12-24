@@ -220,6 +220,21 @@ describe("a formula that installs an npm package of its release", () => {
   });
 });
 
+test("checks out the default branch of a repository that is its own tap, not the release's tag", () => {
+  for (const homebrew_pull_request of [false, true]) {
+    const tap = workflow(
+      rendering({ homebrew_pull_request }),
+      "publish-homebrew",
+    ).jobs.publish.steps.find(
+      ({ name }) => name === "Checkout the tap's default branch",
+    );
+    assert.equal(
+      tap.with.ref,
+      `\${{ needs.download.outputs.tap == github.repository && github.event.repository.default_branch || '' }}`,
+    );
+  }
+});
+
 describe("a tap that takes changes only through pull requests", () => {
   const rendered = rendering({ homebrew_pull_request: true });
   const secret = "FORMULAE_PUBLISH_TOKEN";
