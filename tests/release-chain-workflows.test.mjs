@@ -1481,7 +1481,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/staged/check-files.sh":
     "7456e379febc0b3f9c540880c454b4db3c7e73a79d9360233c45114b647bf9d1",
   "template/.github/actions/intentional-release/staged/publish-notes.sh":
-    "ea862927e9dee08054ea70c679cc1abac610b09d02008f1be0803150f5d7e259",
+    "12ea6ac16dd3d084783d61f7768c7789aed5dd24662744414d65a6ec35ce6e69",
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/intentional/plan.json":

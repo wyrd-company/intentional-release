@@ -1053,7 +1053,7 @@ describe("publishing a GitHub Release with its notes alone", () => {
         'case "$1 $2" in',
         '  "release view")',
         '    if [[ "$*" != *" -- "* ]]; then',
-        '      [[ -n "$LATEST" ]] || { echo "release not found" >&2; exit 1; }',
+        '      [[ -n "$LATEST" ]] || { echo "$MISSING" >&2; exit 1; }',
         '      printf "%s\\n" "$LATEST"',
         '    else cat "$STATE"; fi ;;',
         '  "release delete-asset")',
@@ -1073,6 +1073,7 @@ describe("publishing a GitHub Release with its notes alone", () => {
           env: {
             STATE: state,
             LATEST: "",
+            MISSING: "release not found",
             PATH: `${folder}:${process.env.PATH}`,
             GITHUB_REPOSITORY: "example/app",
             PLAN: JSON.stringify({
@@ -1132,7 +1133,7 @@ describe("publishing a GitHub Release with its notes alone", () => {
   test("leaves GitHub's Latest label with the release unit that has it", () => {
     for (const [LATEST, ...flags] of [
       ["app@0.9.0"],
-      ["docs@1.9.0-rc.1"],
+      ["docs@1.9.0-rc.1", "--latest=false"],
       ["2.4.0", "--latest=false"],
       ["other-app@0.9.0", "--latest=false"],
     ]) {
@@ -1151,6 +1152,14 @@ describe("publishing a GitHub Release with its notes alone", () => {
       isDraft: false,
       assets: [{ name: "from-a-hook.txt" }],
     });
+  });
+
+  test("leaves the draft when GitHub cannot say which release is the latest", () => {
+    const release = ghRelease(draft);
+    const result = release.publish({ env: { MISSING: "HTTP 502" } });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /::error::.* the latest: HTTP 502/);
+    assert.equal(release.read().isDraft, true);
   });
 
   test("publishes a draft without files, and a prerelease as one", () => {
