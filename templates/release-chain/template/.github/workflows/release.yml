@@ -383,8 +383,12 @@ jobs:
       staged: ${{ needs.build.outputs.staged }}{% endraw %}
 {%- endif %}
 {%- if target.kind == "homebrew" %}
-    secrets:{% raw %}
+    secrets:
+{%- if homebrew_pull_request %}{% raw %}
+      FORMULAE_PUBLISH_TOKEN: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}{% endraw %}
+{%- else %}{% raw %}
       FORMULAE_PUBLISH_KEY: ${{ secrets.FORMULAE_PUBLISH_KEY }}{% endraw %}
+{%- endif %}
 {%- endif %}
 {%- endfor %}
 

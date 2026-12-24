@@ -1,6 +1,10 @@
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
 # The release's run calls this to publish the Homebrew formula, once every
 # smoke test has passed and the targets the formula follows have published.
+{%- if homebrew_pull_request %}
+# The tap takes changes through pull requests, so the formula goes to a branch
+# of its own and the publisher opens a pull request for it.
+{%- endif %}
 name: Publish Homebrew formula
 
 on:
@@ -15,8 +19,13 @@ on:
         required: true
         type: string
     secrets:
+{%- if homebrew_pull_request %}
+      FORMULAE_PUBLISH_TOKEN:
+        description: A token with write access to the tap's contents and pull requests.
+{%- else %}
       FORMULAE_PUBLISH_KEY:
         description: An SSH key with write access to the tap.
+{%- endif %}
         required: false
 
 permissions: {}
@@ -77,6 +86,17 @@ jobs:
     permissions:
       contents: read
     steps:
+{%- if homebrew_pull_request %}
+      - name: Check for the tap's token
+        env:{% raw %}
+          FORMULAE_PUBLISH_TOKEN: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}
+          TAP: ${{ needs.download.outputs.tap }}{% endraw %}
+        run: |
+          if [[ -z "$FORMULAE_PUBLISH_TOKEN" ]]; then
+            echo "::error::The Actions secret FORMULAE_PUBLISH_TOKEN is not set. Save a token with write access to the contents and pull requests of $TAP as that secret, then re-run the failed jobs of the release's run."
+            exit 1
+          fi
+{%- else %}
       - name: Check for the tap's key
         env:{% raw %}
           FORMULAE_PUBLISH_KEY: ${{ secrets.FORMULAE_PUBLISH_KEY }}
@@ -86,20 +106,40 @@ jobs:
             echo "::error::The Actions secret FORMULAE_PUBLISH_KEY is not set. Save an SSH key with write access to $TAP as that secret, then re-run the failed jobs of the release's run."
             exit 1
           fi
+{%- endif %}
       - name: Download the staged formula
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:{% raw %}
           name: staged-homebrew-formula
           path: ${{ runner.temp }}/homebrew-formula{% endraw %}
+{%- if homebrew_pull_request %}
+      - name: Check out the release chain's scripts
+        uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+{%- endif %}
       - name: Checkout the tap's default branch
         uses: actions/checkout@{{ actions.checkout }}
         with:{% raw %}
           repository: ${{ needs.download.outputs.tap }}
-          path: intentional-release-tap
+          # Without a ref, checkout takes another repository's default branch,
+          # but this repository's release tag, when it is its own tap.
+          ref: ${{ needs.download.outputs.tap == github.repository && github.event.repository.default_branch || '' }}
+          path: intentional-release-tap{% endraw %}
+{%- if homebrew_pull_request %}{% raw %}
+          token: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}{% endraw %}
+      - name: Open a pull request with the staged formula
+{%- else %}{% raw %}
           ssh-key: ${{ secrets.FORMULAE_PUBLISH_KEY }}{% endraw %}
       - name: Commit and push the staged formula
+{%- endif %}
         working-directory: intentional-release-tap
-        env:{% raw %}
+        env:
+{%- if homebrew_pull_request %}{% raw %}
+          GH_TOKEN: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}
+          TAP: ${{ needs.download.outputs.tap }}{% endraw %}
+{%- endif %}{% raw %}
           FORMULA: ${{ needs.download.outputs.formula }}
           RELEASE: ${{ inputs.release }}{% endraw %}
         run: |
@@ -128,6 +168,9 @@ jobs:
           identity=(-c user.name='github-actions[bot]'
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com')
           git "${identity[@]}" commit -m "Publish $GITHUB_REPOSITORY $RELEASE" -- "$FORMULA"
+{%- if homebrew_pull_request %}
+          bash "$GITHUB_WORKSPACE/.github/actions/intentional-release/publish/homebrew-pull-request.sh" "$checked"
+{%- else %}
           # The tap is shared, so another product can push between the checkout
           # and this push. When that is why the push failed, take the tap's new
           # tip under the one formula commit and push again, a few times.
@@ -185,3 +228,4 @@ jobs:
             fi
             sleep "${TAP_RETRY_SECONDS:-$((RANDOM % 5 + 1))}"
           done
+{%- endif %}
