@@ -155,6 +155,11 @@ const actionAllowSetup = [
   `- If your organization or repository allows only selected actions, allow ${intentionalPin.repository}@*, whose Action at the recorded commit installs Intentional in every workflow of this chain. An entry for one commit would block each new pin your dependency bot proposes.`,
 ];
 
+const optionalCargoConfig =
+  "- Merge pull requests after the Cargo config check passes. Leave it optional in the default branch's rules so version.yml can push version commits directly.";
+const requiredCargoConfig =
+  "- Require the Cargo config check in the default branch's rules. It runs the crates.io publisher's guard on pull requests.";
+
 const intentionalSetup = [
   "- Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the release hooks guide at https://intentional.foo/docs/release/hooks/ describes.",
   "- If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.",
@@ -168,7 +173,7 @@ const intentionalSetup = [
   "- Reserve intentional-release/ for the release chain. In your branch protection rules and rulesets, allow GitHub Actions to create, force-push and delete intentional-release/in-flight. A rule blocking creation of intentional-release/in-flight also refuses the release tags pushed with it.",
   "- Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.",
   "- On crates.io, add a trusted publisher for this repository and the workflow release.yml to each crate: intentional-core, intentional-cli. crates.io trusts the workflow that calls publish-crates-io.yml.",
-  "- Require the Cargo config check in the default branch's rules. It runs the crates.io publisher's guard on pull requests.",
+  optionalCargoConfig,
   "- Keep .cargo/config.toml and .cargo/config out of the repository's root. publish-crates-io.yml runs Cargo there with the crates.io token and refuses to publish when the tagged commit has either, because a Cargo config can choose a credential provider, proxy or registry that receives the token.",
   "- For each brand-new npm package, complete the one-time first-publish bootstrap before adding its Trusted Publisher. See https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, and let it publish with npm publish: @wyrd-company/intentional. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this repository's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.",
@@ -1078,7 +1083,14 @@ describe("release chain template", () => {
       ...actionAllowSetup,
       actionsItem,
     ];
-    const tail = [branchesItem, candidateItem, retention, ...credentials];
+    const tail = [
+      branchesItem,
+      candidateItem,
+      retention,
+      ...credentials.map((item) =>
+        item === optionalCargoConfig ? requiredCargoConfig : item,
+      ),
+    ];
     assert.deepEqual(setupList(route.result), [...head, ...tail]);
     assert.deepEqual(setupList(stricter.result), [
       ...head,

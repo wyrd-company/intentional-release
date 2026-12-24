@@ -1421,7 +1421,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "80f680c491185331052fb3d8fc2c7db96f367420b8609545d1fab96543f75290",
+    "d685d3ec68d4b2bd9a6c5c2401f2739d715706e6cb2e9c1d6f9ec1146f8edf2a",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
