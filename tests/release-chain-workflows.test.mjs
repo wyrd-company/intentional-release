@@ -1464,10 +1464,10 @@ const reviewedTemplate = {
     "9a1f68118f9232511d89ce83b03623fe7fae1a61c23cb67c58657f5f214fb1e2",
   "template/.github/actions/intentional-release/standalone-refs.sh":
     "ceb340a21bee61006e88744c35f6428473abccfb1dee39e51c98a4ceffe0b149",
-  "template/.github/actions/intentional-release/{% if 'github-release' in targets and github_release_archives | default([], true) %}windows-imports{% endif %}/action.yml":
-    "38b483220ea5eb55f83f5e3335545ec189734b0b8b436916a9ced4e29353110e",
-  "template/.github/actions/intentional-release/{% if 'github-release' in targets and github_release_archives | default([], true) %}windows-imports{% endif %}/index.mjs":
-    "af44ea5a7dc69a2ee4ad03176da03bba3d61942d306a3700963515f1098ad1e2",
+  "template/.github/actions/intentional-release/{% if 'github-release' in targets and github_release_archives %}windows-imports{% endif %}/action.yml":
+    "56c330fb24d8b5b865039539f6582787ced14372de70d39718194092c0231a70",
+  "template/.github/actions/intentional-release/{% if 'github-release' in targets and github_release_archives %}windows-imports{% endif %}/index.mjs":
+    "72dd7ac4473a74327cffe007f26ea3e85f0209295c9f596fab8f52557efd293b",
   "template/.github/actions/intentional-release/start/start.sh":
     "8b51183e505c8393a8e8f9183380cd0dab67b7610b51a63c32ce63d8e9858ed9",
   "template/.github/actions/intentional-release/release/claim.sh":

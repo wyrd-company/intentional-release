@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -180,17 +181,17 @@ describe("the chain's archive extraction", () => {
 
 // A PE header, one section and one descriptor followed by its zero terminator.
 // These files are data for the reader and are never run.
-function windowsExecutable(dll, delay = false) {
+function windowsExecutable(dll, { delay = false, pe32 = false } = {}) {
   const image = Buffer.alloc(0x400);
   const optional = 0x98;
-  const directories = optional + 112;
+  const directories = optional + (pe32 ? 96 : 112);
   const section = directories + 16 * 8;
   image.write("MZ", 0);
   image.writeUInt32LE(0x80, 0x3c);
   image.write("PE", 0x80);
   image.writeUInt16LE(1, 0x86); // one section
   image.writeUInt16LE(section - optional, 0x94);
-  image.writeUInt16LE(0x20b, optional); // PE32+
+  image.writeUInt16LE(pe32 ? 0x10b : 0x20b, optional);
   image.writeUInt32LE(0x200, optional + 60); // size of headers
   image.writeUInt32LE(16, directories - 4);
   image.writeUInt32LE(0x1000, section + 12); // section RVA
@@ -222,10 +223,22 @@ test("the rendered action refuses C++ imports and allows Windows system DLLs or 
     });
 
   writeFileSync(join(archive, "README.txt"), "VCRUNTIME140.dll");
-  writeFileSync(join(archive, "system.exe"), windowsExecutable("msvcrt.dll"));
+  for (const dll of ["msvcrt.dll", "MFC42u.dll", "msvcp110_win.dll"]) {
+    writeFileSync(join(archive, `${dll}.exe`), windowsExecutable(dll));
+  }
   writeFileSync(join(archive, "no-imports.exe"), windowsExecutable());
   const good = check();
   assert.equal(good.status, 0, good.stderr);
+
+  const unreadable = join(archive, "unreadable.exe");
+  writeFileSync(unreadable, "");
+  const unparsed = check();
+  assert.equal(unparsed.status, 1, unparsed.stderr);
+  assert.match(
+    unparsed.stderr,
+    /Cannot inspect Windows imports in .*unreadable\.exe/,
+  );
+  unlinkSync(unreadable);
 
   writeFileSync(
     join(nested, "app.EXE"),
@@ -233,7 +246,7 @@ test("the rendered action refuses C++ imports and allows Windows system DLLs or 
   );
   writeFileSync(
     join(archive, "delayed.exe"),
-    windowsExecutable("MSVCP140.dll", true),
+    windowsExecutable("MSVCP140.dll", { delay: true, pe32: true }),
   );
   const refused = check();
   assert.equal(refused.status, 1, refused.stderr);

@@ -1,9 +1,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// Versioned Visual C++ DLLs. Windows itself provides msvcrt.dll and the UCRT.
+// The Visual C++ v14 Redistributable uses the 140 DLL names.
 const redistributable =
-  /^(?:atl|concrt|mfcm?|msvcp|msvcr|vcamp|vccorlib|vcomp|vcruntime)\d+[^/\\]*\.dll$/i;
+  /^(?:concrt|mfcm?|msvcp|vcamp|vccorlib|vcomp|vcruntime)140[^/\\]*\.dll$/i;
 
 // The COFF import and delay-import directories name imported DLLs by RVA
 // (relative virtual address). The section table maps those addresses to bytes
@@ -47,11 +47,8 @@ function* importedDlls(image) {
     const first = offset(address);
     const end = first + image.readUInt32LE(directory + 4);
     for (let entry = first; entry + stride <= end; entry += stride) {
-      let name = image.readUInt32LE(entry + nameOffset);
+      const name = image.readUInt32LE(entry + nameOffset);
       if (name === 0) break;
-      // Older PE32 delay-load descriptors store a virtual address.
-      if (index === 13 && pe32 && image.readUInt32LE(entry) === 0)
-        name -= image.readUInt32LE(optional + 28);
       const start = offset(name);
       const endOfName = image.indexOf(0, start);
       if (endOfName === -1) throw new Error("Unterminated PE import name");
