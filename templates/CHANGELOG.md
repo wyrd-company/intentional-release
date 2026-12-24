@@ -2,6 +2,17 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.5.4
+
+### Features
+
+- Publish a Homebrew formula that installs an npm package of the same release: the formula action gets the packed tarballs, the smoke test installs from them, and the tap is updated once npm serves the package.
+- Publish the Homebrew formula through a pull request, with auto-merge when the tap allows it, for a tap whose rules refuse direct pushes to its default branch.
+
+### Fixes
+
+- Publish the Homebrew formula from a repository that is its own tap. The publisher checked out the release's tag instead of the default branch, and failed.
+
 ## 0.5.3
 
 ### Fixes
