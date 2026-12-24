@@ -1,4 +1,8 @@
 minimumReleaseAge: 4320
+# We maintain these, so their releases do not wait.
+minimumReleaseAgeExclude:
+  - "@wyrd-company/*"
+  - "@danielmarbach/mnemonic-mcp"
 ignoreScripts: true
 overrides:
   # Wrangler 4.176.0 pins Miniflare 5.20261216.0, which uses ws 8.23.1.
