@@ -1,5 +1,5 @@
 name: release-chain
-version: "0.5.1"
+version: "0.5.2"
 description: >-
   Intentional Release's chain of release workflows and plan for a repository that versions its releases with Intentional.
 

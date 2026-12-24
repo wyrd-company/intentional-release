@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.5.2
+
+### Features
+
+- Choose whether to keep build-staged files on a GitHub Release without the github-release publish target. The default still removes the staged files.
+
 ## 0.5.1
 
 ### Features
