@@ -35,13 +35,14 @@ if [[ "${version%%+*}" == *-* ]]; then prerelease=true; fi
 flags=(--verify-tag --draft=false --prerelease="$prerelease")
 
 # GitHub's Latest label stays with the release unit that has it: this release
-# takes the label only when it carries that unit, whose tags differ in nothing
-# but their version. The first release published takes it.
-if latest="$(gh release view --repo "$repo" --json tagName --jq .tagName)" &&
-  ! jq -e --arg latest "$latest" '
-    def unit: sub("[0-9]+[.][0-9]+[.][0-9]+.*"; "");
-    any(.units[].tag; unit == ($latest | unit))
-  ' <<<"$PLAN" >/dev/null; then
-  flags+=(--latest=false)
+# takes the label only from a release whose tag differs from its own in
+# nothing but the version, or when no release has it.
+if latest="$(gh release view --repo "$repo" --json tagName --jq .tagName 2>&1)"; then
+  if [[ "$latest" != "${tag%%"$version"*}"[0-9]*.[0-9]*.[0-9]* ]]; then
+    flags+=(--latest=false)
+  fi
+elif [[ "$latest" != "release not found" ]]; then
+  echo "::error::Could not read which GitHub Release is the latest: $latest"
+  exit 1
 fi
 gh release edit --repo "$repo" "${flags[@]}" -- "$tag"
