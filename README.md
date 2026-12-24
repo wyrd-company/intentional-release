@@ -8,6 +8,7 @@ It is the release half of [Intentional](https://github.com/wyrd-company/intentio
 
 - The release chain stages the build's files with their SHA-256 digests and smoke tests them before publishing. For a public repository, it adds GitHub build attestations to the staged files.
 - When a release publishes to npm or crates.io, the run waits until each of those registries serves the staged bytes before its dependent hooks and the announcement can run.
+- Every completed release ends as a published GitHub Release with its notes. The files the build staged stay on it only when you choose GitHub Release as a publish target.
 - Your own workflows, such as one that publishes your documentation, run as release hooks inside the publishing run. The announcement, when enabled, follows publication and hooks.
 - For approval, use GitHub environment reviewers on a public repository or a private repository on GitHub Enterprise Cloud. Private repositories on GitHub Free, Pro or Team can use the Intentional Release approval service. Either path waits after smoke tests without holding a runner. [Release approval](https://intentional.foo/docs/release/release-chain/#release-approval)
 - One release runs at a time. Use **Re-run failed jobs** in GitHub Actions to retry from the failure. [Recover a release](https://intentional.foo/docs/release/recover-standalone/)

@@ -117,9 +117,29 @@ jobs:
           RELEASE: ${{ inputs.release }}
         run: echo "Approved release $RELEASE for production."
 
+  publish-notes:
+    name: Publish the GitHub Release
+    needs: [claim, build, approve, deploy-production]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' && ((fromJSON(inputs.plan).deploy && needs.deploy-production.result == 'success') || (!fromJSON(inputs.plan).deploy && needs.approve.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # deletes the staged files from the draft GitHub Release and makes it public
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          PLAN: ${{ inputs.plan }}
+          STAGED: ${{ needs.build.outputs.staged }}
+        run: bash .github/actions/intentional-release/staged/publish-notes.sh "$RELEASE"
+
   end:
     name: End the release
-    needs: [claim, build, approve, deploy-production]
+    needs: [claim, build, approve, deploy-production, publish-notes]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' && ((fromJSON(inputs.plan).deploy && needs.deploy-production.result == 'success') || (!fromJSON(inputs.plan).deploy && needs.approve.result == 'success'))
     runs-on: ubuntu-latest

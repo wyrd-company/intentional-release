@@ -151,7 +151,7 @@ describe("the standalone release's run", () => {
         const publishes = targets.map((target) => `publish-${target}`);
         assert.deepEqual(
           Object.keys(release.jobs),
-          ["claim", "build", ...smokes, ...publishes, "end"],
+          ["claim", "build", ...smokes, ...publishes, "publish-notes", "end"],
           label,
         );
         const { claim, build, end } = release.jobs;
@@ -215,12 +215,29 @@ describe("the standalone release's run", () => {
               : undefined,
           );
         }
-        assert.deepEqual(end.needs, [
-          "claim",
-          "build",
-          ...smokes,
-          ...publishes,
-        ]);
+        // The GitHub Release goes public with its notes once everything else
+        // is published, unless the plan's own target publishes it.
+        const notes = release.jobs["publish-notes"];
+        const publishers = ["claim", "build", ...smokes, ...publishes];
+        const offersFiles = targets.includes("github-release");
+        assert.deepEqual(notes.needs, publishers);
+        assert.equal(
+          notes.if.replace(/\s+/g, " "),
+          offersFiles
+            ? `${after} && !fromJSON(inputs.plan).targets['github-release']`
+            : after,
+        );
+        assert.deepEqual(notes.permissions, { contents: "write" });
+        assert.deepEqual(notes.steps[1], {
+          env: {
+            GH_TOKEN: `\${{ github.token }}`,
+            RELEASE: `\${{ inputs.release }}`,
+            PLAN: `\${{ inputs.plan }}`,
+            STAGED: `\${{ needs.build.outputs.staged }}`,
+          },
+          run: `bash .github/actions/intentional-release/staged/publish-notes.sh "$RELEASE"`,
+        });
+        assert.deepEqual(end.needs, [...publishers, "publish-notes"]);
         assert.equal(end.if, after);
         assert.deepEqual(end.permissions, {
           contents: "write",
@@ -348,6 +365,10 @@ jobs:
       ...offered.map((name) => `publish-${name}`),
       "hook-docs_dsite",
       "hook-docs__dsite",
+      "publish-notes",
+    ]);
+    assert.deepEqual(jobs["publish-notes"].needs, [
+      ...jobs.announce.needs.slice(0, -1),
     ]);
     assert.deepEqual(jobs.end.needs, [...jobs.announce.needs, "announce"]);
     const steps = announcement.jobs.announce.steps;
@@ -360,7 +381,7 @@ jobs:
     );
   });
 
-  test("prepares the public release URL and Markdown notes, with an empty URL when the plan has no GitHub Release", () => {
+  test("prepares the public release URL and Markdown notes", () => {
     const rendered = renderStandalone(offered);
     const { steps } = workflowOf(rendered, "announce.yml").jobs.announce;
     const prepare = steps.find((step) => step.id === "announcement");
@@ -368,37 +389,31 @@ jobs:
     const notes = join(folder, "notes.md");
     const output = join(folder, "output");
     writeFileSync(notes, "## Changes\n\n- A release note.\n");
-    for (const [targets, url] of [
-      [
-        ["github-release"],
-        "https://github.com/example/app/releases/tag/app%401.0.0",
-      ],
-      [["github-action-major-tag"], ""],
-    ]) {
-      writeFileSync(output, "");
-      ok("bash", ["-c", prepare.run], {
-        env: {
-          NOTES: notes,
-          STAGING_TAG: "app@1.0.0",
-          TARGETS: JSON.stringify(targets),
-          GITHUB_OUTPUT: output,
-          GITHUB_SERVER_URL: "https://github.com",
-          GITHUB_REPOSITORY: "example/app",
-        },
-      });
-      const [urlLine, notesLine, ...body] = readFileSync(output, "utf8").split(
-        "\n",
-      );
-      assert.equal(urlLine, `url=${url}`);
-      assert.deepEqual(body, [
-        "## Changes",
-        "",
-        "- A release note.",
-        "",
-        notesLine.slice(7),
-        "",
-      ]);
-    }
+    writeFileSync(output, "");
+    ok("bash", ["-c", prepare.run], {
+      env: {
+        NOTES: notes,
+        STAGING_TAG: "app@1.0.0",
+        GITHUB_OUTPUT: output,
+        GITHUB_SERVER_URL: "https://github.com",
+        GITHUB_REPOSITORY: "example/app",
+      },
+    });
+    const [urlLine, notesLine, ...body] = readFileSync(output, "utf8").split(
+      "\n",
+    );
+    assert.equal(
+      urlLine,
+      "url=https://github.com/example/app/releases/tag/app%401.0.0",
+    );
+    assert.deepEqual(body, [
+      "## Changes",
+      "",
+      "- A release note.",
+      "",
+      notesLine.slice(7),
+      "",
+    ]);
   });
 
   test("renders abandonment with only the permissions to delete refs and start version.yml", () => {
@@ -1020,6 +1035,168 @@ describe("the check of the draft against the build's files", () => {
     );
     assert.equal(two.status, 1);
     assert.match(two.stdout, /exactly one draft/);
+  });
+});
+
+describe("publishing a GitHub Release with its notes alone", () => {
+  // A stand-in gh that keeps the one GitHub Release in a file.
+  const ghRelease = (release) => {
+    const folder = temp("gh-release");
+    const state = join(folder, "release.json");
+    writeFileSync(state, JSON.stringify(release));
+    writeFileSync(
+      join(folder, "gh"),
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'change() { jq -c "$@" <"$STATE" >"$STATE.new"; mv "$STATE.new" "$STATE"; }',
+        'case "$1 $2" in',
+        '  "release view")',
+        '    if [[ "$*" != *" -- "* ]]; then',
+        '      [[ -n "$LATEST" ]] || { echo "$MISSING" >&2; exit 1; }',
+        '      printf "%s\\n" "$LATEST"',
+        '    else cat "$STATE"; fi ;;',
+        '  "release delete-asset")',
+        `    if [[ "\${*: -1}" == "\${REFUSE:-}" ]]; then echo "HTTP 502" >&2; exit 1; fi`,
+        `    change --arg name "\${*: -1}" '.assets |= map(select(.name != $name))' ;;`,
+        `  "release edit") change --args '.isDraft = false | .edit = $ARGS.positional' -- "\${@:3}" ;;`,
+        '  *) echo "unexpected gh $*" >&2; exit 1 ;;',
+        "esac",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(join(folder, "gh"), 0o755);
+    return {
+      read: () => JSON.parse(readFileSync(state, "utf8")),
+      publish: ({ version = "1.0.0", env = {} } = {}) =>
+        run("bash", [script("staged/publish-notes.sh"), "app@1.0.0"], {
+          env: {
+            STATE: state,
+            LATEST: "",
+            MISSING: "release not found",
+            PATH: `${folder}:${process.env.PATH}`,
+            GITHUB_REPOSITORY: "example/app",
+            PLAN: JSON.stringify({
+              units: [
+                { id: "app", version, tag: "app@1.0.0" },
+                { id: "docs", version: "2.0.0", tag: "docs@2.0.0" },
+              ],
+            }),
+            STAGED: JSON.stringify({
+              targets: {
+                npm: { files: [{ name: "app-1.0.0.tgz", sha256: "a" }] },
+                "cloudflare-worker": {
+                  files: [
+                    {
+                      name: "cloudflare-worker-staging.tar.gz",
+                      sha256: "b",
+                    },
+                  ],
+                },
+              },
+            }),
+            ...env,
+          },
+        }),
+    };
+  };
+  const draft = {
+    isDraft: true,
+    assets: [
+      { name: "app-1.0.0.tgz" },
+      { name: "cloudflare-worker-staging.tar.gz" },
+      { name: "from-a-hook.txt" },
+    ],
+  };
+  const edit = (prerelease, ...flags) => [
+    "--repo",
+    "example/app",
+    "--verify-tag",
+    "--draft=false",
+    `--prerelease=${prerelease}`,
+    ...flags,
+    "--",
+    "app@1.0.0",
+  ];
+
+  test("deletes every file the build staged, keeps a hook's, and makes the draft public", () => {
+    const release = ghRelease(draft);
+    const result = release.publish();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(release.read(), {
+      isDraft: false,
+      assets: [{ name: "from-a-hook.txt" }],
+      edit: edit(false),
+    });
+  });
+
+  test("leaves GitHub's Latest label with the release unit that has it", () => {
+    for (const [LATEST, ...flags] of [
+      ["app@0.9.0"],
+      ["docs@1.9.0-rc.1", "--latest=false"],
+      ["2.4.0", "--latest=false"],
+      ["other-app@0.9.0", "--latest=false"],
+    ]) {
+      const release = ghRelease(draft);
+      const result = release.publish({ env: { LATEST } });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.deepEqual(release.read().edit, edit(false, ...flags), LATEST);
+    }
+  });
+
+  test("only deletes the staged files from a GitHub Release a hook already made public", () => {
+    const release = ghRelease({ ...draft, isDraft: false });
+    const result = release.publish();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(release.read(), {
+      isDraft: false,
+      assets: [{ name: "from-a-hook.txt" }],
+    });
+  });
+
+  test("leaves the draft when GitHub cannot say which release is the latest", () => {
+    const release = ghRelease(draft);
+    const result = release.publish({ env: { MISSING: "HTTP 502" } });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /::error::.* the latest: HTTP 502/);
+    assert.equal(release.read().isDraft, true);
+  });
+
+  test("publishes a draft without files, and a prerelease as one", () => {
+    const release = ghRelease({ isDraft: true, assets: [] });
+    const result = release.publish({
+      version: "1.0.0-beta.1+build-2",
+      env: { STAGED: '{"targets":{}}' },
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(release.read().edit, edit(true));
+  });
+
+  test("leaves the draft when a deletion fails, and a re-run finishes and then has nothing to do", () => {
+    const release = ghRelease(draft);
+    const failed = release.publish({
+      env: { REFUSE: "cloudflare-worker-staging.tar.gz" },
+    });
+    assert.equal(failed.status, 1);
+    assert.deepEqual(release.read(), {
+      isDraft: true,
+      assets: draft.assets.slice(1),
+    });
+    assert.equal(release.publish().status, 0);
+    const published = release.read();
+    assert.equal(published.isDraft, false);
+    const again = release.publish();
+    assert.equal(again.status, 0);
+    assert.match(again.stdout, /already public/);
+    assert.deepEqual(release.read(), published);
+  });
+
+  test("refuses to publish without the build's list of staged files", () => {
+    for (const STAGED of ["", "[]"]) {
+      const release = ghRelease(draft);
+      assert.notEqual(release.publish({ env: { STAGED } }).status, 0);
+      assert.deepEqual(release.read(), draft);
+    }
   });
 });
 

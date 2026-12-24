@@ -179,6 +179,7 @@ describe("github-environment approval path rendering", () => {
     for (const id of [
       ...intentionalAnswers.targets.map((target) => `publish-${target}`),
       "hook-docs",
+      "publish-notes",
       "announce",
       "end",
     ]) {
@@ -277,9 +278,23 @@ describe("service approval path rendering", () => {
       "claim",
       ...intentionalAnswers.targets.map((target) => `publish-${target}`),
       "hook-docs",
+      "publish-notes",
       "announce",
       "end",
     ]);
+    const notes = promote.jobs["publish-notes"];
+    assert.deepEqual(notes.needs, [
+      "claim",
+      ...intentionalAnswers.targets.map((target) => `publish-${target}`),
+      "hook-docs",
+    ]);
+    assert.equal(
+      notes.if.replace(/\s+/g, " "),
+      "!failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && !fromJSON(inputs.plan).targets['github-release']",
+    );
+    assert.equal(notes.steps[1].env.STAGED, `\${{ inputs.staged }}`);
+    for (const id of ["announce", "end"])
+      assert.ok(promote.jobs[id].needs.includes("publish-notes"), id);
     assert.deepEqual(promote.jobs.claim.permissions, { contents: "write" });
     assert.equal(
       promote.jobs.claim.steps[1].run,
@@ -1707,6 +1722,7 @@ describe("ordered Worker deployment", () => {
       for (const id of [
         ...intentionalAnswers.targets.map((t) => `publish-${t}`),
         "hook-docs",
+        "publish-notes",
         "announce",
         "end",
       ]) {

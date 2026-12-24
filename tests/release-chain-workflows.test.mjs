@@ -1421,7 +1421,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "69326fe667c37acff285bd89ff8f5f960613d781bd7560eb40ee1fe12126123b",
+    "356e812772fde8a59655dee9172ca94554da760b9d03fb1dd0fa5ef43b32f83a",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1437,9 +1437,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/{% if 'devcontainer-feature' in targets %}stage-devcontainer-feature.sh{% endif %}":
     "a46eb03c62e29a084716c86b91aeb06a1d9029d47949d607498744200e3e0f3e",
   "template/.github/actions/intentional-release/describe/action.yml":
-    "89ea20c0953db42ac23336aa057d64555d942e64a3c3e99826934e5a7de270e0",
+    "650b707b6df58849b1db3b6854da703a2da1b1feca4a6a2e4edb22b4fa3074ff",
   "template/.github/actions/intentional-release/describe/describe.sh":
-    "e08f30e9ac1bb1e1de2566c89f52653830f3f7586907a788590bca3b88a40356",
+    "3768380191243563d521e944df255dfaad5f338c9a7841a2f78336a875ed6629",
   "template/.github/actions/intentional-release/download/smoke-homebrew.sh":
     "b0b9950f413d75d91b18579c0ca12de37055518aeda9602253ed2d1942de682a",
   "template/.github/actions/intentional-release/install/action.yml":
@@ -1480,6 +1480,8 @@ const reviewedTemplate = {
     "09976e9b230ece06800061beae5cfbd37499ba29529676f5eaeaefb7662bc9be",
   "template/.github/actions/intentional-release/staged/check-files.sh":
     "7456e379febc0b3f9c540880c454b4db3c7e73a79d9360233c45114b647bf9d1",
+  "template/.github/actions/intentional-release/staged/publish-notes.sh":
+    "12ea6ac16dd3d084783d61f7768c7789aed5dd24662744414d65a6ec35ce6e69",
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/intentional/plan.json":
@@ -1495,11 +1497,11 @@ const reviewedTemplate = {
   "template/.github/workflows/build.yml":
     "8acdd692ea9de15a665e8e2126f5f8029a13978eb608df0543d3619da24ef07b",
   "template/.github/workflows/release.yml":
-    "c23caf889afcc199e06fddf699f7404dde6695bb96302bce75c6a5421da00eb6",
+    "e83db9ee75f9c2a52a0169eb7d81c7411aeb16b3e0c7149c80d9aa5306112589",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "a9a12f49d9b74ae67b54dad29a571e5bc9bdf948a7cbdc4d1dbccbe9b74de577",
+    "550547b14f68b32536cdd5654834630ba3a3bd38dc59d9f4cd415c24e7c693db",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
-    "98fd07761e66fa38fa66f3ef8fcc4768edb4c7b176b913bc3df62e47f9ca72ec",
+    "6e7133408b11680dbb2ad9e3a90d452fcf2066c0088394c8e52bfb23cfb748ba",
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
@@ -4917,12 +4919,25 @@ describe("the release's description in release.yml", () => {
         GITHUB_SERVER_URL: api,
         NOTES: described.outputs.notes,
         STAGING_TAG: tag,
-        TARGETS: described.outputs.targets,
       },
     });
     const url = readFileSync(output, "utf8").match(/^url=(.+)$/m)?.[1];
     assert.equal(url, `${api}/test/app/releases/tag/app-docs%400.1.1`);
     assert.equal(outputsOf(output).notes, draft.body);
+  });
+
+  test("gives each unit's notes under its own heading when the release carries several without the GitHub Release target", () => {
+    const repo = repository({ targets: ["npm"] });
+    repo.change("app", "patch", "Fix the app.");
+    repo.change("app-docs", "minor", "Document the fix.");
+    assert.equal(repo.cut("direct").status, 0);
+    const described = repo.describeRelease("1.0.1");
+    assert.equal(described.status, 0, described.stdout + described.stderr);
+    assert.equal(described.outputs["staging-tag"], "1.0.1");
+    assert.equal(
+      readFileSync(described.outputs.notes, "utf8"),
+      "## app 1.0.1\n\n### Fixes\n\n- Fix the app.\n\n## app-docs 0.1.1\n\n### Features\n\n- Document the fix.\n\n",
+    );
   });
 
   test("a release that carries only app-docs carries no target", () => {

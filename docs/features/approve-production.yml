@@ -40,7 +40,7 @@ rules:
           - given: The repository is public and uses the GitHub environment reviewers path, with no Intentional Release service.
           - and: The release's build is staged and every smoke test has passed, and the `approve` job is waiting for reviewers.
           - when: Alice approves the waiting `approve` job in GitHub Actions.
-          - then: The same run verifies the staged digests, publishes every target, runs every release hook, announces if enabled, and clears the in-flight mark.
+          - then: The same run verifies the staged digests, publishes every target, runs every release hook, makes the GitHub Release public, announces if enabled, and clears the in-flight mark.
           - and: GitHub's deployment review history records that Alice approved the release, and when.
       approve-with-service-check:
         steps:
@@ -49,7 +49,7 @@ rules:
           - when: Alice presses Approve production on the `Intentional Release` check run.
           - then: The service records that Alice approved the release and when, dispatches `promote.yml` at the release's tag with the staged digests and build commit, and updates the check run to success linking the promotion run.
           - and: >-
-              `promote.yml` verifies the staged digests, publishes every target, runs every release hook, announces if enabled, and clears the in-flight mark.
+              `promote.yml` verifies the staged digests, publishes every target, runs every release hook, makes the GitHub Release public, announces if enabled, and clears the in-flight mark.
       partial-release-still-requests-approval:
         steps:
           - given: A multi-unit repository uses the Intentional Release service path with a GitHub Release target for unit `app` and a release hook for unit `docs`.

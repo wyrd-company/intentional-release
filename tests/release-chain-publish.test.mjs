@@ -640,7 +640,7 @@ test("passes the tag, public release link and notes to the announcement recipe w
   assert.deepEqual(holders, [recipe]);
 });
 
-test("prepares multiline notes and omits the GitHub Release link on a target-free release", () => {
+test("prepares multiline notes and the GitHub Release link", () => {
   const work = temp("announce");
   const notesPath = join(work, "notes.md");
   const output = join(work, "output");
@@ -648,32 +648,26 @@ test("prepares multiline notes and omits the GitHub Release link on a target-fre
   const notes = "### Features\n\n- Make releases easier to follow.\n";
   writeFileSync(notesPath, notes);
   const prepare = script("announce", "announce", "Prepare announcement inputs");
-  const releaseOutput = (targets) => {
-    writeFileSync(output, "");
-    passed(
-      bash(prepare, {
-        env: {
-          GITHUB_OUTPUT: output,
-          GITHUB_REPOSITORY: sourceRepo,
-          GITHUB_SERVER_URL: "https://github.example",
-          NOTES: notesPath,
-          STAGING_TAG: "docs@1.2.3",
-          TARGETS: JSON.stringify(targets),
-        },
-      }),
-    );
-    const [url, delimiter, ...rest] = readFileSync(output, "utf8").split("\n");
-    assert.match(delimiter, /^notes<<[0-9a-f]{32}$/);
-    assert.equal(rest.at(-2), delimiter.slice("notes<<".length));
-    assert.equal(rest.slice(0, -2).join("\n"), notes);
-    return url.slice("url=".length);
-  };
-  const url = releaseOutput(["github-release", "npm"]);
+  passed(
+    bash(prepare, {
+      env: {
+        GITHUB_OUTPUT: output,
+        GITHUB_REPOSITORY: sourceRepo,
+        GITHUB_SERVER_URL: "https://github.example",
+        NOTES: notesPath,
+        STAGING_TAG: "docs@1.2.3",
+      },
+    }),
+  );
+  const [line, delimiter, ...rest] = readFileSync(output, "utf8").split("\n");
+  assert.match(delimiter, /^notes<<[0-9a-f]{32}$/);
+  assert.equal(rest.at(-2), delimiter.slice("notes<<".length));
+  assert.equal(rest.slice(0, -2).join("\n"), notes);
+  const url = line.slice("url=".length);
   assert.equal(
     url,
     "https://github.example/example/project/releases/tag/docs%401.2.3",
   );
-  assert.equal(releaseOutput([]), "");
 
   const fixture = fixturePath(
     "intentional-actions/announce-release/action.yml",

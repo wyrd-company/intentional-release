@@ -37,14 +37,10 @@ jobs:
         name: Prepare announcement inputs
         env:{% raw %}
           NOTES: ${{ steps.describe.outputs.notes }}
-          STAGING_TAG: ${{ steps.describe.outputs.staging-tag }}
-          TARGETS: ${{ steps.describe.outputs.targets }}{% endraw %}
+          STAGING_TAG: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
         run: |
-          url=""
-          if jq -e 'index("github-release") != null' <<<"$TARGETS" >/dev/null; then
-            encoded_tag="$(jq -rn --arg tag "$STAGING_TAG" '$tag | @uri')"
-            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$encoded_tag"
-          fi
+          encoded_tag="$(jq -rn --arg tag "$STAGING_TAG" '$tag | @uri')"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$encoded_tag"
           delimiter="$(openssl rand -hex 16)"
           {
             printf 'url=%s\nnotes<<%s\n' "$url" "$delimiter"
