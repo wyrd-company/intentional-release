@@ -424,10 +424,35 @@ jobs:
 {%- endfor %}
 {%- endif %}
 {%- endfor %}
+
+  publish-notes:
+    name: Publish the GitHub Release
+    needs: [{{ (["claim", "build"] + jobs.smoke + gate + jobs.publish + jobs.hook) | join(", ") }}]
+    if: >-{% raw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}
+{%- if 'github-release' in targets %} &&
+      !fromJSON(inputs.plan).targets['github-release']
+{%- endif %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # deletes the staged files from the draft GitHub Release and makes it public
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          PLAN: ${{ inputs.plan }}
+          STAGED: ${{ needs.build.outputs.staged }}{% endraw %}
+        run: bash .github/actions/intentional-release/staged/publish-notes.sh "$RELEASE"
+{%- if 'github-release' in targets %} --latest=false # leaves GitHub's Latest label on a release with the target's files
+{%- endif %}
 {%- if announce %}
 
   announce:
-    needs: [{{ (["claim", "build"] + jobs.smoke + gate + jobs.publish + jobs.hook) | join(", ") }}]
+    needs: [{{ (["claim", "build"] + jobs.smoke + gate + jobs.publish + jobs.hook + ["publish-notes"]) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}
     permissions:
@@ -441,7 +466,7 @@ jobs:
 
   end:
     name: End the release
-    needs: [{{ (["claim", "build"] + jobs.smoke + gate + jobs.publish + jobs.hook + (["announce"] if announce else [])) | join(", ") }}]
+    needs: [{{ (["claim", "build"] + jobs.smoke + gate + jobs.publish + jobs.hook + ["publish-notes"] + (["announce"] if announce else [])) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}
     runs-on: ubuntu-latest

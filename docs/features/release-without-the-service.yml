@@ -36,6 +36,19 @@ rules:
           - and: The run builds the tagged commit once and stages its files on the draft GitHub Release.
           - and: The GitHub Release and the Homebrew tap are published only after the smoke test passes.
           - and: The run succeeds once every target is published and every hook has succeeded.
+      release-without-files-of-its-own:
+        steps:
+          - given: A release carries only release units without a GitHub Release target, such as an npm package's unit and a docs unit.
+          - when: Every publish target and release hook of the release has succeeded.
+          - then: The run deletes the files it staged from the draft GitHub Release and makes it public.
+          - and: The GitHub Release shows the notes of each release unit under a heading with its name and version.
+          - and: In a repository whose other releases have a GitHub Release target, GitHub's Latest label stays on the newest of those.
+      failure-keeps-the-draft:
+        steps:
+          - given: A release without a GitHub Release target published to npm, and one of its release hooks failed.
+          - when: The run ends.
+          - then: The GitHub Release is still a draft with its staged files.
+          - and: It becomes public when the maintainer re-runs the failed jobs and they succeed.
       start-sent-twice:
         steps:
           - given: The version workflow's start job lost the reply to its dispatch, and the maintainer re-ran it.

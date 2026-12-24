@@ -5,8 +5,9 @@
 # person with write access approves production on the Intentional Release check
 # run. It claims refs/intentional-release/promote/<sha>, publishes each target
 # using the staged SHA-256 digests from Phase 1, runs every release hook,
-# announces if enabled, and ends the release. To retry a failed publish, hook,
-# announce or end job, re-run the failed jobs of this run.
+# publishes the GitHub Release with its notes when no target does, announces if
+# enabled, and ends the release. To retry a failed job, re-run the failed jobs
+# of this run.
 name: Promote release
 
 on:
@@ -161,10 +162,35 @@ jobs:
 {%- endfor %}
 {%- endif %}
 {%- endfor %}
+
+  publish-notes:
+    name: Publish the GitHub Release
+    needs: [{{ (["claim"] + gate + jobs.publish + jobs.hook) | join(", ") }}]
+    if: >-{% raw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}{{ ready }}
+{%- if 'github-release' in targets %} &&
+      !fromJSON(inputs.plan).targets['github-release']
+{%- endif %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # deletes the staged files from the draft GitHub Release and makes it public
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          PLAN: ${{ inputs.plan }}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: bash .github/actions/intentional-release/staged/publish-notes.sh "$RELEASE"
+{%- if 'github-release' in targets %} --latest=false # leaves GitHub's Latest label on a release with the target's files
+{%- endif %}
 {%- if announce %}
 
   announce:
-    needs: [{{ (["claim"] + gate + jobs.publish + jobs.hook) | join(", ") }}]
+    needs: [{{ (["claim"] + gate + jobs.publish + jobs.hook + ["publish-notes"]) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}{{ ready }}
     permissions:
@@ -178,7 +204,7 @@ jobs:
 
   end:
     name: End the release
-    needs: [{{ (["claim"] + gate + jobs.publish + jobs.hook + (["announce"] if announce else [])) | join(", ") }}]
+    needs: [{{ (["claim"] + gate + jobs.publish + jobs.hook + ["publish-notes"] + (["announce"] if announce else [])) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}{{ ready }}
     runs-on: ubuntu-latest

@@ -111,6 +111,7 @@ const intentionalFiles = [
   ".github/actions/intentional-release/stage/index.mjs",
   ".github/actions/intentional-release/staged/check-draft.sh",
   ".github/actions/intentional-release/staged/check-files.sh",
+  ".github/actions/intentional-release/staged/publish-notes.sh",
   ".github/actions/intentional-release/standalone-refs.sh",
   ".github/actions/intentional-release/start/start.sh",
   ".github/actions/intentional/action.yml",
@@ -171,7 +172,7 @@ const intentionalSetup = [
   "- On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, and let it publish with npm publish: @wyrd-company/intentional. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this repository's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.",
   "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.",
   "- Let publish-homebrew.yml push to wyrd-company/homebrew-tools: the step needs an SSH key with write access to that repository, saved as the Actions secret FORMULAE_PUBLISH_KEY. It can be an organization secret shared by every product that publishes to the tap.",
-  "- Add the action ./.github/actions/announce-release. It takes release (the release's tag), release-url (the public GitHub Release URL, or empty when there is no GitHub Release target), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.",
+  "- Add the action ./.github/actions/announce-release. It takes release (the release's tag), release-url (the public GitHub Release URL), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.",
 ];
 
 const withModel = (answers, model = intentionalModel) => ({
