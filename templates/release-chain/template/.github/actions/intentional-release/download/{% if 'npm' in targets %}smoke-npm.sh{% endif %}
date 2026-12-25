@@ -80,7 +80,6 @@ YAML
   done <<<"$packages"
 fi
 
-
 number=0
 while IFS= read -r package; do
   number=$((number + 1))

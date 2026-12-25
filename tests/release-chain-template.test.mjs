@@ -665,6 +665,28 @@ describe("release chain template", () => {
     );
   });
 
+  test("stops when a selected npm package belongs to two release units", () => {
+    const model = structuredClone(intentionalModel);
+    const projection = model.release_units.intentional.projections.find(
+      ({ adapter }) => adapter === "npm",
+    );
+    model.release_units["intentional-docs"].projections.push({
+      ...projection,
+      workspace_file: "docs/user/package.json",
+    });
+    const run = render({
+      release_model: model,
+      targets: ["npm"],
+      npm_packages: [projection.native_identity],
+    });
+    assert.equal(run.result.kind, "stop");
+    assert.match(
+      run.result.label,
+      /assigns an npm package you selected to more than one release unit/,
+    );
+    assert.deepEqual(filesIn(run.target), []);
+  });
+
   test("renders the standalone chain for every set of the offered targets", () => {
     const offered = [
       "github-release",

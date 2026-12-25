@@ -1528,7 +1528,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
     "2a62dcce3e97b30677309676fec8314c9b6843f030af856273eca1fbd91eab17",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
-    "03abc82f1a1809adcb4cc373129958f391f9b78b3a03364f40d4fcd6de7cbefb",
+    "c0fdea26a7160697b588400eb64478e21e0e0fc3ec85324a005cfe82f8a96fed",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "a0ec6f19bfe9c602086253c5f3b54b8c5d0110332bcf17c40c00069501ebdbea",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
@@ -4813,6 +4813,13 @@ describe("build.yml's packages", () => {
       const publish = readYamlFile(
         join(directory, ".github/workflows/publish-npm.yml"),
       );
+      for (const [job, name] of [
+        ["publish", "Publish the staged tarballs with trusted publishing"],
+        ["served", "Check that npm serves the staged tarballs"],
+      ]) {
+        const step = publish.jobs[job].steps.find((step) => step.name === name);
+        assert.equal(step.env.TARGET, `\${{ inputs.target }}`);
+      }
       // Record the filenames the workflow passes to the draft downloader.
       writeFileSync(
         join(
@@ -4874,7 +4881,7 @@ describe("build.yml's packages", () => {
               GITHUB_OUTPUT: output,
               RUNNER_TEMP: repo.root,
               TAG: cut.outputs.release,
-              TARGET: name,
+              TARGET: release.jobs[`publish-${name}`].with.target,
               TARGETS: targets,
               VERSIONS: versions,
             },
@@ -4942,9 +4949,27 @@ describe("build.yml's packages", () => {
       ["example-app-1.0.1.tgz"],
     );
     const staged = join(repo.root, "staged");
-    cpSync(join(packed, "npm-app"), staged, { recursive: true });
-    cpSync(join(packed, "npm-app-docs"), staged, { recursive: true });
+    mkdirSync(staged);
+    const files = JSON.parse(selected.match(/^files=(.*)$/m)?.[1]);
+    const packedFiles = Object.fromEntries(
+      Object.keys(plan.targets).flatMap((name) =>
+        readdirSync(join(packed, name)).map((file) => [
+          file,
+          join(packed, name, file),
+        ]),
+      ),
+    );
+    for (const file of files) cpSync(packedFiles[file], join(staged, file));
     const smokeStep = smoke.jobs.npm.steps.at(-1);
+    assert.equal(
+      smoke.jobs.download.outputs["npm-dependencies"],
+      `\${{ steps.select.outputs.npm-dependencies }}`,
+    );
+    assert.equal(
+      smokeStep.env.NPM_DEPENDENCIES,
+      `\${{ needs.download.outputs.npm-dependencies }}`,
+    );
+    assert.equal(smokeStep.env.TARGET, `\${{ needs.download.outputs.target }}`);
     const installed = ok("bash", ["-euo", "pipefail", "-c", smokeStep.run], {
       cwd,
       env: {
@@ -4959,7 +4984,7 @@ describe("build.yml's packages", () => {
     assert.match(installed, /@example\/docs@0\.1\.1/);
   });
 
-  test("uses each npm unit in its build recipe and waits for both from a release hook", () => {
+  test("passes each npm unit's version and orders consumers after both npm publishers", () => {
     const releaseModel = structuredClone(intentionalModel);
     const projection = releaseModel.release_units.intentional.projections.find(
       ({ adapter }) => adapter === "npm",
@@ -4973,8 +4998,11 @@ describe("build.yml's packages", () => {
     for (const caller of ["release", "promote"]) {
       const run = applied({
         release_model: releaseModel,
-        targets: ["npm"],
+        targets: ["github-release", "npm", "ghcr", "devcontainer-feature"],
+        github_release_builds: ["linux ubuntu-latest"],
+        ...ghcrAnswers,
         announce: false,
+        npm_from_release: true,
         npm_packages: ["@wyrd-company/intentional", "@example/docs"],
         npm_build_recipe: "example-org/builds/npm@v1",
         hooks: ["docs publish-docs.yml intentional-docs follows=npm"],
@@ -4986,13 +5014,31 @@ describe("build.yml's packages", () => {
       const build = readYamlFile(
         join(run.target, ".github/workflows/build.yml"),
       );
-      const recipe = build.jobs.prepare.steps.filter(
+      const pack = build.jobs["build-npm"];
+      const units = ["intentional", "intentional-docs"];
+      const npmTargets = units.map((unit) => `npm-${unit}`);
+      const publishers = npmTargets.map((target) => `publish-${target}`);
+      assert.equal(
+        pack.if,
+        npmTargets
+          .map(
+            (target) =>
+              `contains(fromJSON(needs.describe.outputs.targets), '${target}')`,
+          )
+          .join(" || "),
+      );
+      const recipe = pack.steps.filter(
         ({ uses }) => uses === "example-org/builds/npm@v1",
       );
-      assert.deepEqual(
-        recipe.map(({ with: inputs }) => inputs["release-unit"]),
-        ["intentional", "intentional-docs"],
+      const collect = pack.steps.filter(({ name }) =>
+        name?.startsWith("Collect the npm recipe tarballs"),
       );
+      for (const [index, unit] of units.entries()) {
+        const version = `\${{ fromJSON(needs.describe.outputs.versions)['${unit}'] }}`;
+        assert.equal(recipe[index].with["release-unit"], unit);
+        assert.equal(recipe[index].with.version, version);
+        assert.equal(collect[index].env.VERSION, version);
+      }
       const plan = run.read(".github/intentional/plan.json");
       assert.deepEqual(plan.hooks.docs.follows, [
         "npm-intentional",
@@ -5001,15 +5047,62 @@ describe("build.yml's packages", () => {
       const { jobs } = readYamlFile(
         join(run.target, `.github/workflows/${caller}.yml`),
       );
-      assert.deepEqual(
-        jobs["hook-docs"].needs.filter((name) => name.startsWith("publish-")),
-        ["publish-npm-intentional", "publish-npm-intentional-docs"],
-      );
-      assert.ok(
-        jobs["publish-npm-intentional-docs"].needs.includes(
-          "publish-npm-intentional",
-        ),
-      );
+      for (const name of [
+        "hook-docs",
+        "publish-ghcr",
+        "publish-devcontainer-feature",
+      ]) {
+        assert.deepEqual(
+          jobs[name].needs.filter((need) => publishers.includes(need)),
+          publishers,
+        );
+      }
+      for (const [index, publisher] of publishers.entries()) {
+        assert.equal(jobs[publisher].with.target, npmTargets[index]);
+        assert.ok(jobs[publisher].needs.includes("publish-github-release"));
+      }
+      assert.ok(jobs[publishers[1]].needs.includes(publishers[0]));
+
+      if (caller === "release") {
+        const listing = pack.steps.find(
+          ({ name }) => name === "List the packed packages with their digests",
+        );
+        const versions = { intentional: "1.2.3", "intentional-docs": "2.3.4" };
+        const files = [
+          "wyrd-company-intentional-1.2.3.tgz",
+          "example-docs-2.3.4.tgz",
+        ];
+        for (const indexes of [[0, 1], [1]]) {
+          const runner = mkdtempSync(join(scratch, "npm-listing-"));
+          const staged = join(runner, "packed");
+          for (const index of indexes) {
+            const folder = join(staged, npmTargets[index]);
+            mkdirSync(folder, { recursive: true });
+            writeFileSync(join(folder, files[index]), files[index]);
+          }
+          ok("bash", ["-euo", "pipefail", "-c", listing.run], {
+            cwd: run.target,
+            env: {
+              STAGED: staged,
+              RUNNER_TEMP: runner,
+              VERSIONS: JSON.stringify(versions),
+              TARGETS: JSON.stringify(
+                indexes.map((index) => npmTargets[index]),
+              ),
+            },
+          });
+          const manifest = JSON.parse(
+            readFileSync(
+              join(runner, "npm-directory/intentional-release-npm.json"),
+              "utf8",
+            ),
+          );
+          assert.deepEqual(
+            manifest.packages.map(({ file, version }) => [file, version]),
+            indexes.map((index) => [files[index], versions[units[index]]]),
+          );
+        }
+      }
     }
   });
 
