@@ -44,7 +44,9 @@ rules:
         steps:
           - given: The version the package repository serves conflicts with a file of the base system, and the release repairs that.
           - when: The smoke test installs the served version to upgrade from it.
-          - then: The job shows the package manager's message, says there is no version to upgrade from, and passes on the clean install alone.
+          - then: The package manager refuses it on the system with the base packages.
+          - and: The job installs the served version on the system without them, as some people have it, upgrades it to the staged file, and its command succeeds.
+          - and: The clean install of the staged file succeeds on the system with the base packages, so the release repairs the package for everyone.
       package-conflicts-with-the-base-system:
         steps:
           - given: A package installs a file that the distribution's base packages own.
