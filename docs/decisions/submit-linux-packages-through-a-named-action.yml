@@ -27,6 +27,6 @@ expected-outcomes:
         The publisher can refuse a release in a dry run, before anything is public.
   negative:
     - >-
-        The action has a contract to keep: a dry run that needs no credential, and a submission that is safe to repeat. The template cannot verify either before a release depends on it.
+        The action has a contract to keep: a dry run that gives the answer a submission would, and a submission that is safe to repeat. The template cannot verify either before a release depends on it.
     - >-
         An RPM repository signs the packages it serves, which changes their bytes. The template checks the version that is served and that it works, not that the bytes are the staged ones.
