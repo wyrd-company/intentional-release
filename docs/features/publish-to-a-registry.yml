@@ -143,9 +143,14 @@ rules:
           - then: The build fails, naming the launcher and the package, and nothing is staged.
       program-differs-from-the-github-release:
         steps:
-          - given: A platform package holds a program that no archive of the GitHub Release has, or one built for another processor than the package names.
+          - given: The npm packages carry the programs the release builds, and a platform package holds one that matches no file of the GitHub Release, attached on its own or in an archive.
           - when: The build packs the npm packages.
           - then: The build fails, naming the package and the file, whether or not the release has a runner for that platform.
+      program-for-another-platform:
+        steps:
+          - given: The macOS arm64 package holds the program built for macOS x64.
+          - when: The build packs the npm packages.
+          - then: The build fails, naming the package, the file and the processor the program is built for.
       platform-package-slow-to-appear:
         steps:
           - given: npm accepted a platform package and does not serve it within the bound.

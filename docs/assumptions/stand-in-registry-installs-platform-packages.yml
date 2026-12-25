@@ -19,15 +19,13 @@ evidence:
   - >-
     pnpm's error named both packages when a package without scripts depended on two that have them, and one `--allow-build` for each let the install succeed.
   - >-
-    The pnpm part of the smoke test, run by hand on the version pnpm chose of eight packages from npm: `@wyrd-company/dcb` 0.3.1, `kiroshi` 0.3.0, `kiroshi-plugin-git-identity` 0.1.0 and `gelato-messages` 0.2.0 installed with pnpm's defaults. `intentional` 0.6.6, `beholder` 0.2.1, `agent-svgtools` 0.2.2 and `deck` 0.1.3 stopped for their own install script and installed with it allowed. Every command they have answered `--help` with success. These include every npm package named in the `.toha.json` of the 16 Wyrd Company repositories that use the release chain.
+    The pnpm part of the smoke test, run by hand on the version pnpm chose of eight packages from npm: `@wyrd-company/dcb` 0.3.1, `kiroshi` 0.3.0, `kiroshi-plugin-git-identity` 0.1.0 and `gelato-messages` 0.2.0 installed with pnpm's defaults. `intentional` 0.6.6, `beholder` 0.2.1, `agent-svgtools` 0.2.2 and `deck` 0.1.3 stopped for their own install script and installed with it allowed. Every command they have answered `--help` with success. These include every npm package named in the `.toha.json` of the 16 Wyrd Company repositories that use the release chain. Of the eight, `deck` alone has `os` and `cpu` fields, which list the systems it supports, and `dcb` alone names other packages in `optionalDependencies`.
   - >-
     A launcher that named an older platform package than the one released with it ran the older program under both clients, and `--help` passed. The review of https://github.com/wyrd-company/intentional-release/pull/212 showed this.
   - >-
     After an install of the launcher, `pnpm list --depth Infinity --json` named all four platform packages, though one was installed. `npm ls --all --json` named the one. Looking for each platform package from the launcher's real folder upwards, as Node.js does, found the Linux x64 package at its version and no macOS package, in both clients' folders.
   - >-
-    With a name listed in Verdaccio's configuration without an uplink, both clients installed the staged 9.0.0 of `@wyrd-company/dcb-linux-x64` for the range `>=0.3 <10`, though npm has 0.3.1. For a launcher that named 0.3.1 exactly, both exited 0 and the launcher found no program, because the stand-in has only the staged version. Another package still installed from npm through it.
-  - >-
-    In `@wyrd-company/dcb` 0.3.1, the one ELF or Mach-O file in each of the four platform packages has the SHA-256 digest of the program in the GitHub Release archive for that platform. Their headers name the processor: ELF machine 0x3e and 0xb7 for x64 and arm64, and Mach-O CPU type 0x01000007 and 0x0100000c.
+    In `@wyrd-company/dcb` 0.3.1, the one ELF or Mach-O file in each of the four platform packages has the SHA-256 digest of the program in the GitHub Release archive for that platform. Their headers name the processor: ELF machine 0x3e and 0xb7 for x64 and arm64, and Mach-O CPU type 0x01000007 and 0x0100000c. The two ELF headers give the system as System V, value 0.
   - >-
     A launcher whose platform package was not in the registry yet: `npm install` and `pnpm add` each exited 0, and the launcher found no program. After the platform package was published, `npm ci` with the lockfile written before exited 1, and `pnpm install --frozen-lockfile` exited 0 and left the launcher without its program.
   - >-
