@@ -1422,7 +1422,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "65931ee7f3bcc4bb7f85b6e525723cbd7897aab44b5b2cd5b92a46dcd3ab2e36",
+    "f05eb517f8161fa4baa19be9491e9b0f3ff68fa517d8379187281d916f06734c",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1435,14 +1435,14 @@ const reviewedTemplate = {
     "330aec45fef8b7d14ec45e07a6609c7d2d595700bc7c6cd655d0d2e1937e7d55",
   "template/.github/actions/intentional-release/builds/{% if npm_handoff %}npm-directory.sh{% endif %}":
     "f752e9f86dbceec00af515694a1bfa41d0189d0d525abd61ac2118b7b0598a1f",
+  "template/.github/actions/intentional-release/builds/{% if npm_handoff or ('npm' in targets and npm_groups | length > 1) %}npm-packages.jq{% endif %}":
+    "b93afbf0fae9ad608c38968d796de92e74f67f65bc278c15e54b6f75bcdcd773",
   "template/.github/actions/intentional-release/builds/{% if 'devcontainer-feature' in targets %}stage-devcontainer-feature.sh{% endif %}":
     "a46eb03c62e29a084716c86b91aeb06a1d9029d47949d607498744200e3e0f3e",
   "template/.github/actions/intentional-release/describe/action.yml":
     "650b707b6df58849b1db3b6854da703a2da1b1feca4a6a2e4edb22b4fa3074ff",
   "template/.github/actions/intentional-release/describe/describe.sh":
     "3768380191243563d521e944df255dfaad5f338c9a7841a2f78336a875ed6629",
-  "template/.github/actions/intentional-release/builds/{% if npm_handoff %}npm-packages.jq{% endif %}":
-    "d58ed339ba768a99bf28adc3b855ab7d71c765f3d1237fa0648a4f0a08b2c424",
   "template/.github/actions/intentional-release/download/smoke-homebrew.sh":
     "cb513b4a035cb4bc0242276b96f3ecca87038c3f3a72c4cf4592990c5f6c1470",
   "template/.github/actions/intentional-release/install/action.yml":
@@ -1492,7 +1492,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/intentional/plan.json":
-    "c1b93559554b10ccac5a4e5ab276ba571006acc10110398d005df879fb1d9c9d",
+    "727647eb2b42ec06dc99261166eab4ebdaf40fc9f062bbc9d79a5c9961c590fa",
   "template/.github/intentional/renovate.json":
     "a6d265fec950dfa1ab0198c358a77ff4fb13d25e5c36341dfc0a387f87ac04a7",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
@@ -1506,15 +1506,15 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
     "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
-    "d0faee8f526abcc4676bcbe2124cc9db4e240229bb64ba16c60d329f963a5638",
+    "945236111e62c8d1ce0a2b03781c6b69f13ff702bb254818d538d518cad24576",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "a68bf3f952abf7980d13665c8849fa62f279113b8557fbe5b75f625a55e9b9dc",
+    "53b922875d193593b1b6c25fb07ebfe2f1a60eb113b598eced77c190f9f002d9",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "6e7133408b11680dbb2ad9e3a90d452fcf2066c0088394c8e52bfb23cfb748ba",
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "60db912f87d0b8647e2d666a8b7f90d807dcf15428ab49d8a947c9ecbe4567d3",
+    "0834dfd1bfcae14ce36a448b1a49dbea2988c0334586bc05f977f68065f4c57f",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
     "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
@@ -1528,7 +1528,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
     "2a62dcce3e97b30677309676fec8314c9b6843f030af856273eca1fbd91eab17",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
-    "691d98b9caa4d8962ddcd08b96fe491e11eb3aeb1371a7709bffd70d0a11d3fc",
+    "03abc82f1a1809adcb4cc373129958f391f9b78b3a03364f40d4fcd6de7cbefb",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "a0ec6f19bfe9c602086253c5f3b54b8c5d0110332bcf17c40c00069501ebdbea",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
@@ -2105,6 +2105,7 @@ const repository = ({
   githubReleaseUnit = "app",
   githubActionUnit,
   secondNpmPackage = false,
+  npmDependency = false,
   targets = ["github-release", "npm"],
   requiresPullRequests = false,
   releaseContentsCheck = false,
@@ -2130,14 +2131,18 @@ const repository = ({
   if (secondNpmPackage) {
     writeFileSync(
       join(seed, "docs/package.json"),
-      JSON.stringify({ name: "@example/docs", version: "0.1.0" }),
+      JSON.stringify({
+        name: "@example/docs",
+        version: "0.1.0",
+        ...(npmDependency && { dependencies: { "@example/app": "^1.0.0" } }),
+      }),
     );
-    config = config
-      .replace("    depends-on:\n      - app\n", "")
-      .replace(
-        "      - adapter: yaml",
-        "      - adapter: npm\n        file: package.json\n        mode: committed\n      - adapter: yaml",
-      );
+    if (!npmDependency)
+      config = config.replace("    depends-on:\n      - app\n", "");
+    config = config.replace(
+      "      - adapter: yaml",
+      "      - adapter: npm\n        file: package.json\n        mode: committed\n      - adapter: yaml",
+    );
   }
   writeFileSync(join(seed, ".intentional/config.yml"), config);
   ok("intentional", ["model"], { cwd: seed });
@@ -4793,6 +4798,29 @@ describe("build.yml's packages", () => {
       );
       if (units.length > 1) actionlint(directory);
       const staged = join(repo.root, "staged");
+      const configuredNpm = secondNpmPackage
+        ? ["npm-app", "npm-app-docs"]
+        : ["npm"];
+      const packSteps = build.jobs.prepare.steps.filter(({ name }) =>
+        name?.startsWith("Pack the npm packages"),
+      );
+      assert.deepEqual(
+        packSteps.map((step) => step.if),
+        configuredNpm.map(
+          (name) => `contains(fromJSON(env.TARGETS), '${name}')`,
+        ),
+      );
+      const publish = readYamlFile(
+        join(directory, ".github/workflows/publish-npm.yml"),
+      );
+      // Record the filenames the workflow passes to the draft downloader.
+      writeFileSync(
+        join(
+          directory,
+          ".github/actions/intentional-release/publish/download.sh",
+        ),
+        'printf "%s\n" "${@:3}"\n',
+      );
       for (const [index, name] of names.entries()) {
         const id = units[index];
         const { package: packageName, version } = examples[id];
@@ -4805,7 +4833,7 @@ describe("build.yml's packages", () => {
         const pack = build.jobs.prepare.steps.find(
           (step) =>
             step.name?.startsWith("Pack the npm packages") &&
-            step.if.endsWith(`, '${name}')`),
+            step.if === `contains(fromJSON(env.TARGETS), '${name}')`,
         );
         assert.ok(pack, `pack step for ${name}`);
         ok("bash", ["-euo", "pipefail", "-c", pack.run], {
@@ -4836,10 +4864,154 @@ describe("build.yml's packages", () => {
         );
         const files = readFileSync(output, "utf8").match(/^files=(.*)$/m)?.[1];
         assert.deepEqual(JSON.parse(files), [file]);
+        const publishFiles = publish.jobs.download.steps.find(
+          ({ id }) => id === "files",
+        );
+        assert.equal(
+          ok("bash", ["-euo", "pipefail", "-c", publishFiles.run], {
+            cwd: directory,
+            env: {
+              GITHUB_OUTPUT: output,
+              RUNNER_TEMP: repo.root,
+              TAG: cut.outputs.release,
+              TARGET: name,
+              TARGETS: targets,
+              VERSIONS: versions,
+            },
+          }),
+          file,
+        );
       }
       assert.deepEqual(readdirSync(staged).sort(), [...names].sort());
     });
   }
+
+  test("smoke tests a dependent npm unit with the dependency's staged version", () => {
+    const repo = repository({
+      targets: ["npm"],
+      secondNpmPackage: true,
+      npmDependency: true,
+    });
+    repo.change("app", "patch", "Fix the app.");
+    const cut = repo.cut("direct");
+    assert.equal(cut.status, 0, cut.stdout + cut.stderr);
+    const plan = releasePlan(cut.outputs);
+    assert.deepEqual(plan.targets["npm-app-docs"].follows, ["npm-app"]);
+    const description = repo.describeRelease(cut.outputs.release);
+    assert.equal(
+      description.status,
+      0,
+      description.stdout + description.stderr,
+    );
+    const { targets, versions } = description.outputs;
+    const cwd = repo.checkout();
+    const build = readYamlFile(join(cwd, ".github/workflows/build.yml"));
+    const release = readYamlFile(join(cwd, ".github/workflows/release.yml"));
+    assert.ok(
+      release.jobs["publish-npm-app-docs"].needs.includes("publish-npm-app"),
+    );
+    assert.ok(
+      !release.jobs["publish-npm-app"].needs.includes("publish-npm-app-docs"),
+    );
+
+    const packed = join(repo.root, "packed");
+    for (const step of build.jobs.prepare.steps.filter(({ name }) =>
+      name?.startsWith("Pack the npm packages"),
+    )) {
+      ok("bash", ["-euo", "pipefail", "-c", step.run], {
+        cwd,
+        env: { STAGED: packed, ...step.env },
+      });
+    }
+    const smoke = readYamlFile(join(cwd, ".github/workflows/smoke.yml"));
+    const output = join(repo.root, "selected-files");
+    const select = smoke.jobs.download.steps.find(({ id }) => id === "select");
+    ok("bash", ["-euo", "pipefail", "-c", select.run], {
+      cwd,
+      env: {
+        GITHUB_OUTPUT: output,
+        STEP: "smoked:npm-app-docs",
+        TARGETS: targets,
+        VERSIONS: versions,
+      },
+    });
+    const selected = readFileSync(output, "utf8");
+    const dependencies = selected.match(/^npm-dependencies=(.*)$/m)?.[1];
+    assert.deepEqual(
+      JSON.parse(dependencies).map(({ file }) => file),
+      ["example-app-1.0.1.tgz"],
+    );
+    const staged = join(repo.root, "staged");
+    cpSync(join(packed, "npm-app"), staged, { recursive: true });
+    cpSync(join(packed, "npm-app-docs"), staged, { recursive: true });
+    const smokeStep = smoke.jobs.npm.steps.at(-1);
+    const installed = ok("bash", ["-euo", "pipefail", "-c", smokeStep.run], {
+      cwd,
+      env: {
+        RUNNER_TEMP: repo.root,
+        TARGET: "npm-app-docs",
+        VERSION: "0.1.1",
+        NPM_DEPENDENCIES: dependencies,
+        npm_config_offline: "true",
+      },
+    });
+    assert.match(installed, /@example\/app@1\.0\.1/);
+    assert.match(installed, /@example\/docs@0\.1\.1/);
+  });
+
+  test("uses each npm unit in its build recipe and waits for both from a release hook", () => {
+    const releaseModel = structuredClone(intentionalModel);
+    const projection = releaseModel.release_units.intentional.projections.find(
+      ({ adapter }) => adapter === "npm",
+    );
+    releaseModel.release_units["intentional-docs"].projections.push({
+      ...projection,
+      native_identity: "@example/docs",
+      file: "package.json",
+      workspace_file: "docs/user/package.json",
+    });
+    for (const caller of ["release", "promote"]) {
+      const run = applied({
+        release_model: releaseModel,
+        targets: ["npm"],
+        announce: false,
+        npm_packages: ["@wyrd-company/intentional", "@example/docs"],
+        npm_build_recipe: "example-org/builds/npm@v1",
+        hooks: ["docs publish-docs.yml intentional-docs follows=npm"],
+        ...(caller === "promote" && {
+          approval: true,
+          approval_path: "service",
+        }),
+      });
+      const build = readYamlFile(
+        join(run.target, ".github/workflows/build.yml"),
+      );
+      const recipe = build.jobs.prepare.steps.filter(
+        ({ uses }) => uses === "example-org/builds/npm@v1",
+      );
+      assert.deepEqual(
+        recipe.map(({ with: inputs }) => inputs["release-unit"]),
+        ["intentional", "intentional-docs"],
+      );
+      const plan = run.read(".github/intentional/plan.json");
+      assert.deepEqual(plan.hooks.docs.follows, [
+        "npm-intentional",
+        "npm-intentional-docs",
+      ]);
+      const { jobs } = readYamlFile(
+        join(run.target, `.github/workflows/${caller}.yml`),
+      );
+      assert.deepEqual(
+        jobs["hook-docs"].needs.filter((name) => name.startsWith("publish-")),
+        ["publish-npm-intentional", "publish-npm-intentional-docs"],
+      );
+      assert.ok(
+        jobs["publish-npm-intentional-docs"].needs.includes(
+          "publish-npm-intentional",
+        ),
+      );
+    }
+  });
 
   test("packs each npm package from the folder the release model names", () => {
     const repo = repository();

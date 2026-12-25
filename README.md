@@ -40,7 +40,7 @@ Commit what it writes and `.toha.json`, then do the setup it lists. Retire your 
 
 For GitHub environment approval, create the environment with required reviewers, disable administrator bypass and allow deployment from version tags. For service approval, install the Intentional Release GitHub App and set npm and crates.io trusted publishers to use `promote.yml`. Use `release.yml` for trusted publishing with GitHub environment approval or with approval off.
 
-By default, the release chain runs `npm pack` on the package folders from the release model. Set `npm_build_recipe` to a composite action if the packages need to be assembled before packing. The action receives `version` and `output-directory`. It writes one tarball per named package directly into that directory, using npm's filename convention, such as `scope-package-1.2.3.tgz` for `@scope/package` at `1.2.3`. The chain verifies the set of tarballs, then stages, smoke tests and publishes those bytes. Set `npm_node_version` to use the same Node.js selector in the npm build, smoke test and publisher. Leave it empty to use the template's Node.js version. Choose a Node.js version compatible with the npm CLI pinned for trusted publishing.
+By default, the release chain runs `npm pack` on the package folders from the release model. Set `npm_build_recipe` to a composite action if the packages need to be assembled before packing. The chain calls the action for each npm release unit in the release with `version` and `output-directory`. If selected packages belong to more than one unit, the action also receives `release-unit`. It writes one tarball for each selected package of the unit directly into that directory, using npm's filename convention, such as `scope-package-1.2.3.tgz` for `@scope/package` at `1.2.3`. The chain verifies the set of tarballs, then stages, smoke tests and publishes those bytes. Set `npm_node_version` to use the same Node.js selector in the npm build, smoke test and publisher. Leave it empty to use the template's Node.js version. Choose a Node.js version compatible with the npm CLI pinned for trusted publishing.
 
 For a brand-new npm package, complete the one-time first publish before adding a Trusted Publisher. [First-publish bootstrap for npm](https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm).
 
@@ -62,7 +62,7 @@ If the container image or the Feature installs the npm packages of the same rele
 }
 ```
 
-Install the packages from that folder and pin them by those digests. The Feature's smoke action receives the same folder, so it can serve the tarballs from a local registry. The chain publishes the image or Feature once npm serves the packages. `npm-directory` is empty in a release that does not carry the npm packages.
+Install any packages staged for this release from that folder and pin them by those digests. Use npm for packages of units the release leaves out. The Feature's smoke action receives the same folder, so it can serve the tarballs from a local registry. The chain publishes the image or Feature once npm serves the packages. `npm-directory` is empty in a release that does not carry the npm packages.
 
 If you use Renovate, add this object to the `packageRules` array in your Renovate configuration (create the array if needed). Update the generated workflows by applying a newer template or by changing the npm Node.js answer in the interview.
 

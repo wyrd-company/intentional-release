@@ -4,7 +4,8 @@
 {%- set target = plan_target_settings[name] %}
 {%- if not target %}
 {%- set row = npm_groups | selectattr(0, 'eq', name) | first %}
-{%- set target = {"kind": "npm", "release_unit": row[1], "follows": npm_follows, "consumer_path": {"registry": "https://registry.npmjs.org", "packages": row[2:]}} %}
+{%- set dependencies = npm_groups | selectattr(1, 'in', release_model.release_units[row[1]].depends_on) | map('first') | list %}
+{%- set target = {"kind": "npm", "release_unit": row[1], "follows": npm_follows + dependencies, "consumer_path": {"registry": "https://registry.npmjs.org", "packages": row[2:]}} %}
 {%- endif %}
     {{ name | tojson }}: {
       "kind": {{ target.kind | tojson }},

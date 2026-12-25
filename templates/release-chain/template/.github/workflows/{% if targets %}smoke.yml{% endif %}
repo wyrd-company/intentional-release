@@ -63,7 +63,10 @@ jobs:
 {%- endif %}
     outputs:{% raw %}
       target: ${{ steps.select.outputs.target }}
-      kind: ${{ steps.select.outputs.kind }}
+      kind: ${{ steps.select.outputs.kind }}{% endraw %}
+{%- if 'npm' in targets and npm_groups | length > 1 %}{% raw %}
+      npm-dependencies: ${{ steps.select.outputs.npm-dependencies }}{% endraw %}
+{%- endif %}{% raw %}
       version: ${{ steps.select.outputs.version }}
       archives: ${{ steps.select.outputs.archives }}
       staging-tag: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
@@ -111,6 +114,18 @@ jobs:
 {%- if 'npm' in targets %}
             npm)
               files="$(jq -c --arg version "$version" '.consumer_path.packages | map(ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz")' <<<"$settings")"
+{%- if npm_groups | length > 1 %}
+              dependencies="$(jq -c -L .github/actions/intentional-release/builds --arg target "$target" --argjson targets "$TARGETS" --argjson versions "$VERSIONS" '
+                include "npm-packages";
+                . as $config | .targets as $plan
+                | [$target | recurse($plan[.].follows[] | . as $name
+                    | select($plan[$name].kind == "npm" and ($targets | index($name)) != null))]
+                | (unique - [$target]) as $dependencies
+                | $config | npm_packages($dependencies; $versions)
+              ' .github/intentional/plan.json)"
+              files="$(jq -c --argjson deps "$dependencies" '. + ($deps | map(.file))' <<<"$files")"
+              echo "npm-dependencies=$dependencies" >>"$GITHUB_OUTPUT"
+{%- endif %}
 {%- if 'github-release' in targets and npm_from_release %}
               # The packages install the GitHub Release's archives: this
               # release's staged ones when it carries the GitHub Release, and
@@ -300,6 +315,9 @@ jobs:
         env:{% raw %}
           TARGET: ${{ needs.download.outputs.target }}
           VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+{%- if npm_groups | length > 1 %}{% raw %}
+          NPM_DEPENDENCIES: ${{ needs.download.outputs.npm-dependencies }}{% endraw %}
+{%- endif %}
 {%- if 'github-release' in targets and npm_from_release %}{% raw %}
           INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
 {%- endif %}

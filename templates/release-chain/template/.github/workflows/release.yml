@@ -87,8 +87,8 @@ jobs:
 {%- set jobs.publish = jobs.publish + ["publish-" ~ name] %}
 {%- endfor %}
 {%- for name in plan_targets %}
-
 {%- set kind = plan_target_settings[name].kind if name in plan_target_settings else 'npm' %}
+
   smoke-{{ name }}:
     needs: [claim, build]
     if: >-{% raw %}
@@ -353,7 +353,11 @@ jobs:
 {%- set follows = namespace(jobs=[]) %}
 {%- set target = plan_target_settings[name] %}
 {%- set kind = target.kind if target else 'npm' %}
-{%- for followed in (target.follows if target else npm_follows) %}
+{%- if not target %}
+{%- set unit = (npm_groups | selectattr(0, 'eq', name) | first)[1] %}
+{%- set dependencies = npm_groups | selectattr(1, 'in', release_model.release_units[unit].depends_on) | map('first') | list %}
+{%- endif %}
+{%- for followed in (target.follows if target else npm_follows + dependencies) %}
 {%- set follows.jobs = follows.jobs + ["publish-" ~ followed] %}
 {%- endfor %}
 

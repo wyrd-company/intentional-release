@@ -392,6 +392,9 @@ fi`,
         POSIX_RUNNER: runner,
         NPM_LOG: log,
         VERDACCIO_VERSION: "6.11.4",
+        NPM_DEPENDENCIES: JSON.stringify([
+          { name: "@example/dependency", file: "example-dependency-2.0.0.tgz" },
+        ]),
         VERSION: version,
       },
       encoding: "utf8",
@@ -405,8 +408,14 @@ fi`,
     .split("\n")
     .map((line) => JSON.parse(line));
   const registry = "http://127.0.0.1:4873";
-  const publish = calls.find(({ args }) => args[0] === "publish");
-  assert.deepEqual(publish?.args, [
+  const [dependency, publish] = calls.filter(
+    ({ args }) => args[0] === "publish",
+  );
+  assert.equal(
+    dependency.args.at(-1),
+    join(runner, "staged", "example-dependency-2.0.0.tgz"),
+  );
+  assert.deepEqual(publish.args, [
     "publish",
     "--registry",
     registry,

@@ -535,7 +535,7 @@ interview:
         type: confirm
         prompt: Does the container image install the npm packages this release publishes?
         description: >-
-          If it does, build.yml packs the npm packages first and gives the build action the input npm-directory, and the container image's release tags are published only once npm serves the packages. npm-directory is a folder with the exact tarballs npm will publish and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity (sha512-<base64>), so the image can install and pin them before npm has them. It is empty in a release that does not carry the npm packages.
+          If it does, build.yml packs the npm packages first and gives the build action the input npm-directory, and the container image's release tags are published only once npm serves the packages. npm-directory is a folder with the exact tarballs npm will publish and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity (sha512-<base64>), so the image can install and pin them before npm has them. It lists only packages of the units this release carries. Use npm for the rest.
         default: false
         when: "'npm' in targets"
       - id: ghcr_target
@@ -614,7 +614,7 @@ interview:
         type: confirm
         prompt: Does the Dev Container Feature install the npm packages this release publishes?
         description: >-
-          If it does, build.yml packs the npm packages first and gives the build and smoke actions the input npm-directory, and the Feature's release tags are published only once npm serves the packages. npm-directory is a folder with the exact tarballs npm will publish and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity (sha512-<base64>). The build action can pin them, and the smoke action can install them from there, because npm does not have them yet. It is empty in a release that does not carry the npm packages.
+          If it does, build.yml packs the npm packages first and gives the build and smoke actions the input npm-directory, and the Feature's release tags are published only once npm serves the packages. npm-directory is a folder with the exact tarballs npm will publish and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity (sha512-<base64>). The build action can pin them, and the smoke action can install them from there, because npm does not have them yet. It lists only packages of the units this release carries. Use npm for the rest.
         default: false
         when: "'npm' in targets"
       - id: devcontainer_feature_target
@@ -888,7 +888,7 @@ messages:
     - Add the action {{ ghcr_build_recipe }}, which builds and pushes the candidate container image to ghcr.io/{{ ghcr_image }}: given the inputs image, tag, version and digest-file, it pushes only image:tag (never a release tag or latest) and writes the pushed manifest or index sha256:<64-hex> digest to digest-file.
     - Add the action {{ ghcr_smoke_recipe }}, which smoke tests the candidate container image by digest: given the inputs image, digest, image-ref and version, it tests image-ref (ghcr.io/{{ ghcr_image }}@sha256:...).
     {%- if ghcr_from_npm and 'npm' in targets %}
-    - Have {{ ghcr_build_recipe }} take the input npm-directory, the folder with this release's packed npm tarballs and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity. Install the packages from there and pin them by those digests, because npm does not have them yet. npm-directory is empty in a release that does not carry the npm packages.
+    - Have {{ ghcr_build_recipe }} take the input npm-directory, the folder with this release's packed npm tarballs and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity. Install the packages from there and pin them by those digests, because npm does not have them yet. npm-directory is empty when the release carries no npm packages. The folder holds only packages of the units this release carries. Use npm for the rest.
     {%- endif %}
     {%- endif %}
     {%- if 'devcontainer-feature' in targets %}
@@ -898,7 +898,7 @@ messages:
     - Have {{ devcontainer_feature_smoke_recipe }} take the input files-directory, the folder with the GitHub Release's staged files and SHA256SUMS, and install the Feature's downloads from there, because the GitHub Release is still a draft. files-directory is empty in a release that does not carry the GitHub Release.
     {%- endif %}
     {%- if devcontainer_feature_from_npm and 'npm' in targets %}
-    - Have {{ devcontainer_feature_build_recipe }} and {{ devcontainer_feature_smoke_recipe }} take the input npm-directory, the folder with this release's packed npm tarballs and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity. Pin the packages by those digests in the Feature. In the smoke test, install them from that folder, for example through a local registry, because npm does not have them yet. npm-directory is empty in a release that does not carry the npm packages.
+    - Have {{ devcontainer_feature_build_recipe }} and {{ devcontainer_feature_smoke_recipe }} take the input npm-directory, the folder with this release's packed npm tarballs and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity. Pin the packages by those digests in the Feature. In the smoke test, install them from that folder, for example through a local registry, because npm does not have them yet. The folder holds only packages of the units this release carries. Use npm for the rest. npm-directory is empty when the release carries no npm packages.
     {%- endif %}
     {%- endif %}
     - .github/actions/intentional/action.yml records the Intentional CLI this chain runs, {{ intentional.version }} at first. This template runs releases in the compatibility line {{ intentional.line }} from {{ intentional.minimum }}; when the file records an older release or another line, move it to such a release in the same pull request as this template, as https://intentional.foo/docs/release/adopt/#the-intentional-cli describes. To let Renovate move it within the line, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. Dependabot is not supported yet; with Dependabot, move the recorded release by hand, as that page describes.

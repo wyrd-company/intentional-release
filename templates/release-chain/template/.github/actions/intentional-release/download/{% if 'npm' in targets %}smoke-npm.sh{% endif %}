@@ -24,6 +24,7 @@ export npm_config_userconfig="$npm_paths/npmrc"
 export npm_config_globalconfig="$npm_paths/npm-globalrc"
 export npm_config_cache="$npm_paths/cache"
 registry=https://registry.npmjs.org
+dependencies="${NPM_DEPENDENCIES:-[]}"
 if [[ -n "${VERDACCIO_VERSION:-}" ]]; then
   stand_in="$work/registry"
   registry=http://127.0.0.1:4873
@@ -62,15 +63,23 @@ YAML
     --data '{"name":"smoke","password":"local-smoke-test","email":"smoke@example.invalid"}' \
     "$registry/-/user/org.couchdb.user:smoke" | jq -er '.token')"
   printf '//127.0.0.1:4873/:_authToken=%s\n' "$token" >"$work/npmrc"
-  while IFS= read -r package; do
+  publish_staged() {
+    local package="$1" file="$2"
     if [[ "$package" == @*/* ]]; then
       printf '%s:registry=%s\n' "${package%%/*}" "$registry" >>"$work/npmrc"
     fi
-    file="${package#@}"
-    file="${file/\//-}-$VERSION.tgz"
     npm publish --registry "$registry" --tag smoke --ignore-scripts "$runner_files/staged/$file"
+  }
+
+  while IFS=$'\t' read -r package file; do
+    publish_staged "$package" "$file"
+  done < <(jq -r '.[] | [.name, .file] | @tsv' <<<"$dependencies")
+  while IFS= read -r package; do
+    file="${package#@}"
+    publish_staged "$package" "${file/\//-}-$VERSION.tgz"
   done <<<"$packages"
 fi
+
 
 number=0
 while IFS= read -r package; do
@@ -78,13 +87,16 @@ while IFS= read -r package; do
   client="$work/client-$number"
   mkdir "$client"
   if [[ -n "${VERDACCIO_VERSION:-}" ]]; then
-    source="$package@$VERSION"
+    sources=("$package@$VERSION")
   else
     file="${package#@}"
     file="${file/\//-}-$VERSION.tgz"
-    source="$runner_files/staged/$file"
+    sources=("$runner_files/staged/$file")
+    while IFS= read -r dependency; do
+      sources+=("$runner_files/staged/$dependency")
+    done < <(jq -r '.[].file' <<<"$dependencies")
   fi
-  npm install --prefix "$client" --registry "$registry" --no-audit --no-fund "$source"
+  npm install --prefix "$client" --registry "$registry" --no-audit --no-fund "${sources[@]}"
   npm ls --prefix "$client" --all
   manifest="$client/node_modules/$package/package.json"
   jq -e --arg name "$package" --arg version "$VERSION" \
