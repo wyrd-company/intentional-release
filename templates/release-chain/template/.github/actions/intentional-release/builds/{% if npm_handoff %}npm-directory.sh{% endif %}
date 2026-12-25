@@ -8,17 +8,16 @@
 #
 # integrity is the SHA-512 digest as npm records it, sha512-<base64>.
 #
-# Usage: npm-directory.sh <folder> <version>
+# Usage: npm-directory.sh <folder>, with TARGETS and VERSIONS from describe
 set -euo pipefail
 
 folder="${1:?the folder of npm tarballs is required}"
-version="${2:?the version of the npm packages is required}"
-
-names="$(jq -er '.targets.npm.consumer_path.packages[]' .github/intentional/plan.json)"
+rows="$(jq -c -L "$(dirname "${BASH_SOURCE[0]}")" --argjson targets "$TARGETS" --argjson versions "$VERSIONS" '
+  include "npm-packages";
+  npm_packages($targets; $versions)
+' .github/intentional/plan.json)"
 packages='[]'
-while IFS= read -r name; do
-  file="${name#@}"
-  file="${file/\//-}-$version.tgz"
+while IFS=$'\t' read -r name version file; do
   if [[ ! -f "$folder/$file" ]]; then
     echo "::error::The npm package $name has no tarball $file."
     exit 1
@@ -33,6 +32,6 @@ while IFS= read -r name; do
     --arg integrity "$integrity" \
     '. + [{name: $name, version: $version, file: $file, sha256: $sha256, integrity: $integrity}]' \
     <<<"$packages")"
-done <<<"$names"
+done < <(jq -r '.[] | [.name, .version, .file] | @tsv' <<<"$rows")
 jq '{packages: .}' <<<"$packages" >"$folder/intentional-release-npm.json"
 cat "$folder/intentional-release-npm.json"

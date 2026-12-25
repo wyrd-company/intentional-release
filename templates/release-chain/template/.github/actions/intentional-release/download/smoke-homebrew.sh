@@ -33,8 +33,9 @@ if [[ -n "${NPM_VERSION:-}" ]]; then
   # serve it from.
   url="$(formula_url)"
   tarball="$(jq -er --arg url "$url" --arg version "$NPM_VERSION" '
-    .targets.npm.consumer_path as $npm
-    | [$npm.packages[]
+    [.targets.homebrew.follows[] as $target
+     | .targets[$target] | select(.kind == "npm") | .consumer_path as $npm
+     | $npm.packages[]
       | select("\($npm.registry | rtrimstr("/"))/\(.)/-/\(split("/") | last)-\($version).tgz" == $url)
       | ltrimstr("@") | sub("/"; "-") | "\(.)-\($version).tgz"]
     | first // ""

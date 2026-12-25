@@ -493,6 +493,64 @@ test("stages, smoke tests and publishes the tarballs from a custom npm recipe", 
 });
 
 describe("the npm publisher, against a registry that lists a version after it accepts it", () => {
+  test("publishes and verifies each npm target at its own version", async () => {
+    const registry = await startRegistry({ delay: 0 });
+    try {
+      const releases = [
+        { target: "npm-one", name: "@fixture/one", version: "1.2.3" },
+        { target: "npm-two", name: "@fixture/two", version: "2.3.4" },
+      ];
+      const targets = Object.fromEntries(
+        releases.map(({ target, name }) => [
+          target,
+          {
+            kind: "npm",
+            release_unit: target,
+            follows: [],
+            consumer_path: { registry: registry.npm, packages: [name] },
+          },
+        ]),
+      );
+      const cwd = checkout(targets);
+      const artifacts = await Promise.all(
+        releases.map(async (release) => {
+          const tarballs = await packNpm([release.name], release.version);
+          return { ...release, tarballs };
+        }),
+      );
+      const STAGED = JSON.stringify({
+        targets: Object.assign(
+          {},
+          ...artifacts.map(
+            ({ target, tarballs }) => staged(target, tarballs).targets,
+          ),
+        ),
+      });
+      const script = ".github/actions/intentional-release/publish/npm.sh";
+      const expected = [];
+      const registryEnv = npmEnvironment(registry);
+      for (const { target, name, version, tarballs } of artifacts) {
+        const env = {
+          ...registryEnv,
+          TARGET: target,
+          VERSION: version,
+          STAGED,
+          WAIT_SECONDS: "30",
+          POLL_SECONDS: "1",
+        };
+        succeeded(
+          await exec("bash", [script, "publish", tarballs], { cwd, env }),
+        );
+        succeeded(await exec("bash", [script, "served"], { cwd, env }));
+        expected.push(`npm accepted ${name}@${version}`);
+        assert.deepEqual(accepted(registry), expected);
+        assert.equal(registry.npmVersion(name, version).tag, "latest");
+      }
+    } finally {
+      await registry.close();
+    }
+  });
+
   test("publishes each package in order with its tag, and served waits until npm lists and serves it", async () => {
     const registry = await startRegistry({ delay: 2 });
     try {

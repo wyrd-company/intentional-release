@@ -82,17 +82,18 @@ jobs:
 {#- The calling jobs of the smoke tests and publishers, one of each for each
     publish target, in the plan's order. #}
 {%- set jobs = namespace(smoke=[], publish=[], hook=[]) %}
-{%- for target in plan_targets %}
-{%- set jobs.smoke = jobs.smoke + ["smoke-" ~ target.name] %}
-{%- set jobs.publish = jobs.publish + ["publish-" ~ target.name] %}
+{%- for name in plan_targets %}
+{%- set jobs.smoke = jobs.smoke + ["smoke-" ~ name] %}
+{%- set jobs.publish = jobs.publish + ["publish-" ~ name] %}
 {%- endfor %}
-{%- for target in plan_targets %}
+{%- for name in plan_targets %}
 
-  smoke-{{ target.name }}:
+{%- set kind = plan_target_settings[name].kind if name in plan_target_settings else 'npm' %}
+  smoke-{{ name }}:
     needs: [claim, build]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
-      {% endraw %}fromJSON(inputs.plan).targets[{{ target.name | tojson | replace('"', "'") }}].kind == {{ target.kind | tojson | replace('"', "'") }}
+      {% endraw %}fromJSON(inputs.plan).targets[{{ name | tojson | replace('"', "'") }}].kind == {{ kind | tojson | replace('"', "'") }}
     permissions:
 {%- if targets | reject('eq', 'github-action-major-tag') | list %}
       contents: write # GitHub lists draft releases only to callers with push access.
@@ -107,7 +108,7 @@ jobs:
     uses: ./.github/workflows/smoke.yml
     with:{% raw %}
       release: ${{ inputs.release }}{% endraw %}
-      step: {{ ("smoked:" ~ target.name) | tojson }}{% raw %}
+      step: {{ ("smoked:" ~ name) | tojson }}{% raw %}
       staged: ${{ needs.build.outputs.staged }}{% endraw %}
 {%- endfor %}
 {%- set service = approval and approval_path == 'service' %}
@@ -348,41 +349,46 @@ jobs:
           RELEASE: ${{ inputs.release }}{% endraw %}
         run: echo "Approved release $RELEASE for production."
 {%- endif %}
-{%- for target in plan_targets %}
+{%- for name in plan_targets %}
 {%- set follows = namespace(jobs=[]) %}
-{%- for followed in target.follows %}
+{%- set target = plan_target_settings[name] %}
+{%- set kind = target.kind if target else 'npm' %}
+{%- for followed in (target.follows if target else npm_follows) %}
 {%- set follows.jobs = follows.jobs + ["publish-" ~ followed] %}
 {%- endfor %}
 
-  publish-{{ target.name }}:
+  publish-{{ name }}:
     needs: [{{ (["claim", "build"] + jobs.smoke + gate + follows.jobs) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}{% raw %} &&
-      {% endraw %}fromJSON(inputs.plan).targets[{{ target.name | tojson | replace('"', "'") }}].kind == {{ target.kind | tojson | replace('"', "'") }}
+      {% endraw %}fromJSON(inputs.plan).targets[{{ name | tojson | replace('"', "'") }}].kind == {{ kind | tojson | replace('"', "'") }}
     permissions:
-{%- if target.kind == "crates-io" %}
+{%- if kind == "crates-io" %}
       contents: read
 {%- else %}
       contents: write
 {%- endif %}
-{%- if target.kind in ["npm", "crates-io"] %}
+{%- if kind in ["npm", "crates-io"] %}
       id-token: write # the registry trusts the run's OIDC token through trusted publishing
 {%- endif %}
-{%- if target.kind == "ghcr" %}
+{%- if kind == "ghcr" %}
       packages: write # tags the verified container digest on GHCR
 {%- endif %}
-{%- if target.kind == "devcontainer-feature" %}
+{%- if kind == "devcontainer-feature" %}
       packages: write # tags the verified Feature and collection digests on GHCR
 {%- endif %}
-    uses: ./.github/workflows/publish-{{ target.name }}.yml
+    uses: ./.github/workflows/publish-{{ kind }}.yml
     with:{% raw %}
       release: ${{ inputs.release }}{% endraw %}
-{%- if target.kind == "github-action-major-tag" %}{% raw %}
+{%- if kind == "npm" %}
+      target: {{ name | tojson }}
+{%- endif %}
+{%- if kind == "github-action-major-tag" %}{% raw %}
       commit: ${{ needs.build.outputs.commit }}{% endraw %}
 {%- else %}{% raw %}
       staged: ${{ needs.build.outputs.staged }}{% endraw %}
 {%- endif %}
-{%- if target.kind == "homebrew" %}
+{%- if kind == "homebrew" %}
     secrets:
 {%- if homebrew_pull_request %}{% raw %}
       FORMULAE_PUBLISH_TOKEN: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}{% endraw %}
@@ -401,7 +407,9 @@ jobs:
 {%- set follows = ((parts | select("startingwith", "follows=") | first) or "follows=")[8:] | split(",") | reject("eq", "") | list %}
 {%- set followed = namespace(jobs=[]) %}
 {%- for target in follows %}
-{%- set followed.jobs = followed.jobs + ["publish-" ~ target] %}
+{%- for name in (npm_target_names if target == 'npm' else [target]) %}
+{%- set followed.jobs = followed.jobs + ["publish-" ~ name] %}
+{%- endfor %}
 {%- endfor %}
 {%- set tag_input = ((parts | select("startingwith", "tag-input=") | first) or "tag-input=")[10:] %}
 {%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | split(",") | list %}

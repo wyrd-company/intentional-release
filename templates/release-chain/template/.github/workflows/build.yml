@@ -1,37 +1,43 @@
-{#- The steps that pack the npm packages into $STAGED/npm: in the job that
+{#- The steps that pack the npm packages into $STAGED/<npm target>: in the job that
     prepares every staged file, or in a job of their own, before the builds
     of the targets that follow npm. describe is the context that holds the
     release's description, steps or needs. #}
+{%- macro npm_in_release(active) -%}
+{%- for name in npm_target_names -%}
+{{ " || " if not loop.first else "" }}contains(fromJSON({{ active }}), '{{ name }}')
+{%- endfor -%}
+{%- endmacro %}
 {%- macro pack_npm(describe) %}
+{%- set active = "env.TARGETS" if describe == "steps" else "needs.describe.outputs.targets" %}
       - uses: actions/setup-node@{{ actions["setup-node"] }}
-{%- if describe == "steps" %}
-        if: contains(fromJSON(env.TARGETS), 'npm')
-{%- endif %}
+        if: {{ npm_in_release(active) }}
         with:
           node-version: {{ (npm_node_version if npm_node_version else node_version) | tojson }}
+{%- for row in npm_groups %}
+{%- set name = row[0] %}
+{%- set unit = row[1] %}
+{%- set suffix = (" (" ~ unit ~ ")") if npm_groups | length > 1 else "" %}
+{%- set output = "npm-build" if npm_groups | length == 1 else ("npm-build-" ~ name) %}
 {%- if npm_build_recipe %}
-      - name: Create the npm recipe output directory
-{%- if describe == "steps" %}
-        if: contains(fromJSON(env.TARGETS), 'npm')
-{%- endif %}
-        run: mkdir -- "$RUNNER_TEMP/npm-build"
-      - name: Build and pack the npm packages
-{%- if describe == "steps" %}
-        if: contains(fromJSON(env.TARGETS), 'npm')
-{%- endif %}
+      - name: Create the npm recipe output directory{{ suffix }}
+        if: contains(fromJSON({{ active }}), '{{ name }}')
+        run: mkdir -- "$RUNNER_TEMP/{{ output }}"
+      - name: Build and pack the npm packages{{ suffix }}
+        if: contains(fromJSON({{ active }}), '{{ name }}')
         uses: {{ npm_build_recipe | tojson }}
         with:
-          version: {{ "${{ fromJSON(" ~ describe ~ ".describe.outputs.versions)[" }}{{ npm_unit | tojson | replace('"', "'") }}{% raw %}] }}
-          output-directory: ${{ runner.temp }}/npm-build{% endraw %}
-      - name: Collect the npm recipe tarballs
-{%- if describe == "steps" %}
-        if: contains(fromJSON(env.TARGETS), 'npm')
+          version: {{ "${{ fromJSON(" ~ describe ~ ".describe.outputs.versions)[" }}{{ unit | tojson | replace('"', "'") }}{% raw %}] }}
+          output-directory: ${{ runner.temp }}/{% endraw %}{{ output }}
+{%- if npm_groups | length > 1 %}
+          release-unit: {{ unit | tojson }}
 {%- endif %}
+      - name: Collect the npm recipe tarballs{{ suffix }}
+        if: contains(fromJSON({{ active }}), '{{ name }}')
         env:
-          PACKAGES: {{ npm_packages | tojson | tojson }}
-          VERSION: {{ "${{ fromJSON(" ~ describe ~ ".describe.outputs.versions)[" }}{{ npm_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+          PACKAGES: {{ row[2:] | tojson | tojson }}
+          VERSION: {{ "${{ fromJSON(" ~ describe ~ ".describe.outputs.versions)[" }}{{ unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
         run: |
-          output="$RUNNER_TEMP/npm-build"
+          output="$RUNNER_TEMP/{{ output }}"
           filenames="$(jq -r --arg version "$VERSION" '
             .[] | ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"
           ' <<<"$PACKAGES")"
@@ -56,29 +62,28 @@
               exit 1
             fi
           done
-          mkdir -- "$STAGED/npm"
-          cp -- "${tarballs[@]}" "$STAGED/npm/"
+          mkdir -- "$STAGED/{{ name }}"
+          cp -- "${tarballs[@]}" "$STAGED/{{ name }}/"
 {%- else %}
-      - name: Pack the npm packages
+      - name: Pack the npm packages{{ suffix }}
         # Each package's folder is the folder of its package.json, which the
         # release model's npm projection names.
-{%- if describe == "steps" %}
-        if: contains(fromJSON(env.TARGETS), 'npm')
-{%- endif %}
+        if: contains(fromJSON({{ active }}), '{{ name }}')
         env:
-          PACKAGES: {{ npm_packages | tojson | tojson }}
+          PACKAGES: {{ row[2:] | tojson | tojson }}
         run: |
-          mkdir -p "$STAGED/npm"
+          mkdir -p "$STAGED/{{ name }}"
           while IFS= read -r package; do
-            folder="$(jq --raw-output --arg name "$package" '
-              [.release_units[].projections[] | select(.adapter == "npm" and .native_identity == $name) | .workspace_file]
+            folder="$(jq --raw-output --arg unit {{ unit | tojson }} --arg name "$package" '
+              [.release_units[$unit].projections[] | select(.adapter == "npm" and .native_identity == $name) | .workspace_file]
               | unique
               | if length == 1 then .[0] | sub("/?package\\.json$"; "") | if . == "" then "." else . end
                 else error("the release model names \(length) package.json files for \($name)") end
             ' .intentional/release-model.json)"
-            npm pack "./$folder" --pack-destination "$STAGED/npm"
+            npm pack "./$folder" --pack-destination "$STAGED/{{ name }}"
           done < <(jq --raw-output '.[]' <<<"$PACKAGES")
 {%- endif %}
+{%- endfor %}
 {%- endmacro %}
 {#- The step that gives a build the packed npm packages, and the input its
     action reads them from, for a target that follows npm. #}
@@ -269,7 +274,7 @@ jobs:
     # same tarballs.
     name: Pack the npm packages
     needs: describe
-    if: contains(fromJSON(needs.describe.outputs.targets), 'npm')
+    if: {{ npm_in_release('needs.describe.outputs.targets') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -284,13 +289,17 @@ jobs:
           echo "STAGED=$RUNNER_TEMP/packed" >>"$GITHUB_ENV"
 {{- pack_npm("needs") }}
       - name: List the packed packages with their digests
-        env:
-          VERSION: {% raw %}${{ fromJSON(needs.describe.outputs.versions)[{% endraw %}{{ npm_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
-        run: bash .github/actions/intentional-release/builds/npm-directory.sh "$STAGED/npm" "$VERSION"
+        env:{% raw %}
+          TARGETS: ${{ needs.describe.outputs.targets }}
+          VERSIONS: ${{ needs.describe.outputs.versions }}{% endraw %}
+        run: |
+          mkdir -- "$RUNNER_TEMP/npm-directory"
+          cp -- "$STAGED"/npm*/*.tgz "$RUNNER_TEMP/npm-directory/"
+          bash .github/actions/intentional-release/builds/npm-directory.sh "$RUNNER_TEMP/npm-directory"
       - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
         with:{% raw %}
           name: npm-packages
-          path: ${{ runner.temp }}/packed/npm/{% endraw %}
+          path: ${{ runner.temp }}/npm-directory/{% endraw %}
           if-no-files-found: error
           overwrite: true
           retention-days: 30
@@ -447,16 +456,24 @@ jobs:
 {%- endif %}
 {%- if npm_handoff %}
       - name: Download the packed npm packages
-        if: contains(fromJSON(env.TARGETS), 'npm')
+        if: {{ npm_in_release('env.TARGETS') }}
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:
           name: npm-packages
           path: {% raw %}${{ runner.temp }}{% endraw %}/npm-directory
       - name: Stage the npm tarballs the other builds received
-        if: contains(fromJSON(env.TARGETS), 'npm')
+        if: {{ npm_in_release('env.TARGETS') }}
+        env:{% raw %}
+          VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
         run: |
-          mkdir -- "$STAGED/npm"
-          cp -- "$RUNNER_TEMP"/npm-directory/*.tgz "$STAGED/npm/"
+          packages="$(jq -c -L .github/actions/intentional-release/builds --argjson targets "$TARGETS" --argjson versions "$VERSIONS" '
+            include "npm-packages";
+            npm_packages($targets; $versions)
+          ' .github/intentional/plan.json)"
+          while IFS=$'\t' read -r target file; do
+            mkdir -p -- "$STAGED/$target"
+            cp -- "$RUNNER_TEMP/npm-directory/$file" "$STAGED/$target/"
+          done < <(jq -r '.[] | [.target, .file] | @tsv' <<<"$packages")
 {%- endif %}
 {%- if 'homebrew' in targets %}
       - name: Write the Homebrew formula

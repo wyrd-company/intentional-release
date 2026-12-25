@@ -28,7 +28,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/registry-wait.sh"
 
 command="${1:?publish or served is required}"
 : "${VERSION:?the version of the npm packages is required}"
-plan="$(jq -ec '.targets.npm.consumer_path' .github/intentional/plan.json)"
+target="${TARGET:-npm}"
+plan="$(jq -ec --arg target "$target" '.targets[$target] | select(.kind == "npm") | .consumer_path' .github/intentional/plan.json)"
 registry="$(jq -er '.registry | rtrimstr("/")' <<<"$plan")"
 mapfile -t packages < <(jq -er '.packages[]' <<<"$plan")
 
@@ -106,7 +107,7 @@ served() {
   for package in "${packages[@]}"; do
     local file staged url status from download path last digest integrity
     file="$(tarball_of "$package")"
-    if ! staged="$(jq -er --arg file "$file" '.targets.npm.files[] | select(.name == $file) | .sha256' <<<"$STAGED")"; then
+    if ! staged="$(jq -er --arg target "$target" --arg file "$file" '.targets[$target].files[] | select(.name == $file) | .sha256' <<<"$STAGED")"; then
       echo "::error::The build staged no $file for $package."
       exit 1
     fi

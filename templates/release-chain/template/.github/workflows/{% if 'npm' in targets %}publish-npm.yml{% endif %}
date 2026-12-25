@@ -14,6 +14,10 @@ on:
         description: The release's version tag, at which the release's run runs.
         required: true
         type: string
+      target:
+        description: The name of the npm target in the release plan.
+        required: true
+        type: string
       staged:
         description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
         required: true
@@ -50,14 +54,18 @@ jobs:
         env:{% raw %}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.describe.outputs.staging-tag }}
+          TARGET: ${{ inputs.target }}
+          TARGETS: ${{ steps.describe.outputs.targets }}
           VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
         run: |
           plan=.github/intentional/plan.json
-          unit="$(jq -er '.targets.npm.release_unit' "$plan")"
+          jq -e --arg target "$TARGET" 'index($target) != null' <<<"$TARGETS" >/dev/null
+          settings="$(jq -ec --arg target "$TARGET" '.targets[$target] | select(.kind == "npm")' "$plan")"
+          unit="$(jq -er '.release_unit' <<<"$settings")"
           version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
           mapfile -t files < <(jq -r --arg version "$version" '
-            .targets.npm.consumer_path.packages[] | ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"
-          ' "$plan")
+            .consumer_path.packages[] | ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"
+          ' <<<"$settings")
           bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/npm-tarballs" "${files[@]}"
           echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Check the tarballs against the build's
@@ -67,7 +75,7 @@ jobs:
       - name: Save the staged tarballs
         uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
         with:{% raw %}
-          name: staged-npm-tarballs
+          name: staged-${{ inputs.target }}-tarballs
           path: ${{ runner.temp }}/npm-tarballs/
           if-no-files-found: error
           overwrite: true
@@ -100,10 +108,11 @@ jobs:
       - name: Download the staged tarballs
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:{% raw %}
-          name: staged-npm-tarballs
+          name: staged-${{ inputs.target }}-tarballs
           path: ${{ runner.temp }}/npm-tarballs{% endraw %}
       - name: Publish the staged tarballs with trusted publishing
         env:{% raw %}
+          TARGET: ${{ inputs.target }}
           VERSION: ${{ needs.download.outputs.version }}{% endraw %}
         run: bash .github/actions/intentional-release/publish/npm.sh publish "$RUNNER_TEMP/npm-tarballs"
 
@@ -122,6 +131,7 @@ jobs:
             .github/intentional
       - name: Check that npm serves the staged tarballs
         env:{% raw %}
+          TARGET: ${{ inputs.target }}
           VERSION: ${{ needs.download.outputs.version }}
           STAGED: ${{ inputs.staged }}{% endraw %}
           # Every five seconds, within ten minutes for all the packages.

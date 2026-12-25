@@ -581,7 +581,16 @@ test("a release shaped like Kiroshi's pins the image and Feature to the npm tarb
     stepNamed(build["build-npm"], "Create the staging folder"),
     { RUNNER_TEMP: packer },
   );
-  const packing = { RUNNER_TEMP: packer, STAGED, VERSION: version };
+  const npmRelease = {
+    TARGETS: '["npm"]',
+    VERSIONS: JSON.stringify({ intentional: version }),
+  };
+  const packing = {
+    RUNNER_TEMP: packer,
+    STAGED,
+    VERSION: version,
+    ...npmRelease,
+  };
   runStep(
     run,
     stepNamed(build["build-npm"], "Create the npm recipe output directory"),
@@ -597,7 +606,7 @@ test("a release shaped like Kiroshi's pins the image and Feature to the npm tarb
     "List the packed packages with their digests",
   ])
     runStep(run, stepNamed(build["build-npm"], name), packing);
-  const packed = join(STAGED, "npm");
+  const packed = join(packer, "npm-directory");
   const listed = JSON.parse(
     readFileSync(join(packed, "intentional-release-npm.json"), "utf8"),
   );
@@ -684,7 +693,7 @@ test("a release shaped like Kiroshi's pins the image and Feature to the npm tarb
       build.prepare,
       "Stage the npm tarballs the other builds received",
     ),
-    { RUNNER_TEMP: prepared, STAGED: files },
+    { RUNNER_TEMP: prepared, STAGED: files, ...npmRelease },
   );
   cpSync(
     join(work, "devcontainer-feature-staged"),
@@ -737,7 +746,7 @@ test("a release shaped like Kiroshi's pins the image and Feature to the npm tarb
   );
   runStep(run, stepNamed(smoke, "Gather the staged npm packages"), {
     RUNNER_TEMP: tester,
-    VERSION: selected["npm-version"],
+    ...npmRelease,
   });
   assert.deepEqual(
     readdirSync(join(tester, "npm-directory")).sort(),
@@ -795,8 +804,16 @@ describe("the Dev Container Feature scripts", () => {
     writeFileSync(join(folder, "fixture-two-1.2.2.tgz"), "two");
     const result = spawnSync(
       "bash",
-      [script(kiroshi, "builds/npm-directory.sh"), folder, "1.2.3"],
-      { cwd: kiroshi.target, encoding: "utf8" },
+      [script(kiroshi, "builds/npm-directory.sh"), folder],
+      {
+        cwd: kiroshi.target,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TARGETS: '["npm"]',
+          VERSIONS: '{"intentional":"1.2.3"}',
+        },
+      },
     );
     assert.equal(result.status, 1);
     assert.match(

@@ -12,7 +12,7 @@ if [[ "${RUNNER_OS:-}" == Windows ]]; then
   runner_files="$(cygpath -u "$runner_files")"
 fi
 work="$(mktemp -d "$runner_files/npm.XXXXXXXX")"
-packages="$(jq -er '.targets.npm.consumer_path.packages[]' .github/intentional/plan.json)"
+packages="$(jq -er --arg target "${TARGET:-npm}" '.targets[$target] | select(.kind == "npm") | .consumer_path.packages[]' .github/intentional/plan.json)"
 # Evaluate npm configuration outside the adopting checkout.
 cd "$work"
 npm_paths="$work"

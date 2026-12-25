@@ -14,6 +14,7 @@ static:
   - .github/actions/intentional-release/branch-refs.sh
   - .github/actions/*/standalone-refs.sh
   - .github/actions/intentional-release/release-targets.jq
+  - ".github/actions/intentional-release/builds/*.jq[{]% endif %[}]"
   - .github/actions/*/*/index.mjs
   - .github/actions/*/*/*.sh
   # A script only some targets render, whose file name holds the condition.
@@ -92,7 +93,7 @@ interview:
     type: document
     prompt: Intentional release model
     description: >-
-      Toha reads it from .intentional/release-model.json, which Intentional writes. Each publish target publishes one of its release units. If the file is missing from the repository, run intentional model, commit .intentional/release-model.json and .gitattributes, and apply the template again; if intentional check reports release-model-stale, run intentional model again. A repository that does not use Intentional yet needs intentional init first.
+      Toha reads it from .intentional/release-model.json, which Intentional writes. Each publish target publishes one of its release units. npm can have a target for each unit with packages selected for publishing. If the file is missing from the repository, run intentional model, commit .intentional/release-model.json and .gitattributes, and apply the template again; if intentional check reports release-model-stale, run intentional model again. A repository that does not use Intentional yet needs intentional init first.
     schema: https://intentional.foo/schemas/release-model/1
     input: .intentional/release-model.json
 
@@ -263,7 +264,9 @@ interview:
     nodes:
       - id: npm_unit
         type: select
-        prompt: Which release unit's version do the npm packages carry?
+        prompt: Which release unit supplies the default npm packages?
+        description: >-
+          Packages named in the Release Model carry the version of their own release unit. A custom-built package with no npm projection uses the unit you choose here.
         options: release_units
         default: "{{ release_units[0] }}"
         required: true
@@ -272,7 +275,7 @@ interview:
         type: text
         prompt: Name a package the release publishes to npm (empty to finish)
         description: >-
-          The default is each package the release unit's npm projections name in the release model.
+          The default lists the npm packages of the unit chosen above. Add the names of any other packages this repository publishes, including packages from other release units.
         # Neither required nor loop.min: Toha checks a default against them even
         # when the group is skipped, so a release model with no npm projection,
         # whose default is [], would refuse every application. The stop below
@@ -294,7 +297,7 @@ interview:
         type: text
         prompt: Which action builds and packs the npm packages? (empty to use npm pack)
         description: >-
-          A composite action as a local ./ path or owner/repository[/folder]@ref. build.yml passes version, the npm release unit's version, and output-directory, an empty directory. Write an npm pack tarball for each named package directly into that directory. Leave this empty to pack the package.json folders the release model names.
+          A composite action as a local ./ path or owner/repository[/folder]@ref. build.yml calls the action for each npm release unit in the release. It passes version, that unit's version, and output-directory, an empty directory. When packages of more than one unit are selected, it also passes release-unit, the ID of the unit to build. Write one npm pack tarball for each selected package of the unit directly into that directory. Leave this empty to pack the package.json folders the release model names.
         default: ""
         validate:
           regex: *action-reference
@@ -320,9 +323,43 @@ interview:
           If they do, the packages are published only once the GitHub Release is public.
         default: false
         when: "'github-release' in targets"
-      - id: npm_target
-        computed: >-
-          {"name": "npm", "kind": "npm", "release_unit": npm_unit, "follows": ["github-release"] if npm_from_release and 'github-release' in targets else [], "consumer_path": {"registry": "https://registry.npmjs.org", "packages": npm_packages}}
+      - id: npm_follows
+        computed: '["github-release"] if npm_from_release and "github-release" in targets else []'
+      # A template default can iterate over the Release Model. The derived
+      # rows are space-separated: target name, unit, then its package names.
+      - id: npm_groups_text
+        type: text
+        prompt: npm package groups
+        when: "false"
+        default: |-
+          {%- set groups = namespace(rows=[], projected=[]) -%}
+          {%- for id in release_units -%}
+            {%- set names = release_model.release_units[id].projections | selectattr('adapter', 'eq', 'npm') | selectattr('native_identity') | map(attribute='native_identity') | unique(case_sensitive=true) | list -%}
+            {%- set groups.projected = groups.projected + names -%}
+          {%- endfor -%}
+          {%- for id in release_units -%}
+            {%- set names = release_model.release_units[id].projections | selectattr('adapter', 'eq', 'npm') | selectattr('native_identity') | map(attribute='native_identity') | list -%}
+            {%- set packages = namespace(names=[]) -%}
+            {%- for package in npm_packages -%}
+              {%- if package in names or (id == npm_unit and package not in groups.projected) -%}
+                {%- set packages.names = packages.names + [package] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- if packages.names -%}
+              {%- set groups.rows = groups.rows + [[id] + packages.names] -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- for row in groups.rows -%}
+            {{- 'npm' if groups.rows | length == 1 else ('npm-' ~ (row[0] | replace('_', '__') | replace('.', '_d'))) -}}
+            {{- ' ' ~ (row | join(' ')) ~ ('\n' if not loop.last else '') -}}
+          {%- endfor -%}
+      - id: npm_groups
+        computed: npm_groups_text | split('\n') | reject('eq', '') | map('split', ' ') | list
+      - id: npm_target_names
+        computed: npm_groups | map('first') | list
+      - flow: stop
+        label: The Release Model assigns an npm package you selected to more than one release unit. Give each selected package one release unit, then run intentional model and apply the template again.
+        when: (npm_groups | map('length') | sum) != (npm_packages | length + 2 * (npm_groups | length))
 
   - group: homebrew
     when: "'homebrew' in targets"
@@ -381,16 +418,18 @@ interview:
       - id: homebrew_installs_npm
         computed: >-
           'npm' in targets and homebrew_from_npm and not ('github-release' in targets and homebrew_from_release)
+      - id: homebrew_npm_targets
+        computed: npm_groups | default([], true) | selectattr(1, 'eq', homebrew_unit) | map('first') | list
       - flow: stop
         label: The Homebrew formula installs an npm package of another release unit. Start the interview again and choose one release unit for both, so the formula's version is the version of the package it installs.
-        when: homebrew_installs_npm and homebrew_unit != npm_unit
+        when: homebrew_installs_npm and not homebrew_npm_targets
       - flow: stop
         label: Homebrew needs an x86-64 Linux or macOS archive from the GitHub Release. Configure a native x86-64 Linux or macOS smoke runner for a build that supplies it.
         when: >-
           'github-release' in targets and homebrew_from_release and not github_release_has_linux_x64 and 'macos' not in github_release_smoke_systems
       - id: homebrew_target
         computed: >-
-          {"name": "homebrew", "kind": "homebrew", "release_unit": homebrew_unit, "follows": ["npm"] if homebrew_installs_npm else (["github-release"] if homebrew_from_release and 'github-release' in targets else []), "consumer_path": {"repository": homebrew_tap, "path": homebrew_formula}}
+          {"name": "homebrew", "kind": "homebrew", "release_unit": homebrew_unit, "follows": homebrew_npm_targets if homebrew_installs_npm else (["github-release"] if homebrew_from_release and 'github-release' in targets else []), "consumer_path": {"repository": homebrew_tap, "path": homebrew_formula}}
 
   - group: github_action
     when: "'github-action-major-tag' in targets"
@@ -501,7 +540,7 @@ interview:
         when: "'npm' in targets"
       - id: ghcr_target
         computed: >-
-          {"name": "ghcr", "kind": "ghcr", "release_unit": ghcr_unit, "follows": (["github-release"] if ghcr_from_release and 'github-release' in targets else []) + (["npm"] if ghcr_from_npm and 'npm' in targets else []), "consumer_path": {"registry": "ghcr.io", "image": ghcr_image}}
+          {"name": "ghcr", "kind": "ghcr", "release_unit": ghcr_unit, "follows": (["github-release"] if ghcr_from_release and 'github-release' in targets else []) + (npm_target_names if ghcr_from_npm and 'npm' in targets else []), "consumer_path": {"registry": "ghcr.io", "image": ghcr_image}}
 
   - group: devcontainer_feature
     when: "'devcontainer-feature' in targets"
@@ -580,12 +619,15 @@ interview:
         when: "'npm' in targets"
       - id: devcontainer_feature_target
         computed: >-
-          {"name": "devcontainer-feature", "kind": "devcontainer-feature", "release_unit": devcontainer_feature_unit, "follows": (["github-release"] if devcontainer_feature_from_release and 'github-release' in targets else []) + (["npm"] if devcontainer_feature_from_npm and 'npm' in targets else []), "consumer_path": {"registry": "ghcr.io", "namespace": devcontainer_feature_namespace, "feature_id": devcontainer_feature_id}}
+          {"name": "devcontainer-feature", "kind": "devcontainer-feature", "release_unit": devcontainer_feature_unit, "follows": (["github-release"] if devcontainer_feature_from_release and 'github-release' in targets else []) + (npm_target_names if devcontainer_feature_from_npm and 'npm' in targets else []), "consumer_path": {"registry": "ghcr.io", "namespace": devcontainer_feature_namespace, "feature_id": devcontainer_feature_id}}
 
   # The plan's publish targets, in chain order.
+  - id: plan_target_settings
+    computed: >-
+      {"github-release": github_release_target, "crates-io": crates_io_target, "homebrew": homebrew_target, "github-action-major-tag": github_action_target, "ghcr": ghcr_target, "devcontainer-feature": devcontainer_feature_target}
   - id: plan_targets
     computed: >-
-      [github_release_target, crates_io_target, npm_target, homebrew_target, github_action_target, ghcr_target, devcontainer_feature_target] | select | list
+      (['github-release', 'crates-io'] | select('in', targets) | list) + (npm_target_names if 'npm' in targets else []) + (['homebrew', 'github-action-major-tag', 'ghcr', 'devcontainer-feature'] | select('in', targets) | list)
 
   # Whether build.yml packs the npm packages before the builds of the targets
   # that follow npm, and hands those builds the tarballs.
@@ -889,9 +931,9 @@ messages:
     {%- endif %}
     {%- if 'npm' in targets %}
     - For each brand-new npm package, complete the one-time first-publish bootstrap before adding its Trusted Publisher. See https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm.
-    - On npmjs.com, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this repository's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
+    - On npmjs.com, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this package's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
     {%- if npm_build_recipe %}
-    - Set up {{ npm_build_recipe }} with the version and output-directory inputs. Have it write one npm pack tarball for each named package directly into output-directory. For example, @scope/package at 1.2.3 writes scope-package-1.2.3.tgz. The release chain stages, smoke tests and publishes those files.
+    - Set up {{ npm_build_recipe }} with the version and output-directory inputs. The chain calls the action for each npm release unit in the release. When packages of more than one unit are selected, have the action take release-unit and build the packages of that unit. Have it write one npm pack tarball for each selected package of that unit directly into output-directory. For example, @scope/package at 1.2.3 writes scope-package-1.2.3.tgz. The release chain stages, smoke tests and publishes those files.
     {%- endif %}
     {%- if npm_from_release %}
     - Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.

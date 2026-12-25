@@ -63,11 +63,14 @@ jobs:
 {%- endif %}
     outputs:{% raw %}
       target: ${{ steps.select.outputs.target }}
+      kind: ${{ steps.select.outputs.kind }}
       version: ${{ steps.select.outputs.version }}
       archives: ${{ steps.select.outputs.archives }}
       staging-tag: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
 {%- if devcontainer_feature_from_npm and 'npm' in targets and 'devcontainer-feature' in targets %}{% raw %}
-      npm-version: ${{ steps.select.outputs.npm-version }}{% endraw %}
+      npm-files: ${{ steps.select.outputs.npm-files }}
+      targets: ${{ steps.describe.outputs.targets }}
+      versions: ${{ steps.describe.outputs.versions }}{% endraw %}
 {%- endif %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
@@ -95,7 +98,8 @@ jobs:
           version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
           archives=false
           files='[]'
-          case "$target" in
+          kind="$(jq -er '.kind' <<<"$settings")"
+          case "$kind" in
 {%- if 'github-release' in targets %}
             github-release) archives=true ;;
 {%- endif %}
@@ -123,7 +127,11 @@ jobs:
 {%- if homebrew_installs_npm %}
               # The formula installs an npm package, which npm does not have
               # yet: its smoke test gets the staged tarballs.
-              files="$(jq -c --argjson files "$files" --arg version "$version" '$files + (.targets.npm.consumer_path.packages | map(ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"))' .github/intentional/plan.json)"
+              files="$(jq -c --argjson files "$files" --arg version "$version" '
+                $files + [.targets.homebrew.follows[] as $target
+                          | .targets[$target] | select(.kind == "npm")
+                          | .consumer_path.packages[] | ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"]
+              ' .github/intentional/plan.json)"
 {%- endif %}
 {%- if 'github-release' in targets and homebrew_from_release %}
               # The formula installs the GitHub Release's archives: this
@@ -156,12 +164,12 @@ jobs:
               # The Feature installs the npm packages, which npm does not have
               # yet when this release carries them: its smoke test then gets
               # their staged tarballs.
-              if jq -e 'index("npm") != null' <<<"$TARGETS" >/dev/null; then
-                npm="$(jq -ec '.targets.npm' .github/intentional/plan.json)"
-                npm_version="$(jq -er --arg unit "$(jq -er '.release_unit' <<<"$npm")" '.[$unit]' <<<"$VERSIONS")"
-                files="$(jq -c --argjson files "$files" --arg version "$npm_version" '$files + (.consumer_path.packages | map(ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"))' <<<"$npm")"
-                echo "npm-version=$npm_version" >>"$GITHUB_OUTPUT"
-              fi
+              npm_files="$(jq -c -L .github/actions/intentional-release/builds --argjson targets "$TARGETS" --argjson versions "$VERSIONS" '
+                include "npm-packages";
+                npm_packages($targets; $versions) | map(.file)
+              ' .github/intentional/plan.json)"
+              files="$(jq -c --argjson npm_files "$npm_files" '. + $npm_files' <<<"$files")"
+              echo "npm-files=$npm_files" >>"$GITHUB_OUTPUT"
 {%- endif %}
               ;;
 {%- endif %}
@@ -169,6 +177,7 @@ jobs:
           esac
           {
             echo "target=$target"
+            echo "kind=$kind"
             echo "version=$version"
             echo "files=$files"
             echo "archives=$archives"
@@ -266,7 +275,7 @@ jobs:
   npm:
     name: Test the staged npm packages{% raw %} (${{ matrix.runner }}){% endraw %}
     needs: download
-    if: needs.download.outputs.target == 'npm'
+    if: needs.download.outputs.kind == 'npm'
     permissions:
       contents: read
     strategy:
@@ -282,13 +291,14 @@ jobs:
 {%- endif %}{% raw %}
     runs-on: ${{ matrix.runner }}{% endraw %}
     steps:
-{{ smoke_files("npm") }}
+{{ smoke_files("${{ needs.download.outputs.target }}") }}
       - uses: actions/setup-node@{{ actions["setup-node"] }}
         with:
           node-version: {{ (npm_node_version if npm_node_version else node_version) | tojson }}
       - name: Install and test the staged npm tarballs
         shell: bash
         env:{% raw %}
+          TARGET: ${{ needs.download.outputs.target }}
           VERSION: ${{ needs.download.outputs.version }}{% endraw %}
 {%- if 'github-release' in targets and npm_from_release %}{% raw %}
           INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
@@ -452,13 +462,14 @@ jobs:
           } >>"$GITHUB_OUTPUT"
 {%- if devcontainer_feature_from_npm and 'npm' in targets %}
       - name: Gather the staged npm packages
-        if: needs.download.outputs.npm-version != ''
+        if: needs.download.outputs.npm-files != '[]'
         env:{% raw %}
-          VERSION: ${{ needs.download.outputs.npm-version }}{% endraw %}
+          TARGETS: ${{ needs.download.outputs.targets }}
+          VERSIONS: ${{ needs.download.outputs.versions }}{% endraw %}
         run: |
           mkdir -- "$RUNNER_TEMP/npm-directory"
           mv -- "$RUNNER_TEMP"/staged/*.tgz "$RUNNER_TEMP/npm-directory/"
-          bash .github/actions/intentional-release/builds/npm-directory.sh "$RUNNER_TEMP/npm-directory" "$VERSION"
+          bash .github/actions/intentional-release/builds/npm-directory.sh "$RUNNER_TEMP/npm-directory"
 {%- endif %}
       - name: Log in to ghcr.io
         env:{% raw %}
@@ -476,6 +487,6 @@ jobs:
           files-directory: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
 {%- endif %}
 {%- if devcontainer_feature_from_npm and 'npm' in targets %}{% raw %}
-          npm-directory: ${{ needs.download.outputs.npm-version != '' && format('{0}/npm-directory', runner.temp) || '' }}{% endraw %}
+          npm-directory: ${{ needs.download.outputs.npm-files != '[]' && format('{0}/npm-directory', runner.temp) || '' }}{% endraw %}
 {%- endif %}
 {%- endif %}
