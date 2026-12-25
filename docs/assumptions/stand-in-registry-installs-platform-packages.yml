@@ -1,0 +1,36 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - stand-in-registry
+    - platform-package
+description: >-
+  A stand-in registry on a smoke runner accepts platform packages made for any platform, and npm and pnpm install a package from it with the platform package that fits the runner, before npm has either. pnpm runs no install script that a person has not allowed. A package that npm lists before the platform packages it needs installs without an error and without its program, and a lockfile written then keeps it that way.
+end-descendant-type: spike
+evidence:
+  - >-
+    All runs were on Linux x86-64 on 2026-12-25 with Node.js 26.15.1, npm 11.21.3, pnpm 12.30.1 and Verdaccio 6.11.4. The fixture was one launcher with four platform packages in `optionalDependencies`, for Linux and macOS on x64 and arm64, the layout `@wyrd-company/dcb` 0.3.1 has on npm.
+  - >-
+    Tarballs without a registry: `npm install` of the launcher's tarball alone exited 0, and the launcher found no program. With the runner's own platform tarball named beside it, the launcher ran. With all five named, npm refused with an error, because two were made for macOS.
+  - >-
+    Verdaccio on loopback accepted all five tarballs with `npm publish`. From it, `npm install --ignore-scripts` and `pnpm add` with its default settings each installed the launcher with the Linux x64 package alone, and the launcher ran.
+  - >-
+    A fixture package that writes a file in `postinstall`: `npm install` ran it and the program worked. `npm install --ignore-scripts` exited 0 and the program did not work. `pnpm add` exited 1 with `ERR_PNPM_IGNORED_BUILDS` and the program did not work. `pnpm add --allow-build=<package>` ran the script and the program worked, and the script read `INTENTIONAL_RELEASE_FILES` from the environment `pnpm` was started with. The published packages of Intentional, Deck, Beholder and agent-svgtools failed under `pnpm add` with the same error, as https://github.com/wyrd-company/intentional-release/issues/210 records.
+  - >-
+    pnpm's error named both packages when a package without scripts depended on two that have them, and one `--allow-build` for each let the install succeed.
+  - >-
+    The pnpm part of the smoke test, run by hand on the version pnpm chose of eight packages from npm: `@wyrd-company/dcb` 0.3.1, `kiroshi` 0.3.0, `kiroshi-plugin-git-identity` 0.1.0 and `gelato-messages` 0.2.0 installed with pnpm's defaults. `intentional` 0.6.6, `beholder` 0.2.1, `agent-svgtools` 0.2.2 and `deck` 0.1.3 stopped for their own install script and installed with it allowed. Every command they have answered `--help` with success. These include every npm package named in the `.toha.json` of the 16 Wyrd Company repositories that use the release chain. Of the eight, `deck` alone has `os` and `cpu` fields, which list the systems it supports, and `dcb` alone names other packages in `optionalDependencies`.
+  - >-
+    A launcher that named an older platform package than the one released with it ran the older program under both clients, and `--help` passed. The review of https://github.com/wyrd-company/intentional-release/pull/212 showed this.
+  - >-
+    After an install of the launcher, `pnpm list --depth Infinity --json` named all four platform packages, though one was installed. `npm ls --all --json` named the one. Looking for each platform package from the launcher's real folder upwards, as Node.js does, found the Linux x64 package at its version and no macOS package, in both clients' folders.
+  - >-
+    With the platform package's real folder moved aside, a launcher that passes `--help` to its program exited 1 under both clients, `@wyrd-company/dcb` 0.3.1 from npm included, and one that answers `--help` itself still exited 0. Moving pnpm's link alone was not enough, because its commands also look in the folder where it links every package.
+  - >-
+    In `@wyrd-company/dcb` 0.3.1, the one ELF or Mach-O file in each of the four platform packages has the SHA-256 digest of the program in the GitHub Release archive for that platform. Their headers name the processor: ELF machine 0x3e and 0xb7 for x64 and arm64, and Mach-O CPU type 0x01000007 and 0x0100000c. The two ELF headers give the system as System V, value 0.
+  - >-
+    A launcher whose platform package was not in the registry yet: `npm install` and `pnpm add` each exited 0, and the launcher found no program. After the platform package was published, `npm ci` with the lockfile written before exited 1, and `pnpm install --frozen-lockfile` exited 0 and left the launcher without its program.
+  - >-
+    Toha 0.6.1 dropped the recorded answer of a question a template no longer asks when it updated an applied repository, and the update succeeded.
+  - >-
+    Not tested: macOS and Windows runners, an arm64 runner, and npm itself in place of the stand-in for the order of publication.
