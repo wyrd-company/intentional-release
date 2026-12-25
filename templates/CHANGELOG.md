@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.5.6
+
+### Features
+
+- Deploy a static site, such as one Astro builds, through the Cloudflare Worker target. Its Wrangler configuration names the built files and no script, and the site's own not-found page answers every missing address.
+
 ## 0.5.5
 
 ### Features
