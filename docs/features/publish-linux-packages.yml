@@ -19,7 +19,7 @@ world-schema:
   submit-action: object
 background:
   description: >-
-    `repository`: A GitHub repository on the standalone chain that builds a `.deb` and an `.rpm` for amd64 and arm64, and whose publish targets are a GitHub Release and Linux packages. `release`: One stable version of the repository's release unit, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release. `package-repository`: The APT and RPM repositories people install the packages from, and the AUR package their publisher derives from the same release. `submit-action`: The composite action the repository names, which hands a release's files to the package repositories' publisher.
+    `repository`: A GitHub repository on the standalone chain that builds a `.deb` and an `.rpm` for amd64 and arm64, and whose publish targets are a GitHub Release and Linux packages. `release`: One stable version of the repository's release unit, from its tag to its end. `release-run`: The run of `release.yml` that carries the release. When the approval service holds the release, that run ends after the smoke tests, and a run of `promote.yml` carries it from publishing to its end. `package-repository`: The APT and RPM repositories people install the packages from, and the AUR package their publisher derives from the same release. `submit-action`: The composite action the repository names, which hands a release's files to the package repositories' publisher.
   steps:
     - given: >-
         The repository has adopted the release workflows, and names its packages with a command that tests each, its package repositories, its submit action and the secrets that action reads.
@@ -40,6 +40,11 @@ rules:
           - given: The package repository does not serve the package yet.
           - when: The smoke test looks for the version to upgrade from.
           - then: The job says there is none, and passes on the clean install alone.
+      published-version-does-not-install:
+        steps:
+          - given: The version the package repository serves conflicts with a file of the base system, and the release repairs that.
+          - when: The smoke test installs the served version to upgrade from it.
+          - then: The job shows the package manager's message, says there is no version to upgrade from, and passes on the clean install alone.
       package-conflicts-with-the-base-system:
         steps:
           - given: A package installs a file that the distribution's base packages own.
@@ -52,15 +57,16 @@ rules:
           - then: The dry run fails with the publisher's reason, and the release publishes nothing.
   - rule: The release ends once people can install it
     description: >-
-      The packages are submitted once the GitHub Release is public. The run waits until every package repository lists the new version, and then installs each package from there as a person does.
+      The packages are submitted once the GitHub Release is public. The run waits until every package can be downloaded at the new version, and then installs and upgrades each package from there as a person does.
     scenarios:
       packages-reach-their-repositories:
         steps:
           - given: The smoke tests passed, and the GitHub Release is public.
           - when: The run submits the packages.
-          - then: The submit action receives the files the build staged, and the run waits until both repositories list the new version for both architectures and the AUR lists it.
+          - then: The submit action receives the files the build staged, and the run waits until each package downloads at the new version from both repositories for both architectures, and the AUR recipe is at the new version with its sources served.
           - and: Each package installs by name from its repository at the new version, and its command succeeds.
-          - and: The AUR package builds from its public recipe and installs, and its command succeeds.
+          - and: Each package also upgrades by name from the repository's earlier version to the new one, and its command succeeds.
+          - and: The AUR package builds from its public recipe and installs at the new version, and its command succeeds.
           - and: The release ends.
       another-source-wins:
         steps:
@@ -73,9 +79,9 @@ rules:
     scenarios:
       publisher-fails-after-it-accepts:
         steps:
-          - given: The publisher accepted the release, and failed before it updated the APT repository.
+          - given: The publisher accepted the release, and failed before the APT repository served the new version.
           - when: The run's wait reaches its bound.
-          - then: The job fails, naming each package and architecture the repository does not list.
+          - then: The job fails, naming each package and architecture the repository does not serve.
           - and: When the maintainer re-runs the run's failed jobs, the same files are submitted again, and the release ends once every repository serves them.
   - rule: An existing product keeps its users
     description: >-
@@ -86,4 +92,6 @@ rules:
           - given: The package repository serves a version that the repository's earlier workflow published.
           - when: The first release through the chain runs its smoke tests.
           - then: Each package upgrades from that version, installed with the source people already have, to the staged file.
+          - and: The submit action's dry run upgrades the AUR package from the published one.
           - and: The submit action hands the release to the same package repositories under the same package names.
+          - and: Before the release ends, each package upgrades by name from that version, through the source people already have, to the new one.
