@@ -116,6 +116,32 @@ rules:
           - when: The npm job runs.
           - then: It fails without publishing, naming the version and both integrities.
           - and: The maintainer abandons the release, and the next release carries its changes under a newer version.
+  - rule: Packages that need each other reach npm in order
+    description: >-
+      npm packages of one release are tested together before npm has any of them, and each is published once npm serves the ones it needs. A package that holds a program for one platform therefore reaches npm before the package that installs it.
+    scenarios:
+      launcher-and-platform-packages:
+        steps:
+          - given: The release has a launcher package and a platform package for each of Linux and macOS on x64 and arm64, built from the programs on the GitHub Release.
+          - when: The npm smoke test runs on a Linux x64 runner.
+          - then: npm and pnpm each install the launcher from the stand-in registry with the Linux x64 package alone, and its command runs.
+          - and: Once the release publishes, the launcher is published only after npm serves all four platform packages.
+      platform-without-a-runner:
+        steps:
+          - given: The release has no smoke runner for macOS on x64.
+          - when: Every npm smoke job has finished.
+          - then: The run shows a warning that names the macOS x64 package as one no runner installed, and the release goes on.
+      package-with-an-install-script:
+        steps:
+          - given: A package downloads its program in a `postinstall` script.
+          - when: The smoke test installs it with pnpm.
+          - then: The job allows that script, tests the package, and warns that pnpm users have to approve the script.
+      platform-package-slow-to-appear:
+        steps:
+          - given: npm accepted a platform package and does not serve it within the bound.
+          - when: The publish job's wait ends.
+          - then: The job fails and the launcher is not published.
+          - and: When the maintainer re-runs the run's failed jobs, the packages npm has are left as they are, and the launcher is published once the last platform package is served.
   - rule: Trusted publishing names the release workflow
     description: >-
       Each registry trusts the release's run through the workflow `release.yml`, which calls the publish workflow. A registry that trusts another workflow refuses the run before anything is published, and the release is retried once the trusted publisher names `release.yml`.

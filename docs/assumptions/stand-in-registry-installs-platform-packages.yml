@@ -1,0 +1,24 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - stand-in-registry
+    - platform-package
+description: >-
+  A stand-in registry on a smoke runner accepts platform packages made for any platform, and npm and pnpm install a package from it with the platform package that fits the runner, before npm has either. pnpm runs no install script that a person has not allowed. A package that npm lists before the platform packages it needs installs without an error and without its program, and a lockfile written then keeps it that way.
+end-descendant-type: spike
+evidence:
+  - >-
+    All runs were on Linux x86-64 on 2026-12-25 with Node.js 26.15.1, npm 11.21.3, pnpm 12.30.1 and Verdaccio 6.11.4. The fixture was one launcher with four platform packages in `optionalDependencies`, for Linux and macOS on x64 and arm64, the layout `@wyrd-company/dcb` 0.3.1 has on npm.
+  - >-
+    Tarballs without a registry: `npm install` of the launcher's tarball alone exited 0, and the launcher found no program. With the runner's own platform tarball named beside it, the launcher ran. With all five named, npm refused with an error, because two were made for macOS.
+  - >-
+    Verdaccio on loopback accepted all five tarballs with `npm publish`. From it, `npm install --ignore-scripts` and `pnpm add` with its default settings each installed the launcher with the Linux x64 package alone, and the launcher ran.
+  - >-
+    A fixture package that writes a file in `postinstall`: `npm install` ran it and the program worked. `npm install --ignore-scripts` exited 0 and the program did not work. `pnpm add` exited 1 with `ERR_PNPM_IGNORED_BUILDS` and the program did not work. `pnpm add --allow-build=<package>` ran the script and the program worked, and the script read `INTENTIONAL_RELEASE_FILES` from the environment `pnpm` was started with. The published packages of Intentional, Deck, Beholder and agent-svgtools failed under `pnpm add` with the same error, as https://github.com/wyrd-company/intentional-release/issues/210 records.
+  - >-
+    A launcher whose platform package was not in the registry yet: `npm install` and `pnpm add` each exited 0, and the launcher found no program. After the platform package was published, `npm ci` with the lockfile written before exited 1, and `pnpm install --frozen-lockfile` exited 0 and left the launcher without its program.
+  - >-
+    Toha 0.6.1 dropped the recorded answer of a question a template no longer asks when it updated an applied repository, and the update succeeded.
+  - >-
+    Not tested: macOS and Windows runners, an arm64 runner, and npm itself in place of the stand-in for the order of publication.
