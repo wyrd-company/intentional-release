@@ -4,4 +4,4 @@ relationships:
     - release-workflow-templates
 title: Platform package
 description: >-
-  An npm package that holds a program built for one operating system and processor, which its `os` and `cpu` fields name. Another package lists one for each platform in its `optionalDependencies`, and an npm client installs the one that fits.
+  An npm package that holds a program built for one operating system and processor, which its `os` and `cpu` fields name. Another package, the launcher, lists one for each platform in its `optionalDependencies`, and an npm client installs the one that fits.

@@ -76,7 +76,7 @@ rules:
               The setup list names the trusted publisher for each npm package, and artifact and log retention of at least 30 days.
   - rule: Paths are answers
     description: >-
-      The maintainer chooses the path a release takes: whether the version commit lands directly or through a release pull request, on that route whether every pull request must be up to date before it merges, whether releases pause for approval and by which path, and whether a publish target is smoke tested through a stand-in registry.
+      The maintainer chooses the path a release takes: whether the version commit lands directly or through a release pull request, on that route whether every pull request must be up to date before it merges, and whether releases pause for approval and by which path.
     scenarios:
       adopt-with-required-pull-requests:
         steps:
@@ -86,11 +86,11 @@ rules:
               The version workflow lands each version commit through a release pull request instead of committing directly.
           - and: >-
               The setup list tells the maintainer to let GitHub Actions create pull requests.
-      choose-targets-and-stand-ins:
+      choose-targets:
         steps:
           - given: The maintainer runs the release template.
           - when: >-
-              The maintainer names npm and Homebrew as publish targets, and asks for npm to be smoke tested through a stand-in registry.
+              The maintainer names npm and Homebrew as publish targets.
           - then: The template writes a publish workflow for each target.
           - and: >-
               The smoke test installs the npm package from a stand-in registry and the Homebrew formula from a local tap, before either is published.
