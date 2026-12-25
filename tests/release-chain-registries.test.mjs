@@ -256,8 +256,17 @@ describe("the registry publish workflows release.yml calls", () => {
       contents: "read",
       "id-token": "write",
     });
+    assert.equal(jobs["publish-npm"].with.target, "npm");
+    assert.deepEqual(Object.keys(jobs["publish-npm"].with), [
+      "release",
+      "target",
+      "staged",
+    ]);
+    assert.deepEqual(Object.keys(jobs["publish-crates-io"].with), [
+      "release",
+      "staged",
+    ]);
     for (const id of ["publish-npm", "publish-crates-io"]) {
-      assert.deepEqual(Object.keys(jobs[id].with), ["release", "staged"]);
       assert.equal(jobs[id].secrets, undefined, id);
     }
     // npm follows the GitHub Release in Intentional's answers.
@@ -283,7 +292,7 @@ describe("the registry publish workflows release.yml calls", () => {
       smoke.crates.if,
       "needs.download.outputs.target == 'crates-io'",
     );
-    assert.equal(smoke.npm.if, "needs.download.outputs.target == 'npm'");
+    assert.equal(smoke.npm.if, "needs.download.outputs.kind == 'npm'");
     assert.equal(
       smoke.npm.steps.at(-1).env.INTENTIONAL_RELEASE_FILES,
       `\${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}`,

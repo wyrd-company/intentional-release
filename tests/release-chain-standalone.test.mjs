@@ -608,6 +608,7 @@ jobs:
     // formula installs archives an earlier release published.
     assert.deepEqual(selected(["homebrew"]), {
       target: "homebrew",
+      kind: "homebrew",
       version: "0.4.0",
       files: '["intentional.rb"]',
       archives: "false",

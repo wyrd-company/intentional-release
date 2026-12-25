@@ -767,7 +767,7 @@ test("a release shaped like Kiroshi's pins the image and Feature to the npm tarb
     intentional: version,
   });
   assert.deepEqual(JSON.parse(alone.files), [descriptorName]);
-  assert.equal("npm-version" in alone, false);
+  assert.equal(alone["npm-files"], "[]");
 
   // The publisher tags what was staged.
   cpSync(

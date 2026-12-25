@@ -55,7 +55,7 @@ test("only the draft downloader holds a write token", () => {
   for (const [name, target] of [
     ["binaries", "github-release"],
     ["crates", "crates-io"],
-    ["npm", "npm"],
+    ["npm", `\${{ needs.download.outputs.target }}`],
     ["homebrew", "homebrew"],
     ["action", "github-action-major-tag"],
   ]) {
@@ -324,6 +324,7 @@ test("a self-contained Action needs no draft assets or smoke inputs", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.outputs, {
     target,
+    kind: target,
     version: "1.2.3",
     files: "[]",
     archives: "false",
@@ -493,6 +494,7 @@ test("file selection uses the target unit's version and requires the named step"
     assert.equal(run.status, 0, run.stdout + run.stderr);
     assert.deepEqual(run.outputs, {
       target,
+      kind: target,
       version: "1.2.3",
       files: JSON.stringify(files),
       archives: String(archives),
