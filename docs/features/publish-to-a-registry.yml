@@ -5,6 +5,7 @@ relationships:
     - repository-trust
     - standalone-chain
     - in-flight-mark
+    - submit-linux-packages-through-a-named-action
     - publish-target
     - staged-file
     - release-hook
@@ -19,7 +20,7 @@ world-schema:
   registry: object
 background:
   description: >-
-    `repository`: A GitHub repository on the standalone chain whose publish targets are a GitHub Release, a Homebrew tap, a GitHub Action's major tag, crates.io and npm, as the Intentional CLI's are. `release`: One version of the repository's release units, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release. `registry`: npm or crates.io, which accepts a published version and serves it to installers a few seconds to minutes later.
+    `repository`: A GitHub repository on the standalone chain whose publish targets are a GitHub Release, a Homebrew tap, a GitHub Action's major tag, crates.io and npm, as the Intentional CLI's are, and in the scenarios for Linux packages an APT and an RPM repository. `release`: One version of the repository's release units, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release. `registry`: npm or crates.io, which accepts a published version and serves it to installers a few seconds to minutes later.
   steps:
     - given: >-
         The repository has adopted the release workflows, and each registry's trusted publisher names the repository and its `release.yml`.
@@ -162,6 +163,34 @@ rules:
           - when: The publish job's wait ends.
           - then: The job fails and the launcher is not published.
           - and: When the maintainer re-runs the run's failed jobs, the packages npm has are left as they are, and the launcher is published once the last platform package is served.
+  - rule: Linux packages install before and after they are public
+    description: >-
+      A repository that publishes Linux packages has each one installed on a clean system from the staged files before anything is public, and from its package repository before the release ends. The action the repository names submits the packages, and its dry run lets the publisher refuse a release while nothing is public.
+    scenarios:
+      linux-packages-reach-their-repository:
+        steps:
+          - given: The release's builds include a `.deb` and an `.rpm` for amd64 and arm64, and the repository names its APT and RPM repositories and a submit action.
+          - when: The release's run reaches its smoke tests.
+          - then: Each package installs in a clean container of its own kind and architecture, and its command succeeds.
+          - and: The submit action's dry run accepts the release, with no credential.
+          - and: Once the GitHub Release is public, the submit action hands over the same files, and the run waits until both repositories list the version for both architectures.
+          - and: Each package installs from its repository by name, its command succeeds again, and the release ends.
+      publisher-would-refuse-the-release:
+        steps:
+          - given: The package repository does not accept packages from this product.
+          - when: The smoke tests run the submit action's dry run.
+          - then: The dry run fails with the publisher's reason, and the release publishes nothing.
+      publisher-fails-after-it-accepts:
+        steps:
+          - given: The publisher accepted the release, and failed before it updated the APT repository.
+          - when: The run's wait reaches its bound.
+          - then: The job fails, naming each package and architecture the repository does not list.
+          - and: When the maintainer re-runs the run's failed jobs, the release is submitted again with the same files, and ends once both repositories serve it.
+      package-does-not-install:
+        steps:
+          - given: A package names a dependency its distribution does not have.
+          - when: The smoke test installs it.
+          - then: The job fails, naming the package, its format and its architecture, and the release publishes nothing.
   - rule: Trusted publishing names the release workflow
     description: >-
       Each registry trusts the release's run through the workflow `release.yml`, which calls the publish workflow. A registry that trusts another workflow refuses the run before anything is published, and the release is retried once the trusted publisher names `release.yml`.

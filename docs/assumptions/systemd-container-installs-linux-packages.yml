@@ -1,0 +1,24 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - publish-target
+    - staged-file
+description: >-
+  On a Linux runner, a privileged Docker container that starts `/sbin/init` from `debian:stable` or `fedora:latest`, with systemd installed, installs a `.deb` with `apt-get` or an `.rpm` with `dnf` as a person's own system does, including a package whose install script needs a running service manager. The same container installs the package from the live repository once that repository lists it, and one x86-64 runner can read what the repository lists for both amd64 and arm64.
+end-descendant-type: spike
+evidence:
+  - >-
+    Plain containers, 2026-12-25, on an x86-64 Boat sandbox: `docker run --rm debian:stable-slim`, `ubuntu:22.04` and `fedora:latest` installed Deck 0.1.3, Toha 0.6.1 and dcb 0.3.1 from their release files and from https://repo.wyrd.foo. Wyrwood 0.7.2 failed to install in all three, from either source, with `wyrwood agent service: system service manager operation failed`, because its post-install script manages a systemd unit. Trowel 0.4.1 installed, and `trowel --help` exited with a failure status, so no one command tests every program.
+  - >-
+    Containers that boot systemd, 2026-12-25, on the same kind of sandbox: images built from `debian:stable` and `fedora:latest` with systemd added, started with `--privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock` and `/sbin/init`. All five products installed at the expected version and passed a command chosen for each, in both images, from the release files and from https://repo.wyrd.foo: 20 of 20. Toha was tested on `debian:stable-slim` and the other four on `debian:stable`. `systemctl is-system-running` answered `running` or `degraded` when each install began.
+  - >-
+    `debian:stable-slim` leaves `/usr/share/doc` out when it installs a package, so Trowel's example configuration was missing there and present on `debian:stable`.
+  - >-
+    Asked for a version the repository does not hold, `apt-get install toha=9.9.9` and `dnf install toha-9.9.9` each exited 1. `dnf repoquery` exits 0 for a package the repository does not hold and prints nothing, so a wait has to compare the version it prints.
+  - >-
+    One x86-64 sandbox listed Toha 0.6.1 and Wyrwood 0.7.2 for both architectures, with `apt-cache madison` under `APT::Architecture=arm64` and with `dnf --forcearch=aarch64 repoquery`.
+  - >-
+    Of the last 40 runs of the repo.wyrd.foo publisher on 2026-12-25, 35 succeeded. 34 of those took 83 to 166 seconds from their start to their end. The other was re-run months later, so its time says nothing about a publication. Five failed.
+  - >-
+    Not tested: a GitHub-hosted runner, an arm64 runner, and a package that upgrades an installed version.

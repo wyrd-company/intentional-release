@@ -1,0 +1,32 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Submit Linux packages through an action the repository names
+relationships:
+  contextualizes:
+    - release-workflow-templates
+    - publish-target
+description: >-
+  A release publishes Linux packages by adding them to an APT or RPM repository, and every such repository takes packages its own way: a hosted service through its API, a self-hosted repository through its own tooling, and Wyrd Company's `repo.wyrd.foo` through a manifest it signs and publishes from. The template is public and its other targets name a public registry with one interface. Some component has to know how a given repository takes a package, and what it derives from one, such as an AUR package.
+considered-options:
+  1: >-
+    The template knows `repo.wyrd.foo`. It builds that publisher's manifest, holds its credentials by name and submits to it.
+  2: >-
+    The template builds, installs, orders and checks Linux packages, and calls a composite action the repository names to submit them. The action owns everything specific to one package repository.
+  3: >-
+    The template stops at the GitHub Release, and each repository submits its packages from a release hook of its own.
+decision-outcome:
+  chosen-option: 2
+  justification: >-
+    What makes a Linux package safe to release is the same whichever repository serves it: it installs on a clean system, its program runs, the GitHub Release is public before anything points at it, and people can install it before the release ends. The template owns that part once. The manifest, the allowlist, the credentials and the AUR package are facts of one publisher, so they live with the publisher, in one action every product calls. Wyrd-only pieces stay out of the public template, as wyrd-company/intentional-release#83 requires. A release hook leaves each product with its own copy of the manifest code and its own install test to write. On 2026-12-25 each of the five products that publish Linux packages carried its own manifest code, and none installed its packages before a release.
+expected-outcomes:
+  positive:
+    - >-
+        Anyone with an APT or RPM repository can use the target by writing or naming one action.
+    - >-
+        A change to how `repo.wyrd.foo` takes packages is made once, in its action, and reaches products as an update of the action's pin.
+    - >-
+        The publisher can refuse a release in a dry run, before anything is public.
+  negative:
+    - >-
+        The action has a contract to keep: a dry run that needs no credential, and a submission that is safe to repeat. The template cannot verify either before a release depends on it.
+    - >-
+        An RPM repository signs the packages it serves, which changes their bytes. The template checks the version that is served and that it works, not that the bytes are the staged ones.
