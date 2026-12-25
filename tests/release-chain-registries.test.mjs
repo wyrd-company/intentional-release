@@ -418,7 +418,7 @@ test("stages, smoke tests and publishes the tarballs from a custom npm recipe", 
   const smoke = jobs("smoke.yml").npm;
   const publish = jobs("publish-npm.yml").publish;
   for (const job of [prepare, smoke, publish]) {
-    const setup = job.steps.find((step) =>
+    const setup = job.steps.findLast((step) =>
       step.uses?.startsWith("actions/setup-node@"),
     );
     assert.equal(setup.with["node-version"], nodeVersion);
@@ -485,6 +485,14 @@ test("stages, smoke tests and publishes the tarballs from a custom npm recipe", 
       STAGED: JSON.stringify({ targets: { npm: { files: manifest } } }),
     }),
   );
+  const tools = smoke.steps.find(
+    ({ name }) => name === "Install Verdaccio and the npm clients",
+  );
+  assert.equal(
+    smoke.steps[smoke.steps.indexOf(tools) - 1].with["node-version"],
+    "24",
+  );
+  succeeded(await bash(tools.run, tools.env));
   succeeded(await bash(smoke.steps.at(-1).run));
 
   const registry = await startRegistry({ delay: 0 });

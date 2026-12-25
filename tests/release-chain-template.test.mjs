@@ -94,9 +94,11 @@ const intentionalFiles = [
   ".github/actions/intentional-release/describe/describe.sh",
   ".github/actions/intentional-release/download/smoke-crates.sh",
   ".github/actions/intentional-release/download/smoke-homebrew.sh",
+  ".github/actions/intentional-release/download/smoke-npm.mjs",
   ".github/actions/intentional-release/download/smoke-npm.sh",
   ".github/actions/intentional-release/install/action.yml",
   ".github/actions/intentional-release/install/check-pin.sh",
+  ".github/actions/intentional-release/npm-packages.mjs",
   ".github/actions/intentional-release/publish/cargo-config.sh",
   ".github/actions/intentional-release/publish/crates.sh",
   ".github/actions/intentional-release/publish/download.sh",
@@ -246,7 +248,7 @@ describe("release chain template", () => {
     }
   });
 
-  test("upgrades .toha.json template_version on newer template and refuses downgrades", () => {
+  test("upgrades .toha.json, drops the old npm stand-in answer and refuses downgrades", () => {
     const gitHome = mkdtempSync(join(scratch, "git-home-"));
     const gitEnv = {
       ...process.env,
@@ -274,15 +276,34 @@ describe("release chain template", () => {
     const copy = mkdtempSync(join(scratch, "template-version-"));
     cpSync(template, copy, { recursive: true });
     const manifest = join(copy, "template.yml");
+    const current = readFileSync(manifest, "utf8");
+    writeFileSync(
+      manifest,
+      current.replace(
+        "      - id: npm_from_release",
+        `      - id: npm_stand_in
+        type: confirm
+        prompt: Smoke test through a stand-in registry?
+        default: false
+      - id: npm_from_release`,
+      ),
+    );
     execFileSync("yq", ["-i", "del(.version)", manifest], { encoding: "utf8" });
     git(copy, "init", "--quiet");
     git(copy, "add", "-A");
     git(copy, "commit", "-qm", "unversioned");
     const source = `file://${copy}`;
 
-    const first = applied(withModel(intentionalAnswers), {
-      templateCopy: source,
-    });
+    const first = applied(
+      withModel({ ...intentionalAnswers, npm_stand_in: true }),
+      {
+        templateCopy: source,
+      },
+    );
+    assert.equal(
+      first.read(".toha.json").applications[0].answers.npm_stand_in,
+      true,
+    );
     assert.equal(
       first.read(".toha.json").$schema,
       "https://wyrd.foo/toha/schemas/applied-record/1",
@@ -294,10 +315,12 @@ describe("release chain template", () => {
       ),
       false,
     );
+    const firstPlan = first.read(".github/intentional/plan.json");
     git(first.target, "add", "-A");
     git(first.target, "commit", "-qm", "adopt unversioned");
 
-    // Add a version declaration to the template and update the target.
+    // Drop the old question and version the template, then update the target.
+    writeFileSync(manifest, current);
     execFileSync("yq", ["-i", '.version = "0.2.0"', manifest], {
       encoding: "utf8",
     });
@@ -309,6 +332,14 @@ describe("release chain template", () => {
       update: true,
     });
     const adoptedRecord = adoptedVersion.read(".toha.json");
+    assert.equal(
+      Object.hasOwn(adoptedRecord.applications[0].answers, "npm_stand_in"),
+      false,
+    );
+    assert.deepEqual(
+      adoptedVersion.read(".github/intentional/plan.json"),
+      firstPlan,
+    );
     assert.equal(
       adoptedRecord.$schema,
       "https://wyrd.foo/toha/schemas/applied-record/2",
@@ -488,7 +519,7 @@ describe("release chain template", () => {
         ({ adapter }) => adapter !== "npm",
       );
     }
-    const { npm_unit, npm_packages, npm_stand_in, npm_from_release, ...rest } =
+    const { npm_unit, npm_packages, npm_from_release, ...rest } =
       intentionalAnswers;
     const answers = {
       ...rest,

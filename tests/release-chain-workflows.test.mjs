@@ -1188,6 +1188,7 @@ const pinsIn = (data) =>
     [["cargo_version"], "version"],
     [["node_version"], "version"],
     [["npm_version"], "version"],
+    [["pnpm_version"], "version"],
     [["verdaccio_version"], "version"],
     ...Object.keys(data.yq.sha256).map((platform) => [
       ["yq", "sha256", platform],
@@ -1419,10 +1420,14 @@ const mintsToken = (workflow, job) => {
 // version and pins, so a release bump or new first value for the recorded
 // CLI changes none of them.
 const reviewedTemplate = {
+  "template/.github/actions/intentional-release/{% if 'npm' in targets %}npm-packages.mjs{% endif %}":
+    "f00155486517eddde3851c70c387cf9b692e177265243d69c0a40811b1b2d3f4",
+  "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.mjs{% endif %}":
+    "fcca986a8ab639ec78b441b5c9639eecca1d7d6f81f69575c35f611d979f215d",
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "c3526b038013d72bd37b79855ba23f0799ac7d2504aba1bba345f76a711bcd54",
+    "8022ef4be5635a0ae2d3a75353ae0c13a6fcff1f59b444f169f63002c7b75bc5",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1514,7 +1519,7 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "0834dfd1bfcae14ce36a448b1a49dbea2988c0334586bc05f977f68065f4c57f",
+    "a1ff4899da0b697f7c710062acf2461a9fea285e9dc6552f193684b5a8bb6247",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
     "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
@@ -1528,7 +1533,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
     "2a62dcce3e97b30677309676fec8314c9b6843f030af856273eca1fbd91eab17",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
-    "c0fdea26a7160697b588400eb64478e21e0e0fc3ec85324a005cfe82f8a96fed",
+    "e519d833d78b87a023cccc40132e11865e28f005c61fc6b3b4330a1992fc1b48",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "a0ec6f19bfe9c602086253c5f3b54b8c5d0110332bcf17c40c00069501ebdbea",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
@@ -1827,6 +1832,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         `.data.yq.sha256["linux-x86_64"] = "${"4".repeat(64)}"`,
         `.data.yq.sha256["linux-arm64"] = "${"5".repeat(64)}"`,
         '.data.npm_version = "12.0.1"',
+        '.data.pnpm_version = "12.30.2"',
         '.data.node_version = "26"',
         '.data.cargo_version = "1.95.0"',
         '.data.verdaccio_version = "7.0.1"',

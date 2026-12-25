@@ -46,6 +46,7 @@ data:
   node_version: "24"
   # The npm CLI that exchanges the workflow identity with npmjs.
   npm_version: "11.21.3"
+  pnpm_version: "12.30.1"
   verdaccio_version: "6.11.4"
   # Build smoke runners that identify a native x86-64 Linux archive.
   linux_x64_smoke_runners: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, ubuntu-slim, linux-x64, linux-x86_64]
@@ -309,12 +310,6 @@ interview:
         default: ""
         validate:
           regex: '^(?:v?[1-9][0-9]*(?:\.(?:(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*|x))?|x))?|lts/(?:[a-z][a-z0-9-]*|\*)|node|current|latest)?$'
-      - id: npm_stand_in
-        type: confirm
-        prompt: Smoke test the npm packages through a stand-in registry?
-        description: >-
-          With a stand-in, the smoke test publishes each staged tarball to Verdaccio on the smoke runner and installs it from there, which also tests how a registry handles the package's metadata, dependencies and tags. Without one, it installs the tarball in a clean folder. Either way, npm publishes the tarball that was tested.
-        default: false
       - id: npm_from_release
         type: confirm
         prompt: >-

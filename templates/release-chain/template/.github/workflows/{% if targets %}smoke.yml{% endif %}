@@ -307,9 +307,25 @@ jobs:
     runs-on: ${{ matrix.runner }}{% endraw %}
     steps:
 {{ smoke_files("${{ needs.download.outputs.target }}") }}
-      - uses: actions/setup-node@{{ actions["setup-node"] }}
+      - name: Set up Node.js for Verdaccio
+        uses: actions/setup-node@{{ actions["setup-node"] }}
         with:
-          node-version: {{ (npm_node_version if npm_node_version else node_version) | tojson }}
+          node-version: {{ node_version | tojson }}
+          package-manager-cache: false
+      - name: Install Verdaccio and the npm clients
+        shell: bash
+        env:
+          NPM_VERSION: {{ npm_version | tojson }}
+          PNPM_VERSION: {{ pnpm_version | tojson }}
+          VERDACCIO_VERSION: {{ verdaccio_version | tojson }}
+        run: bash .github/actions/intentional-release/download/smoke-npm.sh tools
+{%- if npm_node_version %}
+      - name: Set up Node.js for the packages
+        uses: actions/setup-node@{{ actions["setup-node"] }}
+        with:
+          node-version: {{ npm_node_version | tojson }}
+          package-manager-cache: false
+{%- endif %}
       - name: Install and test the staged npm tarballs
         shell: bash
         env:{% raw %}
@@ -320,9 +336,6 @@ jobs:
 {%- endif %}
 {%- if 'github-release' in targets and npm_from_release %}{% raw %}
           INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
-{%- endif %}
-{%- if npm_stand_in %}
-          VERDACCIO_VERSION: {{ verdaccio_version | tojson }}
 {%- endif %}
         run: bash .github/actions/intentional-release/download/smoke-npm.sh
 {%- endif %}
