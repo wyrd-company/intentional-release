@@ -5,5 +5,5 @@ minimumReleaseAgeExclude:
   - "@danielmarbach/mnemonic-mcp"
 ignoreScripts: true
 overrides:
-  # Wrangler 4.176.0 pins Miniflare 5.20261216.0, which uses ws 8.23.1.
-  "miniflare@5.20261216.0>ws": 8.23.4
+  # Keep Miniflare on the newer patch while it pins ws 8.23.1.
+  "miniflare>ws@8.23.1": 8.23.4
