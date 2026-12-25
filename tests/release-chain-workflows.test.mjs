@@ -1422,7 +1422,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "f05eb517f8161fa4baa19be9491e9b0f3ff68fa517d8379187281d916f06734c",
+    "8c6a18e6bb4983e38f09ee656cf2dfd747bceef3c062bc5627c677bfc0f54f08",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1435,8 +1435,8 @@ const reviewedTemplate = {
     "330aec45fef8b7d14ec45e07a6609c7d2d595700bc7c6cd655d0d2e1937e7d55",
   "template/.github/actions/intentional-release/builds/{% if npm_handoff %}npm-directory.sh{% endif %}":
     "f752e9f86dbceec00af515694a1bfa41d0189d0d525abd61ac2118b7b0598a1f",
-  "template/.github/actions/intentional-release/builds/{% if npm_handoff or ('npm' in targets and npm_groups | length > 1) %}npm-packages.jq{% endif %}":
-    "b93afbf0fae9ad608c38968d796de92e74f67f65bc278c15e54b6f75bcdcd773",
+  "template/.github/actions/intentional-release/builds/{% if npm_package_listing %}npm-packages.jq{% endif %}":
+    "f62083bc020795e205bdf47c1a5174ebc7738e33aa5c2992f0b4773d97348c56",
   "template/.github/actions/intentional-release/builds/{% if 'devcontainer-feature' in targets %}stage-devcontainer-feature.sh{% endif %}":
     "a46eb03c62e29a084716c86b91aeb06a1d9029d47949d607498744200e3e0f3e",
   "template/.github/actions/intentional-release/describe/action.yml":

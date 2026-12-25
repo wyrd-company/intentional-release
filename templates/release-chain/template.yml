@@ -634,6 +634,8 @@ interview:
   - id: npm_handoff
     computed: >-
       'npm' in targets and (('homebrew' in targets and homebrew_installs_npm) or ('ghcr' in targets and ghcr_from_npm) or ('devcontainer-feature' in targets and devcontainer_feature_from_npm))
+  - id: npm_package_listing
+    computed: npm_handoff or ('npm' in targets and npm_groups | length > 1)
 
   - id: cloudflare_worker
     type: confirm
