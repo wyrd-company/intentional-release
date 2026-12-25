@@ -7,6 +7,7 @@ import {
 import type {
   AbandonRequest,
   ApprovalRequest,
+  LinuxPackagesPath,
   Plan,
   PromoteDispatchInputs,
   StagedFiles,
@@ -99,6 +100,18 @@ function validatePlanCrossFields(
       ) {
         return `Target ${name} has an invalid GitHub Action major tag for ${unit.tag}.`;
       }
+    }
+    // The packages are files of the GitHub Release, submitted once it is public.
+    if (
+      target.kind === "linux-packages" &&
+      !target.follows.some(
+        (followed) =>
+          Object.hasOwn(targets, followed) &&
+          targets[followed].kind === "github-release" &&
+          targets[followed].release_unit === target.release_unit,
+      )
+    ) {
+      return `Target ${name} must follow the GitHub Release of its release unit.`;
     }
     pending.set(name, target.follows.length);
     if (target.follows.length === 0) {
@@ -217,6 +230,24 @@ function normalizeConsumerPath(
       registry: consumerPath.registry,
       namespace: consumerPath.namespace,
       feature_id: consumerPath.feature_id,
+    };
+  }
+  if (kind === "linux-packages") {
+    const { packages, architectures, apt, rpm, aur } =
+      consumerPath as unknown as LinuxPackagesPath;
+    return {
+      packages: [...packages],
+      architectures: [...architectures],
+      ...(apt && {
+        apt: {
+          url: apt.url,
+          suite: apt.suite,
+          component: apt.component,
+          key: apt.key,
+        },
+      }),
+      ...(rpm && { rpm: { repository_file: rpm.repository_file } }),
+      ...(aur && { aur: { packages: [...aur.packages] } }),
     };
   }
   if (kind === "github-action-major-tag") {

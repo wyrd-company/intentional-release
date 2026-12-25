@@ -754,6 +754,18 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
       mutate(copy);
       return copy;
     };
+    const linuxPath = {
+      packages: ["truename"],
+      architectures: ["amd64", "arm64"],
+      apt: {
+        url: "https://packages.example.com/apt",
+        suite: "stable",
+        component: "main",
+        key: "https://packages.example.com/key.asc",
+      },
+      rpm: { repository_file: "https://packages.example.com/truename.repo" },
+      aur: { packages: ["truename-bin"] },
+    };
 
     const cases = [
       ["bad JSON", "{", "application/json"],
@@ -877,6 +889,20 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
             "publish-devcontainer-feature.yml";
         }),
       ],
+      [
+        "linux-packages target that does not follow the GitHub Release",
+        withPlan((body) => {
+          body.plan.targets["linux-packages"] = {
+            kind: "linux-packages",
+            release_unit: "truename",
+            follows: ["npm"],
+            consumer_path: linuxPath,
+          };
+          body.plan.workflows["smoked:linux-packages"] = "smoke.yml";
+          body.plan.workflows["published:linux-packages"] =
+            "publish-linux-packages.yml";
+        }),
+      ],
     ];
 
     // Construct a request under 64 KiB raw JSON whose JSON-escaped promote.yml
@@ -979,6 +1005,43 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
       JSON.parse(accepted.value.planJson).targets["devcontainer-feature"],
       { ...feature, consumer_path: featurePath },
     );
+
+    // A Linux packages target keeps everything the promotion checks: which
+    // packages, for which architectures, from which repositories.
+    const linux = {
+      kind: "linux-packages",
+      release_unit: "truename",
+      follows: ["github-release"],
+    };
+    const withLinux = (consumer_path) =>
+      withPlan((body) => {
+        body.plan.targets["linux-packages"] = { ...linux, consumer_path };
+        body.plan.workflows["smoked:linux-packages"] = "smoke.yml";
+        body.plan.workflows["published:linux-packages"] =
+          "publish-linux-packages.yml";
+      });
+    const { rpm, aur, ...aptOnly } = linuxPath;
+    for (const [sent, kept] of [
+      [
+        {
+          ...linuxPath,
+          extra_cp: "ignored",
+          apt: { ...linuxPath.apt, extra: 1 },
+          rpm: { ...rpm, extra: 1 },
+          aur: { ...aur, extra: 1 },
+        },
+        linuxPath,
+      ],
+      [aptOnly, aptOnly],
+    ]) {
+      const body = withLinux(sent);
+      const result = validateApprovalRequest(body, body.commit);
+      assert.equal(result.ok, true);
+      assert.deepEqual(
+        JSON.parse(result.value.planJson).targets["linux-packages"],
+        { ...linux, consumer_path: kept },
+      );
+    }
 
     // Unrecognized nested members are stripped so normalized planJson and stagedJson match.
     const withUnrecognized = withPlan((body) => {

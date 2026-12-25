@@ -16,10 +16,19 @@ export interface PlanTarget {
     | "homebrew"
     | "github-action-major-tag"
     | "ghcr"
-    | "devcontainer-feature";
+    | "devcontainer-feature"
+    | "linux-packages";
   release_unit: string;
   follows: string[];
   consumer_path: Record<string, unknown>;
+}
+
+export interface LinuxPackagesPath {
+  packages: string[];
+  architectures: string[];
+  apt?: { url: string; suite: string; component: string; key: string };
+  rpm?: { repository_file: string };
+  aur?: { packages: string[] };
 }
 
 export interface PlanHook {

@@ -139,6 +139,42 @@ test("a plan with a Dev Container Feature target conforms", () => {
   assert.ok(validate(featurePlan()), ajv.errorsText(validate.errors));
 });
 
+// The example plan with a Linux packages target.
+const linuxPlan = (consumerPath = {}) => {
+  const plan = clone(approvalRequest.plan);
+  plan.targets["linux-packages"] = {
+    kind: "linux-packages",
+    release_unit: "truename",
+    follows: ["github-release"],
+    consumer_path: {
+      packages: ["truename"],
+      architectures: ["amd64", "arm64"],
+      apt: {
+        url: "https://packages.example.com/apt",
+        suite: "stable",
+        component: "main",
+        key: "https://packages.example.com/key.asc",
+      },
+      rpm: { repository_file: "https://packages.example.com/truename.repo" },
+      aur: { packages: ["truename-bin"] },
+      ...consumerPath,
+    },
+  };
+  return plan;
+};
+
+test("a plan with a Linux packages target conforms with either repository", () => {
+  const validate = validator("plan");
+  for (const consumerPath of [
+    {},
+    { apt: undefined },
+    { rpm: undefined, aur: undefined },
+  ]) {
+    const plan = JSON.parse(JSON.stringify(linuxPlan(consumerPath)));
+    assert.ok(validate(plan), ajv.errorsText(validate.errors));
+  }
+});
+
 for (const definition of ["plan", "plan-data"]) {
   describe(`${definition} deployment shape`, () => {
     const deployPlan = examples(definition).find(({ deploy }) => deploy);
@@ -397,6 +433,42 @@ const invalid = [
     definition: "plan",
     message: featurePlan({ feature_id: undefined }),
     path: "/targets/devcontainer-feature/consumer_path",
+    keyword: "required",
+  },
+  {
+    name: "plan with linux-packages target with neither repository",
+    definition: "plan",
+    message: JSON.parse(
+      JSON.stringify(linuxPlan({ apt: undefined, rpm: undefined })),
+    ),
+    path: "/targets/linux-packages/consumer_path",
+    keyword: "anyOf",
+  },
+  {
+    name: "plan with linux-packages target with an unknown architecture",
+    definition: "plan",
+    message: linuxPlan({ architectures: ["x86_64"] }),
+    path: "/targets/linux-packages/consumer_path/architectures/0",
+    keyword: "enum",
+  },
+  {
+    name: "plan with linux-packages target with a package given twice",
+    definition: "plan",
+    message: linuxPlan({ packages: ["truename", "truename"] }),
+    path: "/targets/linux-packages/consumer_path/packages",
+    keyword: "uniqueItems",
+  },
+  {
+    name: "plan with linux-packages target with an APT repository without its key",
+    definition: "plan",
+    message: linuxPlan({
+      apt: {
+        url: "https://packages.example.com/apt",
+        suite: "stable",
+        component: "main",
+      },
+    }),
+    path: "/targets/linux-packages/consumer_path/apt",
     keyword: "required",
   },
   {
