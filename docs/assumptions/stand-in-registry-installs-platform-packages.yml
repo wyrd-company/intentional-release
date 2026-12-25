@@ -25,6 +25,8 @@ evidence:
   - >-
     After an install of the launcher, `pnpm list --depth Infinity --json` named all four platform packages, though one was installed. `npm ls --all --json` named the one. Looking for each platform package from the launcher's real folder upwards, as Node.js does, found the Linux x64 package at its version and no macOS package, in both clients' folders.
   - >-
+    With the platform package's real folder moved aside, a launcher that passes `--help` to its program exited 1 under both clients, `@wyrd-company/dcb` 0.3.1 from npm included, and one that answers `--help` itself still exited 0. Moving pnpm's link alone was not enough, because its commands also look in the folder where it links every package.
+  - >-
     In `@wyrd-company/dcb` 0.3.1, the one ELF or Mach-O file in each of the four platform packages has the SHA-256 digest of the program in the GitHub Release archive for that platform. Their headers name the processor: ELF machine 0x3e and 0xb7 for x64 and arm64, and Mach-O CPU type 0x01000007 and 0x0100000c. The two ELF headers give the system as System V, value 0.
   - >-
     A launcher whose platform package was not in the registry yet: `npm install` and `pnpm add` each exited 0, and the launcher found no program. After the platform package was published, `npm ci` with the lockfile written before exited 1, and `pnpm install --frozen-lockfile` exited 0 and left the launcher without its program.

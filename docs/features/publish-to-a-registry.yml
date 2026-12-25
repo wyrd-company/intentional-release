@@ -126,6 +126,11 @@ rules:
           - when: The npm smoke test runs on a Linux x64 runner.
           - then: npm and pnpm each install the launcher from the stand-in registry with the Linux x64 package of this release alone, and its command runs.
           - and: Once the release publishes, the launcher is published only after npm serves all four platform packages.
+      launcher-does-not-start-its-program:
+        steps:
+          - given: A launcher answers `--help` itself, and looks for its program where the platform package does not hold it.
+          - when: The smoke test moves the platform package aside and runs the launcher again.
+          - then: The command still succeeds, so the job fails and says that the launcher did not start its program.
       platform-without-a-runner:
         steps:
           - given: The release has no smoke runner for macOS on x64.
@@ -143,7 +148,7 @@ rules:
           - then: The build fails, naming the launcher and the package, and nothing is staged.
       program-differs-from-the-github-release:
         steps:
-          - given: The npm packages carry the programs the release builds, and a platform package holds one that matches no file of the GitHub Release, attached on its own or in an archive.
+          - given: The npm packages of the GitHub Release's release unit carry the programs the release builds, and a platform package among them holds one that matches no file of the GitHub Release, attached on its own or in an archive.
           - when: The build packs the npm packages.
           - then: The build fails, naming the package and the file, whether or not the release has a runner for that platform.
       program-for-another-platform:
