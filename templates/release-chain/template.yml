@@ -640,6 +640,8 @@ interview:
   - id: cloudflare_worker
     type: confirm
     prompt: Deploy a Cloudflare Worker?
+    description: >-
+      Answer Yes for a Worker and for a static site, such as one Astro builds, which Cloudflare serves as a Worker that has only files.
     default: false
 
   - group: worker
@@ -654,7 +656,9 @@ interview:
         when: release_units | length > 1
       - id: cloudflare_worker_config
         type: text
-        prompt: Where is the module Worker's Wrangler configuration, relative to the repository root?
+        prompt: Where is the Worker's Wrangler configuration, relative to the repository root?
+        description: >-
+          A module Worker names its script in main. A static site has no main, and names its built files in assets.directory.
         default: wrangler.json
         required: true
         validate:
@@ -676,6 +680,8 @@ interview:
       - id: cloudflare_worker_build
         type: text
         prompt: Which action prepares dependencies and assets before Wrangler bundles the Worker? (empty for none)
+        description: >-
+          For a static site, this action builds the site. It receives environment and tag, the release unit's tag.
         default: ""
         validate:
           regex: *action-reference
@@ -855,7 +861,7 @@ messages:
 
     - Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the release hooks guide at https://intentional.foo/docs/release/hooks/ describes.
     {%- if cloudflare_worker %}
-    - Retire competing deployment workflows. Configure {{ cloudflare_worker_config }} to bundle a module Worker for {{ cloudflare_worker_unit }} with a distinct explicit Worker name in each named environment, in order: {{ environments }}. Provision resources separately, including Terraform if used. Wrangler can manage routes and custom domains. Bind runtime secrets from Cloudflare Secrets Store.
+    - Retire competing deployment workflows. Configure {{ cloudflare_worker_config }} to deploy a module Worker, or a static site that sets assets.directory and no main, for {{ cloudflare_worker_unit }} with a distinct explicit Worker name in each named environment, in order: {{ environments }}. Provision resources separately, including Terraform if used. Wrangler can manage routes and custom domains. Bind runtime secrets from Cloudflare Secrets Store.
     - Provide build prerequisites{% if cloudflare_worker_build %} with {{ cloudflare_worker_build }} (inputs environment and tag){% endif %}. Add {{ cloudflare_worker_verify }} to check each live endpoint with inputs environment, tag and version-id. Retain run artifacts for retries.
     {%- if cloudflare_worker_d1 %}
     - Configure D1 bindings {{ cloudflare_worker_d1 }} in every environment with database IDs and migration directories (default migrations). Migrations run in this order before upload and must work with the previous Worker.

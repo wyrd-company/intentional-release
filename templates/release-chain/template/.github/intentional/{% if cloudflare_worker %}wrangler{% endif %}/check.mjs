@@ -49,13 +49,21 @@ if (process.argv[2] === "extract") {
       throw new Error("Worker deployment config contains a build key");
     return value;
   });
-  const entry = read("entry.txt");
+  const env = config?.env?.[ENVIRONMENT];
+  const main = env?.main ?? config?.main;
+  // build.mjs leaves main and the entry out of a static site.
+  const entry =
+    main || existsSync(join(directory, "entry.txt"))
+      ? read("entry.txt")
+      : undefined;
   if (
-    !config?.env?.[ENVIRONMENT]?.name ||
-    config.main !== entry ||
-    !/^bundle\/[^\r\n]+$/.test(entry) ||
-    entry.split("/").includes("..") ||
-    !lstatSync(join(directory, entry)).isFile()
+    !env?.name ||
+    main !== entry ||
+    (entry === undefined
+      ? (env.assets ?? config.assets)?.directory !== "assets"
+      : !/^bundle\/[^\r\n]+$/.test(entry) ||
+        entry.split("/").includes("..") ||
+        !lstatSync(join(directory, entry)).isFile())
   )
     throw new Error("Invalid Worker deployment configuration or entry");
   appendFileSync(GITHUB_OUTPUT, `directory=${directory}\n`);

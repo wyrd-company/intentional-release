@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -306,6 +307,25 @@ command = "exit 42"`,
   assert.equal(toml.env.staging.build, undefined);
   assert.equal(toml.env.production.build, undefined);
   assert.equal(toml.main, entry);
+
+  // A static site has files and no main. Wrangler bundles a placeholder script
+  // for it, which must not reach the archive.
+  rmSync(join(dir, "worker"), { recursive: true });
+  const site = {
+    compatibility_date: "2026-10-01",
+    assets: { directory: "static", not_found_handling: "404-page" },
+    env: { staging: { name: "site-stage" }, production: { name: "site-prod" } },
+  };
+  pass(bundle("wrangler.json", JSON.stringify(site), "bundle", ""));
+  writeFileSync(env.GITHUB_OUTPUT, "");
+  pass(script("check.mjs", { ...env, STAGED: staged(dir) }, root, "extract"));
+  const files = text(env.GITHUB_OUTPUT).match(/directory=(.+)/)[1];
+  assert.deepEqual(readdirSync(files).sort(), ["assets", "wrangler.json"]);
+  assert.deepEqual(json(join(files, "wrangler.json")), {
+    ...site,
+    assets: { ...site.assets, directory: "assets" },
+  });
+  assert.equal(text(join(files, "assets/index.html")), "hello");
 });
 
 test("both transfers reject a wrong or missing archive and extraction rejects build anywhere", () => {
@@ -319,6 +339,18 @@ test("both transfers reject a wrong or missing archive and extraction rejects bu
     execFileSync("tar", ["-czf", archive, "-C", input, "."]);
     env.STAGED = staged(dir);
   };
+  // Neither a script nor files, then a main with no recorded entry.
+  for (const [config, error] of [
+    ['{"env":{"staging":{"name":"site"}}}', /Invalid Worker deployment/],
+    [
+      '{"main":"bundle/index.js","env":{"staging":{"name":"site"}}}',
+      /ENOENT.*entry.txt/,
+    ],
+  ]) {
+    writeFileSync(file, config);
+    pack();
+    refused(script("check.mjs", env, root, "extract"), error);
+  }
   for (const config of [
     '{"build":null}',
     '{"env":{"production":{"build":false}}}',
@@ -350,12 +382,12 @@ test("both transfers reject a wrong or missing archive and extraction rejects bu
 });
 
 // A successful upload is separate from a successful read-back.
-function deployment(mode, overrides = {}) {
+function deployment(mode, overrides = {}, entry = "bundle/service.js") {
   const dir = temp();
   const tools = temp();
   const bin = join(tools, "node_modules/.bin");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(dir, "entry.txt"), "bundle/service.js");
+  if (entry) writeFileSync(join(dir, "entry.txt"), entry);
   writeFileSync(join(dir, "wrangler.json"), "{}");
   writeFileSync(
     join(bin, "wrangler"),
@@ -442,6 +474,9 @@ test("first deploy and upgrades apply migrations in order before upload and read
     bare.calls[1],
     "deploy bundle/service.js --no-bundle --tag 1.0.0",
   );
+  const site = deployment("absent", { TAG: "1.0.0", D1: "" }, "");
+  pass(site.result);
+  assert.equal(site.calls[1], "deploy --no-bundle --tag 1.0.0");
 });
 test("retries skip migrations and upload for an active exact match but supply its version for verification", () => {
   const { calls, result, output } = deployment("current");

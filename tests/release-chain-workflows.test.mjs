@@ -1422,7 +1422,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "8c6a18e6bb4983e38f09ee656cf2dfd747bceef3c062bc5627c677bfc0f54f08",
+    "c3526b038013d72bd37b79855ba23f0799ac7d2504aba1bba345f76a711bcd54",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1548,11 +1548,11 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
     "52233440e7bb6ce584641568f48d336d7de022b250b0c3a7bd65dbf3c91674e4",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/build.mjs":
-    "653fbc2ae9fa43b524a96da35644fa17a1e4aa4fe61acd450d7b27a8a6d8b4f4",
+    "24ee6b7228249c3b660eeef6aa1025557e1b1225334f9b3f0201be4b848bf48c",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/check.mjs":
-    "9faf6f04070d5e315e87d3e43dd2cb5144c6da70ab089f3b999fa933dc849737",
+    "06cf19a77d282b883bf5e3df14abfcec501d2ebeb3b643f2cb8223841844a559",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/deploy.mjs":
-    "365687588e07bea83946f31a1222894023cbf254f4f7413bd49e00aaf506e227",
+    "f5b4620d44c66af90e246765ffa74baadc3d36990501414ecc897ddc4c5ca017",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/install.sh":
     "71db14bfabd2c2618bff4f942444b77a99cbbdaa4039f01dd39ae0f6122e0b9d",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/package-lock.json":
