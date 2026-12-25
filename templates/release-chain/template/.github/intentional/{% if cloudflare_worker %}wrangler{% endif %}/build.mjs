@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -50,10 +51,29 @@ function configuration() {
   return config;
 }
 
+function workerEntry(archive, meta) {
+  const entries = Object.entries(JSON.parse(read(meta)).outputs).filter(
+    ([, output]) => output.entryPoint,
+  );
+  if (entries.length !== 1 || !entries[0][1].exports.length)
+    throw new Error(
+      "Expected one module Worker entry in the Wrangler metafile",
+    );
+  // Wrangler reports output paths relative to the config directory.
+  const entry = relative(archive, resolve(root, entries[0][0]));
+  if (!entry.startsWith("bundle/") || !lstatSync(join(archive, entry)).isFile())
+    throw new Error(`Invalid Worker entry ${entry}`);
+  return entry;
+}
+
 function bundle(config) {
   const work = join(RUNNER_TEMP, "worker");
   const archive = join(work, "archive");
   const meta = join(work, "meta.json");
+  const env = config.env[ENVIRONMENT];
+  const assets = env.assets ?? config.assets;
+  // A static site has files and no script of its own.
+  const isStatic = !(env.main ?? config.main) && !!assets?.directory;
   mkdirSync(archive, { recursive: true });
   execFileSync(
     join(import.meta.dirname, "node_modules/.bin/wrangler"),
@@ -71,20 +91,18 @@ function bundle(config) {
     ],
     { stdio: "inherit" },
   );
-  const entries = Object.entries(JSON.parse(read(meta)).outputs).filter(
-    ([, output]) => output.entryPoint,
-  );
-  if (entries.length !== 1 || !entries[0][1].exports.length)
-    throw new Error(
-      "Expected one module Worker entry in the Wrangler metafile",
-    );
-  // Wrangler reports output paths relative to the config directory.
-  const entry = relative(archive, resolve(root, entries[0][0]));
-  if (!entry.startsWith("bundle/") || !lstatSync(join(archive, entry)).isFile())
-    throw new Error(`Invalid Worker entry ${entry}`);
-  writeFileSync(join(archive, "entry.txt"), entry);
-  const env = config.env[ENVIRONMENT];
-  const assets = env.assets ?? config.assets;
+  if (isStatic) {
+    // Wrangler bundles a placeholder script here. Deployed as the entry, it
+    // would answer missing pages in place of the site's not_found_handling.
+    rmSync(join(archive, "bundle"), { recursive: true });
+  } else {
+    const entry = workerEntry(archive, meta);
+    writeFileSync(join(archive, "entry.txt"), entry);
+    for (const section of [config, env]) {
+      section.main = entry;
+      section.find_additional_modules = true;
+    }
+  }
   if (assets?.directory) {
     cpSync(resolve(root, assets.directory), join(archive, "assets"), {
       recursive: true,
@@ -102,10 +120,6 @@ function bundle(config) {
   for (const section of [config, ...Object.values(config.env)]) {
     delete section.build;
     delete section.account_id;
-  }
-  for (const section of [config, env]) {
-    section.main = entry;
-    section.find_additional_modules = true;
   }
   writeFileSync(join(archive, "wrangler.json"), JSON.stringify(config));
   for (const file of readdirSync(archive, {

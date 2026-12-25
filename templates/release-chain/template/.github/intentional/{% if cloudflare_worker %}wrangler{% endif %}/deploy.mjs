@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const { TOOLS, ENVIRONMENT, TAG, D1, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } =
@@ -66,8 +66,11 @@ let current = active(true);
 if (current?.tag !== TAG) {
   for (const binding of D1.split(" ").filter(Boolean))
     wrangler(["d1", "migrations", "apply", binding, "--remote"]);
-  const entry = readFileSync("entry.txt", "utf8");
-  wrangler(["deploy", entry, "--no-bundle", "--tag", TAG]);
+  // A static site has no script, so it has no entry to name.
+  const entry = existsSync("entry.txt")
+    ? [readFileSync("entry.txt", "utf8")]
+    : [];
+  wrangler(["deploy", ...entry, "--no-bundle", "--tag", TAG]);
   current = active(false);
   if (current.tag !== TAG)
     throw new Error(
