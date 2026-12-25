@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.5.5
+
+### Features
+
+- Publish selected npm packages from multiple release units. Each package ships at its own unit’s version, and a release publishes only the packages of the units it carries.
+
 ## 0.5.4
 
 ### Features
