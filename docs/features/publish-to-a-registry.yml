@@ -124,18 +124,28 @@ rules:
         steps:
           - given: The release has a launcher package and a platform package for each of Linux and macOS on x64 and arm64, built from the programs on the GitHub Release.
           - when: The npm smoke test runs on a Linux x64 runner.
-          - then: npm and pnpm each install the launcher from the stand-in registry with the Linux x64 package alone, and its command runs.
+          - then: npm and pnpm each install the launcher from the stand-in registry with the Linux x64 package of this release alone, and its command runs.
           - and: Once the release publishes, the launcher is published only after npm serves all four platform packages.
       platform-without-a-runner:
         steps:
           - given: The release has no smoke runner for macOS on x64.
           - when: Every npm smoke job has finished.
-          - then: The run shows a warning that names the macOS x64 package as one no runner installed, and the release goes on.
+          - then: The run shows a warning that names the macOS x64 package as one no runner tested, and the release goes on.
       package-with-an-install-script:
         steps:
-          - given: A package downloads its program in a `postinstall` script.
-          - when: The smoke test installs it with pnpm.
-          - then: The job allows that script, tests the package, and warns that pnpm users have to approve the script.
+          - given: A package, or one it depends on, has a `postinstall` script.
+          - when: pnpm refuses to install it, because the script is not approved.
+          - then: The job installs it again with that script allowed, tests it, and warns that pnpm users have to approve the script.
+      launcher-names-an-older-platform-package:
+        steps:
+          - given: The launcher still names the last release's macOS arm64 package.
+          - when: The build packs the npm packages.
+          - then: The build fails, naming the launcher and the package, and nothing is staged.
+      program-differs-from-the-github-release:
+        steps:
+          - given: A platform package holds a program that is not the one in the GitHub Release's archive.
+          - when: The build packs the npm packages.
+          - then: The build fails, naming the package and the file, whether or not the release has a runner for that platform.
       platform-package-slow-to-appear:
         steps:
           - given: npm accepted a platform package and does not serve it within the bound.
