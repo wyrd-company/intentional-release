@@ -58,6 +58,10 @@ for package in "${packages[@]}"; do
       ;;
     10) echo "No version to upgrade from for $label: the repository lists no eligible package." ;;
     11) echo "No version to upgrade from for $label: the published package did not install on either system." ;;
+    12)
+      echo "::error::Failed testing $label: the repository already lists a newer version."
+      exit 1
+      ;;
     *)
       echo "::error::Could not read the repository for $label at ${repository[0]}."
       exit 1

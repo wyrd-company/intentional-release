@@ -1487,9 +1487,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}fedora.Dockerfile{% endif %}":
     "5bbca0cea9b0d5fab078a15f363e0653f77311e97f06cd095d1b45bd3dd1c370",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}install-in-system.sh{% endif %}":
-    "1837dacb2812caf5156c3850576524cb3b5389d3fae7284ff89b6d35a2171f0b",
+    "8f9e1299c1fca942e962fbc41d8ad58d39b5bbe952af32ba87b16272665df9e0",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}install.sh{% endif %}":
-    "f62afd6e317518c9f49e6da98ef149bc3b3f3352f608949a29c0ab7954976f49",
+    "0fcb7a09b680af0d71a02dc95632ed9d2514a7d4d407a1a844ce7dfe77509cf6",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}package.sh{% endif %}":
     "0456f74049522495151fd48297e0a05433e7859b32b169eceedd2f26bc61aeb9",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}plan.sh{% endif %}":

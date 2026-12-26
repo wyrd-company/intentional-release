@@ -564,6 +564,7 @@ test("the smoke test distinguishes a repair, a first release and an unreadable r
   }
   for (const [scenario, message] of [
     ["unreadable", /Could not read the repository for toha \(rpm, amd64\)/],
+    ["newer", /Failed testing toha \(rpm, amd64\).*lists a newer version/],
     [
       "conflict",
       /Failed testing toha \(rpm, amd64\).*package conflicts with the base system/s,
@@ -576,6 +577,9 @@ test("the smoke test distinguishes a repair, a first release and an unreadable r
     const result = install(scenario);
     assert.notEqual(result.status, 0);
     assert.match(result.text, message);
+    if (scenario === "newer") {
+      assert.doesNotMatch(result.text, /Trying the smaller system/);
+    }
     if (scenario === "conflict") {
       assert.ok(
         result.calls.every((call) => !call.includes("previous")),
@@ -605,29 +609,36 @@ test("served installs by name, then upgrades by name from the earlier version", 
   }
 });
 
-test("a staged RPM does not replace a newer version, and a download names its architecture", () => {
+// Runs a script of the test systems with their package managers simulated,
+// except dpkg, whose version comparison is real.
+const systemFixture = () => {
   const run = applied(withAUR);
   const bin = join(run.root, "bin");
-  const log = join(run.root, "dnf-log");
+  const log = join(run.root, "installs");
   mkdirSync(bin);
   const programs = {
     bash: "echo publisher",
-    dnf: 'echo "$*" >>"$DNF_LOG"',
-    rpm: [
-      "if [[ $1 == --eval ]]; then",
-      '  newest="$(printf "%s\\n" "$FIRST" "$SECOND" | sort -V | tail -n 1)"',
-      '  [[ "$FIRST" != "$SECOND" && "$newest" == "$FIRST" ]] && echo true || echo false',
-      'elif [[ -n "$INSTALLED" ]]; then',
-      '  echo "$INSTALLED"',
+    "apt-cache": 'echo "toha | $SERVED | https://packages.example.test/apt"',
+    "apt-get": [
+      "if [[ $1 == --print-uris ]]; then",
+      "  echo \"'https://packages.example.test/apt/toha.deb' toha_1.deb 1\"",
       "else",
-      '  echo "package toha is not installed"; exit 1',
+      '  echo "apt-get $*" >>"$INSTALLS"',
       "fi",
+    ].join("\n"),
+    dnf: [
+      'if [[ "$*" == *repoquery* ]]; then echo "toha $SERVED-1"; exit; fi',
+      'echo "dnf $*" >>"$INSTALLS"',
+    ].join("\n"),
+    rpm: [
+      'newest="$(printf "%s\\n" "$FIRST" "${SECOND#0:}" | sort -V | tail -n 1)"',
+      '[[ "$FIRST" != "${SECOND#0:}" && "$newest" == "$FIRST" ]] && echo true || echo false',
     ].join("\n"),
   };
   for (const [name, body] of Object.entries(programs)) {
     writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   }
-  const execute = (script, args, installed = "") => {
+  return (script, args, served = "") => {
     writeFileSync(log, "");
     const result = spawnSync("/bin/bash", [scriptPath(script), ...args], {
       cwd: run.target,
@@ -635,46 +646,58 @@ test("a staged RPM does not replace a newer version, and a download names its ar
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
-        DNF_LOG: log,
-        INSTALLED: installed,
+        INSTALLS: log,
+        SERVED: served,
       },
     });
-    return { ...result, dnf: readFileSync(log, "utf8") };
+    return { ...result, installs: readFileSync(log, "utf8") };
   };
-  const staged = (installed) =>
-    execute(
-      "install-in-system.sh",
-      ["staged", "rpm", "amd64", "toha", "0:0.6.2-1", "/staged/toha.rpm"],
-      installed,
-    );
-  for (const installed of ["", "0:0.6.1-1", "0:0.6.2-1"]) {
-    const result = staged(installed);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.dnf, /install \/staged\/toha\.rpm/);
+};
+
+test("the smoke test refuses a release older than the version the repository lists", () => {
+  const execute = systemFixture();
+  for (const [format, full] of [
+    ["deb", "0.6.2"],
+    ["rpm", "0:0.6.2-1"],
+  ]) {
+    const previous = (served) =>
+      execute(
+        "install-in-system.sh",
+        [
+          ...["previous", format, "amd64", "toha", full, "smoke"],
+          "https://packages.example.test/apt",
+        ],
+        served,
+      );
+    for (const served of ["0.6.1", "0.6.2"]) {
+      const result = previous(served);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.installs, new RegExp(`install .*toha[-=]${served}`));
+    }
+    const newer = previous("0.6.3");
+    assert.equal(newer.status, 12, newer.stderr);
+    assert.match(newer.stderr, /toha 0\.6\.3\S* is newer than the staged/);
+    assert.doesNotMatch(newer.installs, / install /);
   }
-  const downgrade = staged("0:0.6.3-1");
-  assert.equal(downgrade.status, 1);
-  assert.match(
-    downgrade.stderr,
-    /toha 0:0\.6\.3-1 is newer than the staged 0:0\.6\.2-1/,
-  );
-  assert.equal(downgrade.dnf, "");
+});
+
+test("an RPM download names its architecture", () => {
+  const execute = systemFixture();
   for (const [arch, native] of [
     ["amd64", "x86_64"],
     ["arm64", "aarch64"],
   ]) {
-    const { status, stderr, dnf } = execute("download-in-system.sh", [
-      "rpm",
-      arch,
-      "toha",
-      "0:0.6.2-1",
+    const { status, stderr, installs } = execute("download-in-system.sh", [
+      ...["rpm", arch, "toha", "0:0.6.2-1"],
       "https://packages.example.test/app.repo",
     ]);
     assert.equal(status, 0, stderr);
-    assert.ok(dnf.includes(`--forcearch=${native} `), dnf);
+    assert.ok(installs.includes(`--forcearch=${native} `), installs);
     assert.ok(
-      dnf.includes(`download --arch=${native} --arch=noarch toha-0:0.6.2-1`),
-      dnf,
+      installs.includes(
+        `download --arch=${native} --arch=noarch toha-0:0.6.2-1`,
+      ),
+      installs,
     );
   }
 });

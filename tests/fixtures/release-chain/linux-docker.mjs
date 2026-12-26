@@ -32,6 +32,7 @@ if (args.includes("/chain/install-in-system.sh")) {
   if (phase === "previous") {
     if (scenario === "unreadable") result(1, "repository unreachable");
     if (scenario === "empty") result(10);
+    if (scenario === "newer") result(12, "0.6.3 is newer than the staged");
     if (
       scenario === "broken" ||
       (scenario === "fallback" && system.endsWith("-full"))

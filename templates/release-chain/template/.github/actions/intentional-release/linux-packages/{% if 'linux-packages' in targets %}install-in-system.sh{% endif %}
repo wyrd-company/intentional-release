@@ -57,6 +57,13 @@ rpm_newer() {
     '%{lua:print(rpm.ver(os.getenv("FIRST")) > rpm.ver(os.getenv("SECOND")))}')" == true ]]
 }
 
+# People who add the repository would keep getting the newer version, whether
+# or not it installs, so it is refused before anything tries to install it.
+refuse_newer() {
+  echo "The repository's $package $1 is newer than the staged $full." >&2
+  exit 12
+}
+
 previous() {
   local mode="$1" url="$2" candidates candidate selected="" origin name
   case "$format" in
@@ -71,6 +78,7 @@ previous() {
         fi
       done <<<"$candidates"
       [[ -n "$selected" ]] || exit 10
+      if dpkg --compare-versions "$selected" gt "$full"; then refuse_newer "$selected"; fi
       origin="$(apt_uri "$package=$selected")" || exit 11
       if [[ "$origin" != "${url%/}/"* ]]; then
         echo "APT chose ${origin:-no source} for $package=$selected, expected $url." >&2
@@ -92,6 +100,7 @@ previous() {
         fi
       done <<<"$candidates"
       [[ -n "$selected" ]] || exit 10
+      if rpm_newer "$selected" "$full"; then refuse_newer "$selected"; fi
       dnf --assumeyes install --from-repo="$rpm_repo" "$package-$selected" || exit 11
       ;;
   esac
@@ -108,16 +117,7 @@ case "$phase" in
         apt-get "${apt_refresh[@]}" update
         apt-get -y install "$1"
         ;;
-      rpm)
-        # APT refuses to replace a newer package with an older file. DNF
-        # does it, and the upgrade test would pass on a downgrade.
-        if installed="$(rpm -q --qf '%{EPOCHNUM}:%{VERSION}-%{RELEASE}' -- "$package")" &&
-           rpm_newer "$installed" "$full"; then
-          echo "The repository's $package $installed is newer than the staged $full." >&2
-          exit 1
-        fi
-        dnf --assumeyes install "$1"
-        ;;
+      rpm) dnf --assumeyes install "$1" ;;
     esac
     ;;
   previous)
