@@ -27,9 +27,9 @@ expected-outcomes:
     - >-
       A zero-diff `terraform plan -detailed-exitcode` (exit code 0) for an environment whose resources were unaffected by an `infra/` edit can safely advance that environment's ref without an apply.
     - >-
-      Stalling holds `intentional-release/in-flight` with zero active runners and resumes cleanly via `Re-run failed jobs` (manual or triggered automatically by the external Terraform workflow) while preserving the exact staged build artifacts and SHA-256 digests.
+      Stalling holds `intentional-release/in-flight` with zero active runners, keeps the applied snapshot valid through deployment via in-flight apply serialization and a post-approval pre-mutate ref re-check, and resumes race-safely via bounded `resume-stalled.sh` or manual `Re-run failed jobs` while preserving the exact staged build artifacts and SHA-256 digests.
   negative:
     - >-
       The gate trusts the recorded ref rather than running a live cloud drift check at deploy time; an out-of-band manual change in the cloud is caught by scheduled drift plans in the repository's own infrastructure workflow rather than by `release.yml`.
     - >-
-      An infrastructure workflow or operator running an attended apply must execute the chain's `record-applied` helper (or push the ref) to unblock a stalled release.
+      An infrastructure workflow or operator running an attended apply must execute the chain's `record-applied` helper (or push the ref) to unblock a stalled release, and relies on GitHub retaining custom refs across releases (`custom-refs-persist-across-releases`).

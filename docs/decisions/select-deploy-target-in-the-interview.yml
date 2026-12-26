@@ -8,7 +8,7 @@ description: >-
   Static sites such as Astro sites deploy either to Cloudflare Workers Static Assets or to GitHub Pages. A boolean `cloudflare_worker` interview question leaves no clean mutually exclusive slot for a second deploy target, and switching between hosts at runtime with a repository variable (`vars.DEPLOY_TARGET`) carries dead actions and secrets for the unused host while building inside the credentialed deploy job. Adding GitHub Pages requires one clean deploy-host choice in the adoption interview without accumulating paired booleans or runtime switches.
 considered-options:
   1: >-
-    Replace the `cloudflare_worker` boolean with a single `deploy_target` select question offering `none`, `cloudflare-worker`, `cloudflare-static-assets`, and `github-pages`. Both `cloudflare-worker` and `cloudflare-static-assets` compile to `deploy.kind: "cloudflare-worker"` and `deploy-cloudflare-worker.yml` (with `cloudflare-static-assets` omitting the D1 migration question), while `github-pages` compiles to `deploy.kind: "github-pages"` and `deploy-github-pages.yml`.
+    Replace the `cloudflare_worker` boolean with a single `deploy_target` select question offering `none`, `cloudflare-worker`, `cloudflare-static-assets`, and `github-pages`, using Toha's `toha_previous` built-in so existing adopters with `cloudflare_worker: true` default automatically to `cloudflare-worker` on `toha apply --update` without losing their deployment workflow or answers. Both `cloudflare-worker` and `cloudflare-static-assets` compile to `deploy.kind: "cloudflare-worker"` and `deploy-cloudflare-worker.yml` (with `cloudflare-static-assets` omitting the D1 migration question), while `github-pages` compiles to `deploy.kind: "github-pages"` and `deploy-github-pages.yml`.
   2: >-
     Replace `cloudflare_worker` with a three-option `deploy_target` select (`none`, `cloudflare-worker`, `github-pages`), keeping Cloudflare Workers Static Assets documented inside the `cloudflare-worker` prompt.
   3: >-
@@ -16,7 +16,7 @@ considered-options:
 decision-outcome:
   chosen-option: 1
   justification: >-
-    A single `deploy_target` select makes static-site hosting an explicit, mutually exclusive choice between `cloudflare-static-assets` and `github-pages` while eliminating runtime host switches and dead workflows. Exposing `cloudflare-static-assets` beside `github-pages` makes the interview self-explanatory for static-site maintainers and skips Worker-only D1 questions, while mapping both Cloudflare options onto the single `cloudflare-worker` runtime pipeline avoids duplicating build, deploy, and approval-service code. Making this a clean pre-1.0 breaking interview change in `0.6.0` avoids carrying legacy boolean compatibility flags.
+    A single `deploy_target` select makes static-site hosting an explicit, mutually exclusive choice between `cloudflare-static-assets` and `github-pages` while eliminating runtime host switches and dead workflows. Exposing `cloudflare-static-assets` beside `github-pages` makes the interview self-explanatory for static-site maintainers and skips Worker-only D1 questions, while mapping both Cloudflare options onto the single `cloudflare-worker` runtime pipeline avoids duplicating build, deploy, and approval-service code. Defaulting `deploy_target` from `'cloudflare_worker' in toha_previous.answers and toha_previous.answers.cloudflare_worker == true` preserves every existing `cloudflare_worker: true` repository (both module Workers and static-site Wrangler configs) across non-interactive `toha apply --update` without silently deleting `deploy-cloudflare-worker.yml`.
 expected-outcomes:
   positive:
     - >-
@@ -24,7 +24,11 @@ expected-outcomes:
     - >-
       Cloudflare Workers Static Assets reuses the exact `cloudflare-worker` plan, archive format, and `deploy-cloudflare-worker.yml` workflow with zero runtime duplication.
     - >-
+      Existing `cloudflare_worker: true` repositories upgrade cleanly via `toha apply --update` because `toha_previous` carries their deployment choice forward automatically.
+    - >-
       Future deploy targets extend the same `deploy_target` select without adding paired boolean flags.
   negative:
     - >-
-      Existing repositories with `cloudflare_worker: true` in `.toha.json` re-answer `deploy_target` once when updating to `release-chain` `0.6.0`.
+      Existing Cloudflare static-site repositories upgraded via `--update` remain on `deploy_target: cloudflare-worker` (which continues to work identically for `assets.directory` without `main`) unless the maintainer passes `--reanswer` to switch the answer label to `cloudflare-static-assets`.
+    - >-
+      Template updates require Toha 0.6.x or later so `toha_previous` is available during `--update`.
