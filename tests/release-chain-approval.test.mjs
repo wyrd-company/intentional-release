@@ -18,6 +18,7 @@ import {
   filesIn,
   intentionalAnswers,
   intentionalModel,
+  render,
   scratch,
   setupList,
 } from "./fixtures/release-chain/render.mjs";
@@ -217,6 +218,9 @@ describe("github-environment approval path rendering", () => {
       assert.equal(crates.jobs.served.environment, undefined);
 
       const setup = setupList(run.result);
+      const envLine = setup.find((line) =>
+        line.startsWith("- Before merging or enabling release workflows,"),
+      );
       const cratesLine = setup.find((line) =>
         line.startsWith("- On crates.io,"),
       );
@@ -224,6 +228,13 @@ describe("github-environment approval path rendering", () => {
       assert.ok(cratesLine);
       assert.ok(npmLine);
       if (expectedEnv) {
+        assert.ok(envLine);
+        assert.match(
+          envLine,
+          new RegExp(
+            `The registry publishing jobs also enter ${expectedEnv} .* reviewers also approve those waiting publish jobs after the initial approval\\.`,
+          ),
+        );
         assert.match(
           cratesLine,
           new RegExp(
@@ -231,14 +242,24 @@ describe("github-environment approval path rendering", () => {
           ),
         );
         assert.match(
+          cratesLine,
+          /If a trusted publisher for this repository and release\.yml already exists without that environment, delete or replace it so unscoped runs cannot publish\./,
+        );
+        assert.match(
           npmLine,
           new RegExp(
             `the workflow release\\.yml with the environment ${expectedEnv} to each package,`,
           ),
         );
+        assert.match(
+          npmLine,
+          /If a trusted publisher for this repository and release\.yml already exists without that environment, delete it and create the scoped one in its place so unscoped runs cannot publish\./,
+        );
       } else {
         assert.equal(cratesLine.includes("with the environment"), false);
+        assert.equal(cratesLine.includes("already exists without"), false);
         assert.equal(npmLine.includes("with the environment"), false);
+        assert.equal(npmLine.includes("already exists without"), false);
       }
       actionlint(run.target);
     };
@@ -279,6 +300,41 @@ describe("github-environment approval path rendering", () => {
       undefined,
     );
     checkRegistryEnvironments({ approval: false }, undefined);
+  });
+
+  test("rejects approval environment names with crates.io forbidden characters when crates-io is selected", () => {
+    const refused = render({
+      release_model: intentionalModel,
+      ...intentionalAnswers,
+      targets: ["github-release", "crates-io"],
+      crates_io_unit: "intentional",
+      crates_io_packages: ["intentional-core"],
+      approval: true,
+      approval_path: "github-environment",
+      approval_environment: "Release, production",
+    });
+    assert.equal(refused.result.status, "ended");
+    assert.equal(refused.result.kind, "stop");
+    assert.match(
+      refused.result.label,
+      /crates\.io trusted publishing refuses environment names/,
+    );
+
+    const allowedWithoutCrates = applied({
+      release_model: intentionalModel,
+      ...intentionalAnswers,
+      targets: ["github-release", "npm"],
+      npm_unit: "intentional",
+      npm_packages: ["@wyrd-company/intentional"],
+      approval: true,
+      approval_path: "github-environment",
+      approval_environment: "Release, production",
+    });
+    assert.equal(
+      workflowOf(allowedWithoutCrates, "publish-npm.yml").jobs.publish
+        .environment,
+      "Release, production",
+    );
   });
 });
 

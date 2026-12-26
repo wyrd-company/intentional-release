@@ -974,6 +974,10 @@ interview:
     validate:
       regex: '^[^\x00-\x20\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}](?:[^\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}]*[^\x00-\x20\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}])?$'
       max: 255
+  - flow: stop
+    label: crates.io trusted publishing refuses environment names containing ', ", `, ,, ; or \. Start the interview again and choose an environment name without those characters.
+    when: >-
+      approval and approval_path == 'github-environment' and not cloudflare_worker and 'crates-io' in targets and ("'" in approval_environment or '"' in approval_environment or '`' in approval_environment or ',' in approval_environment or ';' in approval_environment or '\\' in approval_environment)
 
 messages:
   after-apply: |-
@@ -1038,7 +1042,7 @@ messages:
     - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
     {%- endif %}
     {%- if approval and approval_path == 'github-environment' %}
-    - Before merging or enabling release workflows, create the GitHub environment {{ ('production' if cloudflare_worker else approval_environment) }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ ('production' if cloudflare_worker else approval_environment) }} is missing or lacks required reviewers.
+    - Before merging or enabling release workflows, create the GitHub environment {{ ('production' if cloudflare_worker else approval_environment) }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ ('production' if cloudflare_worker else approval_environment) }} is missing or lacks required reviewers.{% if 'npm' in targets or 'crates-io' in targets %} The registry publishing jobs also enter {{ ('production' if cloudflare_worker else approval_environment) }} so npm and crates.io can enforce the environment claim on the OIDC token; because GitHub enforces required reviewers per job, reviewers also approve those waiting publish jobs after the initial approval.{% endif %}
     {%- endif %}
     {%- if approval and approval_path == 'service' %}
     - Install the Intentional Release GitHub App on this repository (its owner account ID must be in the approval service's configured allowlist). The App holds Actions write, Checks write and Metadata read, and dispatches promote.yml or abandon.yml from the Intentional Release check run on each tagged commit.
@@ -1049,7 +1053,7 @@ messages:
     {%- endif %}
     - Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.
     {%- if 'crates-io' in targets %}
-    - On crates.io, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }}{% if approval and approval_path == 'github-environment' %} with the environment {{ ('production' if cloudflare_worker else approval_environment) }}{% endif %} to each crate: {{ crates_io_packages | join(', ') }}. crates.io trusts the workflow that calls publish-crates-io.yml.
+    - On crates.io, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }}{% if approval and approval_path == 'github-environment' %} with the environment {{ ('production' if cloudflare_worker else approval_environment) }}{% endif %} to each crate: {{ crates_io_packages | join(', ') }}.{% if approval and approval_path == 'github-environment' %} If a trusted publisher for this repository and release.yml already exists without that environment, delete or replace it so unscoped runs cannot publish.{% endif %} crates.io trusts the workflow that calls publish-crates-io.yml.
     {%- if requires_pull_requests %}
     - Require the Cargo config check in the default branch's rules. It runs the crates.io publisher's guard on pull requests.
     {%- else %}
@@ -1059,7 +1063,7 @@ messages:
     {%- endif %}
     {%- if 'npm' in targets %}
     - For each brand-new npm package, complete the one-time first-publish bootstrap before adding its Trusted Publisher. See https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm.
-    - On npmjs.com, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }}{% if approval and approval_path == 'github-environment' %} with the environment {{ ('production' if cloudflare_worker else approval_environment) }}{% endif %} to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this package's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
+    - On npmjs.com, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }}{% if approval and approval_path == 'github-environment' %} with the environment {{ ('production' if cloudflare_worker else approval_environment) }}{% endif %} to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}.{% if approval and approval_path == 'github-environment' %} If a trusted publisher for this repository and release.yml already exists without that environment, delete it and create the scoped one in its place so unscoped runs cannot publish.{% endif %} npm trusts the workflow that calls publish-npm.yml. Add it shortly before this package's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
     {%- if npm_build_recipe %}
     - Set up {{ npm_build_recipe }} with the version and output-directory inputs. The chain calls the action for each npm release unit in the release. When packages of more than one unit are selected, have the action take release-unit and build the packages of that unit. Have it write one npm pack tarball for each selected package of that unit directly into output-directory. For example, @scope/package at 1.2.3 writes scope-package-1.2.3.tgz. The release chain stages, smoke tests and publishes those files.
     {%- endif %}
