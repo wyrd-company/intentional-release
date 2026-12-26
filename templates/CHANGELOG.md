@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.5.7
+
+### Features
+
+- Release npm launchers with platform packages. A custom npm build recipe can receive the GitHub Release's built files and put those exact programs in platform packages. The npm smoke test now always installs through the stand-in registry using npm and pnpm, and the old npm stand-in question is gone. The run reports any untested platform package and waits for npm to serve the platform packages before it publishes their launcher.
+
 ## 0.5.6
 
 ### Features

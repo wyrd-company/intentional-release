@@ -2,6 +2,12 @@
 
 This changelog covers the Intentional Release service, the Cloudflare Workers in `src/` that run at release.intentional.foo. The release chain template has its own, in [`templates/CHANGELOG.md`](templates/CHANGELOG.md).
 
+## 0.3.1
+
+### Features
+
+- Accept approval requests for releases that publish Linux packages. The approved plan keeps the packages, architectures and repositories the release publishes to.
+
 ## 0.3.0
 
 ### Breaking
