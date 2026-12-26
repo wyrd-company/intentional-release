@@ -33,4 +33,8 @@ evidence:
   - >-
     Of the last 40 runs of the repo.wyrd.foo publish workflow, 35 succeeded and five failed. 34 of the successful runs took 83 to 166 seconds from their creation to their end. The other was re-run months later, so its time says nothing about a publication. The times include any wait in the queue and the whole workflow, and do not show when each repository began to serve the new version.
   - >-
-    Not tested: a GitHub-hosted runner, an arm64 runner, and an AUR upgrade.
+    Debian's image keeps packages from starting services: its `/usr/sbin/policy-rc.d` answers 101 to `deb-systemd-invoke` and `invoke-rc.d`. On 2026-12-26 Caddy 2.11.9's own `.deb` installed on the Debian system with its service enabled and inactive. With the file deleted, the service was active, as on an Ubuntu 24.04 machine. Wyrwood's install script calls `systemctl` itself, so the earlier runs did not show this.
+  - >-
+    GitHub's runners `ubuntu-latest` and `ubuntu-24.04-arm` boot the Debian and Fedora systems, and Toha and Wyrwood installed and upgraded there from the repository, on 2026-12-26: https://github.com/wyrd-company/intentional-release/actions/runs/51930593378.
+  - >-
+    Not tested: an AUR upgrade.

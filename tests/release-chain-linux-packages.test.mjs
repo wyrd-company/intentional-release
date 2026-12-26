@@ -96,6 +96,14 @@ for (const [name, change, message] of [
     /AUR package is named more than once/,
   ],
   [
+    "arm64-only AUR package",
+    {
+      linux_packages_architectures: ["arm64"],
+      linux_packages_aur: ["toha-bin true"],
+    },
+    /builds AUR packages on amd64/,
+  ],
+  [
     "duplicate secret",
     { linux_packages_secrets: "Key,KEY" },
     /submit secret is named more than once/,
@@ -406,6 +414,10 @@ test("the dry run can refuse and the publishing job retries the same submission"
   assert.ok(publisher.steps.indexOf(guard) < publisher.steps.indexOf(submit));
   assert.ok(publisher.steps.indexOf(submit) < publisher.steps.indexOf(waiter));
   assert.match(waiter.run, /wait\.sh/);
+  assert.deepEqual(guard.env, {
+    MISSING_PUBLISHER_KEY: "${{ secrets.PUBLISHER_KEY == '' }}",
+    MISSING_PUBLISHER_TOKEN: "${{ secrets.PUBLISHER_TOKEN == '' }}",
+  });
   const missing = runBash(run, guard.run, {
     MISSING_PUBLISHER_KEY: "false",
     MISSING_PUBLISHER_TOKEN: "true",
@@ -483,6 +495,7 @@ test("the dry run can refuse and the publishing job retries the same submission"
 // What install.sh ran in its test systems, in order.
 const phases = (calls) =>
   calls.flatMap((call) => {
+    if (call.includes("--detach")) return ["fresh system"];
     if (call.includes("-c")) return ["command"];
     const script = call.indexOf("/chain/install-in-system.sh");
     return script === -1 ? [] : [call[script + 1]];
@@ -531,9 +544,11 @@ test("the smoke test distinguishes a repair, a first release and an unreadable r
     const result = install(scenario);
     assert.equal(result.status, 0, result.text);
     const previousTries =
-      scenario === "fallback" ? ["previous", "previous"] : ["previous"];
+      scenario === "fallback"
+        ? ["fresh system", "previous", "fresh system", "previous"]
+        : ["fresh system", "previous"];
     assert.deepEqual(phases(result.calls), [
-      ...["staged", "command"],
+      ...["fresh system", "staged", "command"],
       ...previousTries,
       ...["staged", "command"],
     ]);
@@ -600,8 +615,10 @@ test("served installs by name, then upgrades by name from the earlier version", 
     );
     assert.equal(result.status, 0, result.text);
     assert.deepEqual(phases(result.calls), [
+      "fresh system",
       "served",
       "command",
+      "fresh system",
       "previous",
       "upgrade",
       "command",
@@ -618,7 +635,9 @@ const systemFixture = () => {
   mkdirSync(bin);
   const programs = {
     bash: "echo publisher",
-    "apt-cache": 'echo "toha | $SERVED | https://packages.example.test/apt"',
+    "apt-cache":
+      'for version in $SERVED; do echo "toha | $version | https://packages.example.test/apt"; done',
+    rm: 'echo "rm $*" >>"$INSTALLS"',
     "apt-get": [
       "if [[ $1 == --print-uris ]]; then",
       "  echo \"'https://packages.example.test/apt/toha.deb' toha_1.deb 1\"",
@@ -627,7 +646,12 @@ const systemFixture = () => {
       "fi",
     ].join("\n"),
     dnf: [
-      'if [[ "$*" == *repoquery* ]]; then echo "toha $SERVED-1"; exit; fi',
+      'if [[ "$*" == *repoquery* ]]; then',
+      "  for version in $SERVED; do",
+      '    [[ "$*" == *"--whatprovides toha < 0:$version-1" ]] || echo "toha $version-1"',
+      "  done",
+      "  exit",
+      "fi",
       'echo "dnf $*" >>"$INSTALLS"',
     ].join("\n"),
     rpm: [
@@ -681,24 +705,176 @@ test("the smoke test refuses a release older than the version the repository lis
   }
 });
 
-test("an RPM download names its architecture", () => {
+test("the upgrade after publishing starts from the newest earlier version", () => {
+  const execute = systemFixture();
+  for (const [format, full] of [
+    ["deb", "0.6.2"],
+    ["rpm", "0:0.6.2-1"],
+  ]) {
+    const previous = (served) =>
+      execute(
+        "install-in-system.sh",
+        [
+          ...["previous", format, "amd64", "toha", full, "served"],
+          "https://packages.example.test/apt",
+        ],
+        served,
+      );
+    const earlier = previous("0.6.0 0.6.1 0.6.2");
+    assert.equal(earlier.status, 0, earlier.stderr);
+    assert.match(earlier.installs, /install .*toha[-=]0\.6\.1/);
+    const none = previous("0.6.2");
+    assert.equal(none.status, 10, none.stderr);
+    assert.doesNotMatch(none.installs, / install .*toha/);
+  }
+});
+
+test("a staged package installs from its file, with the package repository gone for APT", () => {
+  const execute = systemFixture();
+  const staged = (format) =>
+    execute("install-in-system.sh", [
+      ...["staged", format, "amd64", "toha", "0.6.2", `/staged/toha.${format}`],
+    ]);
+  const deb = staged("deb");
+  assert.equal(deb.status, 0, deb.stderr);
+  assert.deepEqual(deb.installs.trim().split("\n"), [
+    "rm -f /etc/apt/sources.list.d/intentional.sources",
+    "apt-get -o APT::Update::Error-Mode=any update",
+    "apt-get -y install /staged/toha.deb",
+  ]);
+  const rpmFile = staged("rpm");
+  assert.equal(rpmFile.status, 0, rpmFile.stderr);
+  assert.equal(
+    rpmFile.installs.trim(),
+    "dnf --assumeyes install /staged/toha.rpm",
+  );
+});
+
+test("a download refreshes the index and names its architecture and version", () => {
   const execute = systemFixture();
   for (const [arch, native] of [
     ["amd64", "x86_64"],
     ["arm64", "aarch64"],
   ]) {
-    const { status, stderr, installs } = execute("download-in-system.sh", [
+    const rpmFile = execute("download-in-system.sh", [
       ...["rpm", arch, "toha", "0:0.6.2-1"],
       "https://packages.example.test/app.repo",
     ]);
-    assert.equal(status, 0, stderr);
-    assert.ok(installs.includes(`--forcearch=${native} `), installs);
-    assert.ok(
-      installs.includes(
-        `download --arch=${native} --arch=noarch toha-0:0.6.2-1`,
+    assert.equal(rpmFile.status, 0, rpmFile.stderr);
+    for (const expected of [
+      " --refresh ",
+      ` --forcearch=${native} `,
+      ` download --arch=${native} --arch=noarch toha-0:0.6.2-1`,
+    ]) {
+      assert.ok(rpmFile.installs.includes(expected), rpmFile.installs);
+    }
+    const deb = execute("download-in-system.sh", [
+      ...["deb", arch, "toha", "0.6.2"],
+      "https://packages.example.test/apt",
+    ]);
+    assert.equal(deb.status, 0, deb.stderr);
+    const calls = deb.installs.trim().split("\n");
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.ok(
+        call.includes(
+          `-o APT::Architecture=${arch} -o APT::Architectures=${arch} `,
+        ),
+        call,
+      );
+    }
+    assert.match(calls[0], / update$/);
+    assert.match(calls[1], / download toha=0\.6\.2$/);
+  }
+});
+
+test("the package repository keeps its signature check, and a .repo file defines one repository", () => {
+  const run = applied(withAUR);
+  const root = join(run.root, "system");
+  const bin = join(run.root, "bin");
+  for (const folder of [bin, join(root, "tmp")]) {
+    mkdirSync(folder, { recursive: true });
+  }
+  for (const folder of ["apt/sources.list.d", "yum.repos.d"]) {
+    mkdirSync(join(root, "etc", folder), { recursive: true });
+  }
+  const script = join(run.target, scriptPath("repository.sh"));
+  writeFileSync(
+    script,
+    readFileSync(script, "utf8").replace(/\/(etc|tmp)\//g, `${root}/$1/`),
+  );
+  writeFileSync(
+    join(bin, "curl"),
+    '#!/bin/bash\nwhile [[ $1 != --output ]]; do shift; done\nprintf "%b" "$SERVED" >"$2"\n',
+    { mode: 0o755 },
+  );
+  const configure = (served, args) =>
+    spawnSync("bash", [script, ...args], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        SERVED: served,
+      },
+    });
+  for (const [key, extension] of [
+    ["-----BEGIN PGP PUBLIC KEY BLOCK-----\\n", "asc"],
+    ["binary key", "gpg"],
+  ]) {
+    const deb = configure(key, [
+      ...["deb", "https://packages.example.test/apt", "stable", "main"],
+      "https://packages.example.test/key",
+    ]);
+    assert.equal(deb.status, 0, deb.stderr);
+    const keyring = join(root, `etc/apt/keyrings/intentional.${extension}`);
+    assert.ok(readFileSync(keyring, "utf8").length > 0);
+    assert.equal(
+      readFileSync(
+        join(root, "etc/apt/sources.list.d/intentional.sources"),
+        "utf8",
       ),
-      installs,
+      `Types: deb\nURIs: https://packages.example.test/apt\nSuites: stable\nComponents: main\nSigned-By: ${keyring}\n`,
     );
+  }
+  const repo = ["rpm", "https://packages.example.test/app.repo"];
+  const one = configure("[app]\\ngpgcheck=1\\n", repo);
+  assert.equal(one.status, 0, one.stderr);
+  assert.equal(one.stdout, "app\n");
+  assert.equal(
+    readFileSync(join(root, "etc/yum.repos.d/intentional.repo"), "utf8"),
+    "[app]\ngpgcheck=1\n",
+  );
+  const several = configure("[app]\\n[app-source]\\n", repo);
+  assert.equal(several.status, 1);
+  assert.match(several.stderr, /Expected one RPM repository/);
+});
+
+test("the published AUR package is built and installed, then tested", () => {
+  const { run, execute } = dockerFixture();
+  const result = execute(
+    "served-aur.sh",
+    ["0.6.2", run.root, '["toha-bin toha --version"]'],
+    "served",
+  );
+  assert.equal(result.status, 0, result.text);
+  const [build, command] = result.calls
+    .filter((call) => call[0] === "exec")
+    .slice(-2);
+  assert.deepEqual(build.slice(-6), [
+    ...["bash", "/chain/aur.sh", "install", "toha-bin", "0.6.2", "amd64"],
+  ]);
+  assert.ok(build.join(" ").includes("--user builder"));
+  assert.equal(command.at(-1), "toha --version");
+});
+
+test("the setup list names only the package formats the repository publishes", () => {
+  for (const [repositories, files] of [
+    [apt, /stage the \.deb files/],
+    [rpm, /stage the \.rpm files/],
+    [{ ...apt, ...rpm }, /stage the \.deb and \.rpm files/],
+  ]) {
+    const { result } = applied({ ...answers, ...repositories });
+    assert.ok(setupList(result).some((line) => files.test(line)));
   }
 });
 

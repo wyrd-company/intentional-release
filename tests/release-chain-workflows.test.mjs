@@ -1445,7 +1445,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "6b817dc9730f1f59336f349e104f07818c55b46a0c40b625d816f8d88d6fadc7",
+    "1be777eef60b26ed8e83e5c5a1bbdb7ce28852c6f3d4248d4823118ed918a9f9",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1481,7 +1481,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}aur.sh{% endif %}":
     "6ef407f58cb2992e7142e7e7f580dcc0aa2e62a96db7a7c70320b48088b474b9",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}debian.Dockerfile{% endif %}":
-    "2029ffbc988ae2e7120a7ca9bfa1ab5ca09496808819dffef3c264f0ba3523b1",
+    "262291853902404720413834b73d06b56b4377bcabdf3fe1cacf99bce735f16e",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}download-in-system.sh{% endif %}":
     "6187df127cadbe7841632f58043590a12d9a2869f2dcdb7650bfdc1a6d602628",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}fedora.Dockerfile{% endif %}":

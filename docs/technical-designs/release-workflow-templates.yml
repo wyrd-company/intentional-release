@@ -300,7 +300,7 @@ proposed-design:
     - `linux_packages_submit_recipe`: the submit action, under the action reference rule of the build and smoke recipes.
     - `linux_packages_secrets`: the repository or organization secrets the submit action reads, none by default, under the rules for a release hook's `secrets=`.
 
-    The interview stops when `github-release` is not a target, when neither an APT nor an RPM repository is given, and when an APT source comes without its key.
+    The interview stops when `github-release` is not a target, when neither an APT nor an RPM repository is given, when an APT source comes without its key, and when an AUR package is named without `amd64`, on which `served-aur` builds it.
 
     **Plan data.** The target's entry in `.github/intentional/plan.json` holds what a person needs to install the packages, in the form `release-approval` specifies:
 
@@ -335,7 +335,7 @@ proposed-design:
 
     **Package identity.** A job finds a package's file by the metadata inside it: the one staged file of the format whose package name and architecture match. A file for all architectures counts for each. The upstream version in the metadata is the release unit's version. The package's full version, with any epoch and packaging revision, comes from that metadata, such as `0.6.1` for a `.deb` and `0:0.6.1-1` for an `.rpm`, and is what every later check compares. A missing file, a second match or another version fails the job.
 
-    **Test systems.** Packages are installed in a privileged container that boots systemd, because an install script can manage a systemd unit, and that holds the packages an ordinary system of its distribution has, because a package can conflict with one of them. The images are built in the job from `debian:stable` with the packages of priority `required` and `important`, from `fedora:latest` with the `core` group, and from `archlinux:latest` with `base` and `base-devel`. The Debian and Fedora images each have a smaller form, the same image with systemd and without those base packages, which serves the upgrade tests as below. The assumption `systemd-container-installs-linux-packages` records both reasons. amd64 runs on `ubuntu-latest` and arm64 on `ubuntu-24.04-arm`. A package's command runs as root with `PACKAGE` and `VERSION` set. A failure names the package, the format and the architecture, and shows the package manager's own message.
+    **Test systems.** Packages are installed in a privileged container that boots systemd, because an install script can manage a systemd unit, and that holds the packages an ordinary system of its distribution has, because a package can conflict with one of them. The images are built in the job from `debian:stable` with the packages of priority `required` and `important`, from `fedora:latest` with the `core` group, and from `archlinux:latest` with `base` and `base-devel`. The Debian and Fedora images each have a smaller form, the same image with systemd and without those base packages, which serves the upgrade tests as below. The Debian images also lose `/usr/sbin/policy-rc.d`, with which Debian's container image keeps a package from starting its service. The assumption `systemd-container-installs-linux-packages` records both reasons. amd64 runs on `ubuntu-latest` and arm64 on `ubuntu-24.04-arm`. A package's command runs as root with `PACKAGE` and `VERSION` set. A failure names the package, the format and the architecture, and shows the package manager's own message.
 
     **Smoke test.** `smoke.yml` runs two kinds of job for `smoked:linux-packages`:
 
@@ -354,7 +354,7 @@ proposed-design:
     | `consumer-path` | The plan entry's `consumer_path`, as JSON |
     | `dry-run` | `true` in the smoke test, `false` when the release publishes |
 
-    The secrets the interview names reach the publishing call alone, as environment variables of that step under their own names, which are the names the action documents. Its contract has two parts:
+    The secrets the interview names reach the publishing call alone, as environment variables of that step under their own names in capitals, which are the names the action documents. Its contract has two parts:
 
     - **A dry run gives the answer a submission would.** It applies the rules the publisher applies at that moment, read from the publisher rather than from the action's own pinned copy, to the files, version and tag it was given, and fails with the publisher's reason when any refuses the release. It fails when `consumer-path` leaves out a package, an architecture or a repository the publisher would publish to, or names one it would not, so the chain checks everything a submission makes public. It builds what the publisher derives from the release, such as an AUR package, installs it on a clean system, and upgrades to it from the published version when there is one that installs. What it leaves to the submission is what depends on the credential, on the GitHub Release being public, and on the publisher being available.
     - **A submission can be repeated.** The action succeeds when the publisher has accepted the release. Submitting the same files again succeeds and starts publication again. Submitting other files under a version the publisher holds fails.

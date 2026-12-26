@@ -705,6 +705,9 @@ interview:
       - flow: stop
         label: An AUR package is named more than once. Start the interview again and name each package once.
         when: linux_aur_names | unique | list | length != linux_aur_names | length
+      - flow: stop
+        label: The release chain builds AUR packages on amd64. Start the interview again and choose amd64 as well, or name no AUR package.
+        when: linux_aur_names and 'amd64' not in linux_packages_architectures
       - id: linux_packages_submit_recipe
         type: text
         prompt: Which action submits the Linux packages?
@@ -717,7 +720,7 @@ interview:
         type: text
         prompt: Which secrets does the Linux package submit action read? (empty for none)
         description: >-
-          Give a comma-separated list of repository or organization secret names. The publishing call receives them as environment variables under those names.
+          Give a comma-separated list of repository or organization secret names. The publishing call receives them as environment variables under those names, in capitals.
         validate:
           regex: '^(?:[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       - id: linux_submit_secrets
@@ -1084,7 +1087,7 @@ messages:
     - Let build.yml and publish-devcontainer-feature.yml push to ghcr.io/{{ devcontainer_feature_namespace }} and ghcr.io/{{ devcontainer_feature_namespace }}/{{ devcontainer_feature_id }} with GITHUB_TOKEN (packages: write). If either package already exists in GitHub Packages, confirm this repository has Write access under the package's Actions access settings.
     {%- endif %}
     {%- if 'linux-packages' in targets %}
-    - Have the GitHub Release build stage the .deb and .rpm files for the package names and architectures selected in the interview. The chain finds the files by their package metadata.
+    - Have the GitHub Release build stage the {{ '.deb' if linux_packages_apt_source else '' }}{{ ' and ' if linux_packages_apt_source and linux_packages_rpm_repository else '' }}{{ '.rpm' if linux_packages_rpm_repository else '' }} files for the package names and architectures selected in the interview. The chain finds the files by their package metadata.
     - Provide {{ linux_packages_submit_recipe }} with the version, release, files-directory, consumer-path and dry-run inputs. In dry-run mode, apply the publisher's current rules and test the packages it derives, without credentials or publishing. In publish mode, submit after the GitHub Release is public and accept retries of the same files.{% if linux_submit_secrets %} Add the Actions secrets {{ linux_submit_secrets | join(', ') }}. The publishing call receives them as environment variables.{% endif %}
     - Remove the workflow or release hook that submitted these Linux packages before. Keep the existing package names and repository sources for users.
     {%- endif %}
