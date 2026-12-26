@@ -27,17 +27,24 @@ export function readTar(archive, args) {
   }
 }
 
+// npm and pnpm take one value for these fields as a string or as a list.
+function readManifest(archive) {
+  const manifest = JSON.parse(
+    readTar(archive, ["-xzOf", "-", "package/package.json"]),
+  );
+  for (const field of ["os", "cpu", "libc"]) {
+    if (typeof manifest[field] === "string") {
+      manifest[field] = [manifest[field]];
+    }
+  }
+  return manifest;
+}
+
 export function classifyPackages(packages, archiveOf) {
   const packed = packages.map((entry) => {
     const archive = archiveOf(entry);
     try {
-      return {
-        ...entry,
-        archive,
-        manifest: JSON.parse(
-          readTar(archive, ["-xzOf", "-", "package/package.json"]),
-        ),
-      };
+      return { ...entry, archive, manifest: readManifest(archive) };
     } catch (error) {
       throw new Error(
         `${entry.name}: cannot read package.json from ${entry.file}: ${error.message}`,

@@ -1423,7 +1423,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/{% if 'npm' in targets %}check-npm.mjs{% endif %}":
     "5f460fbe3c18c35f0f9c33dcca545217c0b884b0b3fd05e81826beb2018f1646",
   "template/.github/actions/intentional-release/{% if 'npm' in targets %}npm-packages.mjs{% endif %}":
-    "a28803359dcf0f811366eec11b315f3a622d0adcc537551313f1f6ac02e3ef91",
+    "e80d15d0a658b87e3b786d1b1cf5be7849f18a872803b6899f3dcad4e7c8e2e0",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.mjs{% endif %}":
     "efbba198d7a18fc545030cee905c0bb557bcd4b4bd001a8e98f68bb42d9e1dbe",
   "schemas/release-model.schema.yml":

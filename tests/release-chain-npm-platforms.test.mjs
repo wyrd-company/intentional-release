@@ -481,6 +481,34 @@ for (const [field, values] of Object.entries({
   });
 }
 
+test("a platform package can give its os, cpu and libc as strings", () => {
+  const directory = mkdtempSync(join(scratch, "string-fields-"));
+  cpSync(prepared, directory, { recursive: true });
+  editPackage(join(directory, "npm"), "linux-x64", (manifest) => {
+    manifest.os = "linux";
+    manifest.cpu = "x64";
+  });
+  success(
+    bash(packCheck.run, {
+      STAGED: directory,
+      NPM_BUILDS_TARGET: packCheck.env.NPM_BUILDS_TARGET,
+    }),
+  );
+
+  // The runner uses glibc, so npm and pnpm leave the musl package out.
+  const log = success(
+    runSmoke((tarballs) => {
+      cpSync(join(directory, "npm"), tarballs, { recursive: true });
+      editPackage(tarballs, "linux-arm64", (manifest) => {
+        manifest.os = "linux";
+        manifest.cpu = "x64";
+        manifest.libc = "musl";
+      });
+    }),
+  );
+  assert.doesNotMatch(log, /missing platform package/);
+});
+
 test("smoke check refuses a missing platform package", () => {
   smokeFailure(
     runSmoke((tarballs) =>
