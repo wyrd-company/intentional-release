@@ -2568,9 +2568,7 @@ test("omits the floating major tag on 0.y.z releases and includes it from 1.0.0 
   });
   const oneXDescription = stableRepo.describeRelease(oneX.outputs.release);
   assert.equal(oneXDescription.status, 0, oneXDescription.stderr);
-  assert.deepEqual(JSON.parse(oneXDescription.outputs.targets), [
-    actionTarget,
-  ]);
+  assert.deepEqual(JSON.parse(oneXDescription.outputs.targets), [actionTarget]);
 
   // Verify release-targets.jq directly across 0.y.z, prerelease, and >=1.0.0 boundaries.
   const checkout = repo.checkout();
@@ -2600,7 +2598,10 @@ test("omits the floating major tag on 0.y.z releases and includes it from 1.0.0 
   assert.equal(selectMajorTag("1.0.0-beta.1", "v1.0.0-beta.1"), null);
   assert.equal(selectMajorTag("1.0.0", "1.0.0"), "1");
   assert.equal(selectMajorTag("1.0.0", "v1.0.0"), "v1");
-  assert.equal(selectMajorTag("1.0.0+build.1", "app-docs@1.0.0+build.1"), "app-docs@1");
+  assert.equal(
+    selectMajorTag("1.0.0+build.1", "app-docs@1.0.0+build.1"),
+    "app-docs@1",
+  );
   assert.equal(selectMajorTag("2.3.1", "v2.3.1"), "v2");
 });
 
