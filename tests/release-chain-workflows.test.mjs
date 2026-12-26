@@ -1475,7 +1475,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/download.sh":
     "d1997e4e0e5d45c66bb3f7168af73eeb4b2323008287b4af2025fbbfc3663501",
   "template/.github/actions/intentional-release/release-targets.jq":
-    "2b9c88a6335c1841973f37b25900fde7bae89cd831c0e4f3fbfa8734c4319af7",
+    "12575bbbdebcc306b2661054b028dc678d68812a8bdf13f32f4a2e12fd6f83d1",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}arch.Dockerfile{% endif %}":
     "1c7bbe60f97f11e77115a73c3f8f3c3d500b77e2c510d9300aa8469ad29ab770",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}aur.sh{% endif %}":
@@ -2509,6 +2509,100 @@ exec "$INTENTIONAL_BIN" "$@"
   const description = repo.describeRelease(cut.outputs.release);
   assert.equal(description.status, 0, description.stderr);
   assert.deepEqual(JSON.parse(description.outputs.targets), []);
+});
+
+test("omits the floating major tag on 0.y.z releases and includes it from 1.0.0 onward", () => {
+  const repo = repository({
+    targets: [actionTarget],
+    githubActionUnit: "app-docs",
+    hooks: [`page publish-docs.yml app-docs follows=${actionTarget}`],
+    workflows: { "publish-docs.yml": callable },
+  });
+
+  // 0.1.0 -> 0.1.1 carries no major stability guarantee, so no floating major tag.
+  repo.change("app-docs", "patch", "Update docs before 1.0.");
+  const preOne = repo.cut("direct");
+  assert.equal(preOne.status, 0, preOne.stdout + preOne.stderr);
+  assert.equal(preOne.outputs.release, "app-docs@0.1.1");
+  const preOnePlan = releasePlan(preOne.outputs);
+  assert.deepEqual(preOnePlan.targets, {});
+  assert.deepEqual(Object.keys(preOnePlan.workflows), [
+    "built",
+    "ran:page",
+    "announced",
+  ]);
+  assert.deepEqual(preOnePlan.hooks, {
+    page: { release_unit: "app-docs", follows: [] },
+  });
+  const preOneDescription = repo.describeRelease(preOne.outputs.release);
+  assert.equal(preOneDescription.status, 0, preOneDescription.stderr);
+  assert.deepEqual(JSON.parse(preOneDescription.outputs.targets), []);
+
+  // A >=1.0.0 release establishes a major stability guarantee and moves the floating major tag.
+  const stableRepo = repository({
+    targets: [actionTarget],
+    githubActionUnit: "app",
+    hooks: [`page publish-docs.yml app follows=${actionTarget}`],
+    workflows: { "publish-docs.yml": callable },
+  });
+  stableRepo.change("app", "patch", "Release stable action.");
+  const oneX = stableRepo.cut("direct");
+  assert.equal(oneX.status, 0, oneX.stdout + oneX.stderr);
+  assert.equal(oneX.outputs.release, "1.0.1");
+  const oneXPlan = releasePlan(oneX.outputs);
+  assert.deepEqual(oneXPlan.targets, {
+    [actionTarget]: {
+      kind: actionTarget,
+      release_unit: "app",
+      follows: [],
+      consumer_path: { tag: "1" },
+    },
+  });
+  assert.equal(oneXPlan.workflows[`smoked:${actionTarget}`], "smoke.yml");
+  assert.equal(
+    oneXPlan.workflows[`published:${actionTarget}`],
+    "publish-github-action-major-tag.yml",
+  );
+  assert.deepEqual(oneXPlan.hooks, {
+    page: { release_unit: "app", follows: [actionTarget] },
+  });
+  const oneXDescription = stableRepo.describeRelease(oneX.outputs.release);
+  assert.equal(oneXDescription.status, 0, oneXDescription.stderr);
+  assert.deepEqual(JSON.parse(oneXDescription.outputs.targets), [actionTarget]);
+
+  // Verify release-targets.jq directly across 0.y.z, prerelease, and >=1.0.0 boundaries.
+  const checkout = repo.checkout();
+  const selectMajorTag = (version, tag) => {
+    const result = run(
+      "jq",
+      [
+        "-L",
+        join(checkout, ".github/actions/intentional-release"),
+        "--arg",
+        "version",
+        version,
+        "--arg",
+        "tag",
+        tag,
+        'include "release-targets"; release_targets([{id: "app-docs", version: $version, tag: $tag}])["github-action-major-tag"].consumer_path.tag // null',
+        join(checkout, ".github/intentional/plan.json"),
+      ],
+      { cwd: checkout },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(selectMajorTag("0.0.1", "0.0.1"), null);
+  assert.equal(selectMajorTag("0.5.2", "v0.5.2"), null);
+  assert.equal(selectMajorTag("0.5.2+build.1", "app-docs@0.5.2+build.1"), null);
+  assert.equal(selectMajorTag("1.0.0-beta.1", "v1.0.0-beta.1"), null);
+  assert.equal(selectMajorTag("1.0.0", "1.0.0"), "1");
+  assert.equal(selectMajorTag("1.0.0", "v1.0.0"), "v1");
+  assert.equal(
+    selectMajorTag("1.0.0+build.1", "app-docs@1.0.0+build.1"),
+    "app-docs@1",
+  );
+  assert.equal(selectMajorTag("2.3.1", "v2.3.1"), "v2");
 });
 
 test("a GitHub workflow permission refusal identifies the after-apply edit on both cut routes", () => {

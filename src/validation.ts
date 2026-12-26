@@ -91,9 +91,12 @@ function validatePlanCrossFields(
         return `Target ${name} references unknown release unit ${target.release_unit}.`;
       }
       const [core] = unit.version.split("+");
+      const major = Number(core.split(".")[0]);
       const position = unit.tag.lastIndexOf(unit.version);
       if (
         core.includes("-") ||
+        !Number.isInteger(major) ||
+        major < 1 ||
         position < 0 ||
         target.consumer_path.tag !==
           unit.tag.slice(0, position) + unit.version.split(".")[0]

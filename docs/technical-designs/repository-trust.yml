@@ -8,7 +8,6 @@ relationships:
     - adopt-a-repository
     - approve-production
     - intentional-github-app
-    - release-authority
     - dispatch
     - release-hook
     - release-pull-request
@@ -34,7 +33,7 @@ relationships:
     - forged-webhook-reaches-the-service
     - button-pressed-without-write-access
 objective: >-
-  Define the trust boundaries of Intentional Release: what the standalone chain trusts with workflow tokens and GitHub environment reviewers when no service is used, how a private repository on the service-approval path registers with the approval service, how the service restricts installations by account allowlist, how it authenticates workflow OIDC calls and GitHub webhooks, who may approve or abandon a release, how registry trusted publishing and build provenance isolate OIDC tokens, and how an owner sets up an optional release authority App.
+  Define the trust boundaries of Intentional Release: what the standalone chain trusts with workflow tokens and GitHub environment reviewers when no service is used, how a private repository on the service-approval path registers with the approval service, how the service restricts installations by account allowlist, how it authenticates workflow OIDC calls and GitHub webhooks, who may approve or abandon a release, and how registry trusted publishing and build provenance isolate OIDC tokens.
 background:
   current-design: >-
     The standalone chain runs each release with GitHub Actions workflow tokens (`GITHUB_TOKEN`) scoped job by job, with no external service. Public repositories and private repositories on GitHub Enterprise Cloud enforce approval natively through GitHub environment required reviewers. Private repositories on GitHub Free, Pro and Team plans opt into the Intentional Release approval service at `https://release.intentional.foo`.
@@ -112,7 +111,3 @@ proposed-design:
     Workflows push repository refs with `GITHUB_TOKEN`, granting `contents: write` only to the jobs that push: `version.yml`'s `cut` job (version commit, release tags, cut record, in-flight mark, `intentional-release/next`, candidate marker), `version.yml`'s `start` job (cut record deletion), `release.yml`'s `claim` job (`refs/intentional-release/claim/<sha>`), `promote.yml`'s `claim` job (`refs/intentional-release/promote/<sha>`), the GitHub Action floating major-tag publish job (moving the major tag), and `end` / `abandon.yml` (deleting the in-flight mark, claim ref and promote ref).
 
     GitHub allows `GITHUB_TOKEN` to create or move a tag onto a commit only while some existing branch tip holds the same `.github/workflows/` tree (`github-token-tags-need-a-matching-branch-tip`). The in-flight mark `intentional-release/in-flight` stays a branch pointing at the tagged commit for the entire release—including while waiting for approval on either path and while `promote.yml` runs—so the floating major tag can move after approval even if `.github/workflows/` changed on the default branch meanwhile. On the release pull request route, `intentional-release/candidate` provides the matching branch tip for the initial tagging push. The cut record, claim ref and promote ref are custom refs under `refs/intentional-release/` pointing to parentless empty-tree commits, outside branch protection rules and rulesets.
-  release-authority: >-
-    A release authority is an optional GitHub App an owner configures outside the interview to push version commits and tags, open release pull requests, and move a GitHub Action's floating major tag in place of `GITHUB_TOKEN`. The interview asks nothing about it, and the template renders `GITHUB_TOKEN` pushes. An owner who wants a release authority provides their own App with Contents write (and Pull requests write on the release pull request route) and edits the `cut` and major-tag publish jobs to mint its installation token, which Toha merges across template updates.
-  owner-provided-app: >-
-    An owner who provides a release authority App chooses where its private key lives: a sign-only key in Azure Key Vault signed via `azure-key-vault-github-app-token` so the key never reaches a runner, or an Actions secret read on the runner to mint an installation token.
