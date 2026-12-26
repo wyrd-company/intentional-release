@@ -280,6 +280,11 @@ describe("GHCR container image publish target", () => {
     assert.equal(steps[loginIndex].if, steps[attestIndex].if);
     assert.equal(steps[loginIndex].env.GH_TOKEN, "${{ github.token }}");
     assert.match(steps[loginIndex].run, /docker login ghcr\.io/);
+    assert.equal(
+      steps[attestIndex].with["create-storage-record"],
+      false,
+      "opts out of org artifact-metadata storage records to avoid warnings",
+    );
   });
 
   test("smoke.yml downloads, verifies, and reads the staged GHCR descriptor end to end", () => {

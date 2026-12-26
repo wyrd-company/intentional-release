@@ -235,6 +235,7 @@ describe("Dev Container Feature publish target", () => {
         "subject-name": `\${{ steps.devcontainer-feature-subject.outputs.${name} }}`,
         "subject-digest": `\${{ steps.devcontainer-feature-subject.outputs.${digest} }}`,
         "push-to-registry": true,
+        "create-storage-record": false,
       })),
     );
     const login = stepNamed(

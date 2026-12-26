@@ -663,7 +663,8 @@ jobs:
         with:{% raw %}
           subject-name: ${{ steps.ghcr-subject.outputs.name }}
           subject-digest: ${{ steps.ghcr-subject.outputs.digest }}
-          push-to-registry: true{% endraw %}
+          push-to-registry: true
+          create-storage-record: false{% endraw %}
 {%- endif %}
 {%- if 'devcontainer-feature' in targets %}
       - id: devcontainer-feature-subject
@@ -701,12 +702,14 @@ jobs:
         with:{% raw %}
           subject-name: ${{ steps.devcontainer-feature-subject.outputs.feature }}
           subject-digest: ${{ steps.devcontainer-feature-subject.outputs.digest }}
-          push-to-registry: true{% endraw %}
+          push-to-registry: true
+          create-storage-record: false{% endraw %}
       - name: Attest the Dev Container collection metadata's build provenance
         if: steps.devcontainer-feature-subject.outputs.digest != ''
         uses: actions/attest-build-provenance@{{ actions["attest-build-provenance"] }}
         with:{% raw %}
           subject-name: ${{ steps.devcontainer-feature-subject.outputs.collection }}
           subject-digest: ${{ steps.devcontainer-feature-subject.outputs.collection-digest }}
-          push-to-registry: true{% endraw %}
+          push-to-registry: true
+          create-storage-record: false{% endraw %}
 {%- endif %}
