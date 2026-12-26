@@ -571,10 +571,8 @@ jobs:
   });
 
   test("selects the smoke files from the targets of the release being tested", () => {
-    // The GitHub Release and the formula carry different release units, and
-    // the formula downloads from the GitHub Release.
     const rendered = renderStandalone(["github-release", "homebrew"], {
-      homebrew_unit: "intentional-docs",
+      homebrew_unit: "intentional",
       homebrew_from_release: true,
     });
     const smoke = workflowOf(rendered, "smoke.yml");
@@ -604,12 +602,10 @@ jobs:
           .map((line) => line.split("=")),
       );
     };
-    // A release of the formula's unit alone stages the formula, and the
-    // formula installs archives an earlier release published.
     assert.deepEqual(selected(["homebrew"]), {
       target: "homebrew",
       kind: "homebrew",
-      version: "0.4.0",
+      version: "1.2.0",
       files: '["intentional.rb"]',
       archives: "false",
     });

@@ -5221,6 +5221,14 @@ describe("build.yml's packages", () => {
       ({ name }) => name === "Install and test the staged npm tarballs",
     );
     assert.equal(
+      smoke.jobs.download.outputs.target,
+      `\${{ steps.select.outputs.target }}`,
+    );
+    assert.equal(
+      smoke.jobs.download.outputs.kind,
+      `\${{ steps.select.outputs.kind }}`,
+    );
+    assert.equal(
       smoke.jobs.download.outputs["npm-dependencies"],
       `\${{ steps.select.outputs.npm-dependencies }}`,
     );
@@ -5229,6 +5237,25 @@ describe("build.yml's packages", () => {
       `\${{ needs.download.outputs.npm-dependencies }}`,
     );
     assert.equal(smokeStep.env.TARGET, `\${{ needs.download.outputs.target }}`);
+    const publishNpm = readYamlFile(
+      join(cwd, ".github/workflows/publish-npm.yml"),
+    );
+    const publishDownloadFiles = publishNpm.jobs.download.steps.find(
+      ({ id }) => id === "files",
+    );
+    assert.equal(publishDownloadFiles.env.TARGET, `\${{ inputs.target }}`);
+    assert.equal(
+      publishNpm.jobs.download.steps.find(({ uses }) =>
+        uses?.startsWith("actions/upload-artifact@"),
+      ).with.name,
+      `staged-\${{ inputs.target }}-tarballs`,
+    );
+    assert.equal(
+      publishNpm.jobs.publish.steps.find(({ uses }) =>
+        uses?.startsWith("actions/download-artifact@"),
+      ).with.name,
+      `staged-\${{ inputs.target }}-tarballs`,
+    );
     const installed = ok("bash", ["-euo", "pipefail", "-c", smokeStep.run], {
       cwd,
       env: {
@@ -5285,6 +5312,9 @@ describe("build.yml's packages", () => {
           )
           .join(" || "),
       );
+      const create = pack.steps.filter(({ name }) =>
+        name?.startsWith("Create the npm recipe output directory"),
+      );
       const recipe = pack.steps.filter(
         ({ uses }) => uses === "example-org/builds/npm@v1",
       );
@@ -5293,6 +5323,10 @@ describe("build.yml's packages", () => {
       );
       for (const [index, unit] of units.entries()) {
         const version = `\${{ fromJSON(needs.describe.outputs.versions)['${unit}'] }}`;
+        const condition = `contains(fromJSON(needs.describe.outputs.targets), '${npmTargets[index]}')`;
+        assert.equal(create[index].if, condition);
+        assert.equal(recipe[index].if, condition);
+        assert.equal(collect[index].if, condition);
         assert.equal(recipe[index].with["release-unit"], unit);
         assert.equal(recipe[index].with.version, version);
         assert.equal(collect[index].env.VERSION, version);
@@ -5324,6 +5358,14 @@ describe("build.yml's packages", () => {
       if (caller === "release") {
         const listing = pack.steps.find(
           ({ name }) => name === "List the packed packages with their digests",
+        );
+        assert.equal(
+          listing.env.TARGETS,
+          `\${{ needs.describe.outputs.targets }}`,
+        );
+        assert.equal(
+          listing.env.VERSIONS,
+          `\${{ needs.describe.outputs.versions }}`,
         );
         const versions = { intentional: "1.2.3", "intentional-docs": "2.3.4" };
         const files = [

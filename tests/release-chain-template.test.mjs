@@ -429,6 +429,28 @@ describe("release chain template", () => {
     assert.match(question.description, /release-model-stale/);
   });
 
+  test("warns against requiring rehearsal checks when version commits push directly to the default branch", () => {
+    const question = JSON.parse(
+      execFileSync(
+        "yq",
+        [
+          "-o=json",
+          '.interview[] | select(.group == "github_release") | .nodes[] | select(.id == "github_release_rehearsal_paths")',
+          join(template, "template.yml"),
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.match(
+      question.description,
+      /require the rehearsal's checks only when every pull request is rehearsed and the default branch takes version commits through the release pull request/,
+    );
+    assert.match(
+      question.description,
+      /commits versions directly to the default branch, do not require any check in that branch's rules, because GitHub would refuse the version commit/,
+    );
+  });
+
   test("takes each target's release unit from the release model", () => {
     const run = render(
       withModel({ ...intentionalAnswers, npm_unit: "intentional-npm" }),

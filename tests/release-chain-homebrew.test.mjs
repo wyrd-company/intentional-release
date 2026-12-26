@@ -156,6 +156,71 @@ describe("a formula that installs an npm package of its release", () => {
     assert.equal(existsSync(join(target, ".github")), false);
   });
 
+  test("refuses homebrew_from_release with a different unit and passes files-directory conditionally", () => {
+    const mismatch = rendering(
+      {
+        targets: ["github-release", "homebrew"],
+        github_release_unit: "intentional",
+        homebrew_unit: "intentional-docs",
+        homebrew_from_release: true,
+      },
+      render,
+    );
+    assert.equal(mismatch.result.kind, "stop");
+    assert.match(
+      mismatch.result.label,
+      /GitHub Release of another release unit/,
+    );
+    assert.equal(existsSync(join(mismatch.target, ".github")), false);
+
+    // With homebrew_from_release: true, build.yml passes files-directory conditionally.
+    const withRelease = rendering({
+      targets: ["github-release", "homebrew"],
+      github_release_unit: "intentional",
+      homebrew_unit: "intentional",
+      homebrew_from_release: true,
+    });
+    const writeWithRelease = workflow(withRelease, "build").jobs.prepare.steps.find(
+      ({ name }) => name === "Write the Homebrew formula",
+    );
+    assert.equal(
+      writeWithRelease.with["files-directory"],
+      `\${{ contains(fromJSON(env.TARGETS), 'github-release') && format('{0}/github-release', env.STAGED) || '' }}`,
+    );
+    assert.equal(
+      workflow(withRelease, "rehearse").jobs.formula.steps.find(
+        ({ name }) => name === "Write the Homebrew formula",
+      ).with["files-directory"],
+      `\${{ runner.temp }}/staged/github-release`,
+    );
+
+    // Without github-release or with homebrew_from_release: false, files-directory is omitted.
+    for (const overrides of [
+      { targets: ["homebrew"] },
+      {
+        targets: ["github-release", "homebrew"],
+        homebrew_from_release: false,
+      },
+      fromNpm,
+    ]) {
+      const withoutFiles = rendering(overrides);
+      const step = workflow(withoutFiles, "build").jobs.prepare.steps.find(
+        ({ name }) => name === "Write the Homebrew formula",
+      );
+      assert.equal(
+        step.with["files-directory"],
+        undefined,
+        JSON.stringify(overrides),
+      );
+      if (overrides.targets?.includes("github-release") && !overrides.homebrew_from_npm) {
+        const rehearseStep = workflow(withoutFiles, "rehearse").jobs.formula.steps.find(
+          ({ name }) => name === "Write the Homebrew formula",
+        );
+        assert.equal(rehearseStep.with["files-directory"], undefined);
+      }
+    }
+  });
+
   // The smoke script with a stand-in for brew, which reports the formula's
   // URL, names a cache file and refuses to install without it, as an npm
   // without the version would make it.

@@ -512,8 +512,10 @@ jobs:
         with:{% raw %}
           release: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
           version: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ homebrew_unit | tojson | replace('"', "'") }}{% raw %}] }}
-          files-directory: ${{ env.STAGED }}/github-release
           output: ${{ env.STAGED }}/homebrew/{% endraw %}{{ homebrew_formula | split("/") | last }}
+{%- if 'github-release' in targets and homebrew_from_release %}{% raw %}
+          files-directory: ${{ contains(fromJSON(env.TARGETS), 'github-release') && format('{0}/github-release', env.STAGED) || '' }}{% endraw %}
+{%- endif %}
 {%- if homebrew_installs_npm %}{% raw %}
           npm-directory: ${{ runner.temp }}/npm-directory{% endraw %}
 {%- endif %}

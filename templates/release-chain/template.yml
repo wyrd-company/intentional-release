@@ -211,7 +211,7 @@ interview:
         when: github_release_rehearse
         prompt: Name a path pattern whose changes in a pull request rehearse the builds (empty to finish, or none to rehearse every pull request)
         description: >-
-          A pattern of GitHub's paths filter, such as src/** or Cargo.lock, or one that starts with ! to leave paths out. A pull request that changes rehearse.yml, the chain's own actions, or a build, smoke or formula action in this repository rehearses too, whatever your patterns leave out. A pull request that changes none of these paths skips the rehearsal, so a required check from it would never report; require the rehearsal's checks only when every pull request is rehearsed. On the release pull request route, version.yml opens and updates the release pull request with its GITHUB_TOKEN, so GitHub holds its rehearsal until someone with write access selects Approve workflows to run.
+          A pattern of GitHub's paths filter, such as src/** or Cargo.lock, or one that starts with ! to leave paths out. A pull request that changes rehearse.yml, the chain's own actions, or a build, smoke or formula action in this repository rehearses too, whatever your patterns leave out. A pull request that changes none of these paths skips the rehearsal, so a required check from it would never report; require the rehearsal's checks only when every pull request is rehearsed and the default branch takes version commits through the release pull request. When version.yml commits versions directly to the default branch, do not require any check in that branch's rules, because GitHub would refuse the version commit. On the release pull request route, version.yml opens and updates the release pull request with its GITHUB_TOKEN, so GitHub holds its rehearsal until someone with write access selects Approve workflows to run.
         loop:
           min: 0
         default: []
@@ -414,6 +414,9 @@ interview:
           'npm' in targets and homebrew_from_npm and not ('github-release' in targets and homebrew_from_release)
       - id: homebrew_npm_targets
         computed: npm_groups | default([], true) | selectattr(1, 'eq', homebrew_unit) | map('first') | list
+      - flow: stop
+        label: The Homebrew formula installs files from the GitHub Release of another release unit. Start the interview again and choose one release unit for both, so the formula's version is the version of the files it installs.
+        when: "'github-release' in targets and homebrew_from_release and homebrew_unit != github_release_unit"
       - flow: stop
         label: The Homebrew formula installs an npm package of another release unit. Start the interview again and choose one release unit for both, so the formula's version is the version of the package it installs.
         when: homebrew_installs_npm and not homebrew_npm_targets
@@ -1010,7 +1013,11 @@ messages:
     - Have {{ github_release_smoke_recipe }} add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.
     {%- endif %}
     {%- if 'homebrew' in targets %}
+    {%- if 'github-release' in targets and homebrew_from_release %}
     - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version, files-directory and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use release in archive download URLs and version for the formula version; write the formula to output using the files in files-directory.
+    {%- else %}
+    - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use version for the formula version and write the formula to output.
+    {%- endif %}
     {%- if homebrew_installs_npm %}
     - Have {{ homebrew_formula_recipe }} take the input npm-directory, the folder with this release's packed npm tarballs and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity. Write the formula's url as the package's tarball URL on https://registry.npmjs.org, such as https://registry.npmjs.org/@scope/package/-/package-1.2.3.tgz, and take its sha256 from the list, because npm does not have the package yet.
     {%- endif %}

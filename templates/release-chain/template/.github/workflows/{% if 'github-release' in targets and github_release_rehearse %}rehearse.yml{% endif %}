@@ -282,8 +282,10 @@ jobs:
         with:{% raw %}
           release: ${{ needs.version.outputs.tag }}
           version: ${{ needs.version.outputs.formula-version }}
-          files-directory: ${{ runner.temp }}/staged/github-release
           output: ${{ runner.temp }}/homebrew-formula/{% endraw %}{{ homebrew_formula | split("/") | last }}
+{%- if homebrew_from_release %}{% raw %}
+          files-directory: ${{ runner.temp }}/staged/github-release{% endraw %}
+{%- endif %}
       - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
         with:
           name: rehearsal-homebrew-formula{% raw %}
