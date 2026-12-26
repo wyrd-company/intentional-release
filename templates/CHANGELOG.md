@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.5.8
+
+### Features
+
+- Publish Linux packages through an action you choose. The release chain tests staged packages on Debian and Fedora, then waits for your APT, RPM and AUR packages to install before completing the release. The interview now accepts up to 39 release hooks (down from 40), or 38 with a Worker (down from 39).
+
 ## 0.5.7
 
 ### Features
