@@ -1,0 +1,8 @@
+$schema: https://refinery.systems/ontology/principle
+relationships:
+  references:
+    - release-workflow-templates
+    - publish-target
+title: Floating tags track compatibility guarantees
+description: >-
+  Floating tags track a compatibility guarantee, not the leading digit of a version. Under Semantic Versioning 2.0.0, a `0.y.z` release carries no major stability guarantee, so no publish target moves a floating major tag before `1.0.0`. Stable releases from `1.0.0` onward move their floating major tag, and prereleases never move any floating tag.
