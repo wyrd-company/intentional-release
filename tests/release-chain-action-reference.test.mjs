@@ -431,7 +431,7 @@ describe("recipe action answers", () => {
     const anchored = text.match(/regex: &action-reference '([^']*)'\n/);
     assert.ok(anchored, "the build action's pattern is the anchor");
     assert.equal(anchored[1], actionReference);
-    assert.equal(text.match(/regex: \*action-reference\n/g)?.length, 10);
+    assert.equal(text.match(/regex: \*action-reference\n/g)?.length, 11);
   });
 
   test("take and refuse the answers the table lists, each reading back as itself", () => {

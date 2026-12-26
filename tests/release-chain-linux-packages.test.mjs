@@ -366,6 +366,26 @@ test("renders Linux jobs and secret grants on both approval paths", () => {
   }
 });
 
+test("the Linux submit action follows the shared action reference rule", () => {
+  const refused = render({
+    ...withAUR,
+    linux_packages_submit_recipe: "./../outside",
+  });
+  assert.equal(refused.exit, 4);
+  assert.deepEqual(Object.keys(refused.result.errors), [
+    "linux_packages_submit_recipe",
+  ]);
+  const recipe = 'example-org/submit/linux@release/v1"#2';
+  const accepted = applied({
+    ...withAUR,
+    linux_packages_submit_recipe: recipe,
+  });
+  const smoke = workflow(accepted, "smoke").jobs["linux-dry-run"];
+  const publish = workflow(accepted, "publish-linux-packages").jobs.submit;
+  assert.equal(step(smoke, "Dry-run the submit action").uses, recipe);
+  assert.equal(step(publish, "Submit the release files").uses, recipe);
+});
+
 test("the dry run can refuse and the publishing job retries the same submission", () => {
   const { run, execute } = dockerFixture();
   const publisher = workflow(run, "publish-linux-packages").jobs.submit;
