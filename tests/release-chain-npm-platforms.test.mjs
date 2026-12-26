@@ -211,7 +211,7 @@ const changedPackage = (name, edit, message) => {
   editPackage(join(directory, "npm"), name, edit);
   const check = bash(packCheck.run, {
     STAGED: directory,
-    NPM_BUILDS_TARGET: "npm",
+    NPM_BUILDS_TARGET: packCheck.env.NPM_BUILDS_TARGET,
   });
   assert.equal(check.status, 1, check.stdout + check.stderr);
   assert.match(check.stderr, message);
@@ -346,6 +346,19 @@ test("pack check refuses a program for another processor", () => {
   );
 });
 
+test("pack check says that a universal macOS program is for more than one processor", () => {
+  changedPackage(
+    "darwin-arm64",
+    (_, folder) => {
+      const universal = Buffer.alloc(64);
+      universal.writeUInt32BE(0xcafebabe);
+      universal.writeUInt32BE(2, 4);
+      writeFileSync(join(folder, "program"), universal);
+    },
+    /darwin-arm64: package\/program is built for more than one processor, but cpu names arm64/,
+  );
+});
+
 test("pack check refuses a program without an executable bit", () => {
   changedPackage(
     "darwin-arm64",
@@ -378,7 +391,7 @@ function installTools() {
   toolsReady = true;
 }
 
-function runSmoke(change, planChange) {
+function runSmoke(change, planChange, more) {
   installTools();
   const caseRunner = mkdtempSync(join(scratch, "platform-smoke-"));
   symlinkSync(
@@ -404,6 +417,7 @@ function runSmoke(change, planChange) {
     return bash(smoke.run, {
       RUNNER_TEMP: caseRunner,
       INTENTIONAL_RELEASE_FILES: join(prepared, "github-release"),
+      ...more,
     });
   } finally {
     if (planChange) writeFileSync(planPath, original);
@@ -552,6 +566,28 @@ console.log("Installer used the staged GitHub Release files");
   );
 });
 
+test("smoke test takes a package that asks for provenance, which only the publish job can give", () => {
+  success(
+    runSmoke(
+      (tarballs) =>
+        editPackage(tarballs, "launcher", (manifest) => {
+          delete manifest.optionalDependencies;
+          delete manifest.bin;
+          manifest.publishConfig = { provenance: true };
+        }),
+      (target) => {
+        target.consumer_path.packages = [launcher];
+      },
+      // npm looks for the job's OIDC token only in GitHub Actions.
+      {
+        GITHUB_ACTIONS: "true",
+        ACTIONS_ID_TOKEN_REQUEST_URL: undefined,
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: undefined,
+      },
+    ),
+  );
+});
+
 const stagedManifest = () =>
   JSON.stringify({
     targets: Object.fromEntries(
@@ -613,9 +649,14 @@ test("the rendered jobs stage, install with both clients and publish a launcher 
   const tested = success(bash(smoke.run));
   assert.match(tested, /Done .* using pnpm v12\.30\.1/);
   assert.deepEqual(
-    readFileSync(join(runner, "npm-tested/0.txt"), "utf8").trim().split("\n"),
+    readFileSync(join(runner, "npm-tested/npm-0.txt"), "utf8")
+      .trim()
+      .split("\n"),
     [platforms[0]],
   );
+  // The report of another target whose name starts with this one's, which the
+  // pattern the job gathers artifacts by also matches.
+  writeFileSync(join(runner, "npm-tested/npm-docs-0.txt"), "");
   const coverage = success(
     bash(
       named(
@@ -649,7 +690,8 @@ test("the rendered jobs stage, install with both clients and publish a launcher 
       jobs["publish-npm"].served,
       "Check that npm serves the staged tarballs",
     );
-    assert.equal(String(publish.env.WAIT_SECONDS), "600");
+    assert.equal(publish.env.WAIT_SECONDS, 600);
+    assert.equal(publish.env.POLL_SECONDS, 5);
     const delayed = await npmFixtureCall(publish, registry, {
       WAIT_SECONDS: "1",
     });

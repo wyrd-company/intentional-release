@@ -54,7 +54,8 @@ fi
 
 target="${TARGET:-npm}"
 mkdir -p "$runner_files/npm-tested"
-tested_file="$runner_files/npm-tested/${NPM_SMOKE_INDEX:-0}.txt"
+# npm-coverage gathers the reports of several targets into one folder.
+tested_file="$runner_files/npm-tested/$target-${NPM_SMOKE_INDEX:-0}.txt"
 : >"$tested_file"
 helper="$(native "$PWD/.github/actions/intentional-release/download/smoke-npm.mjs")"
 packages="$(node "$helper" list "$(native "$runner_files/staged")" "$target" "$VERSION")"
@@ -111,7 +112,9 @@ fi
 registry="http://127.0.0.1:$(cat "$stand_in/port")"
 
 # The stand-in accepts only this job's throwaway token and all uploads go to
-# loopback, including packages whose manifest has its own publish registry.
+# loopback, including packages whose manifest has its own publish registry. A
+# manifest can also ask for provenance, which needs an OIDC token this job does
+# not have.
 token="$(curl --silent --show-error --fail --request PUT --header 'Content-Type: application/json' \
   --data '{"name":"smoke","password":"local-smoke-test","email":"smoke@example.invalid"}' \
   "$registry/-/user/org.couchdb.user:smoke" | jq -er '.token')"
@@ -120,7 +123,7 @@ while IFS=$'\t' read -r package file; do
   if [[ "$package" == @*/* ]]; then
     printf '%s:registry=%s\n' "${package%%/*}" "$registry" >>"$work/npmrc"
   fi
-  npm publish --registry "$registry" --tag smoke --ignore-scripts "$(native "$runner_files/staged/$file")"
+  npm publish --registry "$registry" --tag smoke --ignore-scripts --provenance=false "$(native "$runner_files/staged/$file")"
 done < <(jq -r --arg target "$target" 'sort_by(.target == $target) | .[] | [.name, .file] | @tsv' <<<"$packages")
 
 client_folder() {

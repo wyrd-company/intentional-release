@@ -555,6 +555,7 @@ printf '%s' 4873 >"$POSIX_RUNNER/\${3#D:/a/_temp/}/port"
     "--tag",
     "smoke",
     "--ignore-scripts",
+    "--provenance=false",
     `D:/a/_temp/staged/${file}`,
   ]);
   for (const { args, user, global, cache } of calls) {

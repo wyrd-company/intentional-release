@@ -104,6 +104,14 @@ function programHeader(bytes) {
         `Mach-O CPU type ${machine}`,
     };
   }
+  // A universal macOS program. Java class files start with the same magic,
+  // followed by a version of 45 or more where this has its processor count.
+  if (
+    [0xcafebabe, 0xcafebabf].includes(magic) &&
+    bytes.readUInt32BE(4) < 45
+  ) {
+    return { os: "darwin", cpu: "more than one processor" };
+  }
   if (bytes.length >= 64 && bytes.readUInt16BE(0) === 0x4d5a) {
     const header = bytes.readUInt32LE(60);
     if (

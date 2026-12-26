@@ -1421,7 +1421,7 @@ const mintsToken = (workflow, job) => {
 // CLI changes none of them.
 const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/{% if 'npm' in targets %}check-npm.mjs{% endif %}":
-    "4219da7e7b903ba246cb7863f1a7d288c5222b6c32751493936d7ba5a6842902",
+    "5f460fbe3c18c35f0f9c33dcca545217c0b884b0b3fd05e81826beb2018f1646",
   "template/.github/actions/intentional-release/{% if 'npm' in targets %}npm-packages.mjs{% endif %}":
     "a28803359dcf0f811366eec11b315f3a622d0adcc537551313f1f6ac02e3ef91",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.mjs{% endif %}":
@@ -1535,7 +1535,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
     "2a62dcce3e97b30677309676fec8314c9b6843f030af856273eca1fbd91eab17",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
-    "fa38f42f6b9a280a8fc3551988e3c7690e2f281e6aa9134fda14fbf56b3caef0",
+    "1d54d920612d9d709853eaf9d117636ad39f62e5e7d2ffdacd52287ceffb77d7",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "a0ec6f19bfe9c602086253c5f3b54b8c5d0110332bcf17c40c00069501ebdbea",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
@@ -1553,7 +1553,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
     "89a1c1fc58efd76b75da33739e4409d60657e41c1be3f598d65a388949b5623e",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "17b431daf1d3d6cba16f1c39df875e3a7c5d4219cb583e70ab8149da75a4912d",
+    "afa02607ac993e49a44662f93ed2f8eb53b24e441f6e90a4efc6c853740250c7",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/build.mjs":
     "24ee6b7228249c3b660eeef6aa1025557e1b1225334f9b3f0201be4b848bf48c",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/check.mjs":
