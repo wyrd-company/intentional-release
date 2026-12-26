@@ -104,7 +104,7 @@ jobs:
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}{{ ready }}{% raw %} &&
       {% endraw %}fromJSON(inputs.plan).targets[{{ name | tojson | replace('"', "'") }}].kind == {{ kind | tojson | replace('"', "'") }}
     permissions:
-{%- if kind == "crates-io" %}
+{%- if kind in ["crates-io", "linux-packages"] %}
       contents: read
 {%- else %}
       contents: write
@@ -136,6 +136,11 @@ jobs:
 {%- else %}{% raw %}
       FORMULAE_PUBLISH_KEY: ${{ secrets.FORMULAE_PUBLISH_KEY }}{% endraw %}
 {%- endif %}
+{%- elif kind == "linux-packages" and linux_submit_secrets %}
+    secrets:
+{%- for secret in linux_submit_secrets %}
+      {{ secret }}: {{ "${{ secrets." ~ secret ~ " }}" }}
+{%- endfor %}
 {%- endif %}
 {%- endfor %}
 

@@ -12,6 +12,10 @@ def release_targets($units):
           | if $position == null then error("version tag does not contain the version: " + $unit.tag)
             else .value.consumer_path.tag = ($unit.tag[:$position] + ($unit.version | split(".")[0]))
             end
+{%- if 'linux-packages' in targets %}
+        elif .value.kind == "linux-packages" then
+          select($unit.version | split("+")[0] | contains("-") | not)
+{%- endif %}
         else .
         end
     );

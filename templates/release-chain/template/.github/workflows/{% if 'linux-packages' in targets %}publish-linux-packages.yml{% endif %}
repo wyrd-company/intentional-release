@@ -1,0 +1,155 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+name: Publish Linux packages
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: The release's version tag, at which the release's run runs.
+        required: true
+        type: string
+      staged:
+        description: The files build.yml staged and their SHA-256 digests.
+        required: true
+        type: string
+{%- if linux_submit_secrets %}
+    secrets:
+{%- for secret in linux_submit_secrets %}
+      {{ secret }}:
+        description: Credential for the Linux package submit action.
+        required: true
+{%- endfor %}
+{%- endif %}
+
+permissions: {}
+
+jobs:
+  download:
+    name: Download and verify the release files
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:{% raw %}
+      version: ${{ steps.files.outputs.version }}
+      staging-tag: ${{ steps.describe.outputs.staging-tag }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      consumer-path: ${{ steps.plan.outputs.consumer-path }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - id: plan
+        name: Read the Linux packages plan
+        run: bash .github/actions/intentional-release/linux-packages/plan.sh
+      - id: files
+        name: Download the public release files
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          TARGETS: ${{ steps.describe.outputs.targets }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: |
+          jq -e 'index("linux-packages") != null' <<<"$TARGETS" >/dev/null
+          unit="$(jq -er '.targets["linux-packages"].release_unit' .github/intentional/plan.json)"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+          bash .github/actions/intentional-release/publish/download.sh --archives "$TAG" "$RUNNER_TEMP/staged"
+          bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/staged"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-linux-packages
+          path: ${{ runner.temp }}/staged/github-release/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true{% endraw %}
+
+{%- macro release_files() %}
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: staged-linux-packages
+          path: ${{ runner.temp }}/staged/github-release{% endraw %}
+{%- endmacro %}
+
+  submit:
+    name: Submit and wait for the downloads
+    needs: download
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:{{ release_files() }}
+{%- if linux_submit_secrets %}
+      - name: Check the submit action's secrets
+        env:
+{%- for secret in linux_submit_secrets %}
+          MISSING_{{ secret }}: {{ "${{ secrets." ~ secret ~ " == '' }}" }}
+{%- endfor %}
+        run: |
+          missing=0
+{%- for secret in linux_submit_secrets %}
+          if [[ "$MISSING_{{ secret }}" == true ]]; then
+            echo "::error::Linux package submit secret {{ secret }} is empty."
+            missing=1
+          fi
+{%- endfor %}
+          exit "$missing"
+{%- endif %}
+      - name: Submit the release files
+        uses: {{ linux_packages_submit_recipe | tojson }}
+{%- if linux_submit_secrets %}
+        env:
+{%- for secret in linux_submit_secrets %}
+          {{ secret }}: {{ "${{ secrets." ~ secret ~ " }}" }}
+{%- endfor %}
+{%- endif %}
+        with:{% raw %}
+          version: ${{ needs.download.outputs.version }}
+          release: ${{ needs.download.outputs.staging-tag }}
+          files-directory: ${{ runner.temp }}/staged/github-release
+          consumer-path: ${{ needs.download.outputs.consumer-path }}{% endraw %}
+          dry-run: "false"
+      - name: Wait until the repositories serve the release
+        env:{% raw %}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+        run: bash .github/actions/intentional-release/linux-packages/wait.sh "$VERSION" "$RUNNER_TEMP/staged/github-release"
+
+  served:{% raw %}
+    name: Install and upgrade published Linux packages (${{ matrix.format }}, ${{ matrix.architecture }})
+    needs: [download, submit]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.download.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:{{ release_files() }}
+      - name: Install from the package repository
+        env:{% raw %}
+          FORMAT: ${{ matrix.format }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          COMMANDS: {{ linux_packages | tojson | tojson }}
+        run: bash .github/actions/intentional-release/linux-packages/install.sh served "$FORMAT" "$ARCHITECTURE" "$VERSION" "$RUNNER_TEMP/staged/github-release" "$COMMANDS"
+{%- if linux_aur_names %}
+
+  served-aur:
+    name: Install published AUR packages
+    needs: [download, submit]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:{{ release_files() }}
+      - name: Build and install from the AUR
+        env:{% raw %}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          COMMANDS: {{ linux_packages_aur | tojson | tojson }}
+        run: bash .github/actions/intentional-release/linux-packages/served-aur.sh "$VERSION" "$RUNNER_TEMP/staged/github-release" "$COMMANDS"
+{%- endif %}

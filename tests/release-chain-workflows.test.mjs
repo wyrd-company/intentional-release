@@ -105,6 +105,7 @@ const everyStandaloneTarget = [
   "github-action-major-tag",
   "ghcr",
   "devcontainer-feature",
+  "linux-packages",
 ];
 
 // The answers of the targets on GHCR, both of which follow npm, so that
@@ -124,7 +125,19 @@ const ghcrAnswers = {
 // would, and the stand-in workflow its release hooks call.
 const renderIntentional = (answers = intentionalAnswers, options) => {
   const rendered = applied(
-    { release_model: intentionalModel, ...answers },
+    {
+      release_model: intentionalModel,
+      ...(answers.targets?.includes("linux-packages") && {
+        linux_packages: ["intentional intentional --version"],
+        linux_packages_apt_source: "https://repo.example.com/apt stable main",
+        linux_packages_apt_key: "https://repo.example.com/pubkey.asc",
+        linux_packages_rpm_repository: "https://repo.example.com/packages.repo",
+        linux_packages_aur: ["intentional-bin intentional --version"],
+        linux_packages_submit_recipe: "./.github/actions/submit-packages",
+        linux_packages_secrets: "LINUX_PUBLISHER_KEY",
+      }),
+      ...answers,
+    },
     options,
   );
   // The files the template wrote, apart from the repository's own beside
@@ -217,7 +230,7 @@ describe("the rendered workflows", () => {
   });
 
   test("pass ShellCheck for every rendered release action shell script", () => {
-    const { target } = renderIntentional();
+    const { target } = renderedEveryWorkflow();
     const scripts = filesIn(target).filter(
       (path) =>
         path.startsWith(".github/actions/intentional-release/") &&
@@ -234,7 +247,6 @@ describe("the rendered workflows", () => {
       "cut/cut.sh",
       "cut/hooks.sh",
       "stage/index.mjs",
-      "release-targets.jq",
       "describe/describe.sh",
     ]) {
       assert.equal(
@@ -1268,6 +1280,7 @@ test("every workflow the template renders is read", () => {
     "publish-github-action-major-tag.yml",
     "publish-github-release.yml",
     "publish-homebrew.yml",
+    "publish-linux-packages.yml",
     "publish-npm.yml",
     "rehearse.yml",
     "release-contents.yml",
@@ -1296,6 +1309,7 @@ describe("the secrets the rendered workflows pass", () => {
       inherit: [],
       named: {
         "release.yml publish-homebrew": ["FORMULAE_PUBLISH_KEY"],
+        "release.yml publish-linux-packages": ["LINUX_PUBLISHER_KEY"],
         "release.yml hook-product-page": ["DOCS_PUBLISHER_KEY"],
         "release.yml announce": ["INTENTIONAL_ANNOUNCEMENT_SECRET"],
       },
@@ -1312,6 +1326,7 @@ describe("the secrets the rendered workflows pass", () => {
       inherit: [],
       named: {
         "promote.yml publish-homebrew": ["FORMULAE_PUBLISH_KEY"],
+        "promote.yml publish-linux-packages": ["LINUX_PUBLISHER_KEY"],
         "promote.yml hook-product-page": ["DOCS_PUBLISHER_KEY"],
         "promote.yml announce": ["INTENTIONAL_ANNOUNCEMENT_SECRET"],
       },
@@ -1362,6 +1377,7 @@ describe("the secrets the rendered workflows pass", () => {
         inherit: [],
         named: {
           "release.yml publish-homebrew": ["FORMULAE_PUBLISH_KEY"],
+          "release.yml publish-linux-packages": ["LINUX_PUBLISHER_KEY"],
           "release.yml announce": ["INTENTIONAL_ANNOUNCEMENT_SECRET"],
         },
       },
@@ -1429,7 +1445,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "85fd806181ea7501789fc07dfc29776297c294e332b2191cfc907de6206e5e99",
+    "1be777eef60b26ed8e83e5c5a1bbdb7ce28852c6f3d4248d4823118ed918a9f9",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1459,7 +1475,33 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/download.sh":
     "d1997e4e0e5d45c66bb3f7168af73eeb4b2323008287b4af2025fbbfc3663501",
   "template/.github/actions/intentional-release/release-targets.jq":
-    "fdf5ed18b6b34e521ad80b64ddcd1d7f5b3e7057fcf628db2628943ad8613d4f",
+    "2b9c88a6335c1841973f37b25900fde7bae89cd831c0e4f3fbfa8734c4319af7",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}arch.Dockerfile{% endif %}":
+    "1c7bbe60f97f11e77115a73c3f8f3c3d500b77e2c510d9300aa8469ad29ab770",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}aur.sh{% endif %}":
+    "6ef407f58cb2992e7142e7e7f580dcc0aa2e62a96db7a7c70320b48088b474b9",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}debian.Dockerfile{% endif %}":
+    "262291853902404720413834b73d06b56b4377bcabdf3fe1cacf99bce735f16e",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}download-in-system.sh{% endif %}":
+    "6187df127cadbe7841632f58043590a12d9a2869f2dcdb7650bfdc1a6d602628",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}fedora.Dockerfile{% endif %}":
+    "5bbca0cea9b0d5fab078a15f363e0653f77311e97f06cd095d1b45bd3dd1c370",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}install-in-system.sh{% endif %}":
+    "8f9e1299c1fca942e962fbc41d8ad58d39b5bbe952af32ba87b16272665df9e0",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}install.sh{% endif %}":
+    "0fcb7a09b680af0d71a02dc95632ed9d2514a7d4d407a1a844ce7dfe77509cf6",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}package.sh{% endif %}":
+    "0456f74049522495151fd48297e0a05433e7859b32b169eceedd2f26bc61aeb9",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}plan.sh{% endif %}":
+    "4fa89e801ccd5be4db9f0aaf08d9f5607655884c2df3542f81475b83a58f4898",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}repository.sh{% endif %}":
+    "886e2337a6f422132e32a7723826447166e23c31168c7992b26344ec17f50889",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}served-aur.sh{% endif %}":
+    "7e02828b81d8e3db935829d876c3638e851567b26bdb173aff5425d0e0a327d5",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}system.sh{% endif %}":
+    "dbd94e4e2374264201f1973d38cd9fabd60912aa6f88db2be94cc6661e2216ae",
+  "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}wait.sh{% endif %}":
+    "572bb04da5175cf4e72f72071fb10cdd77b5695d1e689218eb2a862dfecc8994",
   "template/.github/actions/intentional-release/stage/action.yml":
     "468216983dbc8c686756646f3a7f5ff16c0fb5b7537378954dd753082274701f",
   "template/.github/actions/intentional-release/stage/index.mjs":
@@ -1499,11 +1541,11 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/intentional/plan.json":
-    "727647eb2b42ec06dc99261166eab4ebdaf40fc9f062bbc9d79a5c9961c590fa",
+    "fd243620060ba910e0126b03d660007fd06c71909bd7ab1017ad231739d51675",
   "template/.github/intentional/renovate.json":
     "a6d265fec950dfa1ab0198c358a77ff4fb13d25e5c36341dfc0a387f87ac04a7",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "d4ec4d23707279bbc489e72d1e5bb0dfc40884bf606f601fe5b9488c3da64ebc",
+    "c9ef6f64fd59ecc6f7f0ac7ebafc795df04ad14b891ccf6bc7e7f212ab19df31",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/workflows/version.yml":
@@ -1513,15 +1555,15 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
     "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
-    "945236111e62c8d1ce0a2b03781c6b69f13ff702bb254818d538d518cad24576",
+    "6811aee42184111fa9551c0b548494d2108a0354ecc40d190ddb3ae064bc529c",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "53b922875d193593b1b6c25fb07ebfe2f1a60eb113b598eced77c190f9f002d9",
+    "767a1e3b8d67cc843c6bd75089734ee96e6c1875d8398e7c700722edc4efe143",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "6e7133408b11680dbb2ad9e3a90d452fcf2066c0088394c8e52bfb23cfb748ba",
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "668ab18f948763ed52b33f0d5d610b22dbf28eefcf132946ce1393bf753dc708",
+    "f7e9dba0e8db733818646dcbd0658050c5509bd7fddd2ee1ff893efd17c9fc1e",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
     "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
@@ -1532,6 +1574,8 @@ const reviewedTemplate = {
     "2b7322e980ee477637b01f3958b4df957c6cd2f236fba47bea401114f052c2d9",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
     "a0838240132587d3302417a6a0bffacc4196a98c751a1e0021460ae27adccf9d",
+  "template/.github/workflows/{% if 'linux-packages' in targets %}publish-linux-packages.yml{% endif %}":
+    "be412ac1722e7ff47826eab5b47371b331db95a0a5a2c5c5b0d771cd01540805",
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
     "2a62dcce3e97b30677309676fec8314c9b6843f030af856273eca1fbd91eab17",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
