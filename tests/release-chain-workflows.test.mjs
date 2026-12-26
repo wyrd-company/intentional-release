@@ -1027,6 +1027,45 @@ esac
         assert.match(content, /toolchain: "1\.100\.0"/);
         checkCargoSync(readYaml(join(overrideAdopter.target, file), "."));
       }
+      // Once migrated to crates_io_cargo_version, subsequent template pin bumps apply with zero conflicts.
+      ok("git", ["-C", overrideAdopter.target, "add", "-A"]);
+      ok("git", [
+        "-C",
+        overrideAdopter.target,
+        "commit",
+        "-qm",
+        "migrated override",
+      ]);
+      ok("yq", [
+        "-i",
+        '.data.cargo_version = "1.102.0"',
+        join(copy, "template.yml"),
+      ]);
+      ok("git", ["-C", copy, "commit", "-qam", "bump template to 1.102.0"]);
+      const subsequent = render(
+        {
+          release_model: intentionalModel,
+          ...intentionalAnswers,
+          crates_io_cargo_version: "1.100.0",
+        },
+        {
+          target: overrideAdopter.target,
+          templateCopy: source,
+          root: overrideAdopter.root,
+          update: true,
+        },
+      );
+      assert.equal(subsequent.exit, 0, JSON.stringify(subsequent.result));
+      assert.deepEqual(subsequent.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(
+          join(overrideAdopter.target, file),
+          "utf8",
+        );
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(content, /toolchain: "1\.100\.0"/);
+        checkCargoSync(readYaml(join(overrideAdopter.target, file), "."));
+      }
     }
   });
 
@@ -1920,7 +1959,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "2b7322e980ee477637b01f3958b4df957c6cd2f236fba47bea401114f052c2d9",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "c03634005fe8fc7fdf2dc25198c5401335a49bbd453ab544960aa0e599609d9d",
+    "9395dffba7a04e1fee2158fc193a52ebd4352273e9913ce51d0bdf3a12d2eebe",
   "template/.github/workflows/{% if 'linux-packages' in targets %}publish-linux-packages.yml{% endif %}":
     "be412ac1722e7ff47826eab5b47371b331db95a0a5a2c5c5b0d771cd01540805",
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
@@ -1928,9 +1967,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
     "1d54d920612d9d709853eaf9d117636ad39f62e5e7d2ffdacd52287ceffb77d7",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
-    "a6563ad75afa76ffb63a7e2f11856cdcd3e4c845f02d5084f1bb05742fc53b54",
+    "45b3ed58d0b67dfe8a325b043a4dc6b42fddb8071d71c48b3b9803236722fd03",
   "template/.github/actions/intentional-release/publish/{% if 'homebrew' in targets or 'github-action-major-tag' in targets or 'ghcr' in targets or 'devcontainer-feature' in targets %}newer-release.sh{% endif %}":
-    "bf7b35cbc8110e5cf40ce2c8e20cc65b2c11bd8a7bb0ed86c662de185fde2330",
+    "0a14102a4af7c066507ea42e603e4e09ba0f365ad68e48765e9052683aeea5b5",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
