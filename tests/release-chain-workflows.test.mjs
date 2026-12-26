@@ -1475,7 +1475,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/download.sh":
     "d1997e4e0e5d45c66bb3f7168af73eeb4b2323008287b4af2025fbbfc3663501",
   "template/.github/actions/intentional-release/release-targets.jq":
-    "224d22294c736e971065f81941f9a14aff1a9698a6b4247e9a13497376080285",
+    "12575bbbdebcc306b2661054b028dc678d68812a8bdf13f32f4a2e12fd6f83d1",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}arch.Dockerfile{% endif %}":
     "1c7bbe60f97f11e77115a73c3f8f3c3d500b77e2c510d9300aa8469ad29ab770",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}aur.sh{% endif %}":
