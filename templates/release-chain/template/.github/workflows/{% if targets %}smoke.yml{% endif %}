@@ -331,9 +331,7 @@ jobs:
         name: Set up Cargo
         uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
         with:
-          # >>> toha:user cargo-toolchain >>>
-          toolchain: {{ cargo_version | tojson }}
-          # <<< toha:user cargo-toolchain <<<
+          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}
       - name: Build and test the packages from their extracted crates
         env:{% raw %}
           CARGO_VERSION: ${{ steps.rust-toolchain.outputs.name }}

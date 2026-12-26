@@ -526,9 +526,7 @@ jobs:
         if: contains(fromJSON(env.TARGETS), 'crates-io')
         uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
         with:
-          # >>> toha:user cargo-toolchain >>>
-          toolchain: {{ cargo_version | tojson }}
-          # <<< toha:user cargo-toolchain <<<
+          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}
       - name: Package the crates
         # The pinned Cargo packages them, as publish-crates-io.yml does, so
         # the crate crates.io records can match the staged one.

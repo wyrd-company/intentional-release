@@ -80,7 +80,14 @@ let runs = 0;
 // its record of an earlier run, whose root holds that record.
 export const render = (
   answers,
-  { modelFile, target, templateCopy = template, root, update = false } = {},
+  {
+    modelFile,
+    target,
+    templateCopy = template,
+    root,
+    update = false,
+    force = false,
+  } = {},
 ) => {
   if (!root) {
     runs += 1;
@@ -109,6 +116,7 @@ export const render = (
       "--answers",
       "-",
       ...(update ? ["--update"] : []),
+      ...(force ? ["--force"] : []),
     ],
     {
       input: JSON.stringify({ template: templateCopy, answers }),

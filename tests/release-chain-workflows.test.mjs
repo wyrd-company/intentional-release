@@ -747,55 +747,286 @@ esac
       );
     }
 
-    // A repository that already changed the Cargo version keeps it after `toha apply --update`.
-    const copy = templateWithData(".");
-    ok("git", ["init", "--quiet", copy]);
-    ok("git", ["-C", copy, "add", "-A"]);
-    ok("git", ["-C", copy, "commit", "-qm", "template"]);
-    const source = `file://${copy}`;
-    const adopted = renderIntentional(intentionalAnswers, {
-      templateCopy: source,
-    });
-    ok("git", ["-C", adopted.target, "add", "-A"]);
-    ok("git", ["-C", adopted.target, "commit", "-qm", "adopt"]);
-    for (const file of cratesWorkflows) {
-      const full = join(adopted.target, file);
-      const bumped = readFileSync(full, "utf8").replace(
-        /toolchain: "[^"]+"/,
-        'toolchain: "1.102.0"',
-      );
-      assert.match(bumped, /toolchain: "1\.102\.0"/);
-      writeFileSync(full, bumped);
-    }
-    ok("git", ["-C", adopted.target, "commit", "-qam", "bump cargo toolchain"]);
-    ok("yq", [
-      "-i",
-      '.data.cargo_version = "1.103.0"',
-      join(copy, "template.yml"),
-    ]);
-    ok("git", ["-C", copy, "commit", "-qam", "bump template cargo pin"]);
-    const updated = render(
-      { release_model: intentionalModel, ...intentionalAnswers },
-      {
-        target: adopted.target,
+    // 1. An unmodified adopter advances cleanly when the template bumps data.cargo_version.
+    {
+      const copy = templateWithData(".");
+      ok("git", ["init", "--quiet", copy]);
+      ok("git", ["-C", copy, "add", "-A"]);
+      ok("git", ["-C", copy, "commit", "-qm", "template"]);
+      const source = `file://${copy}`;
+      const adopted = renderIntentional(intentionalAnswers, {
         templateCopy: source,
-        root: adopted.root,
-        update: true,
-      },
-    );
-    assert.equal(updated.exit, 0, JSON.stringify(updated.result));
-    for (const file of cratesWorkflows) {
-      const content = readFileSync(join(adopted.target, file), "utf8");
-      assert.match(
-        content,
-        /toolchain: "1\.102\.0"/,
-        `${file} kept user version`,
+      });
+      ok("git", ["-C", adopted.target, "add", "-A"]);
+      ok("git", ["-C", adopted.target, "commit", "-qm", "adopt"]);
+      ok("yq", [
+        "-i",
+        '.data.cargo_version = "1.102.0"',
+        join(copy, "template.yml"),
+      ]);
+      ok("git", ["-C", copy, "commit", "-qam", "bump template cargo pin"]);
+      const updated = render(
+        { release_model: intentionalModel, ...intentionalAnswers },
+        {
+          target: adopted.target,
+          templateCopy: source,
+          root: adopted.root,
+          update: true,
+        },
       );
-      assert.match(
-        content,
-        /CARGO_VERSION: \$\{\{ steps\.rust-toolchain\.outputs\.name \}\}/,
-        `${file} still derives CARGO_VERSION from toolchain output`,
+      assert.equal(updated.exit, 0, JSON.stringify(updated.result));
+      assert.deepEqual(updated.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(join(adopted.target, file), "utf8");
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(
+          content,
+          /toolchain: "1\.102\.0"/,
+          `${file} advanced to template pin`,
+        );
+        checkCargoSync(readYaml(join(adopted.target, file), "."));
+      }
+    }
+
+    // 2. An adopter that sets crates_io_cargo_version keeps its pin when the template bumps data.cargo_version.
+    {
+      const copy = templateWithData(".");
+      ok("git", ["init", "--quiet", copy]);
+      ok("git", ["-C", copy, "add", "-A"]);
+      ok("git", ["-C", copy, "commit", "-qm", "template"]);
+      const source = `file://${copy}`;
+      const customAnswers = {
+        ...intentionalAnswers,
+        crates_io_cargo_version: "1.100.0",
+      };
+      const adopted = renderIntentional(customAnswers, {
+        templateCopy: source,
+      });
+      ok("git", ["-C", adopted.target, "add", "-A"]);
+      ok("git", ["-C", adopted.target, "commit", "-qm", "adopt"]);
+      ok("yq", [
+        "-i",
+        '.data.cargo_version = "1.102.0"',
+        join(copy, "template.yml"),
+      ]);
+      ok("git", ["-C", copy, "commit", "-qam", "bump template cargo pin"]);
+      const updated = render(
+        { release_model: intentionalModel, ...customAnswers },
+        {
+          target: adopted.target,
+          templateCopy: source,
+          root: adopted.root,
+          update: true,
+        },
       );
+      assert.equal(updated.exit, 0, JSON.stringify(updated.result));
+      assert.deepEqual(updated.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(join(adopted.target, file), "utf8");
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(
+          content,
+          /toolchain: "1\.100\.0"/,
+          `${file} kept crates_io_cargo_version override`,
+        );
+        checkCargoSync(readYaml(join(adopted.target, file), "."));
+      }
+    }
+
+    // 3. A direct Renovate bump to toolchain: survives an unrelated `toha apply --update` with no conflicts.
+    {
+      const copy = templateWithData(".");
+      ok("git", ["init", "--quiet", copy]);
+      ok("git", ["-C", copy, "add", "-A"]);
+      ok("git", ["-C", copy, "commit", "-qm", "template"]);
+      const source = `file://${copy}`;
+      const adopted = renderIntentional(intentionalAnswers, {
+        templateCopy: source,
+      });
+      ok("git", ["-C", adopted.target, "add", "-A"]);
+      ok("git", ["-C", adopted.target, "commit", "-qm", "adopt"]);
+      for (const file of cratesWorkflows) {
+        const full = join(adopted.target, file);
+        const bumped = readFileSync(full, "utf8").replace(
+          /toolchain: "[^"]+"/,
+          'toolchain: "1.102.0"',
+        );
+        assert.match(bumped, /toolchain: "1\.102\.0"/);
+        writeFileSync(full, bumped);
+      }
+      ok("git", ["-C", adopted.target, "commit", "-qam", "renovate bump"]);
+      const buildTemplate = join(copy, "template/.github/workflows/build.yml");
+      writeFileSync(
+        buildTemplate,
+        `# template maintenance note\n${readFileSync(buildTemplate, "utf8")}`,
+      );
+      ok("git", ["-C", copy, "commit", "-qam", "unrelated template update"]);
+      const updated = render(
+        { release_model: intentionalModel, ...intentionalAnswers },
+        {
+          target: adopted.target,
+          templateCopy: source,
+          root: adopted.root,
+          update: true,
+        },
+      );
+      assert.equal(updated.exit, 0, JSON.stringify(updated.result));
+      assert.deepEqual(updated.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(join(adopted.target, file), "utf8");
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(
+          content,
+          /toolchain: "1\.102\.0"/,
+          `${file} preserved Renovate toolchain bump`,
+        );
+        checkCargoSync(readYaml(join(adopted.target, file), "."));
+      }
+    }
+
+    // 4. Upgrading from the previous unmarked dual-pin template: unmodified adopters advance cleanly,
+    //    and legacy manual overrides surface explicit merge conflicts until migrated via crates_io_cargo_version.
+    {
+      const copy = templateWithData('.data.cargo_version = "1.90.0"');
+      for (const [rel, oldBlock, newBlock] of [
+        [
+          "template/.github/workflows/build.yml",
+          `      - id: rust-toolchain\n        name: Set up Cargo\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}\n      - name: Package the crates\n        # The pinned Cargo packages them, as publish-crates-io.yml does, so\n        # the crate crates.io records can match the staged one.\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        env:{% raw %}\n          CARGO_VERSION: \${{ steps.rust-toolchain.outputs.name }}{% endraw %}`,
+          `      - if: contains(fromJSON(env.TARGETS), 'crates-io')\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ cargo_version | tojson }}\n      - name: Package the crates\n        # The pinned Cargo packages them, as publish-crates-io.yml does, so\n        # the crate crates.io records can match the staged one.\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        env:\n          CARGO_VERSION: {{ cargo_version | tojson }}`,
+        ],
+        [
+          "template/.github/workflows/{% if targets %}smoke.yml{% endif %}",
+          `      - id: rust-toolchain\n        name: Set up Cargo\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}\n      - name: Build and test the packages from their extracted crates\n        env:{% raw %}\n          CARGO_VERSION: \${{ steps.rust-toolchain.outputs.name }}`,
+          `      - uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ cargo_version | tojson }}\n      - name: Build and test the packages from their extracted crates\n        env:\n          CARGO_VERSION: {{ cargo_version | tojson }}{% raw %}`,
+        ],
+        [
+          "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}",
+          `      - id: rust-toolchain\n        name: Set up Cargo\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}\n      - id: check\n        name: Check the crates against crates.io and the staged crates\n        env:{% raw %}\n          STAGED: \${{ inputs.staged }}\n          VERSIONS: \${{ steps.describe.outputs.versions }}\n          CARGO_VERSION: \${{ steps.rust-toolchain.outputs.name }}{% endraw %}`,
+          `      - name: Set up Cargo {{ cargo_version }}\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ cargo_version | tojson }}\n      - id: check\n        name: Check the crates against crates.io and the staged crates\n        env:{% raw %}\n          STAGED: \${{ inputs.staged }}\n          VERSIONS: \${{ steps.describe.outputs.versions }}{% endraw %}\n          CARGO_VERSION: {{ cargo_version | tojson }}`,
+        ],
+      ]) {
+        const full = join(copy, rel);
+        const before = readFileSync(full, "utf8");
+        assert.ok(before.includes(oldBlock), `matched block in ${rel}`);
+        writeFileSync(full, before.replace(oldBlock, newBlock));
+      }
+      const pubFull = join(
+        copy,
+        "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}",
+      );
+      writeFileSync(
+        pubFull,
+        readFileSync(pubFull, "utf8").replace(
+          "CARGO_VERSION: ${{ steps.rust-toolchain.outputs.name }}{% endraw %}",
+          "{% endraw %}CARGO_VERSION: {{ cargo_version | tojson }}",
+        ),
+      );
+      ok("git", ["init", "--quiet", copy]);
+      ok("git", ["-C", copy, "add", "-A"]);
+      ok("git", ["-C", copy, "commit", "-qm", "legacy unmarked 1.90.0"]);
+      const source = `file://${copy}`;
+
+      const cleanAdopter = renderIntentional(intentionalAnswers, {
+        templateCopy: source,
+      });
+      ok("git", ["-C", cleanAdopter.target, "add", "-A"]);
+      ok("git", ["-C", cleanAdopter.target, "commit", "-qm", "adopt legacy"]);
+
+      const overrideAdopter = renderIntentional(intentionalAnswers, {
+        templateCopy: source,
+      });
+      ok("git", ["-C", overrideAdopter.target, "add", "-A"]);
+      ok("git", [
+        "-C",
+        overrideAdopter.target,
+        "commit",
+        "-qm",
+        "adopt legacy",
+      ]);
+      for (const file of cratesWorkflows) {
+        const full = join(overrideAdopter.target, file);
+        writeFileSync(
+          full,
+          readFileSync(full, "utf8").replaceAll("1.90.0", "1.100.0"),
+        );
+      }
+      ok("git", [
+        "-C",
+        overrideAdopter.target,
+        "commit",
+        "-qam",
+        "legacy manual 1.100.0 override",
+      ]);
+
+      // Advance template to current HEAD.
+      for (const entry of readdirSync(copy)) {
+        if (entry === ".git") continue;
+        ok("rm", ["-rf", join(copy, entry)]);
+      }
+      cpSync(template, copy, { recursive: true });
+      ok("git", ["-C", copy, "add", "-A"]);
+      ok("git", ["-C", copy, "commit", "-qm", "upgrade to current template"]);
+
+      // Unmodified legacy adopter upgrades cleanly to 1.101.0 with zero conflicts.
+      const cleanUpgraded = render(
+        { release_model: intentionalModel, ...intentionalAnswers },
+        {
+          target: cleanAdopter.target,
+          templateCopy: source,
+          root: cleanAdopter.root,
+          update: true,
+        },
+      );
+      assert.equal(cleanUpgraded.exit, 0, JSON.stringify(cleanUpgraded.result));
+      assert.deepEqual(cleanUpgraded.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(join(cleanAdopter.target, file), "utf8");
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(content, /toolchain: "1\.101\.0"/);
+        checkCargoSync(readYaml(join(cleanAdopter.target, file), "."));
+      }
+
+      // Legacy manual override adopter sees explicit conflict markers reported in merge.conflicted,
+      // and applying with crates_io_cargo_version: "1.100.0" + --force yields clean synced workflows.
+      const conflicted = render(
+        { release_model: intentionalModel, ...intentionalAnswers },
+        {
+          target: overrideAdopter.target,
+          templateCopy: source,
+          root: overrideAdopter.root,
+          update: true,
+        },
+      );
+      assert.equal(conflicted.exit, 0, JSON.stringify(conflicted.result));
+      assert.deepEqual(
+        [...(conflicted.result.merge?.conflicted ?? [])].sort(),
+        [...cratesWorkflows].sort(),
+      );
+      ok("git", ["-C", overrideAdopter.target, "reset", "--hard", "HEAD"]);
+      const migrated = render(
+        {
+          release_model: intentionalModel,
+          ...intentionalAnswers,
+          crates_io_cargo_version: "1.100.0",
+        },
+        {
+          target: overrideAdopter.target,
+          templateCopy: source,
+          root: overrideAdopter.root,
+          update: false,
+          force: true,
+        },
+      );
+      assert.equal(migrated.exit, 0, JSON.stringify(migrated.result));
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(
+          join(overrideAdopter.target, file),
+          "utf8",
+        );
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(content, /toolchain: "1\.100\.0"/);
+        checkCargoSync(readYaml(join(overrideAdopter.target, file), "."));
+      }
     }
   });
 
