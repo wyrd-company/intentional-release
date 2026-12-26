@@ -1128,7 +1128,7 @@ test("AUR verifies the requested source architecture and the recipe and installe
     makepkg: [
       'if [[ "$3" == --printsrcinfo ]]; then echo "pkgver = $RECIPE_VERSION";',
       'elif [[ "$3" == --verifysource ]]; then grep -F "$SOURCE_ARCH" "$2";',
-      'elif [[ "$*" == *--install* ]]; then echo "$INSTALL_OUTPUT" >&2; exit "$INSTALL_STATUS"; fi',
+      'elif [[ "$*" == *--install* ]]; then echo "$LC_ALL $INSTALL_OUTPUT" >&2; exit "$INSTALL_STATUS"; fi',
     ].join("\n"),
     pacman: 'printf "%s\\n" "$INSTALLED_AUR"',
   };
@@ -1158,14 +1158,19 @@ test("AUR verifies the requested source architecture and the recipe and installe
   assert.equal(installed.status, 0, installed.stderr);
   const failedInstall = runAUR("install", { INSTALL_STATUS: "1" });
   assert.equal(failedInstall.status, 1);
-  const failedScript = runAUR("install", {
-    INSTALL_OUTPUT: "error: command failed to execute correctly",
-  });
-  assert.equal(failedScript.status, 1);
-  assert.match(
-    failedScript.stderr,
-    /An install script failed while pacman installed toha-bin/,
-  );
+  // The C locale cannot extract an archive that holds a non-ASCII file name.
+  assert.match(installed.stdout, /^C\.UTF-8 $/m);
+  for (const message of [
+    "error: command failed to execute correctly",
+    "error: command terminated by signal 9: Killed",
+  ]) {
+    const failedScript = runAUR("install", { INSTALL_OUTPUT: message });
+    assert.equal(failedScript.status, 1, message);
+    assert.match(
+      failedScript.stderr,
+      /An install script failed while pacman installed toha-bin/,
+    );
+  }
   const staleInstall = runAUR("install", { INSTALLED_AUR: "toha-bin 0.6.1-4" });
   assert.equal(staleInstall.status, 1);
   assert.match(
