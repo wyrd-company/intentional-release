@@ -998,6 +998,31 @@ describe("the crates.io publisher, against a registry that lists a version after
             `crates\\.io serves ${name} 0\\.1\\.0 with the staged bytes from http://\\S+/crates/dl/${name}/0\\.1\\.0/download\\.`,
           ),
         );
+
+      // Rehearse the smoke workflow script against the extracted dependent crates
+      // on the pinned Cargo version.
+      const smokeTemp = mkdtempSync(join(scratch, "crates-smoke-"));
+      mkdirSync(join(smokeTemp, "staged"));
+      for (const name of crateNames) {
+        cpSync(
+          join(release.crates, `${name}-0.1.0.crate`),
+          join(smokeTemp, "staged", `${name}-0.1.0.crate`),
+        );
+      }
+      succeeded(
+        await exec(
+          "bash",
+          [".github/actions/intentional-release/download/smoke-crates.sh"],
+          {
+            cwd: release.cwd,
+            env: {
+              ...cargoEnvironment(registry),
+              RUNNER_TEMP: smokeTemp,
+              VERSION: "0.1.0",
+            },
+          },
+        ),
+      );
     } finally {
       await registry.close();
     }

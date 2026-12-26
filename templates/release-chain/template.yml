@@ -36,11 +36,10 @@ data:
     version: "0.6.4"
     line: "0.6"
     minimum: "0.6.3"
-  # The Cargo that packages the crates in build.yml, which
-  # publish-crates-io.yml pins too. Cargo 1.88.0 cannot package a crate before
-  # the workspace crates it depends on are published; 1.90.0 packages them
-  # together.
-  cargo_version: "1.90.0"
+  # The Cargo that packages, smoke tests and publishes crates. Cargo 1.88.0
+  # cannot package a crate before the workspace crates it depends on are
+  # published; 1.90.0 and later package them together.
+  cargo_version: "1.101.0"
   # The Node.js that packs and installs npm packages.
   node_version: "24"
   # The npm CLI that exchanges the workflow identity with npmjs.

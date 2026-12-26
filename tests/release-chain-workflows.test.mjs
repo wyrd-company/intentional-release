@@ -359,8 +359,11 @@ esac
       /version: \$\{\{ fromJSON\(steps\.describe\.outputs\.versions\)\['intentional'\] \}\}/,
     );
     assert.match(release, /CRATES: "intentional-core intentional-cli"/);
-    assert.match(release, /CARGO_VERSION: "1\.90\.0"/);
-    assert.match(release, /toolchain: "1\.90\.0"/);
+    assert.match(
+      release,
+      /CARGO_VERSION: \$\{\{ steps\.rust-toolchain\.outputs\.name \}\}/,
+    );
+    assert.match(release, /toolchain: "1\.101\.0"/);
     assert.match(
       release,
       /cargo "\+\$CARGO_VERSION" package --locked --no-verify/,
@@ -681,6 +684,107 @@ esac
         .INTENTIONAL_MINIMUM,
       "0.6.5",
     );
+  });
+
+  test("hold the Cargo version once per crates.io job, detect mismatches, and keep user bumps across updates", () => {
+    const checkCargoSync = (workflowDoc) => {
+      for (const [jobName, job] of Object.entries(workflowDoc.jobs ?? {})) {
+        const steps = job.steps ?? [];
+        const toolchainStep = steps.find((step) =>
+          step.uses?.startsWith("dtolnay/rust-toolchain@"),
+        );
+        if (!toolchainStep) continue;
+        assert.ok(
+          toolchainStep.id,
+          `${jobName}: rust-toolchain step must declare an id`,
+        );
+        const expectedExpr = `\${{ steps.${toolchainStep.id}.outputs.name }}`;
+        const cargoSteps = steps.filter(
+          (step) => step.env && "CARGO_VERSION" in step.env,
+        );
+        assert.ok(
+          cargoSteps.length > 0,
+          `${jobName}: installs rust-toolchain but no step sets CARGO_VERSION`,
+        );
+        for (const step of cargoSteps) {
+          if (step.env.CARGO_VERSION === expectedExpr) continue;
+          assert.equal(
+            step.env.CARGO_VERSION,
+            toolchainStep.with?.toolchain,
+            `${jobName}/${step.name}: CARGO_VERSION (${step.env.CARGO_VERSION}) differs from installed toolchain (${toolchainStep.with?.toolchain})`,
+          );
+        }
+      }
+    };
+
+    const rendered = renderIntentional();
+    const cratesWorkflows = [
+      ".github/workflows/build.yml",
+      ".github/workflows/smoke.yml",
+      ".github/workflows/publish-crates-io.yml",
+    ];
+    for (const file of cratesWorkflows) {
+      const parsed = readYaml(join(rendered.target, file), ".");
+      checkCargoSync(parsed);
+      const raw = readFileSync(join(rendered.target, file), "utf8");
+      const matches = [...raw.matchAll(/1\.101\.0/g)];
+      assert.equal(
+        matches.length,
+        1,
+        `${file} should mention the Cargo version exactly once`,
+      );
+      // Mutating a step's CARGO_VERSION to disagree with toolchain: must fail.
+      const broken = structuredClone(parsed);
+      const job = Object.values(broken.jobs).find((j) =>
+        j.steps?.some((s) => s.env && "CARGO_VERSION" in s.env),
+      );
+      job.steps.find((s) => s.env && "CARGO_VERSION" in s.env).env.CARGO_VERSION =
+        "1.90.0";
+      assert.throws(() => checkCargoSync(broken), /differs from installed toolchain/);
+    }
+
+    // A repository that already changed the Cargo version keeps it after `toha apply --update`.
+    const copy = templateWithData(".");
+    ok("git", ["init", "--quiet", copy]);
+    ok("git", ["-C", copy, "add", "-A"]);
+    ok("git", ["-C", copy, "commit", "-qm", "template"]);
+    const source = `file://${copy}`;
+    const adopted = renderIntentional(intentionalAnswers, {
+      templateCopy: source,
+    });
+    ok("git", ["-C", adopted.target, "add", "-A"]);
+    ok("git", ["-C", adopted.target, "commit", "-qm", "adopt"]);
+    for (const file of cratesWorkflows) {
+      const full = join(adopted.target, file);
+      const bumped = readFileSync(full, "utf8").replace(
+        /toolchain: "[^"]+"/,
+        'toolchain: "1.102.0"',
+      );
+      assert.match(bumped, /toolchain: "1\.102\.0"/);
+      writeFileSync(full, bumped);
+    }
+    ok("git", ["-C", adopted.target, "commit", "-qam", "bump cargo toolchain"]);
+    ok("yq", ["-i", '.data.cargo_version = "1.103.0"', join(copy, "template.yml")]);
+    ok("git", ["-C", copy, "commit", "-qam", "bump template cargo pin"]);
+    const updated = render(
+      { release_model: intentionalModel, ...intentionalAnswers },
+      {
+        target: adopted.target,
+        templateCopy: source,
+        root: adopted.root,
+        update: true,
+      },
+    );
+    assert.equal(updated.exit, 0, JSON.stringify(updated.result));
+    for (const file of cratesWorkflows) {
+      const content = readFileSync(join(adopted.target, file), "utf8");
+      assert.match(content, /toolchain: "1\.102\.0"/, `${file} kept user version`);
+      assert.match(
+        content,
+        /CARGO_VERSION: \$\{\{ steps\.rust-toolchain\.outputs\.name \}\}/,
+        `${file} still derives CARGO_VERSION from toolchain output`,
+      );
+    }
   });
 
   // The recorded action as the template writes it, whose uses: line the

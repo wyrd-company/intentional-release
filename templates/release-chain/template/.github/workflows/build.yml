@@ -519,17 +519,20 @@ jobs:
 {%- endif %}
 {%- endif %}
 {%- if 'crates-io' in targets %}
-      - name: Set up Cargo {{ cargo_version }}
+      - id: rust-toolchain
+        name: Set up Cargo
         if: contains(fromJSON(env.TARGETS), 'crates-io')
         uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
         with:
+          # >>> toha:user cargo-toolchain >>>
           toolchain: {{ cargo_version | tojson }}
+          # <<< toha:user cargo-toolchain <<<
       - name: Package the crates
         # The pinned Cargo packages them, as publish-crates-io.yml does, so
         # the crate crates.io records can match the staged one.
         if: contains(fromJSON(env.TARGETS), 'crates-io')
-        env:
-          CARGO_VERSION: {{ cargo_version | tojson }}
+        env:{% raw %}
+          CARGO_VERSION: ${{ steps.rust-toolchain.outputs.name }}{% endraw %}
           CRATES: {{ crates_io_packages | join(" ") | tojson }}
         run: |{% raw %}
           read -r -a crates <<<"$CRATES"

@@ -55,16 +55,19 @@ jobs:
       # job stops before signing in if the checkout has one.
       - name: Refuse a Cargo config in the checkout
         run: bash .github/actions/intentional-release/publish/cargo-config.sh
-      - name: Set up Cargo {{ cargo_version }}
+      - id: rust-toolchain
+        name: Set up Cargo
         uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
         with:
+          # >>> toha:user cargo-toolchain >>>
           toolchain: {{ cargo_version | tojson }}
+          # <<< toha:user cargo-toolchain <<<
       - id: check
         name: Check the crates against crates.io and the staged crates
         env:{% raw %}
           STAGED: ${{ inputs.staged }}
-          VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
-          CARGO_VERSION: {{ cargo_version | tojson }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}
+          CARGO_VERSION: ${{ steps.rust-toolchain.outputs.name }}{% endraw %}
         run: bash .github/actions/intentional-release/publish/crates.sh check
       - name: Sign in to crates.io with trusted publishing
         if: steps.check.outputs.unlisted != ''
@@ -76,8 +79,8 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
           STAGED: ${{ inputs.staged }}
           VERSION: ${{ steps.check.outputs.version }}
-          UNLISTED: ${{ steps.check.outputs.unlisted }}{% endraw %}
-          CARGO_VERSION: {{ cargo_version | tojson }}
+          UNLISTED: ${{ steps.check.outputs.unlisted }}
+          CARGO_VERSION: ${{ steps.rust-toolchain.outputs.name }}{% endraw %}
           # Every five seconds, within ten minutes for all the crates.
           WAIT_SECONDS: 600
           POLL_SECONDS: 5
