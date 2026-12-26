@@ -27,7 +27,7 @@ background:
 rules:
   - rule: One chain for every target
     description: >-
-      Whatever publish targets the maintainer names, a GitHub Release, a Homebrew tap, a GitHub Action's major tag, crates.io, npm, or a container image or Dev Container Feature on GitHub Container Registry, the repository releases on the standalone chain, keeping one release in flight at a time and waiting inside the run for registries to serve what was published. The interview asks nothing about accountability levels or what a bad release could reach.
+      Whatever publish targets the maintainer names, a GitHub Release, a Homebrew tap, a GitHub Action's major tag, crates.io, npm, a container image or Dev Container Feature on GitHub Container Registry, or Linux packages, the repository releases on the standalone chain, keeping one release in flight at a time and waiting inside the run for registries to serve what was published. The interview asks nothing about accountability levels or what a bad release could reach.
     scenarios:
       adopt-without-approval:
         steps:

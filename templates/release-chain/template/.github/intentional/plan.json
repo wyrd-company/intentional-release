@@ -11,7 +11,17 @@
       "kind": {{ target.kind | tojson }},
       "release_unit": {{ target.release_unit | tojson }},
       "follows": {{ target.follows | tojson(indent=2) | indent(6) }},
+{%- if name == "linux-packages" %}
+      "consumer_path": {
+        "packages": {{ target.consumer_path.packages | tojson }},
+        "architectures": {{ target.consumer_path.architectures | tojson }}
+{%- for repository in ["apt", "rpm", "aur"] if target.consumer_path[repository] %},
+        {{ repository | tojson }}: {{ target.consumer_path[repository] | tojson(indent=2) | indent(8) }}
+{%- endfor %}
+      }
+{%- else %}
       "consumer_path": {{ target.consumer_path | tojson(indent=2) | indent(6) }}
+{%- endif %}
     }
 {%- endfor %}
   },

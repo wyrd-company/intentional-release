@@ -1,0 +1,35 @@
+name: Submit Linux package fixture
+description: Records a fixture submission or refuses a dry run with the fixture publisher's reason.
+inputs:
+  version:
+    description: Release unit version.
+    required: true
+  release:
+    description: Staging tag.
+    required: true
+  files-directory:
+    description: Verified release files.
+    required: true
+  consumer-path:
+    description: Consumer path JSON.
+    required: true
+  dry-run:
+    description: Whether to check or submit.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        DRY_RUN: ${{ inputs.dry-run }}
+        VERSION: ${{ inputs.version }}
+        TAG: ${{ inputs.release }}
+        FILES: ${{ inputs.files-directory }}
+        CONSUMER_PATH: ${{ inputs.consumer-path }}
+      run: |
+        if [[ "$DRY_RUN" == true && "${REFUSE_DRY_RUN:-}" == yes ]]; then
+          echo "The fixture publisher does not accept packages from this repository."
+          exit 1
+        fi
+        printf '%s\n' "$DRY_RUN" "$VERSION" "$TAG" "$CONSUMER_PATH" >>"$SUBMISSIONS"
+        sha256sum "$FILES"/* >>"$SUBMISSIONS"

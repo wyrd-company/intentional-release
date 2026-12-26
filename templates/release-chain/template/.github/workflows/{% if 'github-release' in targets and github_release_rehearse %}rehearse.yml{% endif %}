@@ -8,6 +8,10 @@
 # repository or to a runner image that breaks a build or its smoke test fails
 # here first. It reports to no one and needs no token beyond reading the
 # repository.
+{%- if 'linux-packages' in targets %}
+# It installs the Linux packages on clean systems too, unless the version is a
+# prerelease, which publishes none.
+{%- endif %}
 {#- A formula of an npm package needs the tarballs only a release packs. #}
 {%- set homebrew = 'homebrew' in targets and not homebrew_installs_npm %}
 {%- set archives = github_release_archives | default([], true) %}
@@ -62,6 +66,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:{% raw %}
       version: ${{ steps.version.outputs.version }}{% endraw %}
+{%- if 'linux-packages' in targets %}{% raw %}
+      linux-matrix: ${{ steps.linux.outputs.matrix }}{% endraw %}
+{%- endif %}
 {%- if homebrew %}{% raw %}
       tag: ${{ steps.formula.outputs.tag }}
       formula-version: ${{ steps.formula.outputs.version }}{% endraw %}
@@ -83,6 +90,20 @@ jobs:
           version="$(bash .github/actions/intentional-release/builds/version.sh "$UNIT")"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "Rehearsing $UNIT $version."
+{%- if 'linux-packages' in targets %}
+      - id: linux
+        name: Read the Linux packages plan
+        env:{% raw %}
+          VERSION: ${{ steps.version.outputs.version }}{% endraw %}
+        run: |
+          # release-targets.jq leaves this target out of a prerelease, so
+          # its packages are not tested as a release's.
+          if [[ "${VERSION%%+*}" == *-* ]]; then
+            echo "$VERSION is a prerelease, which publishes no Linux packages."
+          else
+            bash .github/actions/intentional-release/linux-packages/plan.sh
+          fi
+{%- endif %}
 {%- if homebrew %}
       - id: formula
         name: Name the release the formula is written for
@@ -214,6 +235,32 @@ jobs:
           files-directory: ${{ runner.temp }}/staged/github-release{% endraw %}
 {%- if archives %}{% raw %}
           archive-directory: ${{ matrix.archive != '' && format('{0}/archive', runner.temp) || '' }}{% endraw %}
+{%- endif %}
+{%- if 'linux-packages' in targets %}
+
+  linux-install:{% raw %}
+    name: Install staged Linux packages (${{ matrix.format }}, ${{ matrix.architecture }})
+    needs: [version, collect]
+    if: needs.version.outputs.linux-matrix != ''
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.version.outputs.linux-matrix) }}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: rehearsal-staged-files
+          path: ${{ runner.temp }}/staged{% endraw %}
+      - name: Install staged packages
+        env:{% raw %}
+          FORMAT: ${{ matrix.format }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+          VERSION: ${{ needs.version.outputs.version }}{% endraw %}
+          COMMANDS: {{ linux_packages | tojson | tojson }}
+        run: bash .github/actions/intentional-release/linux-packages/install.sh clean "$FORMAT" "$ARCHITECTURE" "$VERSION" "$RUNNER_TEMP/staged/github-release" "$COMMANDS"
 {%- endif %}
 {%- if homebrew %}
 
