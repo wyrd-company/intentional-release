@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  actionlint,
   applied,
   assertValidPlan,
+  fixturePath,
   intentionalModel,
   render,
+  setupList,
 } from "./fixtures/release-chain/render.mjs";
 
 const apt = {
@@ -129,4 +134,641 @@ test("Linux packages are absent from a prerelease plan", () => {
   };
   assert.deepEqual(select("0.6.2"), ["github-release", "linux-packages"]);
   assert.deepEqual(select("0.6.2-beta.1"), ["github-release"]);
+});
+
+test("matches package metadata, including architecture-independent files and packaging revisions", () => {
+  const run = applied({ ...answers, ...apt, ...rpm });
+  const directory = join(run.root, "files");
+  const bin = join(run.root, "bin");
+  mkdirSync(directory);
+  mkdirSync(bin);
+  for (const program of ["dpkg-deb", "rpm"]) {
+    writeFileSync(
+      join(bin, program),
+      [
+        "#!/usr/bin/env bash",
+        "if [[ $0 == */rpm ]]; then",
+        '  cat "$4"',
+        "else",
+        "  case $3 in",
+        '    Package) cut -f1 "$2" ;;',
+        '    Architecture) cut -f2 "$2" ;;',
+        '    Version) cut -f3 "$2" ;;',
+        "  esac",
+        "fi",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+  }
+  const file = (name, contents) =>
+    writeFileSync(join(directory, name), contents);
+  file("wrong-arch.deb", "toha\ti386\t9.0.0");
+  file("wrong-name.deb", "another\tamd64\t9.0.0");
+  file("arbitrary-name.deb", "toha\tall\t2:0.6.2-3");
+  file("unrelated-name.rpm", "toha\taarch64\t0.6.2\t0:0.6.2-4");
+  const find = (format, arch, version = "0.6.2") =>
+    spawnSync(
+      "bash",
+      [
+        join(
+          run.target,
+          ".github/actions/intentional-release/linux-packages/package.sh",
+        ),
+        directory,
+        format,
+        arch,
+        "toha",
+        version,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      },
+    );
+  for (const arch of ["amd64", "arm64"]) {
+    const deb = find("deb", arch);
+    assert.equal(deb.status, 0, deb.stderr);
+    assert.equal(deb.stdout, `${directory}/arbitrary-name.deb\t2:0.6.2-3\n`);
+  }
+  const rpmMatch = find("rpm", "arm64");
+  assert.equal(rpmMatch.status, 0, rpmMatch.stderr);
+  assert.equal(rpmMatch.stdout, `${directory}/unrelated-name.rpm\t0:0.6.2-4\n`);
+  const missing = find("rpm", "amd64");
+  assert.equal(missing.status, 1);
+  assert.match(
+    missing.stderr,
+    /toha \(rpm, amd64\) has no matching staged file/,
+  );
+  const outdated = find("rpm", "arm64", "0.6.3");
+  assert.equal(outdated.status, 1);
+  assert.match(
+    outdated.stderr,
+    /toha \(rpm, arm64\).*version 0\.6\.2 .*expected 0\.6\.3/,
+  );
+  file("duplicate.deb", "toha\tamd64\t0.6.2");
+  const duplicate = find("deb", "amd64");
+  assert.equal(duplicate.status, 1);
+  assert.match(
+    duplicate.stderr,
+    /toha \(deb, amd64\).*two staged matches: arbitrary-name.deb and duplicate.deb/,
+  );
+});
+
+const scriptPath = (name) =>
+  [".github/actions/intentional-release/linux-packages", name].join("/");
+
+const yaml = (file) => {
+  const result = spawnSync("yq", ["-o=json", ".", file], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+};
+
+const workflow = (run, name) =>
+  yaml(join(run.target, ".github/workflows", `${name}.yml`));
+
+const withAUR = {
+  ...answers,
+  ...apt,
+  ...rpm,
+  linux_packages_aur: ["toha-bin toha --version"],
+  linux_packages_secrets: "Publisher_Key,Publisher_Token",
+  github_release_rehearse: true,
+  github_release_archives: ["linux app.tar.gz"],
+};
+
+const runBash = (run, command, env = {}) =>
+  spawnSync("bash", ["-e", "-o", "pipefail", "-c", command], {
+    cwd: run.target,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+
+const step = (job, name) => {
+  const found = job.steps.find((candidate) => candidate.name === name);
+  assert.ok(found, name);
+  return found;
+};
+
+test("renders Linux jobs and secret grants on both approval paths", () => {
+  for (const path of ["github-environment", "service"]) {
+    const run = applied({
+      ...withAUR,
+      approval: true,
+      approval_path: path,
+      hooks: ["after-packages after.yml intentional follows=linux-packages"],
+    });
+    const caller = workflow(run, path === "service" ? "promote" : "release");
+    const release = workflow(run, "release");
+    const publish = workflow(run, "publish-linux-packages");
+    const smoke = workflow(run, "smoke");
+    const rehearse = workflow(run, "rehearse");
+    const publishCall = caller.jobs["publish-linux-packages"];
+    assert.deepEqual(publishCall.permissions, { contents: "read" });
+    assert.ok(publishCall.needs.includes("publish-github-release"));
+    assert.ok(
+      caller.jobs["hook-after-packages"].needs.includes(
+        "publish-linux-packages",
+      ),
+    );
+    assert.deepEqual(Object.keys(publishCall.secrets), [
+      "PUBLISHER_KEY",
+      "PUBLISHER_TOKEN",
+    ]);
+    assert.deepEqual(
+      Object.keys(publish.on.workflow_call.secrets),
+      Object.keys(publishCall.secrets),
+    );
+    assert.deepEqual(Object.keys(publish.jobs), [
+      "download",
+      "submit",
+      "served",
+      "served-aur",
+    ]);
+    for (const job of Object.values(publish.jobs)) {
+      assert.deepEqual(job.permissions, { contents: "read" });
+    }
+    assert.ok(
+      release.jobs["smoke-linux-packages"].with.step ===
+        "smoked:linux-packages",
+    );
+    assert.deepEqual(smoke.jobs.download.permissions, { contents: "write" });
+    assert.deepEqual(smoke.jobs["linux-dry-run"].permissions, {
+      contents: "read",
+    });
+    assert.deepEqual(smoke.jobs["linux-install"].permissions, {
+      contents: "read",
+    });
+    assert.match(
+      step(smoke.jobs["linux-install"], "Install staged packages").run,
+      /install\.sh smoke/,
+    );
+    assert.match(
+      step(rehearse.jobs["linux-install"], "Install staged packages").run,
+      /install\.sh clean/,
+    );
+    assert.ok(
+      rehearse.jobs["linux-install"].steps.every(
+        ({ uses }) => uses !== withAUR.linux_packages_submit_recipe,
+      ),
+    );
+    const publishStep = step(publish.jobs.submit, "Submit the release files");
+    assert.deepEqual(
+      Object.keys(publishStep.env),
+      Object.keys(publishCall.secrets),
+    );
+    assert.equal(publishStep.with["dry-run"], "false");
+    const dryRun = step(
+      smoke.jobs["linux-dry-run"],
+      "Dry-run the submit action",
+    );
+    assert.equal(dryRun.with["dry-run"], "true");
+    assert.equal(dryRun.env, undefined);
+    assert.equal(dryRun.uses, publishStep.uses);
+    assert.deepEqual(publish.jobs.served.needs, ["download", "submit"]);
+    assert.deepEqual(publish.jobs["served-aur"].needs, ["download", "submit"]);
+    assert.ok(
+      setupList(run.result).some((line) =>
+        /Provide .*submit-packages.*PUBLISHER_KEY/.test(line),
+      ),
+    );
+
+    cpSync(
+      fixturePath("intentional-actions"),
+      join(run.target, ".github/actions"),
+      { recursive: true },
+    );
+    writeFileSync(
+      join(run.target, ".github/workflows/after.yml"),
+      "on: workflow_call\njobs:\n  fixture:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo fixture\n",
+    );
+    actionlint(run.target);
+
+    const output = join(run.root, "outputs");
+    const matrix = runBash(run, `bash ${scriptPath("plan.sh")}`, {
+      GITHUB_OUTPUT: output,
+    });
+    assert.equal(matrix.status, 0, matrix.stderr);
+    const [settings, strategy] = readFileSync(output, "utf8")
+      .trim()
+      .split("\n");
+    assert.deepEqual(
+      JSON.parse(settings.slice("consumer-path=".length)),
+      run.read(".github/intentional/plan.json").targets["linux-packages"]
+        .consumer_path,
+    );
+    assert.deepEqual(JSON.parse(strategy.slice("matrix=".length)).include, [
+      { format: "deb", architecture: "amd64", runner: "ubuntu-latest" },
+      { format: "rpm", architecture: "amd64", runner: "ubuntu-latest" },
+      { format: "deb", architecture: "arm64", runner: "ubuntu-24.04-arm" },
+      { format: "rpm", architecture: "arm64", runner: "ubuntu-24.04-arm" },
+    ]);
+  }
+});
+
+test("the dry run can refuse and the publishing job retries the same submission", () => {
+  const run = applied(withAUR);
+  const publisher = workflow(run, "publish-linux-packages").jobs.submit;
+  const guard = step(publisher, "Check the submit action's secrets");
+  const submit = step(publisher, "Submit the release files");
+  const waiter = step(
+    publisher,
+    "Wait until the repositories serve the release",
+  );
+  assert.ok(publisher.steps.indexOf(guard) < publisher.steps.indexOf(submit));
+  assert.ok(publisher.steps.indexOf(submit) < publisher.steps.indexOf(waiter));
+  assert.match(waiter.run, /wait\.sh/);
+  const missing = runBash(run, guard.run, {
+    MISSING_PUBLISHER_KEY: "false",
+    MISSING_PUBLISHER_TOKEN: "true",
+  });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /submit secret PUBLISHER_TOKEN is empty/);
+  const ready = runBash(run, guard.run, {
+    MISSING_PUBLISHER_KEY: "false",
+    MISSING_PUBLISHER_TOKEN: "false",
+  });
+  assert.equal(ready.status, 0, ready.stderr);
+
+  const recipe = yaml(
+    fixturePath("intentional-actions/submit-packages/action.yml"),
+  ).runs.steps[0];
+  const files = join(run.root, "staged");
+  mkdirSync(files);
+  writeFileSync(join(files, "toha.deb"), "the staged package");
+  writeFileSync(join(files, "SHA256SUMS"), "the list of all staged files");
+  const log = join(run.root, "submissions");
+  const env = {
+    SUBMISSIONS: log,
+    VERSION: "0.6.2",
+    TAG: "intentional@0.6.2",
+    FILES: files,
+    CONSUMER_PATH: JSON.stringify(
+      run.read(".github/intentional/plan.json").targets["linux-packages"]
+        .consumer_path,
+    ),
+  };
+  const smoke = workflow(run, "smoke").jobs["linux-dry-run"];
+  const dryRun = step(smoke, "Dry-run the submit action").with["dry-run"];
+  const refusal = runBash(run, recipe.run, {
+    ...env,
+    DRY_RUN: dryRun,
+    REFUSE_DRY_RUN: "yes",
+  });
+  assert.equal(refusal.status, 1);
+  assert.match(
+    refusal.stdout,
+    /publisher does not accept packages from this repository/,
+  );
+  const accepted = runBash(run, recipe.run, { ...env, DRY_RUN: dryRun });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  writeFileSync(log, "");
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = runBash(run, recipe.run, {
+      ...env,
+      DRY_RUN: submit.with["dry-run"],
+    });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const contents = readFileSync(log, "utf8");
+  assert.match(contents, /false\n0\.6\.2\nintentional@0\.6\.2/);
+  assert.equal(
+    contents.slice(0, contents.length / 2),
+    contents.slice(contents.length / 2),
+  );
+});
+
+const dockerFixture = () => {
+  const run = applied(withAUR);
+  const bin = join(run.root, "bin");
+  const log = join(run.root, "docker-log");
+  mkdirSync(bin);
+  cpSync(fixturePath("linux-docker.mjs"), join(bin, "docker"));
+  const execute = (script, args, scenario) => {
+    writeFileSync(log, "");
+    const result = spawnSync("bash", [scriptPath(script), ...args], {
+      cwd: run.target,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        DOCKER_LOG: log,
+        LINUX_SCENARIO: scenario,
+      },
+    });
+    const calls = readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
+    return { ...result, calls, text: result.stdout + result.stderr };
+  };
+  return { run, execute };
+};
+
+test("the smoke test distinguishes a repair, a first release and an unreadable repository", () => {
+  const { run, execute } = dockerFixture();
+  const install = (scenario) =>
+    execute(
+      "install.sh",
+      [
+        "smoke",
+        "rpm",
+        "amd64",
+        "0.6.2",
+        run.root,
+        '["toha printf \\"%s\\" \\"$PACKAGE\\"; toha --version"]',
+      ],
+      scenario,
+    );
+  for (const scenario of ["upgrade", "fallback"]) {
+    const result = install(scenario);
+    assert.equal(result.status, 0, result.text);
+    assert.match(result.text, /Upgrade test passed for toha \(rpm, amd64\)/);
+    const testCommand = result.calls.filter((call) => call.includes("-c"));
+    assert.equal(testCommand.length, 2);
+    assert.ok(
+      testCommand.every((call) =>
+        call.includes('printf "%s" "$PACKAGE"; toha --version'),
+      ),
+    );
+    const previous = result.calls.filter((call) => call.includes("previous"));
+    assert.equal(previous.length, scenario === "fallback" ? 2 : 1);
+    if (scenario === "fallback") {
+      assert.match(result.stderr, /old package conflicts/);
+      assert.match(result.stdout, /Trying the smaller system/);
+      assert.match(previous[1][1], /-small$/);
+    }
+  }
+  for (const [scenario, message] of [
+    ["empty", /No version to upgrade from.*lists no eligible package/],
+    ["broken", /No version to upgrade from.*did not install on either system/],
+  ]) {
+    const result = install(scenario);
+    assert.equal(result.status, 0, result.text);
+    assert.match(result.text, message);
+    assert.equal(result.calls.filter((call) => call.includes("-c")).length, 1);
+  }
+  for (const [scenario, message] of [
+    ["unreadable", /Could not read the repository for toha \(rpm, amd64\)/],
+    [
+      "conflict",
+      /Failed testing toha \(rpm, amd64\).*package conflicts with the base system/s,
+    ],
+    [
+      "command-fails",
+      /Failed testing toha \(rpm, amd64\).*owner command failed/s,
+    ],
+  ]) {
+    const result = install(scenario);
+    assert.notEqual(result.status, 0);
+    assert.match(result.text, message);
+    assert.ok(result.calls.at(-1)[0] === "rm", "remove the failed container");
+  }
+});
+
+test("the wait checks each architecture's downloads and names everything still missing", () => {
+  const { run, execute } = dockerFixture();
+  const script = join(run.target, scriptPath("wait.sh"));
+  const original = readFileSync(script, "utf8");
+  assert.match(original, /^wait_seconds=600$/m);
+  assert.match(original, /^interval=10$/m);
+  writeFileSync(
+    script,
+    original.replace(/^wait_seconds=600$/m, "wait_seconds=2"),
+  );
+  const probe = (scenario) => execute("wait.sh", ["0.6.2", run.root], scenario);
+  const accepted = probe("served");
+  assert.equal(accepted.status, 0, accepted.text);
+  const refused = probe("not-served");
+  assert.equal(refused.status, 1, refused.text);
+  for (const arch of ["amd64", "arm64"]) {
+    for (const [format, address] of [
+      ["deb", "https://repo.wyrd.foo/apt"],
+      ["rpm", "https://repo.wyrd.foo/wyrd.repo"],
+      ["AUR", "https://aur.archlinux.org/toha-bin.git"],
+    ]) {
+      const label = `${format === "AUR" ? "toha-bin" : "toha"} 0.6.2 (${format}, ${arch}) from ${address}`;
+      assert.ok(accepted.stdout.includes(`${label} downloads.`));
+      assert.ok(
+        refused.stderr.includes(`${label} did not download within 2s.`),
+      );
+    }
+  }
+  assert.match(refused.stderr, /Version 0.6.2 is missing/);
+  writeFileSync(
+    script,
+    original
+      .replace(/^wait_seconds=600$/m, "wait_seconds=5")
+      .replace(/^interval=10$/m, "interval=1"),
+  );
+  const delayed = probe("delayed");
+  assert.equal(delayed.status, 0, delayed.text);
+  const attempts = delayed.calls.filter((call) =>
+    call.some((argument) =>
+      ["/chain/download-in-system.sh", "/chain/aur.sh"].includes(argument),
+    ),
+  );
+  assert.equal(attempts.length, 7);
+  assert.equal(
+    attempts.filter((call) => call.includes("deb") && call.includes("arm64"))
+      .length,
+    2,
+  );
+});
+
+test("served refuses a different installed version or source for either format", () => {
+  const run = applied(withAUR);
+  const bin = join(run.root, "bin");
+  mkdirSync(bin);
+  const programs = {
+    bash: '[[ "$1" == /chain/repository.sh ]] || exit 77\n[[ "$2" != rpm ]] || echo publisher',
+    "apt-get":
+      'if [[ "$1" == --print-uris ]]; then printf "\\047%s\\047 toha_0.6.2_amd64.deb 1 SHA256:abc\\n" "$SOURCE"; fi',
+    "dpkg-query": 'echo "$INSTALLED"',
+    dnf: 'if [[ "$*" == *"repoquery --installed"* ]]; then echo "$SOURCE"; fi',
+    rpm: 'echo "$INSTALLED"',
+  };
+  for (const [name, body] of Object.entries(programs)) {
+    writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, {
+      mode: 0o755,
+    });
+  }
+  const serve = (format, installed, source) =>
+    spawnSync(
+      "/bin/bash",
+      [
+        scriptPath("install-in-system.sh"),
+        "served",
+        format,
+        "amd64",
+        "toha",
+        format === "deb" ? "0.6.2" : "0:0.6.2-1",
+        "https://packages.example.test/apt",
+      ],
+      {
+        cwd: run.target,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          INSTALLED: installed,
+          SOURCE: source,
+        },
+      },
+    );
+  for (const [format, expected, version, goodSource, wrongSource] of [
+    [
+      "deb",
+      "0.6.2",
+      "0.6.1",
+      "https://packages.example.test/apt/pool/toha.deb",
+      "https://distribution.example.test/pool/toha.deb",
+    ],
+    ["rpm", "0:0.6.2-1", "0:0.6.1-1", "publisher", "fedora"],
+  ]) {
+    const good = serve(format, expected, goodSource);
+    assert.equal(good.status, 0, good.stderr);
+    const wrongVersion = serve(format, version, goodSource);
+    assert.equal(wrongVersion.status, 1);
+    assert.ok(
+      wrongVersion.stderr.includes(
+        `Installed toha ${version} from ${goodSource}`,
+      ),
+    );
+    const wrongOrigin = serve(format, expected, wrongSource);
+    assert.equal(wrongOrigin.status, 1);
+    assert.ok(
+      wrongOrigin.stderr.includes(
+        `Installed toha ${expected} from ${wrongSource}`,
+      ),
+    );
+  }
+});
+
+test("the Linux publisher downloads every release file and refuses changed staged bytes", () => {
+  const run = applied(withAUR);
+  const publisher = workflow(run, "publish-linux-packages").jobs.download;
+  const download = step(publisher, "Download the public release files");
+  const bin = join(run.root, "bin");
+  mkdirSync(bin);
+  const hash = (value) => createHash("sha256").update(value).digest("hex");
+  const packageFile = "package.deb";
+  const archive = "archive.tar.gz";
+  const contents = {
+    [packageFile]: "package",
+    [archive]: "archive for AUR",
+  };
+  contents.SHA256SUMS = Object.entries(contents)
+    .map(([name, text]) => `${hash(text)}  ${name}\n`)
+    .join("");
+  const assets = Object.entries(contents).map(([name, text], index) => ({
+    id: index + 10,
+    name,
+    state: "uploaded",
+    digest: `sha256:${hash(text)}`,
+  }));
+  for (const { id, name } of assets)
+    writeFileSync(join(run.root, String(id)), contents[name]);
+  writeFileSync(
+    join(bin, "gh"),
+    [
+      "#!/usr/bin/env bash",
+      "case $* in",
+      '  *"releases?per_page=100") echo \'[{"tag_name":"intentional@0.6.2","id":1,"draft":false}]\' ;;',
+      '  *"releases/1/assets?per_page=100") printf "%s\\n" "$ASSETS" ;;',
+      '  *"releases/assets/"*) cat "$FIXTURE/$(basename "$*")" ;;',
+      "  *) exit 77 ;;",
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const staged = (changed) =>
+    JSON.stringify({
+      targets: {
+        "github-release": {
+          files: Object.entries(contents).map(([name, text]) => ({
+            name,
+            sha256: hash(
+              changed && name === archive ? "original archive" : text,
+            ),
+          })),
+        },
+      },
+    });
+  const execute = (changed) =>
+    runBash(run, download.run, {
+      ASSETS: JSON.stringify(assets),
+      FIXTURE: run.root,
+      GITHUB_REPOSITORY: "example/repo",
+      GITHUB_OUTPUT: join(run.root, "outputs"),
+      PATH: `${bin}:${process.env.PATH}`,
+      RUNNER_TEMP: run.root,
+      STAGED: staged(changed),
+      TAG: "intentional@0.6.2",
+      TARGETS: '["github-release","linux-packages"]',
+      VERSIONS: '{"intentional":"0.6.2"}',
+    });
+  const verified = execute(false);
+  assert.equal(verified.status, 0, verified.stderr + verified.stdout);
+  for (const [name, text] of Object.entries(contents)) {
+    assert.equal(
+      readFileSync(join(run.root, "staged/github-release", name), "utf8"),
+      text,
+    );
+  }
+  const changed = execute(true);
+  assert.equal(changed.status, 1);
+  assert.match(
+    changed.stdout,
+    /archive\.tar\.gz on the draft has the digest .* not .* which the build staged/,
+  );
+});
+
+test("AUR verifies the requested source architecture and the recipe and installed versions", () => {
+  const run = applied(withAUR);
+  const bin = join(run.root, "bin");
+  mkdirSync(bin);
+  const commands = {
+    git: 'mkdir "$6"',
+    sed: 'printf "%s\\n" "$1"',
+    makepkg: [
+      'if [[ "$3" == --printsrcinfo ]]; then echo "pkgver = $RECIPE_VERSION";',
+      'elif [[ "$3" == --verifysource ]]; then grep -F "$SOURCE_ARCH" "$2"; fi',
+    ].join("\n"),
+    pacman: 'printf "%s\\n" "$INSTALLED_AUR"',
+  };
+  for (const [name, body] of Object.entries(commands)) {
+    writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  }
+  const runAUR = (mode, overrides) =>
+    runBash(run, `bash ${scriptPath("aur.sh")} ${mode} toha-bin 0.6.2 arm64`, {
+      PATH: `${bin}:${process.env.PATH}`,
+      RECIPE_VERSION: "0.6.2",
+      INSTALLED_AUR: "toha-bin 2:0.6.2-4",
+      SOURCE_ARCH: "aarch64",
+      ...overrides,
+    });
+  const sources = runAUR("sources");
+  assert.equal(sources.status, 0, sources.stderr);
+  assert.match(sources.stdout, /CARCH='aarch64'/);
+  const staleRecipe = runAUR("sources", { RECIPE_VERSION: "0.6.1" });
+  assert.equal(staleRecipe.status, 1);
+  assert.match(
+    staleRecipe.stderr,
+    /AUR recipe toha-bin has pkgver 0\.6\.1, expected 0\.6\.2/,
+  );
+  const installed = runAUR("install");
+  assert.equal(installed.status, 0, installed.stderr);
+  const staleInstall = runAUR("install", { INSTALLED_AUR: "toha-bin 0.6.1-4" });
+  assert.equal(staleInstall.status, 1);
+  assert.match(
+    staleInstall.stderr,
+    /pacman installed toha-bin 0\.6\.1-4, expected toha-bin at pkgver 0\.6\.2/,
+  );
+  const wrongPackage = runAUR("install", {
+    INSTALLED_AUR: "elsewhere 0.6.2-4",
+  });
+  assert.equal(wrongPackage.status, 1);
+  assert.match(
+    wrongPackage.stderr,
+    /pacman installed elsewhere 0\.6\.2-4, expected toha-bin at pkgver 0\.6\.2/,
+  );
 });

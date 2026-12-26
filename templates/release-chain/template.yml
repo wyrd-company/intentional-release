@@ -13,7 +13,6 @@ static:
   - .github/actions/*/service.mjs
   - .github/actions/intentional-release/branch-refs.sh
   - .github/actions/*/standalone-refs.sh
-  - .github/actions/intentional-release/release-targets.jq
   - ".github/actions/intentional-release/builds/*.jq[{]% endif %[}]"
   - .github/actions/*/*/index.mjs
   - .github/actions/*/*/*.sh
@@ -1083,6 +1082,11 @@ messages:
     {%- endif %}
     {%- if 'devcontainer-feature' in targets %}
     - Let build.yml and publish-devcontainer-feature.yml push to ghcr.io/{{ devcontainer_feature_namespace }} and ghcr.io/{{ devcontainer_feature_namespace }}/{{ devcontainer_feature_id }} with GITHUB_TOKEN (packages: write). If either package already exists in GitHub Packages, confirm this repository has Write access under the package's Actions access settings.
+    {%- endif %}
+    {%- if 'linux-packages' in targets %}
+    - Have the GitHub Release build stage the .deb and .rpm files for the package names and architectures selected in the interview. The chain finds the files by their package metadata.
+    - Provide {{ linux_packages_submit_recipe }} with the version, release, files-directory, consumer-path and dry-run inputs. In dry-run mode, apply the publisher's current rules and test the packages it derives, without credentials or publishing. In publish mode, submit after the GitHub Release is public and accept retries of the same files.{% if linux_submit_secrets %} Add the Actions secrets {{ linux_submit_secrets | join(', ') }}. The publishing call receives them as environment variables.{% endif %}
+    - Remove the workflow or release hook that submitted these Linux packages before. Keep the existing package names and repository sources for users.
     {%- endif %}
     {%- for hook in hooks %}
     {%- set parts = hook | split(" ") | list %}

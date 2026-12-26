@@ -1,0 +1,5 @@
+FROM debian:stable AS small
+RUN apt-get update && apt-get install -y --no-install-recommends systemd curl ca-certificates
+
+FROM small AS full
+RUN apt-cache dumpavail | awk '/^Package: / {p=$2} /^Priority: (required|important)$/ {print p}'     | sort -u | xargs -r apt-get install -y

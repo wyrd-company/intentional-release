@@ -70,6 +70,10 @@ jobs:
       version: ${{ steps.select.outputs.version }}
       archives: ${{ steps.select.outputs.archives }}
       staging-tag: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+{%- if 'linux-packages' in targets %}{% raw %}
+      linux-matrix: ${{ steps.linux.outputs.matrix }}
+      linux-consumer-path: ${{ steps.linux.outputs.consumer-path }}{% endraw %}
+{%- endif %}
 {%- if devcontainer_feature_from_npm and 'npm' in targets and 'devcontainer-feature' in targets %}{% raw %}
       npm-files: ${{ steps.select.outputs.npm-files }}
       targets: ${{ steps.describe.outputs.targets }}
@@ -105,6 +109,9 @@ jobs:
           case "$kind" in
 {%- if 'github-release' in targets %}
             github-release) archives=true ;;
+{%- if 'linux-packages' in targets %}
+            linux-packages) archives=true ;;
+{%- endif %}
 {%- endif %}
 {%- if 'crates-io' in targets %}
             crates-io)
@@ -197,6 +204,12 @@ jobs:
             echo "files=$files"
             echo "archives=$archives"
           } >>"$GITHUB_OUTPUT"
+{%- if 'linux-packages' in targets %}
+      - id: linux
+        name: Read the Linux packages plan
+        if: steps.select.outputs.kind == 'linux-packages'
+        run: bash .github/actions/intentional-release/linux-packages/plan.sh
+{%- endif %}
       - name: Download files from the draft
         if: steps.select.outputs.archives == 'true' || steps.select.outputs.files != '[]'
         env:{% raw %}
@@ -225,6 +238,44 @@ jobs:
           compression-level: 0
           # A re-run of this job downloads and uploads the files again.
           overwrite: true
+{%- if 'linux-packages' in targets %}
+
+  linux-install:{% raw %}
+    name: Install and upgrade staged Linux packages (${{ matrix.format }}, ${{ matrix.architecture }})
+    needs: download
+    if: needs.download.outputs.kind == 'linux-packages'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.download.outputs.linux-matrix) }}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:{{ smoke_files("linux-packages") }}
+      - name: Install staged packages
+        env:{% raw %}
+          FORMAT: ${{ matrix.format }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          COMMANDS: {{ linux_packages | tojson | tojson }}
+        run: bash .github/actions/intentional-release/linux-packages/install.sh smoke "$FORMAT" "$ARCHITECTURE" "$VERSION" "$RUNNER_TEMP/staged/github-release" "$COMMANDS"
+
+  linux-dry-run:
+    name: Dry-run the Linux package submission
+    needs: download
+    if: needs.download.outputs.kind == 'linux-packages'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:{{ smoke_files("linux-packages") }}
+      - name: Dry-run the submit action
+        uses: {{ linux_packages_submit_recipe | tojson }}
+        with:{% raw %}
+          version: ${{ needs.download.outputs.version }}
+          release: ${{ needs.download.outputs.staging-tag }}
+          files-directory: ${{ runner.temp }}/staged/github-release
+          consumer-path: ${{ needs.download.outputs.linux-consumer-path }}{% endraw %}
+          dry-run: "true"
+{%- endif %}
 {%- if 'github-release' in targets %}
 
   binaries:

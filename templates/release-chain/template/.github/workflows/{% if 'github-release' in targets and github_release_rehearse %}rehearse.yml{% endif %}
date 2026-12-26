@@ -62,6 +62,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:{% raw %}
       version: ${{ steps.version.outputs.version }}{% endraw %}
+{%- if 'linux-packages' in targets %}{% raw %}
+      linux-matrix: ${{ steps.linux.outputs.matrix }}{% endraw %}
+{%- endif %}
 {%- if homebrew %}{% raw %}
       tag: ${{ steps.formula.outputs.tag }}
       formula-version: ${{ steps.formula.outputs.version }}{% endraw %}
@@ -83,6 +86,11 @@ jobs:
           version="$(bash .github/actions/intentional-release/builds/version.sh "$UNIT")"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "Rehearsing $UNIT $version."
+{%- if 'linux-packages' in targets %}
+      - id: linux
+        name: Read the Linux packages plan
+        run: bash .github/actions/intentional-release/linux-packages/plan.sh
+{%- endif %}
 {%- if homebrew %}
       - id: formula
         name: Name the release the formula is written for
@@ -214,6 +222,31 @@ jobs:
           files-directory: ${{ runner.temp }}/staged/github-release{% endraw %}
 {%- if archives %}{% raw %}
           archive-directory: ${{ matrix.archive != '' && format('{0}/archive', runner.temp) || '' }}{% endraw %}
+{%- endif %}
+{%- if 'linux-packages' in targets %}
+
+  linux-install:{% raw %}
+    name: Install staged Linux packages (${{ matrix.format }}, ${{ matrix.architecture }})
+    needs: [version, collect]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.version.outputs.linux-matrix) }}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: rehearsal-staged-files
+          path: ${{ runner.temp }}/staged{% endraw %}
+      - name: Install staged packages
+        env:{% raw %}
+          FORMAT: ${{ matrix.format }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+          VERSION: ${{ needs.version.outputs.version }}{% endraw %}
+          COMMANDS: {{ linux_packages | tojson | tojson }}
+        run: bash .github/actions/intentional-release/linux-packages/install.sh clean "$FORMAT" "$ARCHITECTURE" "$VERSION" "$RUNNER_TEMP/staged/github-release" "$COMMANDS"
 {%- endif %}
 {%- if homebrew %}
 
