@@ -31,6 +31,13 @@
 {%- if npm_groups | length > 1 %}
           release-unit: {{ unit | tojson }}
 {%- endif %}
+{%- if npm_from_builds %}
+{%- if name == npm_builds_target %}
+          files-directory: {{ "${{ contains(fromJSON(" ~ active ~ "), 'github-release') && format('{0}/github-release', env.STAGED) || '' }}" }}
+{%- else %}
+          files-directory: ""
+{%- endif %}
+{%- endif %}
       - name: Collect the npm recipe tarballs{{ suffix }}
         if: contains(fromJSON({{ active }}), '{{ name }}')
         env:
@@ -84,6 +91,15 @@
           done < <(jq --raw-output '.[]' <<<"$PACKAGES")
 {%- endif %}
 {%- endfor %}
+      - name: Check the packed npm packages
+        if: {{ npm_in_release(active) }}
+        env:
+          TARGETS: {{ "${{ " ~ active ~ " }}" }}
+          VERSIONS: {{ "${{ " ~ describe ~ ".describe.outputs.versions }}" }}
+{%- if npm_from_builds %}
+          NPM_BUILDS_TARGET: {{ npm_builds_target | tojson }}
+{%- endif %}
+        run: node .github/actions/intentional-release/builds/check-npm.mjs
 {%- endmacro %}
 {#- The step that gives a build the packed npm packages, and the input its
     action reads them from, for a target that follows npm. #}
@@ -111,6 +127,22 @@
     needs: describe
     if: contains(fromJSON(needs.describe.outputs.targets), '{{ target }}')
 {%- endif %}
+{%- endmacro %}
+{%- macro collect_archives(active) %}
+{%- for build in github_release_builds %}
+{%- set name = build | split(" ") | first %}
+      - name: Download the {{ name }} build
+        if: contains(fromJSON({{ active }}), 'github-release')
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: release-files-{{ name }}
+          path: {% raw %}${{ runner.temp }}{% endraw %}/builds/{{ name }}
+{%- endfor %}
+      - name: Collect the GitHub Release's files and write SHA256SUMS
+        if: contains(fromJSON({{ active }}), 'github-release')
+        env:
+          BUILDS: {{ github_release_builds | map('split', ' ') | map('first') | join(' ') | tojson }}
+        run: bash .github/actions/intentional-release/builds/collect.sh
 {%- endmacro %}
 {#- The jobs that build the files or artifacts prepare stages. #}
 {%- set builds = namespace(jobs=[]) %}
@@ -273,8 +305,16 @@ jobs:
     # which can then pin the tarballs npm will publish. prepare stages the
     # same tarballs.
     name: Pack the npm packages
+{%- if npm_from_builds %}
+    needs: [describe, build]
+    if: >-{% raw %}
+      !cancelled() && needs.describe.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped') &&{% endraw %}
+      ({{ npm_in_release('needs.describe.outputs.targets') }})
+{%- else %}
     needs: describe
     if: {{ npm_in_release('needs.describe.outputs.targets') }}
+{%- endif %}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -287,6 +327,9 @@ jobs:
         run: |
           mkdir -- "$RUNNER_TEMP/packed"
           echo "STAGED=$RUNNER_TEMP/packed" >>"$GITHUB_ENV"
+{%- if npm_from_builds %}
+{{- collect_archives("needs.describe.outputs.targets") }}
+{%- endif %}
 {{- pack_npm("needs") }}
       - name: List the packed packages with their digests
         env:{% raw %}
@@ -439,20 +482,7 @@ jobs:
           echo "STAGED=$RUNNER_TEMP/prepared-release/files" >>"$GITHUB_ENV"
           cp -- "$NOTES" "$RUNNER_TEMP/prepared-release/release-notes.md"
 {%- if 'github-release' in targets %}
-{%- for build in github_release_builds %}
-{%- set name = build | split(" ") | first %}
-      - name: Download the {{ name }} build
-        if: contains(fromJSON(env.TARGETS), 'github-release')
-        uses: actions/download-artifact@{{ actions["download-artifact"] }}
-        with:
-          name: release-files-{{ name }}
-          path: {% raw %}${{ runner.temp }}{% endraw %}/builds/{{ name }}
-{%- endfor %}
-      - name: Collect the GitHub Release's files and write SHA256SUMS
-        if: contains(fromJSON(env.TARGETS), 'github-release')
-        env:
-          BUILDS: {{ github_release_builds | map('split', ' ') | map('first') | join(' ') | tojson }}
-        run: bash .github/actions/intentional-release/builds/collect.sh
+{{- collect_archives("env.TARGETS") }}
 {%- endif %}
 {%- if npm_handoff %}
       - name: Download the packed npm packages

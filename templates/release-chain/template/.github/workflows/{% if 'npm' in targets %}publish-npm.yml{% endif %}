@@ -4,7 +4,7 @@
 # only once npm serves each package's version with the staged tarball, so
 # every job after it can install what was published. To retry, re-run the
 # failed jobs of the release's run: publish leaves a version npm already
-# has, and after a slow registry only served runs again.
+# has, and the job that ran out of time waiting for npm waits again.
 name: Publish npm
 
 on:
@@ -114,6 +114,8 @@ jobs:
         env:{% raw %}
           TARGET: ${{ inputs.target }}
           VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          WAIT_SECONDS: 600
+          POLL_SECONDS: 5
         run: bash .github/actions/intentional-release/publish/npm.sh publish "$RUNNER_TEMP/npm-tarballs"
 
   served:

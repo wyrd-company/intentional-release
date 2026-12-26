@@ -1188,6 +1188,7 @@ const pinsIn = (data) =>
     [["cargo_version"], "version"],
     [["node_version"], "version"],
     [["npm_version"], "version"],
+    [["pnpm_version"], "version"],
     [["verdaccio_version"], "version"],
     ...Object.keys(data.yq.sha256).map((platform) => [
       ["yq", "sha256", platform],
@@ -1419,10 +1420,16 @@ const mintsToken = (workflow, job) => {
 // version and pins, so a release bump or new first value for the recorded
 // CLI changes none of them.
 const reviewedTemplate = {
+  "template/.github/actions/intentional-release/builds/{% if 'npm' in targets %}check-npm.mjs{% endif %}":
+    "5f460fbe3c18c35f0f9c33dcca545217c0b884b0b3fd05e81826beb2018f1646",
+  "template/.github/actions/intentional-release/{% if 'npm' in targets %}npm-packages.mjs{% endif %}":
+    "e80d15d0a658b87e3b786d1b1cf5be7849f18a872803b6899f3dcad4e7c8e2e0",
+  "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.mjs{% endif %}":
+    "efbba198d7a18fc545030cee905c0bb557bcd4b4bd001a8e98f68bb42d9e1dbe",
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "c3526b038013d72bd37b79855ba23f0799ac7d2504aba1bba345f76a711bcd54",
+    "85fd806181ea7501789fc07dfc29776297c294e332b2191cfc907de6206e5e99",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1502,7 +1509,7 @@ const reviewedTemplate = {
   "template/.github/workflows/version.yml":
     "23966ff47e4454e7cd6a3bd6427f4780005903e76dab3c480903a7fb85e88511",
   "template/.github/workflows/build.yml":
-    "707c304c3d89f20f6e31a3cbf2173b170b5bec321ca5e1e92b1c7964a00e41c1",
+    "e90b00db5ada2cb06b8606986c4d9fd55321ef190e861386b9eff5569327b0e0",
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
     "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
@@ -1514,7 +1521,7 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "0834dfd1bfcae14ce36a448b1a49dbea2988c0334586bc05f977f68065f4c57f",
+    "668ab18f948763ed52b33f0d5d610b22dbf28eefcf132946ce1393bf753dc708",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
     "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
@@ -1528,7 +1535,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
     "2a62dcce3e97b30677309676fec8314c9b6843f030af856273eca1fbd91eab17",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
-    "c0fdea26a7160697b588400eb64478e21e0e0fc3ec85324a005cfe82f8a96fed",
+    "1d54d920612d9d709853eaf9d117636ad39f62e5e7d2ffdacd52287ceffb77d7",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "a0ec6f19bfe9c602086253c5f3b54b8c5d0110332bcf17c40c00069501ebdbea",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
@@ -1536,7 +1543,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
     "04c61626171ebc26d6cc3e803d19eeee283c1e6230dd8601cd09f5f9b18c65cb",
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets %}npm.sh{% endif %}":
-    "1194f220846b9eed9a3f60f26638a7075a625b561d79acbf9c0da6488a0703fd",
+    "aad3c82147acda8f952a612bcd6881f5b0e3987b49982b5ca65a5224014e7cdb",
   "template/.github/actions/intentional-release/publish/{% if 'ghcr' in targets %}ghcr.sh{% endif %}":
     "463eb34a1ae227debca20f9fac904e2d36b2c284a83b1a1f086c6b9a6a309aef",
   "template/.github/actions/intentional-release/publish/{% if 'devcontainer-feature' in targets %}devcontainer-feature.sh{% endif %}":
@@ -1546,7 +1553,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
     "89a1c1fc58efd76b75da33739e4409d60657e41c1be3f598d65a388949b5623e",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "52233440e7bb6ce584641568f48d336d7de022b250b0c3a7bd65dbf3c91674e4",
+    "afa02607ac993e49a44662f93ed2f8eb53b24e441f6e90a4efc6c853740250c7",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/build.mjs":
     "24ee6b7228249c3b660eeef6aa1025557e1b1225334f9b3f0201be4b848bf48c",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/check.mjs":
@@ -1827,6 +1834,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         `.data.yq.sha256["linux-x86_64"] = "${"4".repeat(64)}"`,
         `.data.yq.sha256["linux-arm64"] = "${"5".repeat(64)}"`,
         '.data.npm_version = "12.0.1"',
+        '.data.pnpm_version = "12.30.2"',
         '.data.node_version = "26"',
         '.data.cargo_version = "1.95.0"',
         '.data.verdaccio_version = "7.0.1"',
@@ -4960,7 +4968,16 @@ describe("build.yml's packages", () => {
       ),
     );
     for (const file of files) cpSync(packedFiles[file], join(staged, file));
-    const smokeStep = smoke.jobs.npm.steps.at(-1);
+    const toolsStep = smoke.jobs.npm.steps.find(
+      ({ name }) => name === "Install Verdaccio and the npm clients",
+    );
+    ok("bash", ["-euo", "pipefail", "-c", toolsStep.run], {
+      cwd,
+      env: { RUNNER_TEMP: repo.root, ...toolsStep.env },
+    });
+    const smokeStep = smoke.jobs.npm.steps.find(
+      ({ name }) => name === "Install and test the staged npm tarballs",
+    );
     assert.equal(
       smoke.jobs.download.outputs["npm-dependencies"],
       `\${{ steps.select.outputs.npm-dependencies }}`,
@@ -4977,7 +4994,6 @@ describe("build.yml's packages", () => {
         TARGET: "npm-app-docs",
         VERSION: "0.1.1",
         NPM_DEPENDENCIES: dependencies,
-        npm_config_offline: "true",
       },
     });
     assert.match(installed, /@example\/app@1\.0\.1/);

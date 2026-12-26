@@ -46,6 +46,7 @@ data:
   node_version: "24"
   # The npm CLI that exchanges the workflow identity with npmjs.
   npm_version: "11.21.3"
+  pnpm_version: "12.30.1"
   verdaccio_version: "6.11.4"
   # Build smoke runners that identify a native x86-64 Linux archive.
   linux_x64_smoke_runners: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, ubuntu-slim, linux-x64, linux-x86_64]
@@ -309,12 +310,6 @@ interview:
         default: ""
         validate:
           regex: '^(?:v?[1-9][0-9]*(?:\.(?:(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*|x))?|x))?|lts/(?:[a-z][a-z0-9-]*|\*)|node|current|latest)?$'
-      - id: npm_stand_in
-        type: confirm
-        prompt: Smoke test the npm packages through a stand-in registry?
-        description: >-
-          With a stand-in, the smoke test publishes each staged tarball to Verdaccio on the smoke runner and installs it from there, which also tests how a registry handles the package's metadata, dependencies and tags. Without one, it installs the tarball in a clean folder. Either way, npm publishes the tarball that was tested.
-        default: false
       - id: npm_from_release
         type: confirm
         prompt: >-
@@ -620,6 +615,25 @@ interview:
       - id: devcontainer_feature_target
         computed: >-
           {"name": "devcontainer-feature", "kind": "devcontainer-feature", "release_unit": devcontainer_feature_unit, "follows": (["github-release"] if devcontainer_feature_from_release and 'github-release' in targets else []) + (npm_target_names if devcontainer_feature_from_npm and 'npm' in targets else []), "consumer_path": {"registry": "ghcr.io", "namespace": devcontainer_feature_namespace, "feature_id": devcontainer_feature_id}}
+
+  - group: npm_build_programs
+    when: "'npm' in targets"
+    nodes:
+      - id: npm_from_builds
+        type: confirm
+        prompt: Do the npm packages carry programs the release builds?
+        description: >-
+          The build recipe for the GitHub Release's release unit receives its collected files, including SHA256SUMS, in files-directory. The npm packages of that unit are smoke tested on the GitHub Release's smoke runners.
+        default: false
+        when: "'github-release' in targets and npm_build_recipe"
+      - id: npm_builds_target
+        computed: npm_groups | selectattr(1, 'eq', github_release_unit) | map('first') | first | default('') if npm_from_builds else ''
+      - flow: stop
+        label: No npm target uses the GitHub Release's release unit. Choose an npm package of that unit so the recipe can put the release's programs in it.
+        when: npm_from_builds and not npm_builds_target
+      - flow: stop
+        label: The Homebrew formula installs an npm package of this release. Have the formula download the program from the GitHub Release when the npm packages carry the release's programs.
+        when: "'homebrew' in targets and homebrew_installs_npm and npm_from_builds"
 
   # The plan's publish targets, in chain order.
   - id: plan_target_settings
@@ -943,6 +957,10 @@ messages:
     {%- if npm_build_recipe %}
     - Set up {{ npm_build_recipe }} with the version and output-directory inputs. The chain calls the action for each npm release unit in the release. When packages of more than one unit are selected, have the action take release-unit and build the packages of that unit. Have it write one npm pack tarball for each selected package of that unit directly into output-directory. For example, @scope/package at 1.2.3 writes scope-package-1.2.3.tgz. The release chain stages, smoke tests and publishes those files.
     {%- endif %}
+    {%- if npm_from_builds %}
+    - Have {{ npm_build_recipe }} take files-directory. For {{ npm_builds_target }}, it holds the GitHub Release's collected files and SHA256SUMS. Put those programs in the platform packages. The chain passes an empty files-directory for the other npm targets.
+    {%- endif %}
+    - If you publish an npm launcher, list its platform packages at the exact release version in optionalDependencies. Set one os and one cpu in each platform package, and provide a smoke runner for each platform you want to test. The chain installs the launcher through a local registry with npm and pnpm.
     {%- if npm_from_release %}
     - Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.
     {%- endif %}

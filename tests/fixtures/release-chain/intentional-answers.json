@@ -28,7 +28,6 @@
   "crates_io_from_release": false,
   "npm_unit": "intentional",
   "npm_packages": ["@wyrd-company/intentional"],
-  "npm_stand_in": false,
   "npm_from_release": true,
   "homebrew_unit": "intentional",
   "homebrew_tap": "wyrd-company/homebrew-tools",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   applied,
@@ -123,7 +123,6 @@ test("npm downloaders receive the staged file convention only when selected", ()
     const rendered = applied({
       ...answers,
       npm_from_release: fromRelease,
-      npm_stand_in: true,
     });
     const { npm } = readWorkflow(rendered, "smoke").jobs;
     const install = npm.steps.find(
@@ -133,11 +132,117 @@ test("npm downloaders receive the staged file convention only when selected", ()
       install.env.INTENTIONAL_RELEASE_FILES,
       fromRelease ? token : undefined,
     );
-    assert.match(install.env.VERDACCIO_VERSION, /^\d+\.\d+\.\d+$/);
+    const tools = npm.steps.find(
+      ({ name }) => name === "Install Verdaccio and the npm clients",
+    );
+    for (const pin of ["NPM_VERSION", "PNPM_VERSION", "VERDACCIO_VERSION"]) {
+      assert.match(tools.env[pin], /^\d+\.\d+\.\d+$/);
+    }
     assert.equal(
       setupList(rendered.result).some((line) => guidance.test(line)),
       fromRelease,
     );
+  }
+});
+
+const fromBuilds = {
+  ...answers,
+  targets: ["github-release", "npm"],
+  npm_from_release: false,
+  npm_build_recipe: "./.github/actions/build-npm",
+  npm_from_builds: true,
+};
+
+test("npm recipes receive the collected archives and the target uses the native runners", () => {
+  for (const handoff of [false, true]) {
+    const run = applied(
+      handoff
+        ? {
+            ...fromBuilds,
+            targets: [...fromBuilds.targets, "ghcr"],
+            ghcr_unit: "intentional",
+            ghcr_image: "example/cli",
+            ghcr_from_npm: true,
+          }
+        : fromBuilds,
+    );
+    const { jobs } = readWorkflow(run, "build");
+    const packing = handoff ? jobs["build-npm"] : jobs.prepare;
+    assert.ok(packing.needs.includes("build"));
+    if (handoff) {
+      assert.deepEqual(packing.needs, ["describe", "build"]);
+      assert.match(packing.if, /needs.build.result == 'success'/);
+      assert.deepEqual(jobs["build-image"].needs, ["describe", "build-npm"]);
+    }
+    const collected = packing.steps.findIndex(({ run }) =>
+      run?.includes("builds/collect.sh"),
+    );
+    const pack = packing.steps.findIndex(
+      ({ uses }) => uses === fromBuilds.npm_build_recipe,
+    );
+    assert.ok(collected >= 0 && collected < pack);
+    assert.match(
+      packing.steps[pack].with["files-directory"],
+      /contains.*github-release.*github-release.*env.STAGED/,
+    );
+    const { npm } = readWorkflow(run, "smoke").jobs;
+    assert.deepEqual(npm.strategy.matrix.runner, [
+      "ubuntu-latest",
+      "ubuntu-24.04-arm",
+      "macos-latest",
+      "windows-latest",
+    ]);
+    assert.doesNotMatch(JSON.stringify(npm.steps), /INTENTIONAL_RELEASE_FILES/);
+  }
+});
+
+test("only the npm target of the GitHub Release's unit gets the archives and its runners", () => {
+  const run = applied({
+    ...fromBuilds,
+    npm_unit: "intentional-docs",
+    npm_packages: ["@wyrd-company/intentional", "@fixture/one"],
+  });
+  const { jobs } = readWorkflow(run, "build");
+  const packs = jobs.prepare.steps.filter(
+    ({ uses }) => uses === fromBuilds.npm_build_recipe,
+  );
+  assert.equal(
+    packs.find(
+      ({ with: input }) => input["release-unit"] === "intentional-docs",
+    ).with["files-directory"],
+    "",
+  );
+  assert.match(
+    packs.find(({ with: input }) => input["release-unit"] === "intentional")
+      .with["files-directory"],
+    /env.STAGED/,
+  );
+  const { npm } = readWorkflow(run, "smoke").jobs;
+  assert.match(
+    npm.strategy.matrix.runner,
+    /target == 'npm-intentional'.*macos-latest.*\|\| '\["ubuntu-latest"\]'/,
+  );
+});
+
+test("the interview refuses archive-backed npm without a matching unit or with a Homebrew formula that installs npm", () => {
+  for (const [additional, message] of [
+    [
+      { npm_unit: "intentional-docs", npm_packages: ["@fixture/one"] },
+      /No npm target uses the GitHub Release's release unit/,
+    ],
+    [
+      {
+        targets: [...fromBuilds.targets, "homebrew"],
+        homebrew_from_release: false,
+        homebrew_from_npm: true,
+      },
+      /Have the formula download the program from the GitHub Release/,
+    ],
+  ]) {
+    const run = render({ ...fromBuilds, ...additional });
+    assert.equal(run.result.status, "ended");
+    assert.equal(run.result.kind, "stop");
+    assert.match(run.result.label, message);
   }
 });
 
@@ -340,35 +445,51 @@ test("a self-contained Action needs no draft assets or smoke inputs", () => {
   }
 });
 
-test("npm publishes the staged Windows prerelease with a local tag and native config paths", () => {
+test("npm publishes to loopback and both Windows clients use native config paths", () => {
   const { target } = applied(answers);
   const fixtures = mkdtempSync(join(scratch, "npm-smoke-"));
   const runner = join(fixtures, "runner");
   const log = join(fixtures, "calls.jsonl");
-  mkdirSync(runner);
+  const tools = join(runner, "npm-smoke-tools");
+  const bin = join(tools, "node_modules/.bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(tools, "node-path"), "D:/a/template/node.exe\r\n");
+  const record = `
+jq -nc --args \
+  --arg user "$npm_config_userconfig" --arg global "$npm_config_globalconfig" --arg cache "$npm_config_cache" \
+  '{args: $ARGS.positional, user: $user, global: $global, cache: $cache}' -- "$@" >>"$NPM_LOG"
+`;
   const commands = {
     cygpath: `
 case "$1:$2" in
   -u:"$RUNNER_TEMP") printf '%s\n' "$POSIX_RUNNER" ;;
-  -m:"$POSIX_RUNNER"/npm.*) printf 'D:/a/_temp/%s\n' "\${2##*/}" ;;
+  -u:D:/a/template/node.exe) printf '%s\n' "$FAKE_NODE" ;;
+  -m:"$POSIX_RUNNER"/*) printf 'D:/a/_temp/%s\n' "\${2#"$POSIX_RUNNER"/}" ;;
+  -m:*) printf '%s\n' "$2" ;;
   *) exit 1 ;;
 esac`,
     curl: `
 case "\${!#}" in
-  http://127.0.0.1:4873/-/ping) ;;
   http://127.0.0.1:4873/-/user/org.couchdb.user:smoke) printf '%s\n' '{"token":"fixture-token"}' ;;
   *) exit 1 ;;
 esac`,
-    node: '[[ "$*" == *" --listen 127.0.0.1:4873 --config "* ]]',
-    npm: `
-jq -nc --args \\
-  --arg user "$npm_config_userconfig" --arg global "$npm_config_globalconfig" --arg cache "$npm_config_cache" \\
-  '{args: $ARGS.positional, user: $user, global: $global, cache: $cache}' -- "$@" >>"$NPM_LOG"
-if [[ "$1" == install && "\${!#}" == "@wyrd-company/intentional@$VERSION" ]]; then
-  package="$3/node_modules/@wyrd-company/intentional"
-  mkdir -p "$package"
-  jq -cn --arg version "$VERSION" '{name: "@wyrd-company/intentional", version: $version}' >"$package/package.json"
-fi`,
+    node: `
+case "$1" in
+  */npm-cli.js) shift; ${record} ;;
+  */smoke-npm.mjs)
+    case "$2" in
+      list) printf '%s\n' "$PACKAGES" ;;
+      bins) ;;
+      find) printf '[]\n' ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac`,
+    "template-node": `
+[[ "$1" == "-" && "$2" == D:/a/_temp/npm-smoke-tools && "$3" == D:/a/_temp/npm.*/registry ]]
+printf '%s' 4873 >"$POSIX_RUNNER/\${3#D:/a/_temp/}/port"
+`,
+    "runner/npm-smoke-tools/node_modules/.bin/pnpm": record,
   };
   for (const [name, script] of Object.entries(commands)) {
     writeFileSync(
@@ -379,6 +500,7 @@ fi`,
   }
 
   const version = "1.2.3-beta.1";
+  const file = `wyrd-company-intentional-${version}.tgz`;
   const run = spawnSync(
     "bash",
     [".github/actions/intentional-release/download/smoke-npm.sh"],
@@ -390,10 +512,20 @@ fi`,
         RUNNER_OS: "Windows",
         RUNNER_TEMP: String.raw`D:\a\_temp`,
         POSIX_RUNNER: runner,
+        FAKE_NODE: join(fixtures, "template-node"),
         NPM_LOG: log,
-        VERDACCIO_VERSION: "6.11.4",
-        NPM_DEPENDENCIES: JSON.stringify([
-          { name: "@example/dependency", file: "example-dependency-2.0.0.tgz" },
+        PACKAGES: JSON.stringify([
+          {
+            name: "@example/dependency",
+            file: "example-dependency-2.0.0.tgz",
+            target: "npm-dep",
+          },
+          {
+            name: "@wyrd-company/intentional",
+            file,
+            target: "npm",
+            platforms: [],
+          },
         ]),
         VERSION: version,
       },
@@ -408,44 +540,32 @@ fi`,
     .split("\n")
     .map((line) => JSON.parse(line));
   const registry = "http://127.0.0.1:4873";
-  const [dependency, publish] = calls.filter(
-    ({ args }) => args[0] === "publish",
+  assert.deepEqual(
+    calls.map(({ args }) => args[0]),
+    ["publish", "publish", "install", "add"],
   );
   assert.equal(
-    dependency.args.at(-1),
-    join(runner, "staged", "example-dependency-2.0.0.tgz"),
+    calls[0].args.at(-1),
+    "D:/a/_temp/staged/example-dependency-2.0.0.tgz",
   );
-  assert.deepEqual(publish.args, [
+  assert.deepEqual(calls[1].args, [
     "publish",
     "--registry",
     registry,
     "--tag",
     "smoke",
     "--ignore-scripts",
-    join(runner, "staged", `wyrd-company-intentional-${version}.tgz`),
+    "--provenance=false",
+    `D:/a/_temp/staged/${file}`,
   ]);
-
-  const registryDir = calls[0].args[2];
-  const config = readFileSync(join(registryDir, "config.yml"), "utf8");
-  assert.match(config, /^max_body_size: 256mb$/m);
-  const windowsWork = `D:/a/_temp/${basename(dirname(registryDir))}`;
-  for (const { user, global, cache } of calls) {
-    assert.deepEqual(
-      [user, global, cache],
-      [
-        `${windowsWork}/npmrc`,
-        `${windowsWork}/npm-globalrc`,
-        `${windowsWork}/cache`,
-      ],
-    );
+  for (const { args, user, global, cache } of calls) {
+    assert.equal(args[args.indexOf("--registry") + 1], registry);
+    assert.match(user, /^D:\/a\/_temp\/npm\.[^/]+.*\/npmrc$/);
+    assert.equal(global, user.replace(/npmrc$/, "npm-globalrc"));
+    assert.equal(cache, user.replace(/npmrc$/, "cache"));
   }
-  assert.ok(
-    calls.some(
-      ({ args }) =>
-        args[0] === "install" &&
-        args.at(-1) === `@wyrd-company/intentional@${version}`,
-    ),
-  );
+  assert.match(calls[2].user, /\/npm-1\/npmrc$/);
+  assert.match(calls[3].user, /\/pnpm-1\/npmrc$/);
 });
 
 const step = (script, cwd, env) => {

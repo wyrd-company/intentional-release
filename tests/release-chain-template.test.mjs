@@ -83,6 +83,7 @@ const intentionalPlan = {
 // What the template writes for Intentional's answers.
 const intentionalFiles = [
   ".github/actions/intentional-release/branch-refs.sh",
+  ".github/actions/intentional-release/builds/check-npm.mjs",
   ".github/actions/intentional-release/builds/collect.sh",
   ".github/actions/intentional-release/builds/extract.sh",
   ".github/actions/intentional-release/builds/version.sh",
@@ -94,9 +95,11 @@ const intentionalFiles = [
   ".github/actions/intentional-release/describe/describe.sh",
   ".github/actions/intentional-release/download/smoke-crates.sh",
   ".github/actions/intentional-release/download/smoke-homebrew.sh",
+  ".github/actions/intentional-release/download/smoke-npm.mjs",
   ".github/actions/intentional-release/download/smoke-npm.sh",
   ".github/actions/intentional-release/install/action.yml",
   ".github/actions/intentional-release/install/check-pin.sh",
+  ".github/actions/intentional-release/npm-packages.mjs",
   ".github/actions/intentional-release/publish/cargo-config.sh",
   ".github/actions/intentional-release/publish/crates.sh",
   ".github/actions/intentional-release/publish/download.sh",
@@ -180,6 +183,7 @@ const intentionalSetup = [
   "- Keep .cargo/config.toml and .cargo/config out of the repository's root. publish-crates-io.yml runs Cargo there with the crates.io token and refuses to publish when the tagged commit has either, because a Cargo config can choose a credential provider, proxy or registry that receives the token.",
   "- For each brand-new npm package, complete the one-time first-publish bootstrap before adding its Trusted Publisher. See https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, and let it publish with npm publish: @wyrd-company/intentional. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this package's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.",
+  "- If you publish an npm launcher, list its platform packages at the exact release version in optionalDependencies. Set one os and one cpu in each platform package, and provide a smoke runner for each platform you want to test. The chain installs the launcher through a local registry with npm and pnpm.",
   "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.",
   "- Let publish-homebrew.yml push to wyrd-company/homebrew-tools: the step needs an SSH key with write access to that repository, saved as the Actions secret FORMULAE_PUBLISH_KEY. It can be an organization secret shared by every product that publishes to the tap.",
   "- Add the action ./.github/actions/announce-release. It takes release (the release's tag), release-url (the public GitHub Release URL), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.",
@@ -246,7 +250,7 @@ describe("release chain template", () => {
     }
   });
 
-  test("upgrades .toha.json template_version on newer template and refuses downgrades", () => {
+  test("upgrades .toha.json, drops the old npm stand-in answer and refuses downgrades", () => {
     const gitHome = mkdtempSync(join(scratch, "git-home-"));
     const gitEnv = {
       ...process.env,
@@ -274,15 +278,34 @@ describe("release chain template", () => {
     const copy = mkdtempSync(join(scratch, "template-version-"));
     cpSync(template, copy, { recursive: true });
     const manifest = join(copy, "template.yml");
+    const current = readFileSync(manifest, "utf8");
+    writeFileSync(
+      manifest,
+      current.replace(
+        "      - id: npm_from_release",
+        `      - id: npm_stand_in
+        type: confirm
+        prompt: Smoke test through a stand-in registry?
+        default: false
+      - id: npm_from_release`,
+      ),
+    );
     execFileSync("yq", ["-i", "del(.version)", manifest], { encoding: "utf8" });
     git(copy, "init", "--quiet");
     git(copy, "add", "-A");
     git(copy, "commit", "-qm", "unversioned");
     const source = `file://${copy}`;
 
-    const first = applied(withModel(intentionalAnswers), {
-      templateCopy: source,
-    });
+    const first = applied(
+      withModel({ ...intentionalAnswers, npm_stand_in: true }),
+      {
+        templateCopy: source,
+      },
+    );
+    assert.equal(
+      first.read(".toha.json").applications[0].answers.npm_stand_in,
+      true,
+    );
     assert.equal(
       first.read(".toha.json").$schema,
       "https://wyrd.foo/toha/schemas/applied-record/1",
@@ -294,10 +317,12 @@ describe("release chain template", () => {
       ),
       false,
     );
+    const firstPlan = first.read(".github/intentional/plan.json");
     git(first.target, "add", "-A");
     git(first.target, "commit", "-qm", "adopt unversioned");
 
-    // Add a version declaration to the template and update the target.
+    // Drop the old question and version the template, then update the target.
+    writeFileSync(manifest, current);
     execFileSync("yq", ["-i", '.version = "0.2.0"', manifest], {
       encoding: "utf8",
     });
@@ -309,6 +334,14 @@ describe("release chain template", () => {
       update: true,
     });
     const adoptedRecord = adoptedVersion.read(".toha.json");
+    assert.equal(
+      Object.hasOwn(adoptedRecord.applications[0].answers, "npm_stand_in"),
+      false,
+    );
+    assert.deepEqual(
+      adoptedVersion.read(".github/intentional/plan.json"),
+      firstPlan,
+    );
     assert.equal(
       adoptedRecord.$schema,
       "https://wyrd.foo/toha/schemas/applied-record/2",
@@ -488,7 +521,7 @@ describe("release chain template", () => {
         ({ adapter }) => adapter !== "npm",
       );
     }
-    const { npm_unit, npm_packages, npm_stand_in, npm_from_release, ...rest } =
+    const { npm_unit, npm_packages, npm_from_release, ...rest } =
       intentionalAnswers;
     const answers = {
       ...rest,

@@ -18,7 +18,8 @@
 //   whole length, send only part of it, and close the connection.
 // And:
 // - tarballDelay: answer an npm tarball 404 until that many seconds after
-//   the upload, so the listing comes before the download.
+//   the upload, so the listing comes before the download. Accepts seconds
+//   for all tarballs or a map of package names to seconds.
 // - hideFromCurl: hide every npm version from the first that many package
 //   document reads by curl, while npm's client sees them, so the publisher's
 //   read and npm's own disagree.
@@ -152,8 +153,11 @@ export const startRegistry = async ({
       if (file !== undefined) {
         for (const record of (npm.get(name) ?? new Map()).values()) {
           if (record.file !== file) continue;
-          if (now() - record.at < tarballDelay)
-            return [404, { error: "not found" }];
+          const delay =
+            typeof tarballDelay === "number"
+              ? tarballDelay
+              : (tarballDelay[name] ?? 0);
+          if (now() - record.at < delay) return [404, { error: "not found" }];
           return served(name, record.tarball);
         }
         return [404, { error: "not found" }];

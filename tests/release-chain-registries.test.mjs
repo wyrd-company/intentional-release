@@ -294,7 +294,9 @@ describe("the registry publish workflows release.yml calls", () => {
     );
     assert.equal(smoke.npm.if, "needs.download.outputs.kind == 'npm'");
     assert.equal(
-      smoke.npm.steps.at(-1).env.INTENTIONAL_RELEASE_FILES,
+      smoke.npm.steps.find(
+        ({ name }) => name === "Install and test the staged npm tarballs",
+      ).env.INTENTIONAL_RELEASE_FILES,
       `\${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}`,
     );
   });
@@ -418,7 +420,7 @@ test("stages, smoke tests and publishes the tarballs from a custom npm recipe", 
   const smoke = jobs("smoke.yml").npm;
   const publish = jobs("publish-npm.yml").publish;
   for (const job of [prepare, smoke, publish]) {
-    const setup = job.steps.find((step) =>
+    const setup = job.steps.findLast((step) =>
       step.uses?.startsWith("actions/setup-node@"),
     );
     assert.equal(setup.with["node-version"], nodeVersion);
@@ -485,7 +487,18 @@ test("stages, smoke tests and publishes the tarballs from a custom npm recipe", 
       STAGED: JSON.stringify({ targets: { npm: { files: manifest } } }),
     }),
   );
-  succeeded(await bash(smoke.steps.at(-1).run));
+  const tools = smoke.steps.find(
+    ({ name }) => name === "Install Verdaccio and the npm clients",
+  );
+  assert.equal(
+    smoke.steps[smoke.steps.indexOf(tools) - 1].with["node-version"],
+    "24",
+  );
+  succeeded(await bash(tools.run, tools.env));
+  const smokeStep = smoke.steps.find(
+    ({ name }) => name === "Install and test the staged npm tarballs",
+  );
+  succeeded(await bash(smokeStep.run));
 
   const registry = await startRegistry({ delay: 0 });
   try {
@@ -602,7 +615,9 @@ describe("the npm publisher, against a registry that lists a version after it ac
   });
 
   test("takes the registry's refusal of a version it holds and does not list yet as published, and served checks its bytes", async () => {
-    const registry = await startRegistry({ delay: 3 });
+    // Long enough that a busy machine starts the second run, and reaches its
+    // last package, before the registry lists the first run's uploads.
+    const registry = await startRegistry({ delay: 10 });
     try {
       const release = await npmRelease(registry);
       succeeded(await release.publish());
