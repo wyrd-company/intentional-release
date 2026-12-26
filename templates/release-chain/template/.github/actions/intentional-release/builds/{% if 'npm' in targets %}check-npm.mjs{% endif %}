@@ -133,9 +133,8 @@ function releaseDigests(directory, work) {
     if (!/\.(zip|tar\.gz|tgz)$/.test(name)) continue;
     const extracted = join(work, `release-archive-${index}`);
     const extract = fileURLToPath(new URL("./extract.sh", import.meta.url));
-    execFileSync("bash", [extract, file, extracted], {
-      stdio: ["ignore", "ignore", "pipe"],
-    });
+    // extract.sh says on standard output why it cannot extract an archive.
+    execFileSync("bash", [extract, file, extracted], { stdio: "inherit" });
     for (const program of filesUnder(extracted))
       digests.add(sha256(readFileSync(program)));
   }

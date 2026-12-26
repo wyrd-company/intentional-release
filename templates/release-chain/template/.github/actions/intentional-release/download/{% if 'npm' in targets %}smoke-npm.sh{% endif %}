@@ -37,6 +37,11 @@ npm() {
 pnpm() {
   "$tools/node_modules/.bin/pnpm" "$@"
 }
+# jq ends its lines with CRLF on Windows. Its --binary option stops that, but
+# jq 1.6, which Ubuntu 22.04 runners have, refuses the option on Linux.
+jq() {
+  command jq "$@" | tr -d '\r'
+}
 
 # An installer uses its usual download path when INTENTIONAL_RELEASE_FILES
 # is unset. A release that does not carry the GitHub Release passes it empty.
@@ -109,14 +114,14 @@ registry="http://127.0.0.1:$(cat "$stand_in/port")"
 # loopback, including packages whose manifest has its own publish registry.
 token="$(curl --silent --show-error --fail --request PUT --header 'Content-Type: application/json' \
   --data '{"name":"smoke","password":"local-smoke-test","email":"smoke@example.invalid"}' \
-  "$registry/-/user/org.couchdb.user:smoke" | jq -ber '.token')"
+  "$registry/-/user/org.couchdb.user:smoke" | jq -er '.token')"
 printf '//%s/:_authToken=%s\n' "${registry#http://}" "$token" >"$work/npmrc"
 while IFS=$'\t' read -r package file; do
   if [[ "$package" == @*/* ]]; then
     printf '%s:registry=%s\n' "${package%%/*}" "$registry" >>"$work/npmrc"
   fi
   npm publish --registry "$registry" --tag smoke --ignore-scripts "$(native "$runner_files/staged/$file")"
-done < <(jq -br --arg target "$target" 'sort_by(.target == $target) | .[] | [.name, .file] | @tsv' <<<"$packages")
+done < <(jq -r --arg target "$target" 'sort_by(.target == $target) | .[] | [.name, .file] | @tsv' <<<"$packages")
 
 client_folder() {
   mkdir "$1"
@@ -149,8 +154,8 @@ test_package() {
   [[ "$found" != "[]" ]] || return 0
   while IFS= read -r platform; do
     number=$((number + 1))
-    mv "$(posix "${platform%$'\r'}")" "$PWD/hidden-platform-$number"
-  done < <(jq -br '.[].folder' <<<"$found")
+    mv "$(posix "$platform")" "$PWD/hidden-platform-$number"
+  done < <(jq -r '.[].folder' <<<"$found")
   while IFS= read -r bin; do
     [[ -n "$bin" ]] || continue
     if "./node_modules/.bin/$bin" --help; then
@@ -160,14 +165,14 @@ test_package() {
   done <<<"$bins"
   # The same platforms passed with npm before this pnpm install ran.
   if [[ "$client" == pnpm ]]; then
-    jq -br '.[].name' <<<"$found" >>"$tested_file"
+    jq -r '.[].name' <<<"$found" >>"$tested_file"
   fi
 }
 
 number=0
 while IFS= read -r metadata; do
-  package="$(jq -br '.name' <<<"$metadata")"
-  platforms="$(jq -bc '.platforms' <<<"$metadata")"
+  package="$(jq -r '.name' <<<"$metadata")"
+  platforms="$(jq -c '.platforms' <<<"$metadata")"
   number=$((number + 1))
   (
     client_folder "$work/npm-$number"
@@ -199,4 +204,4 @@ while IFS= read -r metadata; do
     fi
     test_package "$package" "$platforms" pnpm
   )
-done < <(jq -bc --arg target "$target" '.[] | select(.target == $target and (.platform | not))' <<<"$packages")
+done < <(jq -c --arg target "$target" '.[] | select(.target == $target and (.platform | not))' <<<"$packages")

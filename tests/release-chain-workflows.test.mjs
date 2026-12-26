@@ -1421,7 +1421,7 @@ const mintsToken = (workflow, job) => {
 // CLI changes none of them.
 const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/{% if 'npm' in targets %}check-npm.mjs{% endif %}":
-    "2670652eec943fa575f9e64502b708d4b83e2aad5ec5c942ba0e4ca526bccd04",
+    "4219da7e7b903ba246cb7863f1a7d288c5222b6c32751493936d7ba5a6842902",
   "template/.github/actions/intentional-release/{% if 'npm' in targets %}npm-packages.mjs{% endif %}":
     "a28803359dcf0f811366eec11b315f3a622d0adcc537551313f1f6ac02e3ef91",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.mjs{% endif %}":
@@ -1535,7 +1535,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
     "2a62dcce3e97b30677309676fec8314c9b6843f030af856273eca1fbd91eab17",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
-    "ab2fe21caf095e38e7063c3628508471bb6daddc47714fceeaa2ee52ed0cd02a",
+    "fa38f42f6b9a280a8fc3551988e3c7690e2f281e6aa9134fda14fbf56b3caef0",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "a0ec6f19bfe9c602086253c5f3b54b8c5d0110332bcf17c40c00069501ebdbea",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
