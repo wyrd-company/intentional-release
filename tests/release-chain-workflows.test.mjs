@@ -884,15 +884,17 @@ esac
       }
     }
 
-    // 4. Upgrading from the previous unmarked dual-pin template: unmodified adopters advance cleanly,
-    //    and legacy manual overrides surface explicit merge conflicts until migrated via crates_io_cargo_version.
+    // 4. Upgrading from the previous unmarked dual-pin template (398c939 shape): unmodified adopters
+    //    advance cleanly, and legacy hand-edited overrides migrate non-destructively without --force
+    //    by restoring only the previous generated Cargo pin lines before `toha apply --update` with
+    //    `crates_io_cargo_version`, preserving unrelated committed workflow edits and future updates.
     {
       const copy = templateWithData('.data.cargo_version = "1.90.0"');
       for (const [rel, oldBlock, newBlock] of [
         [
           "template/.github/workflows/build.yml",
           `      - id: rust-toolchain\n        name: Set up Cargo\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}\n      - name: Package the crates\n        # The pinned Cargo packages them, as publish-crates-io.yml does, so\n        # the crate crates.io records can match the staged one.\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        env:{% raw %}\n          CARGO_VERSION: \${{ steps.rust-toolchain.outputs.name }}{% endraw %}`,
-          `      - if: contains(fromJSON(env.TARGETS), 'crates-io')\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ cargo_version | tojson }}\n      - name: Package the crates\n        # The pinned Cargo packages them, as publish-crates-io.yml does, so\n        # the crate crates.io records can match the staged one.\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        env:\n          CARGO_VERSION: {{ cargo_version | tojson }}`,
+          `      - name: Set up Cargo {{ cargo_version }}\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ cargo_version | tojson }}\n      - name: Package the crates\n        # The pinned Cargo packages them, as publish-crates-io.yml does, so\n        # the crate crates.io records can match the staged one.\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        env:\n          CARGO_VERSION: {{ cargo_version | tojson }}`,
         ],
         [
           "template/.github/workflows/{% if targets %}smoke.yml{% endif %}",
@@ -943,19 +945,21 @@ esac
         "-qm",
         "adopt legacy",
       ]);
+      const unrelatedEdit = "# repository-specific build workflow note\n";
       for (const file of cratesWorkflows) {
         const full = join(overrideAdopter.target, file);
-        writeFileSync(
-          full,
-          readFileSync(full, "utf8").replaceAll("1.90.0", "1.100.0"),
-        );
+        let edited = readFileSync(full, "utf8").replaceAll("1.90.0", "1.100.0");
+        if (file === ".github/workflows/build.yml") {
+          edited = `${unrelatedEdit}${edited}`;
+        }
+        writeFileSync(full, edited);
       }
       ok("git", [
         "-C",
         overrideAdopter.target,
         "commit",
         "-qam",
-        "legacy manual 1.100.0 override",
+        "legacy manual 1.100.0 override and unrelated build.yml edit",
       ]);
 
       // Advance template to current HEAD.
@@ -986,23 +990,24 @@ esac
         checkCargoSync(readYaml(join(cleanAdopter.target, file), "."));
       }
 
-      // Legacy manual override adopter sees explicit conflict markers reported in merge.conflicted,
-      // and applying with crates_io_cargo_version: "1.100.0" + --force yields clean synced workflows.
-      const conflicted = render(
-        { release_model: intentionalModel, ...intentionalAnswers },
-        {
-          target: overrideAdopter.target,
-          templateCopy: source,
-          root: overrideAdopter.root,
-          update: true,
-        },
-      );
-      assert.equal(conflicted.exit, 0, JSON.stringify(conflicted.result));
-      assert.deepEqual(
-        [...(conflicted.result.merge?.conflicted ?? [])].sort(),
-        [...cratesWorkflows].sort(),
-      );
-      ok("git", ["-C", overrideAdopter.target, "reset", "--hard", "HEAD"]);
+      // Legacy manual override adopter migrates non-destructively: restore only the previously
+      // generated Cargo pin lines, commit, then run `toha apply --update` with
+      // `crates_io_cargo_version: "1.100.0"` (without --force).
+      for (const file of cratesWorkflows) {
+        const full = join(overrideAdopter.target, file);
+        const restored = readFileSync(full, "utf8")
+          .replaceAll('toolchain: "1.100.0"', 'toolchain: "1.90.0"')
+          .replaceAll('CARGO_VERSION: "1.100.0"', 'CARGO_VERSION: "1.90.0"')
+          .replaceAll("Set up Cargo 1.100.0", "Set up Cargo 1.90.0");
+        writeFileSync(full, restored);
+      }
+      ok("git", [
+        "-C",
+        overrideAdopter.target,
+        "commit",
+        "-qam",
+        "restore generated Cargo pin lines before template update",
+      ]);
       const migrated = render(
         {
           release_model: intentionalModel,
@@ -1013,11 +1018,11 @@ esac
           target: overrideAdopter.target,
           templateCopy: source,
           root: overrideAdopter.root,
-          update: false,
-          force: true,
+          update: true,
         },
       );
       assert.equal(migrated.exit, 0, JSON.stringify(migrated.result));
+      assert.deepEqual(migrated.result.merge?.conflicted ?? [], []);
       for (const file of cratesWorkflows) {
         const content = readFileSync(
           join(overrideAdopter.target, file),
@@ -1025,9 +1030,16 @@ esac
         );
         assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
         assert.match(content, /toolchain: "1\.100\.0"/);
+        if (file === ".github/workflows/build.yml") {
+          assert.ok(
+            content.startsWith(unrelatedEdit),
+            "unrelated committed build.yml edit must survive non-destructive migration",
+          );
+        }
         checkCargoSync(readYaml(join(overrideAdopter.target, file), "."));
       }
-      // Once migrated to crates_io_cargo_version, subsequent template pin bumps apply with zero conflicts.
+      // Once migrated to crates_io_cargo_version, subsequent template pin bumps apply with zero conflicts
+      // while preserving both the custom Cargo pin and the unrelated workflow edit.
       ok("git", ["-C", overrideAdopter.target, "add", "-A"]);
       ok("git", [
         "-C",
@@ -1064,6 +1076,12 @@ esac
         );
         assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
         assert.match(content, /toolchain: "1\.100\.0"/);
+        if (file === ".github/workflows/build.yml") {
+          assert.ok(
+            content.startsWith(unrelatedEdit),
+            "unrelated committed build.yml edit must survive later template pin bumps",
+          );
+        }
         checkCargoSync(readYaml(join(overrideAdopter.target, file), "."));
       }
     }
@@ -1831,7 +1849,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "a919ff0b12da0859bb78e90efa65082e4f0c5b4ac6d9648e83b1d5f21d97813c",
+    "3aeab2ba013fdd64139807375b50419bb46f335a296c1c7c48f0e66468b654ef",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1969,7 +1987,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "45b3ed58d0b67dfe8a325b043a4dc6b42fddb8071d71c48b3b9803236722fd03",
   "template/.github/actions/intentional-release/publish/{% if 'homebrew' in targets or 'github-action-major-tag' in targets or 'ghcr' in targets or 'devcontainer-feature' in targets %}newer-release.sh{% endif %}":
-    "0a14102a4af7c066507ea42e603e4e09ba0f365ad68e48765e9052683aeea5b5",
+    "25cd675724f582a0f31beff52cd3b17b7d64d022fb55cbc70b803c960db047ce",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
