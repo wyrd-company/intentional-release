@@ -16,7 +16,7 @@ tag="${1:?the tag of the draft is required}"
 extra_assets="${2:-}"
 repo="repos/${GITHUB_REPOSITORY:?the repository is required}"
 if ! digests="$(jq --compact-output --exit-status '
-  del(.targets["cloudflare-worker"]) | [.targets[].files[]] | map({key: .name, value: .sha256}) | from_entries
+  del(.targets["cloudflare-worker"], .targets["ghcr"], .targets["devcontainer-feature"]) | [.targets[].files[]] | map({key: .name, value: .sha256}) | from_entries
 ' <<<"${STAGED:-}" 2>/dev/null)"; then
   echo "::error::The build's list of staged files is missing or is not what build.yml outputs."
   exit 1
@@ -39,13 +39,18 @@ list_assets() {
 }
 assets="$(list_assets)"
 
-# Deployment inputs must never be published. On a retry some or all may
-# already be gone. Re-read the draft so any surviving input fails the exact check.
-if jq -e '.targets["cloudflare-worker"]' <<<"$STAGED" >/dev/null; then
-  ids="$(jq -r --argjson staged "$STAGED" '
-    [$staged.targets["cloudflare-worker"].files[].name | select(test("^cloudflare-worker-[a-z][a-z0-9-]{0,62}[.]tar[.]gz$"))] as $names
-    | .[] | select(.name as $name | $names | index($name)) | .id
-  ' <<<"$assets")"
+# Deployment inputs and internal chain descriptors must never be published.
+# On a retry some or all may already be gone. Re-read the draft so any
+# surviving internal file fails the exact check.
+ids="$(jq -r --argjson staged "$STAGED" '
+  [
+    ($staged.targets["cloudflare-worker"].files[]?.name | select(test("^cloudflare-worker-[a-z][a-z0-9-]{0,62}[.]tar[.]gz$"))),
+    ($staged.targets["ghcr"].files[]?.name | select(. == "intentional-release-ghcr-image.json")),
+    ($staged.targets["devcontainer-feature"].files[]?.name | select(. == "intentional-release-devcontainer-feature.json"))
+  ] as $names
+  | .[] | select(.name as $name | $names | index($name)) | .id
+' <<<"$assets")"
+if [[ -n "$ids" ]]; then
   while read -r id; do
     [[ -n "$id" ]] || continue
     gh api --method DELETE "$repo/releases/assets/$id"

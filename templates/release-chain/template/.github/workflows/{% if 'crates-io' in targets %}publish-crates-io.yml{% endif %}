@@ -28,6 +28,9 @@ defaults:
 jobs:
   publish:
     name: Publish crates.io
+{%- if approval and approval_path == 'github-environment' %}
+    environment: {{ ('production' if cloudflare_worker else approval_environment) | tojson }}
+{%- endif %}
     runs-on: ubuntu-latest
     permissions:
       contents: read
