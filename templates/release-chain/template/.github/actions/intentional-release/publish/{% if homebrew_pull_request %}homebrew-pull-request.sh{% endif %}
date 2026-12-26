@@ -34,6 +34,22 @@ fi
 tip="$(git ls-remote origin "refs/heads/$branch" | cut -f1)"
 if [[ -n "$tip" ]]; then
   git fetch --quiet --depth 1 origin "$tip"
+  if git cat-file -e "$tip:$FORMULA" 2>/dev/null; then
+    pr_formula="$(mktemp)"
+    staged_formula="$(mktemp)"
+    trap 'rm -f "$pr_formula" "$staged_formula"' EXIT
+    git show "$tip:$FORMULA" >"$pr_formula"
+    git show "HEAD:$FORMULA" >"$staged_formula"
+    newer_version="$(bash "$(dirname "${BASH_SOURCE[0]}")/newer-release.sh" formula-newer "$pr_formula" "$staged_formula")"
+    rm -f "$pr_formula" "$staged_formula"
+    trap - EXIT
+    if [[ -n "$newer_version" ]]; then
+      message="Leaving tap branch $branch ($FORMULA) at version $newer_version: it is newer than the staged formula for $RELEASE."
+      echo "::notice::$message"
+      printf '%s\n\n' "$message" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+      exit 0
+    fi
+  fi
 fi
 pull_request="$(open_pull_request)"
 if [[ -n "$tip" && -n "$pull_request" && "$(git rev-parse --quiet --verify "$tip:$FORMULA" || true)" == "$checked" ]]; then

@@ -440,6 +440,8 @@ describe("GHCR container image publish target", () => {
       version,
       floating,
       initialTags,
+      remoteTags = [],
+      badRemote = false,
       descriptor,
       digest = indexDigestA,
       transientFailures = {},
@@ -459,10 +461,46 @@ describe("GHCR container image publish target", () => {
           },
         ),
       );
+      const repo = join(work, "repo");
+      const bare = join(work, "origin.git");
+      const gitEnv = {
+        ...docker.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      };
+      const git = (args, cwd) => {
+        const out = spawnSync("git", args, { cwd, env: gitEnv, encoding: "utf8" });
+        assert.equal(out.status, 0, out.stdout + out.stderr);
+      };
+      git(["init", "--quiet", "--bare", "--initial-branch=main", bare], work);
+      git(["clone", "--quiet", bare, repo], work);
+      mkdirSync(join(repo, ".intentional"), { recursive: true });
+      writeFileSync(
+        join(repo, ".intentional/release-model.json"),
+        JSON.stringify(intentionalModel),
+      );
+      mkdirSync(join(repo, ".github/intentional"), { recursive: true });
+      writeFileSync(
+        join(repo, ".github/intentional/plan.json"),
+        readFileSync(join(run.target, ".github/intentional/plan.json"), "utf8"),
+      );
+      git(["add", "-A"], repo);
+      git(["commit", "--quiet", "-m", "seed"], repo);
+      for (const tag of remoteTags) {
+        git(["tag", "-a", tag, "-m", tag], repo);
+      }
+      git(["push", "--quiet", "origin", "main", "--tags"], repo);
+      if (badRemote) {
+        git(["remote", "set-url", "origin", join(work, "missing.git")], repo);
+      }
       const res = spawnSync("bash", [script, descriptorPath], {
-        cwd: run.target,
+        cwd: repo,
         env: {
-          ...docker.env,
+          ...gitEnv,
           VERSION: version,
           FLOATING_TAGS: floating ? "true" : "false",
           WAIT_SECONDS: waitSeconds,
@@ -678,6 +716,84 @@ describe("GHCR container image publish target", () => {
       });
       assert.notEqual(res.status, 0);
       assert.match(res.stdout + res.stderr, /does not match plan image/);
+    }
+
+    // Rollback guard: re-running 1.2.3 when 1.3.0 exists leaves 1 and latest
+    // untouched, while still verifying 1.2.3 and updating 1.2.
+    {
+      const { res, docker } = runPublish({
+        version: "1.2.3",
+        floating: true,
+        remoteTags: ["1.2.3", "1.3.0"],
+        initialTags: {
+          [`${image}:1.2.3`]: indexManifestA,
+          [`${image}:1.2`]: indexManifestA,
+          [`${image}:1`]: manifestB,
+          [`${image}:latest`]: manifestB,
+        },
+      });
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, /Skipping floating tag .*1 for 1\.2\.3: newer release 1\.3\.0/);
+      assert.match(res.stdout, /Skipping floating tag .*latest for 1\.2\.3: newer release 1\.3\.0/);
+      const state = docker.readState();
+      assert.equal(state.tags[`${image}:1`], digestB);
+      assert.equal(state.tags[`${image}:latest`], digestB);
+    }
+
+    // Rollback guard: re-running 1.2.3 when 1.2.4 exists skips 1.2, 1, and latest.
+    {
+      const { res, docker } = runPublish({
+        version: "1.2.3",
+        floating: true,
+        remoteTags: ["1.2.3", "1.2.4"],
+        initialTags: {
+          [`${image}:1.2.3`]: indexManifestA,
+          [`${image}:1.2`]: manifestB,
+          [`${image}:1`]: manifestB,
+          [`${image}:latest`]: manifestB,
+        },
+      });
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      const state = docker.readState();
+      assert.equal(state.tags[`${image}:1.2`], digestB);
+      assert.equal(state.tags[`${image}:1`], digestB);
+      assert.equal(state.tags[`${image}:latest`], digestB);
+    }
+
+    // Rollback guard: 2.0.0 blocks latest only; 1.2.3 still updates 1.2 and 1.
+    // A prerelease (1.3.0-beta.1) does not block any floating tag.
+    {
+      const { res, docker } = runPublish({
+        version: "1.2.3",
+        floating: true,
+        remoteTags: ["1.2.3", "1.3.0-beta.1", "2.0.0"],
+        initialTags: {
+          [`${image}:candidate`]: indexManifestA,
+          [`${image}:latest`]: manifestB,
+        },
+      });
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      const state = docker.readState();
+      assert.equal(state.tags[`${image}:1.2.3`], indexDigestA);
+      assert.equal(state.tags[`${image}:1.2`], indexDigestA);
+      assert.equal(state.tags[`${image}:1`], indexDigestA);
+      assert.equal(state.tags[`${image}:latest`], digestB);
+    }
+
+    // Rollback guard fails closed when remote tag lookup fails.
+    {
+      const { res, docker } = runPublish({
+        version: "1.2.3",
+        floating: true,
+        badRemote: true,
+        initialTags: { [`${image}:candidate`]: indexManifestA },
+      });
+      assert.notEqual(res.status, 0);
+      assert.match(res.stdout + res.stderr, /Could not read remote tags/);
+      assert.equal(
+        docker.readCalls().filter((call) => call[2] === "create").length,
+        0,
+      );
     }
   });
 

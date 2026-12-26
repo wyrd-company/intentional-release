@@ -53,13 +53,22 @@ jobs:
             release_targets($units)["github-action-major-tag"] as $target
             | if $target == null then error("this release has no Action major tag")
               else ($units[] | select(.id == $target.release_unit)) as $unit
-                | [$target.consumer_path.tag, $unit.tag] | @tsv
+                | [$target.consumer_path.tag, $unit.tag, $unit.id, $unit.version] | @tsv
               end
           ' "$plan")"
-          IFS=$'\t' read -r major_tag unit_tag <<<"$refs"
+          IFS=$'\t' read -r major_tag unit_tag unit_id unit_version <<<"$refs"
           if [[ "$(git rev-parse --verify "refs/tags/$unit_tag^{commit}")" != "$COMMIT" ]]; then
             echo "::error::Action unit tag $unit_tag does not point to the commit the build built, $COMMIT."
             exit 1
+          fi
+
+          status_file="$(mktemp)"
+          trap 'rm -f "$status_file"' EXIT
+          bash .github/actions/intentional-release/publish/newer-release.sh remote "$status_file" "$unit_id" "$unit_version" major
+          newer="$(sed -n 's/^major=//p' "$status_file")"
+          if [[ -n "$newer" ]]; then
+            release_notice notice "Leaving Action major tag $major_tag alone for $unit_tag ($unit_version): newer release $newer exists in major version ${unit_version%%.*}."
+            exit 0
           fi
 
           # Send the token to the repository server only on the remote Git calls.

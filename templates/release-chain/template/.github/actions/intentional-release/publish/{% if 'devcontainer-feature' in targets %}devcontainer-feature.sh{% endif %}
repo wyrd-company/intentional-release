@@ -26,6 +26,7 @@ if [[ ! -f "$descriptor" ]]; then
   exit 1
 fi
 
+plan_unit="$(jq -er '.targets["devcontainer-feature"].release_unit' "$plan")"
 collection="ghcr.io/$(jq -er '.targets["devcontainer-feature"].consumer_path.namespace' "$plan")"
 feature="$collection/$(jq -er '.targets["devcontainer-feature"].consumer_path.feature_id' "$plan")"
 staged_feature="$(jq -er '.feature' "$descriptor")"
@@ -55,15 +56,33 @@ fi
 refs=("$feature:$version_tag")
 digests=("$digest")
 if [[ "$floating_tags" == true && "$version_tag" != *-* ]]; then
+  newer_status="$(mktemp)"
+  bash "$(dirname "${BASH_SOURCE[0]}")/newer-release.sh" remote "$newer_status" "$plan_unit" "$version_tag" minor major stable
+  newer_minor="$(sed -n 's/^minor=//p' "$newer_status")"
+  newer_major="$(sed -n 's/^major=//p' "$newer_status")"
+  newer_stable="$(sed -n 's/^stable=//p' "$newer_status")"
+  rm -f "$newer_status"
   IFS=. read -r major minor _ <<<"$version_tag"
-  refs+=("$feature:$major.$minor")
-  digests+=("$digest")
-  if ((major >= 1)); then
-    refs+=("$feature:$major")
+  if [[ -n "$newer_minor" ]]; then
+    echo "::notice::Skipping floating tag ${feature}:${major}.${minor} for ${version_tag}: newer release ${newer_minor} exists."
+  else
+    refs+=("$feature:$major.$minor")
     digests+=("$digest")
   fi
-  refs+=("$feature:latest" "$collection:latest")
-  digests+=("$digest" "$collection_digest")
+  if ((major >= 1)); then
+    if [[ -n "$newer_major" ]]; then
+      echo "::notice::Skipping floating tag ${feature}:${major} for ${version_tag}: newer release ${newer_major} exists."
+    else
+      refs+=("$feature:$major")
+      digests+=("$digest")
+    fi
+  fi
+  if [[ -n "$newer_stable" ]]; then
+    echo "::notice::Skipping floating tags ${feature}:latest and ${collection}:latest for ${version_tag}: newer release ${newer_stable} exists."
+  else
+    refs+=("$feature:latest" "$collection:latest")
+    digests+=("$digest" "$collection_digest")
+  fi
 fi
 
 manifest="$(mktemp)"

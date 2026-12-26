@@ -564,7 +564,7 @@ jobs:
     ).jobs.publish.steps.find(
       (step) => step.name === "Commit and push the staged formula",
     );
-    assert.equal(standalone.if, undefined);
+    assert.equal(standalone.if, "steps.current.outputs.proceed == 'true'");
     assert.doesNotMatch(standalone.run, /Retry on the release check/);
     assert.match(standalone.run, /re-run the failed jobs/i);
     assert.match(standalone.run, /holds_checked ""\n/);
@@ -666,8 +666,9 @@ describe("the standalone Homebrew publisher", () => {
     ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: tap });
     mkdirSync(join(work, "homebrew-formula"));
     writeFileSync(join(work, "homebrew-formula", "app.rb"), formula);
+    const rendered = renderStandalone(offered);
     const script = workflowOf(
-      renderStandalone(offered),
+      rendered,
       "publish-homebrew.yml",
     ).jobs.publish.steps.find(
       (step) => step.name === "Commit and push the staged formula",
@@ -678,6 +679,7 @@ describe("the standalone Homebrew publisher", () => {
         env: {
           FORMULA: "Formula/app.rb",
           GITHUB_REPOSITORY: "example/app",
+          GITHUB_WORKSPACE: rendered.target,
           RELEASE: "app@1.0.0",
           RUNNER_TEMP: work,
           TAP_RETRY_SECONDS: "0",

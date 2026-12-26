@@ -771,6 +771,33 @@ test("a release shaped like Kiroshi's pins the image and Feature to the npm tarb
   assert.equal(alone["npm-files"], "[]");
 
   // The publisher tags what was staged.
+  const originRepo = mkdtempSync(join(scratch, "kiroshi-origin-"));
+  const gitEnv = {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  mkdirSync(join(run.target, ".intentional"), { recursive: true });
+  writeFileSync(
+    join(run.target, ".intentional/release-model.json"),
+    JSON.stringify(intentionalModel),
+  );
+  assert.equal(
+    spawnSync("git", ["init", "--quiet", "--bare", originRepo], {
+      env: { ...process.env, ...gitEnv },
+    }).status,
+    0,
+  );
+  assert.equal(
+    spawnSync("git", ["remote", "add", "origin", originRepo], {
+      cwd: run.target,
+      env: { ...process.env, ...gitEnv },
+    }).status,
+    0,
+  );
   cpSync(
     join(files, "devcontainer-feature"),
     join(work, "devcontainer-feature"),
@@ -914,6 +941,7 @@ describe("the Dev Container Feature scripts", () => {
     version = "1.2.3",
     floating = true,
     tags = {},
+    remoteTags = [],
     transientFailures = {},
     descriptor = {},
     wait = "5",
@@ -940,13 +968,46 @@ describe("the Dev Container Feature scripts", () => {
         ...descriptor,
       }),
     );
+    const repo = join(work, "repo");
+    const bare = join(work, "origin.git");
+    const gitEnv = {
+      ...docker.env,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+    const git = (args, cwd) => {
+      const out = spawnSync("git", args, { cwd, env: gitEnv, encoding: "utf8" });
+      assert.equal(out.status, 0, out.stdout + out.stderr);
+    };
+    git(["init", "--quiet", "--bare", "--initial-branch=main", bare], work);
+    git(["clone", "--quiet", bare, repo], work);
+    mkdirSync(join(repo, ".intentional"), { recursive: true });
+    writeFileSync(
+      join(repo, ".intentional/release-model.json"),
+      JSON.stringify(intentionalModel),
+    );
+    mkdirSync(join(repo, ".github/intentional"), { recursive: true });
+    writeFileSync(
+      join(repo, ".github/intentional/plan.json"),
+      readFileSync(join(run.target, ".github/intentional/plan.json"), "utf8"),
+    );
+    git(["add", "-A"], repo);
+    git(["commit", "--quiet", "-m", "seed"], repo);
+    for (const tag of remoteTags) {
+      git(["tag", "-a", tag, "-m", tag], repo);
+    }
+    git(["push", "--quiet", "origin", "main", "--tags"], repo);
     const result = spawnSync(
       "bash",
       [script(run, "publish/devcontainer-feature.sh"), path],
       {
-        cwd: run.target,
+        cwd: repo,
         env: {
-          ...docker.env,
+          ...gitEnv,
           VERSION: version,
           FLOATING_TAGS: String(floating),
           WAIT_SECONDS: wait,
@@ -1062,6 +1123,25 @@ describe("the Dev Container Feature scripts", () => {
     }
     const recovered = publish({ transientFailures: unavailable(1) });
     assert.equal(recovered.status, 0, recovered.log);
+  });
+
+  test("devcontainer-feature.sh skips floating tags when a newer release exists", () => {
+    const res = publish({
+      version: "1.2.3",
+      floating: true,
+      remoteTags: ["1.2.3", "1.3.0"],
+      tags: {
+        [`${feature}:1.2.3`]: current,
+        [`${feature}:1`]: older,
+        [`${feature}:latest`]: older,
+        [`${collection}:latest`]: older,
+      },
+    });
+    assert.equal(res.status, 0, res.log);
+    assert.deepEqual(res.created, [`${feature}:1.2`]);
+    assert.equal(res.tags[`${feature}:1`], "other");
+    assert.equal(res.tags[`${feature}:latest`], "other");
+    assert.equal(res.tags[`${collection}:latest`], "other");
   });
 
   test("publish-devcontainer-feature.yml resolves the candidate descriptor from GHCR and checks it against STAGED", () => {

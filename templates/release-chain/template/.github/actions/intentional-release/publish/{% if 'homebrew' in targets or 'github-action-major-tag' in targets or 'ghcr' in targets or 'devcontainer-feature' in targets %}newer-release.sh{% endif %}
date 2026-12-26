@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Guards publishers against rolling back newer releases on single-job re-runs.
+#
+# Usage:
+#   newer-release.sh remote <output-file> <unit> <version> <scope> [scope...]
+#     Reads .intentional/release-model.json for <unit>'s primary tag template,
+#     queries remote tags from origin (or SOURCE_REMOTE), and writes one
+#     "<scope>=<newest_higher_tag_or_empty>" line per requested scope:
+#       all     any release tag of <unit> with SemVer > <version>
+#       stable  any stable (non-prerelease) tag of <unit> with SemVer > <version>
+#       major   any stable tag of <unit> in the same major line with SemVer > <version>
+#       minor   any stable tag of <unit> in the same major.minor line with SemVer > <version>
+#     Fails closed (non-zero) when the model, template, version, or remote
+#     lookup fails.
+#
+#   newer-release.sh formula-newer <existing-formula> <staged-formula>
+#     Prints the existing formula's SemVer version if both files declare one
+#     explicit bare SemVer `version "..."` stanza and the existing formula's
+#     version is higher than the staged formula's; otherwise prints nothing.
+set -euo pipefail
+
+mode="${1:?mode (remote or formula-newer) is required}"
+shift
+
+case "$mode" in
+  remote)
+    output_file="${1:?output file path is required}"
+    unit="${2:?release unit is required}"
+    version="${3:?release version is required}"
+    shift 3
+    if (($# == 0)); then
+      echo "::error::At least one comparison scope is required." >&2
+      exit 1
+    fi
+    model=".intentional/release-model.json"
+    if [[ ! -f "$model" ]]; then
+      echo "::error::$model is missing; cannot check whether a newer release exists for $unit." >&2
+      exit 1
+    fi
+    template="$(jq -er --arg unit "$unit" '
+      .release_units[$unit].tags
+      | if type == "array" then [ .[] | select(.role == "primary") ] | first | .template
+        elif type == "object" then ([ .[] | select(.role == "primary") ] | first | .template) // .primary.template
+        else empty end
+    ' "$model")"
+    remote="${SOURCE_REMOTE:-origin}"
+    git_remote() {
+      if [[ -n "${GH_TOKEN:-}" && -n "${GITHUB_SERVER_URL:-}" ]]; then
+        local auth
+        auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+        echo "::add-mask::$auth"
+        GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
+        GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+          git "$@"
+      else
+        git "$@"
+      fi
+    }
+    tags_file="$(mktemp)"
+    trap 'rm -f "$tags_file"' EXIT
+    if ! git_remote ls-remote --tags "$remote" >"$tags_file"; then
+      echo "::error::Could not read remote tags from $remote to check whether a newer release exists for $unit." >&2
+      exit 1
+    fi
+    node --input-type=module - "$tags_file" "$output_file" "$unit" "$template" "$version" "$@" <<'NODE'
+import { readFileSync, writeFileSync } from "node:fs";
+
+const [tagsFile, outputFile, unit, template, currentVersion, ...scopes] = process.argv.slice(2);
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function parseSemVer(raw) {
+  const match = SEMVER.exec(raw);
+  if (!match) return null;
+  return {
+    raw,
+    major: BigInt(match[1]),
+    minor: BigInt(match[2]),
+    patch: BigInt(match[3]),
+    pre: match[4] === undefined ? null : match[4].split("."),
+  };
+}
+
+function compareSemVer(a, b) {
+  if (a.major !== b.major) return a.major > b.major ? 1 : -1;
+  if (a.minor !== b.minor) return a.minor > b.minor ? 1 : -1;
+  if (a.patch !== b.patch) return a.patch > b.patch ? 1 : -1;
+  if (a.pre === null || b.pre === null) {
+    if (a.pre === b.pre) return 0;
+    return a.pre === null ? 1 : -1;
+  }
+  const len = Math.max(a.pre.length, b.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    if (i === a.pre.length) return -1;
+    if (i === b.pre.length) return 1;
+    if (a.pre[i] === b.pre[i]) continue;
+    const an = /^\d+$/.test(a.pre[i]);
+    const bn = /^\d+$/.test(b.pre[i]);
+    if (an && bn) return BigInt(a.pre[i]) > BigInt(b.pre[i]) ? 1 : -1;
+    if (an !== bn) return an ? -1 : 1;
+    return a.pre[i] > b.pre[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+const current = parseSemVer(currentVersion);
+if (!current) {
+  console.error(`::error::Release version '${currentVersion}' is not valid SemVer.`);
+  process.exit(1);
+}
+
+const expanded = template.replaceAll("{id}", unit);
+const marker = "{version}";
+const markerIndex = expanded.indexOf(marker);
+if (markerIndex === -1 || expanded.indexOf(marker, markerIndex + marker.length) !== -1) {
+  console.error(`::error::Primary tag template '${template}' for ${unit} does not hold one {version} marker.`);
+  process.exit(1);
+}
+const prefix = expanded.slice(0, markerIndex);
+const suffix = expanded.slice(markerIndex + marker.length);
+
+const lines = readFileSync(tagsFile, "utf8").split(/\r?\n/).filter(Boolean);
+const candidates = [];
+for (const line of lines) {
+  const ref = line.split("\t")[1] ?? "";
+  if (!ref.startsWith("refs/tags/") || ref.endsWith("^{}")) continue;
+  const tag = ref.slice("refs/tags/".length);
+  if (!tag.startsWith(prefix) || !tag.endsWith(suffix)) continue;
+  const versionText = tag.slice(prefix.length, tag.length - suffix.length);
+  const parsed = parseSemVer(versionText);
+  if (!parsed) continue;
+  candidates.push({ tag, semver: parsed });
+}
+
+const out = [];
+for (const scope of scopes) {
+  if (!["all", "stable", "major", "minor"].includes(scope)) {
+    console.error(`::error::Unknown rollback-guard scope '${scope}'.`);
+    process.exit(1);
+  }
+  let newest = null;
+  for (const candidate of candidates) {
+    if (scope !== "all" && candidate.semver.pre !== null) continue;
+    if (scope === "major" && candidate.semver.major !== current.major) continue;
+    if (
+      scope === "minor" &&
+      (candidate.semver.major !== current.major ||
+        candidate.semver.minor !== current.minor)
+    ) {
+      continue;
+    }
+    if (compareSemVer(candidate.semver, current) <= 0) continue;
+    if (!newest || compareSemVer(candidate.semver, newest.semver) > 0) {
+      newest = candidate;
+    }
+  }
+  out.push(`${scope}=${newest ? newest.tag : ""}`);
+}
+writeFileSync(outputFile, `${out.join("\n")}\n`);
+NODE
+    ;;
+
+  formula-newer)
+    existing_path="${1:?existing formula path is required}"
+    staged_path="${2:?staged formula path is required}"
+    if [[ ! -f "$existing_path" || ! -f "$staged_path" ]]; then
+      exit 0
+    fi
+    node --input-type=module - "$existing_path" "$staged_path" <<'NODE'
+import { readFileSync } from "node:fs";
+
+const [existingPath, stagedPath] = process.argv.slice(2);
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function parseSemVer(raw) {
+  const match = SEMVER.exec(raw);
+  if (!match) return null;
+  return {
+    raw,
+    major: BigInt(match[1]),
+    minor: BigInt(match[2]),
+    patch: BigInt(match[3]),
+    pre: match[4] === undefined ? null : match[4].split("."),
+  };
+}
+
+function compareSemVer(a, b) {
+  if (a.major !== b.major) return a.major > b.major ? 1 : -1;
+  if (a.minor !== b.minor) return a.minor > b.minor ? 1 : -1;
+  if (a.patch !== b.patch) return a.patch > b.patch ? 1 : -1;
+  if (a.pre === null || b.pre === null) {
+    if (a.pre === b.pre) return 0;
+    return a.pre === null ? 1 : -1;
+  }
+  const len = Math.max(a.pre.length, b.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    if (i === a.pre.length) return -1;
+    if (i === b.pre.length) return 1;
+    if (a.pre[i] === b.pre[i]) continue;
+    const an = /^\d+$/.test(a.pre[i]);
+    const bn = /^\d+$/.test(b.pre[i]);
+    if (an && bn) return BigInt(a.pre[i]) > BigInt(b.pre[i]) ? 1 : -1;
+    if (an !== bn) return an ? -1 : 1;
+    return a.pre[i] > b.pre[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function formulaVersion(text) {
+  const all = [...text.matchAll(/^\s*version\b/gm)];
+  const explicit = [...text.matchAll(/^\s*version\s+"([^"\r\n]+)"\s*$/gm)];
+  if (all.length !== 1 || explicit.length !== 1) return null;
+  return parseSemVer(explicit[0][1]);
+}
+
+const existing = formulaVersion(readFileSync(existingPath, "utf8"));
+const staged = formulaVersion(readFileSync(stagedPath, "utf8"));
+if (existing && staged && compareSemVer(existing, staged) > 0) {
+  console.log(existing.raw);
+}
+NODE
+    ;;
+
+  *)
+    echo "::error::Unknown newer-release.sh mode '$mode'." >&2
+    exit 1
+    ;;
+esac

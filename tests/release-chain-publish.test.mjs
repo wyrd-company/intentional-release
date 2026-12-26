@@ -307,6 +307,7 @@ const homebrewTap = () => {
     ...gitEnv,
     FORMULA: "Formula/intentional.rb",
     GITHUB_REPOSITORY: sourceRepo,
+    GITHUB_WORKSPACE: rendered.target,
     RELEASE: releaseTag,
     RUNNER_TEMP: work,
     TAP_RETRY_SECONDS: "0",
@@ -472,6 +473,179 @@ test("fails plainly when someone else changed this product's formula in the mean
     git(["log", "--format=%s", "main"], origin).split("\n").length,
     2,
   );
+});
+
+test("leaves a newer Homebrew formula in place on both SSH formula check and remote tag guard", () => {
+  const { origin, tap, git, commitElsewhere, push } = homebrewTap();
+  const newer = 'class Intentional < Formula\n  version "1.3.0"\nend\n';
+  const older = 'class Intentional < Formula\n  version "1.2.3"\nend\n';
+  commitElsewhere("Formula/intentional.rb", newer);
+  git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+  const workDir = join(tap, "..");
+  writeFileSync(join(workDir, "homebrew-formula/intentional.rb"), older);
+  const res = push();
+  passed(res);
+  assert.match(res.stdout, /::notice::Leaving Formula\/intentional\.rb at version 1\.3\.0/);
+  assert.equal(git(["show", "main:Formula/intentional.rb"], origin), newer.trim());
+
+  // Also test the workflow's remote tag check step directly against a bare origin.
+  const checkWork = temp("homebrew-tag-guard");
+  const gitEnv = {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  const g = (args, cwd) => passed(run("git", args, { cwd, env: gitEnv })).trim();
+  const bare = join(checkWork, "origin.git");
+  const clone = join(checkWork, "repo");
+  g(["init", "--quiet", "--bare", "--initial-branch=main", bare], checkWork);
+  g(["clone", "--quiet", bare, clone], checkWork);
+  mkdirSync(join(clone, ".intentional"), { recursive: true });
+  writeFileSync(
+    join(clone, ".intentional/release-model.json"),
+    JSON.stringify(intentionalModel),
+  );
+  mkdirSync(join(clone, ".github/intentional"), { recursive: true });
+  writeFileSync(
+    join(clone, ".github/intentional/plan.json"),
+    readFileSync(join(rendered.target, ".github/intentional/plan.json"), "utf8"),
+  );
+  mkdirSync(join(clone, ".github/actions/intentional-release/publish"), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(clone, ".github/actions/intentional-release/publish/newer-release.sh"),
+    readFileSync(
+      join(
+        rendered.target,
+        ".github/actions/intentional-release/publish/newer-release.sh",
+      ),
+      "utf8",
+    ),
+  );
+  g(["add", "-A"], clone);
+  g(["commit", "--quiet", "-m", "seed"], clone);
+  g(["tag", "-a", "1.2.3", "-m", "1.2.3"], clone);
+  g(["tag", "-a", "1.3.0", "-m", "1.3.0"], clone);
+  g(["push", "--quiet", "origin", "main", "--tags"], clone);
+
+  const checkStep = workflow("publish-homebrew").jobs.publish.steps.find(
+    ({ id }) => id === "current",
+  );
+  assert.ok(checkStep?.run, "publish-homebrew has remote newer-release guard");
+  const runCheck = (version, release = version) => {
+    const out = join(checkWork, `out-${version}`);
+    writeFileSync(out, "");
+    const r = bash(checkStep.run, {
+      cwd: clone,
+      env: { ...gitEnv, GITHUB_OUTPUT: out, RELEASE: release, VERSION: version },
+    });
+    passed(r);
+    return { stdout: r.stdout, out: readFileSync(out, "utf8") };
+  };
+  const olderRun = runCheck("1.2.3");
+  assert.match(olderRun.out, /^proceed=false$/m);
+  assert.match(olderRun.stdout, /newer release 1\.3\.0 already exists/);
+  // Newest release still proceeds even when no in-flight branch exists.
+  const newestRun = runCheck("1.3.0");
+  assert.match(newestRun.out, /^proceed=true$/m);
+});
+
+test("publish-github-action-major-tag skips moving the major tag when a newer release exists in the same major line", () => {
+  const work = temp("action-major-guard");
+  const gitEnv = {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  const g = (args, cwd) => passed(run("git", args, { cwd, env: gitEnv })).trim();
+  const bare = join(work, "origin.git");
+  const clone = join(work, "repo");
+  g(["init", "--quiet", "--bare", "--initial-branch=main", bare], work);
+  g(["clone", "--quiet", bare, clone], work);
+  mkdirSync(join(clone, ".intentional"), { recursive: true });
+  writeFileSync(
+    join(clone, ".intentional/release-model.json"),
+    JSON.stringify(intentionalModel),
+  );
+  mkdirSync(join(clone, ".github/intentional"), { recursive: true });
+  writeFileSync(
+    join(clone, ".github/intentional/plan.json"),
+    readFileSync(join(rendered.target, ".github/intentional/plan.json"), "utf8"),
+  );
+  mkdirSync(join(clone, ".github/actions/intentional-release/publish"), {
+    recursive: true,
+  });
+  for (const rel of [
+    "branch-refs.sh",
+    "release-targets.jq",
+    "publish/newer-release.sh",
+  ]) {
+    writeFileSync(
+      join(clone, ".github/actions/intentional-release", rel),
+      readFileSync(
+        join(rendered.target, ".github/actions/intentional-release", rel),
+        "utf8",
+      ),
+    );
+  }
+  g(["add", "-A"], clone);
+  g(["commit", "--quiet", "-m", "v1.2.3"], clone);
+  const c123 = g(["rev-parse", "HEAD"], clone);
+  g(["tag", "-a", "1.2.3", "-m", "1.2.3"], clone);
+  g(["commit", "--quiet", "--allow-empty", "-m", "v1.3.0"], clone);
+  const c130 = g(["rev-parse", "HEAD"], clone);
+  g(["tag", "-a", "1.3.0", "-m", "1.3.0"], clone);
+  g(["tag", "1", c130], clone);
+  g(["commit", "--quiet", "--allow-empty", "-m", "v2.0.0"], clone);
+  g(["tag", "-a", "2.0.0", "-m", "2.0.0"], clone);
+  g(["commit", "--quiet", "--allow-empty", "-m", "v1.4.0-beta.1"], clone);
+  g(["tag", "-a", "1.4.0-beta.1", "-m", "1.4.0-beta.1"], clone);
+  g(["push", "--quiet", "origin", "main", "--tags"], clone);
+
+  const pointScript = script(
+    "publish-github-action-major-tag",
+    "publish",
+    "Point the major tag at the release commit",
+  );
+  // Re-run of 1.2.3 must NOT roll tag `1` back from c130 to c123.
+  const rerunOld = bash(pointScript, {
+    cwd: clone,
+    env: {
+      ...gitEnv,
+      GH_TOKEN: "unused",
+      GITHUB_SERVER_URL: "",
+      RELEASE: "1.2.3",
+      COMMIT: c123,
+      UNITS: JSON.stringify([{ id: "intentional", version: "1.2.3", tag: "1.2.3" }]),
+    },
+  });
+  passed(rerunOld);
+  assert.match(rerunOld.stdout, /::notice::Leaving Action major tag 1 alone.*newer release 1\.3\.0/);
+  assert.equal(g(["rev-parse", "refs/tags/1"], bare), c130);
+
+  // Re-run of 1.3.0 (newest in major 1; 2.0.0 is another major and 1.4.0-beta.1
+  // is a prerelease) succeeds even with no in-flight branch, and moves tag 1 if needed.
+  g(["update-ref", "refs/tags/1", c123], bare);
+  const rerunNewest = bash(pointScript, {
+    cwd: clone,
+    env: {
+      ...gitEnv,
+      GH_TOKEN: "unused",
+      GITHUB_SERVER_URL: "",
+      RELEASE: "1.3.0",
+      COMMIT: c130,
+      UNITS: JSON.stringify([{ id: "intentional", version: "1.3.0", tag: "1.3.0" }]),
+    },
+  });
+  passed(rerunNewest);
+  assert.equal(g(["rev-parse", "refs/tags/1"], bare), c130);
 });
 
 test("accepts a tap that already holds the staged formula after it moved", () => {

@@ -88,6 +88,7 @@ jobs:
           sparse-checkout: |
             .github/actions/intentional-release
             .github/intentional
+            .intentional/release-model.json
       - name: Download the staged image descriptor
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:{% raw %}
@@ -99,6 +100,7 @@ jobs:
         run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - name: Promote the verified digest to release tags
         env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.download.outputs.version }}{% endraw %}
           FLOATING_TAGS: {{ ("true" if ghcr_floating_tags else "false") | tojson }}
         run: bash .github/actions/intentional-release/publish/ghcr.sh "$RUNNER_TEMP/ghcr-image/intentional-release-ghcr-image.json"

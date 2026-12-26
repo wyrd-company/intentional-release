@@ -45,7 +45,8 @@ jobs:
       contents: write
     outputs:{% raw %}
       tap: ${{ steps.files.outputs.tap }}
-      formula: ${{ steps.files.outputs.formula }}{% endraw %}
+      formula: ${{ steps.files.outputs.formula }}
+      version: ${{ steps.files.outputs.version }}{% endraw %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -59,13 +60,16 @@ jobs:
         name: Download the staged formula
         env:{% raw %}
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
         run: |
           plan=.github/intentional/plan.json
+          unit="$(jq -er '.targets.homebrew.release_unit' "$plan")"
           tap="$(jq -er '.targets.homebrew.consumer_path.repository' "$plan")"
           formula="$(jq -er '.targets.homebrew.consumer_path.path' "$plan")"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
           bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/homebrew-formula" "${formula##*/}"
-          printf 'tap=%s\nformula=%s\n' "$tap" "$formula" >>"$GITHUB_OUTPUT"
+          printf 'tap=%s\nformula=%s\nversion=%s\n' "$tap" "$formula" "$version" >>"$GITHUB_OUTPUT"
       - name: Check the formula against the build's
         env:{% raw %}
           STAGED: ${{ inputs.staged }}{% endraw %}
@@ -112,14 +116,36 @@ jobs:
         with:{% raw %}
           name: staged-homebrew-formula
           path: ${{ runner.temp }}/homebrew-formula{% endraw %}
-{%- if homebrew_pull_request %}
       - name: Check out the release chain's scripts
         uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions/intentional-release
-{%- endif %}
+          sparse-checkout: |
+            .github/actions/intentional-release
+            .github/intentional
+            .intentional/release-model.json
+      - id: current
+        name: Check whether a newer release exists
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+        run: |
+          unit="$(jq -er '.targets.homebrew.release_unit' .github/intentional/plan.json)"
+          status_file="$(mktemp)"
+          trap 'rm -f "$status_file"' EXIT
+          bash .github/actions/intentional-release/publish/newer-release.sh remote "$status_file" "$unit" "$VERSION" all
+          newer="$(sed -n 's/^all=//p' "$status_file")"
+          if [[ -n "$newer" ]]; then
+            message="Skipping Homebrew formula update for $RELEASE ($VERSION): newer release $newer already exists, so the newer formula is left in place."
+            echo "::notice::$message"
+            printf '%s\n\n' "$message" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "proceed=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "proceed=true" >>"$GITHUB_OUTPUT"
+          fi
       - name: Checkout the tap's default branch
+        if: steps.current.outputs.proceed == 'true'
         uses: actions/checkout@{{ actions.checkout }}
         with:{% raw %}
           repository: ${{ needs.download.outputs.tap }}
@@ -134,6 +160,7 @@ jobs:
           ssh-key: ${{ secrets.FORMULAE_PUBLISH_KEY }}{% endraw %}
       - name: Commit and push the staged formula
 {%- endif %}
+        if: steps.current.outputs.proceed == 'true'
         working-directory: intentional-release-tap
         env:
 {%- if homebrew_pull_request %}{% raw %}
@@ -148,7 +175,17 @@ jobs:
             echo "::error::The tap's formula path must be relative and contain no symbolic links."
             exit 1
           fi
-          install -D -m 0644 -- "$RUNNER_TEMP/homebrew-formula/${FORMULA##*/}" "$FORMULA"
+          staged_formula="$RUNNER_TEMP/homebrew-formula/${FORMULA##*/}"
+          if [[ -f "$FORMULA" ]]; then
+            newer_version="$(bash "$GITHUB_WORKSPACE/.github/actions/intentional-release/publish/newer-release.sh" formula-newer "$FORMULA" "$staged_formula")"
+            if [[ -n "$newer_version" ]]; then
+              message="Leaving $FORMULA at version $newer_version: it is newer than the staged formula for $RELEASE."
+              echo "::notice::$message"
+              printf '%s\n\n' "$message" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+              exit 0
+            fi
+          fi
+          install -D -m 0644 -- "$staged_formula" "$FORMULA"
           git add -- "$FORMULA"
           # The tap's Git attributes can change a file as Git stores it, such
           # as its line endings, so the formula is pushed only as the blob of

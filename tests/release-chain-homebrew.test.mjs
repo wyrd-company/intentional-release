@@ -414,6 +414,21 @@ describe("a tap that takes changes only through pull requests", () => {
     );
   });
 
+  test("leaves a newer pull request formula in place when an older release re-runs", () => {
+    const { publish, held, tip, called } = tap();
+    const newer = 'class Intentional < Formula\n  version "1.3.0"\nend\n';
+    const older = 'class Intentional < Formula\n  version "1.2.3"\nend\n';
+    passed(publish(newer, "app@1.3.0"));
+    const newerTip = tip();
+    const rerun = publish(older, "app@1.2.3");
+    passed(rerun);
+    assert.match(rerun.stdout, /::notice::Leaving tap branch .* at version 1\.3\.0/);
+    assert.equal(held(), newer.trim());
+    assert.equal(tip(), newerTip);
+    assert.equal(called("pr create").length, 1);
+    assert.equal(called("api --silent").length, 0);
+  });
+
   test("leaves a fork's pull request from a branch of the same name alone", () => {
     const { publish, called } = tap({
       pulls: [

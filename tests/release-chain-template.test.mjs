@@ -103,6 +103,7 @@ const intentionalFiles = [
   ".github/actions/intentional-release/publish/cargo-config.sh",
   ".github/actions/intentional-release/publish/crates.sh",
   ".github/actions/intentional-release/publish/download.sh",
+  ".github/actions/intentional-release/publish/newer-release.sh",
   ".github/actions/intentional-release/publish/npm.sh",
   ".github/actions/intentional-release/publish/registry-wait.sh",
   ".github/actions/intentional-release/release-targets.jq",
@@ -783,6 +784,11 @@ describe("release chain template", () => {
           "devcontainer-feature",
         ),
         "publish/ghcr.sh": targets.includes("ghcr"),
+        "publish/newer-release.sh":
+          targets.includes("homebrew") ||
+          targets.includes("github-action-major-tag") ||
+          targets.includes("ghcr") ||
+          targets.includes("devcontainer-feature"),
         "publish/npm.sh": targets.includes("npm"),
         "download/smoke-crates.sh": targets.includes("crates-io"),
         "publish/crates.sh": targets.includes("crates-io"),
