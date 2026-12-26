@@ -261,7 +261,7 @@ const [existingPath, stagedPath, stagedVersionArg] = process.argv.slice(2);
 const SEMVER_BODY =
   "(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?";
 const SEMVER = new RegExp(`^${SEMVER_BODY}$`);
-const TAG_SEMVER = new RegExp(`(?:^|[@_-]v?|v)(${SEMVER_BODY})$`);
+const TAG_SEMVER = new RegExp(`(?:^|[/@_-]v?|v)(${SEMVER_BODY})$`);
 const NPM_TARBALL_SEMVER = new RegExp(
   `/-/[^/]+-(${SEMVER_BODY})\\.(?:tgz|tar\\.gz)$`,
 );
@@ -313,7 +313,8 @@ function versionFromUrl(rawUrl) {
   }
 
   // 1. GitHub Releases download tag: /releases/download/<tag>/<asset>
-  const ghRelease = pathname.match(/\/releases\/download\/([^/]+)\//);
+  // Tags may contain slashes (for example cli/v0.6.7); the asset is always the final path segment.
+  const ghRelease = pathname.match(/\/releases\/download\/(.+)\/[^/]+$/);
   if (ghRelease) {
     const tagMatch = TAG_SEMVER.exec(ghRelease[1]);
     if (tagMatch) return parseSemVer(tagMatch[1]);
