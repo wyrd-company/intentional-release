@@ -1479,7 +1479,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}arch.Dockerfile{% endif %}":
     "1c7bbe60f97f11e77115a73c3f8f3c3d500b77e2c510d9300aa8469ad29ab770",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}aur.sh{% endif %}":
-    "6ef407f58cb2992e7142e7e7f580dcc0aa2e62a96db7a7c70320b48088b474b9",
+    "b84549e64dc87191e9eaaafca9093887a12e51b516f64abe3d591530acf4e5ca",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}debian.Dockerfile{% endif %}":
     "262291853902404720413834b73d06b56b4377bcabdf3fe1cacf99bce735f16e",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}download-in-system.sh{% endif %}":

@@ -22,7 +22,12 @@ fi
 if [[ "$mode" == sources ]]; then
   makepkg "${config[@]}" --verifysource
 else
-  makepkg "${config[@]}" --syncdeps --install --noconfirm
+  # pacman exits 0 when an install script fails, so its message decides.
+  LC_ALL=C makepkg "${config[@]}" --syncdeps --install --noconfirm 2>&1 | tee "$work/install.log"
+  if grep -q '^error: command failed to execute correctly' "$work/install.log"; then
+    echo "An install script failed while pacman installed $package. pacman reported success; its output is above." >&2
+    exit 1
+  fi
   installed="$(pacman -Q -- "$package")"
   read -r name full <<<"$installed"
   upstream="${full#*:}"

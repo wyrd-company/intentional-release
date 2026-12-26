@@ -1127,7 +1127,8 @@ test("AUR verifies the requested source architecture and the recipe and installe
     sed: 'printf "%s\\n" "$1"',
     makepkg: [
       'if [[ "$3" == --printsrcinfo ]]; then echo "pkgver = $RECIPE_VERSION";',
-      'elif [[ "$3" == --verifysource ]]; then grep -F "$SOURCE_ARCH" "$2"; fi',
+      'elif [[ "$3" == --verifysource ]]; then grep -F "$SOURCE_ARCH" "$2";',
+      'elif [[ "$*" == *--install* ]]; then echo "$INSTALL_OUTPUT" >&2; exit "$INSTALL_STATUS"; fi',
     ].join("\n"),
     pacman: 'printf "%s\\n" "$INSTALLED_AUR"',
   };
@@ -1140,6 +1141,8 @@ test("AUR verifies the requested source architecture and the recipe and installe
       RECIPE_VERSION: "0.6.2",
       INSTALLED_AUR: "toha-bin 2:0.6.2-4",
       SOURCE_ARCH: "aarch64",
+      INSTALL_OUTPUT: "",
+      INSTALL_STATUS: "0",
       ...overrides,
     });
   const sources = runAUR("sources");
@@ -1153,6 +1156,16 @@ test("AUR verifies the requested source architecture and the recipe and installe
   );
   const installed = runAUR("install");
   assert.equal(installed.status, 0, installed.stderr);
+  const failedInstall = runAUR("install", { INSTALL_STATUS: "1" });
+  assert.equal(failedInstall.status, 1);
+  const failedScript = runAUR("install", {
+    INSTALL_OUTPUT: "error: command failed to execute correctly",
+  });
+  assert.equal(failedScript.status, 1);
+  assert.match(
+    failedScript.stderr,
+    /An install script failed while pacman installed toha-bin/,
+  );
   const staleInstall = runAUR("install", { INSTALLED_AUR: "toha-bin 0.6.1-4" });
   assert.equal(staleInstall.status, 1);
   assert.match(
