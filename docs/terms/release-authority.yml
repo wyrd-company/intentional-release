@@ -2,7 +2,7 @@ $schema: https://refinery.systems/ontology/term
 relationships:
   references:
     - repository-trust
-    - release-workflow-templates
+    - intentional-github-app
 title: Release authority
 description: >-
-  A GitHub App an owner sets up, outside the interview, to push a repository's version commits and tags in place of the workflow token, as `release-authority` in the repository trust design describes.
+  A dedicated GitHub App identity for pushing version commits and tags in place of `GITHUB_TOKEN`, distinct from the Intentional Release GitHub App. The standalone chain uses `GITHUB_TOKEN` as its standard and does not require a release authority App.
