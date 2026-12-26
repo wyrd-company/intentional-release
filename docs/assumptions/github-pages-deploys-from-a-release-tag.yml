@@ -1,0 +1,13 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+description: >-
+  `actions/deploy-pages` deploys a static site archive uploaded by `actions/upload-pages-artifact` from a `workflow_call` workflow (`deploy-github-pages.yml`) invoked by `release.yml` or `promote.yml` dispatched at `refs/tags/<release>`, when the repository's `github-pages` environment deployment branch and tag policy allows release tags.
+end-descendant-type: spike
+evidence:
+  - >-
+    GitHub's `actions/deploy-pages` authenticates through the calling job's OIDC token (`id-token: write`) and `pages: write` inside `environment: github-pages`, and reads the `github-pages` artifact uploaded by `actions/upload-pages-artifact` in the same workflow run.
+  - >-
+    Default GitHub Pages configuration restricts the `github-pages` environment to the default branch only; live verification on a test repository with tag rules enabled on `github-pages` (and with required reviewers enabled for the `github-environment` approval path) is required before releasing `0.6.0`.

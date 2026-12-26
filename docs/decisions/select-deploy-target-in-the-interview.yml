@@ -1,0 +1,30 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Select the deploy target in the adoption interview
+relationships:
+  contextualizes:
+    - release-workflow-templates
+    - deploy-target
+description: >-
+  Static sites such as Astro sites deploy either to Cloudflare Workers Static Assets or to GitHub Pages. A boolean `cloudflare_worker` interview question leaves no clean mutually exclusive slot for a second deploy target, and switching between hosts at runtime with a repository variable (`vars.DEPLOY_TARGET`) carries dead actions and secrets for the unused host while building inside the credentialed deploy job. Adding GitHub Pages requires one clean deploy-host choice in the adoption interview without accumulating paired booleans or runtime switches.
+considered-options:
+  1: >-
+    Replace the `cloudflare_worker` boolean with a single `deploy_target` select question offering `none`, `cloudflare-worker`, `cloudflare-static-assets`, and `github-pages`. Both `cloudflare-worker` and `cloudflare-static-assets` compile to `deploy.kind: "cloudflare-worker"` and `deploy-cloudflare-worker.yml` (with `cloudflare-static-assets` omitting the D1 migration question), while `github-pages` compiles to `deploy.kind: "github-pages"` and `deploy-github-pages.yml`.
+  2: >-
+    Replace `cloudflare_worker` with a three-option `deploy_target` select (`none`, `cloudflare-worker`, `github-pages`), keeping Cloudflare Workers Static Assets documented inside the `cloudflare-worker` prompt.
+  3: >-
+    Keep `cloudflare_worker` as a boolean and add a second `github_pages` boolean guarded by a mutual-exclusion `flow: stop`, or keep a runtime `vars.DEPLOY_TARGET` switch inside the workflow.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    A single `deploy_target` select makes static-site hosting an explicit, mutually exclusive choice between `cloudflare-static-assets` and `github-pages` while eliminating runtime host switches and dead workflows. Exposing `cloudflare-static-assets` beside `github-pages` makes the interview self-explanatory for static-site maintainers and skips Worker-only D1 questions, while mapping both Cloudflare options onto the single `cloudflare-worker` runtime pipeline avoids duplicating build, deploy, and approval-service code. Making this a clean pre-1.0 breaking interview change in `0.6.0` avoids carrying legacy boolean compatibility flags.
+expected-outcomes:
+  positive:
+    - >-
+      Static-site repositories choose Cloudflare Workers Static Assets or GitHub Pages directly in the interview and render only the workflows and permissions their host needs.
+    - >-
+      Cloudflare Workers Static Assets reuses the exact `cloudflare-worker` plan, archive format, and `deploy-cloudflare-worker.yml` workflow with zero runtime duplication.
+    - >-
+      Future deploy targets extend the same `deploy_target` select without adding paired boolean flags.
+  negative:
+    - >-
+      Existing repositories with `cloudflare_worker: true` in `.toha.json` re-answer `deploy_target` once when updating to `release-chain` `0.6.0`.
