@@ -519,6 +519,12 @@ test("the smoke test distinguishes a repair, a first release and an unreadable r
     const result = install(scenario);
     assert.notEqual(result.status, 0);
     assert.match(result.text, message);
+    if (scenario === "conflict") {
+      assert.ok(
+        result.calls.every((call) => !call.includes("previous")),
+        "a failed clean install stops before trying the upgrade",
+      );
+    }
     assert.ok(result.calls.at(-1)[0] === "rm", "remove the failed container");
   }
 });
