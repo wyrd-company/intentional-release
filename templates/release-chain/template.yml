@@ -684,7 +684,7 @@ interview:
         type: text
         prompt: What is the URL of the .repo file for the .rpm packages? (empty for none)
         description: >-
-          For example https://repo.wyrd.foo/wyrd.repo.
+          For example https://repo.wyrd.foo/wyrd.repo. The file defines one repository. If your host's file has several sections, such as one for sources, publish one with the packages' section alone.
         validate:
           regex: *linux-repository-url
       - flow: stop

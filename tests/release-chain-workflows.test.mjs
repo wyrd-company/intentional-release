@@ -1445,7 +1445,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "c3659177f781aad9d640e3709ae4723065b8119110c25a5561bffd34733d5cbe",
+    "6b817dc9730f1f59336f349e104f07818c55b46a0c40b625d816f8d88d6fadc7",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1483,11 +1483,11 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}debian.Dockerfile{% endif %}":
     "2029ffbc988ae2e7120a7ca9bfa1ab5ca09496808819dffef3c264f0ba3523b1",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}download-in-system.sh{% endif %}":
-    "7d6c5ce0e56b73870bfc5d5ed9c3a1becce32c1540b6582d60f211289d988735",
+    "6187df127cadbe7841632f58043590a12d9a2869f2dcdb7650bfdc1a6d602628",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}fedora.Dockerfile{% endif %}":
     "5bbca0cea9b0d5fab078a15f363e0653f77311e97f06cd095d1b45bd3dd1c370",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}install-in-system.sh{% endif %}":
-    "007cc7a271cb02b58784b5fc81f5fc394d6aff8028d7150cb8ca563ac613cbbb",
+    "1837dacb2812caf5156c3850576524cb3b5389d3fae7284ff89b6d35a2171f0b",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}install.sh{% endif %}":
     "f62afd6e317518c9f49e6da98ef149bc3b3f3352f608949a29c0ab7954976f49",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}package.sh{% endif %}":
@@ -1545,7 +1545,7 @@ const reviewedTemplate = {
   "template/.github/intentional/renovate.json":
     "a6d265fec950dfa1ab0198c358a77ff4fb13d25e5c36341dfc0a387f87ac04a7",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "4bc22f1e6359692f8e23b00b54f1c06c8c302311823e5ed6d89473966c711418",
+    "c9ef6f64fd59ecc6f7f0ac7ebafc795df04ad14b891ccf6bc7e7f212ab19df31",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/workflows/version.yml":

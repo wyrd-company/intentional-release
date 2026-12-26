@@ -18,7 +18,10 @@ case "$format" in
       amd64) rpm_arch=x86_64 ;;
       arm64) rpm_arch=aarch64 ;;
     esac
+    # --forcearch picks the repository's index and --arch the packages in it,
+    # because one index can hold every architecture.
     dnf --assumeyes --refresh --repo="$repo" --forcearch="$rpm_arch" \
-      --setopt="$repo.skip_if_unavailable=False" download "$package-$full"
+      --setopt="$repo.skip_if_unavailable=False" \
+      download --arch="$rpm_arch" --arch=noarch "$package-$full"
     ;;
 esac

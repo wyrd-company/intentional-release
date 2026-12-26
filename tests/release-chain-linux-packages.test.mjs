@@ -307,6 +307,14 @@ test("renders Linux jobs and secret grants on both approval paths", () => {
       step(rehearse.jobs["linux-install"], "Install staged packages").run,
       /install\.sh clean/,
     );
+    assert.match(
+      step(publish.jobs.served, "Install from the package repository").run,
+      /install\.sh served/,
+    );
+    assert.match(
+      step(publish.jobs["served-aur"], "Build and install from the AUR").run,
+      /served-aur\.sh/,
+    );
     assert.ok(
       rehearse.jobs["linux-install"].steps.every(
         ({ uses }) => uses !== withAUR.linux_packages_submit_recipe,
@@ -472,6 +480,14 @@ test("the dry run can refuse and the publishing job retries the same submission"
   );
 });
 
+// What install.sh ran in its test systems, in order.
+const phases = (calls) =>
+  calls.flatMap((call) => {
+    if (call.includes("-c")) return ["command"];
+    const script = call.indexOf("/chain/install-in-system.sh");
+    return script === -1 ? [] : [call[script + 1]];
+  });
+
 const dockerFixture = () => {
   const run = applied(withAUR);
   const bin = join(run.root, "bin");
@@ -514,6 +530,13 @@ test("the smoke test distinguishes a repair, a first release and an unreadable r
   for (const scenario of ["upgrade", "fallback"]) {
     const result = install(scenario);
     assert.equal(result.status, 0, result.text);
+    const previousTries =
+      scenario === "fallback" ? ["previous", "previous"] : ["previous"];
+    assert.deepEqual(phases(result.calls), [
+      ...["staged", "command"],
+      ...previousTries,
+      ...["staged", "command"],
+    ]);
     assert.match(result.text, /Upgrade test passed for toha \(rpm, amd64\)/);
     const testCommand = result.calls.filter((call) => call.includes("-c"));
     assert.equal(testCommand.length, 2);
@@ -560,6 +583,123 @@ test("the smoke test distinguishes a repair, a first release and an unreadable r
       );
     }
     assert.ok(result.calls.at(-1)[0] === "rm", "remove the failed container");
+  }
+});
+
+test("served installs by name, then upgrades by name from the earlier version", () => {
+  const { run, execute } = dockerFixture();
+  for (const format of ["deb", "rpm"]) {
+    const result = execute(
+      "install.sh",
+      ["served", format, "amd64", "0.6.2", run.root, '["toha toha --version"]'],
+      "upgrade",
+    );
+    assert.equal(result.status, 0, result.text);
+    assert.deepEqual(phases(result.calls), [
+      "served",
+      "command",
+      "previous",
+      "upgrade",
+      "command",
+    ]);
+  }
+});
+
+test("a staged RPM does not replace a newer version, and a download names its architecture", () => {
+  const run = applied(withAUR);
+  const bin = join(run.root, "bin");
+  const log = join(run.root, "dnf-log");
+  mkdirSync(bin);
+  const programs = {
+    bash: "echo publisher",
+    dnf: 'echo "$*" >>"$DNF_LOG"',
+    rpm: [
+      "if [[ $1 == --eval ]]; then",
+      '  newest="$(printf "%s\\n" "$FIRST" "$SECOND" | sort -V | tail -n 1)"',
+      '  [[ "$FIRST" != "$SECOND" && "$newest" == "$FIRST" ]] && echo true || echo false',
+      'elif [[ -n "$INSTALLED" ]]; then',
+      '  echo "$INSTALLED"',
+      "else",
+      '  echo "package toha is not installed"; exit 1',
+      "fi",
+    ].join("\n"),
+  };
+  for (const [name, body] of Object.entries(programs)) {
+    writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  }
+  const execute = (script, args, installed = "") => {
+    writeFileSync(log, "");
+    const result = spawnSync("/bin/bash", [scriptPath(script), ...args], {
+      cwd: run.target,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        DNF_LOG: log,
+        INSTALLED: installed,
+      },
+    });
+    return { ...result, dnf: readFileSync(log, "utf8") };
+  };
+  const staged = (installed) =>
+    execute(
+      "install-in-system.sh",
+      ["staged", "rpm", "amd64", "toha", "0:0.6.2-1", "/staged/toha.rpm"],
+      installed,
+    );
+  for (const installed of ["", "0:0.6.1-1", "0:0.6.2-1"]) {
+    const result = staged(installed);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.dnf, /install \/staged\/toha\.rpm/);
+  }
+  const downgrade = staged("0:0.6.3-1");
+  assert.equal(downgrade.status, 1);
+  assert.match(
+    downgrade.stderr,
+    /toha 0:0\.6\.3-1 is newer than the staged 0:0\.6\.2-1/,
+  );
+  assert.equal(downgrade.dnf, "");
+  for (const [arch, native] of [
+    ["amd64", "x86_64"],
+    ["arm64", "aarch64"],
+  ]) {
+    const { status, stderr, dnf } = execute("download-in-system.sh", [
+      "rpm",
+      arch,
+      "toha",
+      "0:0.6.2-1",
+      "https://packages.example.test/app.repo",
+    ]);
+    assert.equal(status, 0, stderr);
+    assert.ok(dnf.includes(`--forcearch=${native} `), dnf);
+    assert.ok(
+      dnf.includes(`download --arch=${native} --arch=noarch toha-0:0.6.2-1`),
+      dnf,
+    );
+  }
+});
+
+test("the rehearsal leaves Linux packages out of a prerelease", () => {
+  const run = applied(withAUR);
+  const { jobs } = workflow(run, "rehearse");
+  assert.equal(
+    jobs["linux-install"].if,
+    "needs.version.outputs.linux-matrix != ''",
+  );
+  const output = join(run.root, "outputs");
+  for (const [version, tested] of [
+    ["0.6.2", true],
+    ["0.6.2+build-1", true],
+    ["0.6.2-beta.1", false],
+  ]) {
+    writeFileSync(output, "");
+    const result = runBash(
+      run,
+      step(jobs.version, "Read the Linux packages plan").run,
+      { GITHUB_OUTPUT: output, VERSION: version },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(/^matrix=/m.test(readFileSync(output, "utf8")), tested);
   }
 });
 

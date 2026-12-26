@@ -8,6 +8,10 @@
 # repository or to a runner image that breaks a build or its smoke test fails
 # here first. It reports to no one and needs no token beyond reading the
 # repository.
+{%- if 'linux-packages' in targets %}
+# It installs the Linux packages on clean systems too, unless the version is a
+# prerelease, which publishes none.
+{%- endif %}
 {#- A formula of an npm package needs the tarballs only a release packs. #}
 {%- set homebrew = 'homebrew' in targets and not homebrew_installs_npm %}
 {%- set archives = github_release_archives | default([], true) %}
@@ -89,7 +93,16 @@ jobs:
 {%- if 'linux-packages' in targets %}
       - id: linux
         name: Read the Linux packages plan
-        run: bash .github/actions/intentional-release/linux-packages/plan.sh
+        env:{% raw %}
+          VERSION: ${{ steps.version.outputs.version }}{% endraw %}
+        run: |
+          # release-targets.jq leaves this target out of a prerelease, so
+          # its packages are not tested as a release's.
+          if [[ "${VERSION%%+*}" == *-* ]]; then
+            echo "$VERSION is a prerelease, which publishes no Linux packages."
+          else
+            bash .github/actions/intentional-release/linux-packages/plan.sh
+          fi
 {%- endif %}
 {%- if homebrew %}
       - id: formula
@@ -228,6 +241,7 @@ jobs:
   linux-install:{% raw %}
     name: Install staged Linux packages (${{ matrix.format }}, ${{ matrix.architecture }})
     needs: [version, collect]
+    if: needs.version.outputs.linux-matrix != ''
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.version.outputs.linux-matrix) }}
