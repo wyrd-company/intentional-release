@@ -859,13 +859,32 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
         }),
       ],
       [
-        "mismatched github-action-major-tag value",
+        "invalid github-action-major-tag on 0.y.z release",
         withPlan((body) => {
+          body.release = "0.6.0";
+          body.plan.units[0].version = "0.6.0";
+          body.plan.units[0].tag = "0.6.0";
           body.plan.targets.action = {
             kind: "github-action-major-tag",
             release_unit: "truename",
             follows: [],
-            consumer_path: { tag: "1" },
+            consumer_path: { tag: "0" },
+          };
+          body.plan.workflows["smoked:action"] = "smoke.yml";
+          body.plan.workflows["published:action"] = "publish-action.yml";
+        }),
+      ],
+      [
+        "mismatched github-action-major-tag value",
+        withPlan((body) => {
+          body.release = "1.6.0";
+          body.plan.units[0].version = "1.6.0";
+          body.plan.units[0].tag = "1.6.0";
+          body.plan.targets.action = {
+            kind: "github-action-major-tag",
+            release_unit: "truename",
+            follows: [],
+            consumer_path: { tag: "2" },
           };
           body.plan.workflows["smoked:action"] = "smoke.yml";
           body.plan.workflows["published:action"] = "publish-action.yml";
@@ -952,15 +971,16 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
       });
     }
 
-    // Valid prefixed github-action-major-tag passes validation.
+    // Valid prefixed github-action-major-tag passes validation from 1.0.0 onward.
     const prefixedAction = withPlan((body) => {
-      body.release = "action@0.6.0";
-      body.plan.units[0].tag = "action@0.6.0";
+      body.release = "action@1.6.0";
+      body.plan.units[0].version = "1.6.0";
+      body.plan.units[0].tag = "action@1.6.0";
       body.plan.targets.action = {
         kind: "github-action-major-tag",
         release_unit: "truename",
         follows: [],
-        consumer_path: { tag: "action@0" },
+        consumer_path: { tag: "action@1" },
       };
       body.plan.workflows["smoked:action"] = "smoke.yml";
       body.plan.workflows["published:action"] = "publish-action.yml";
