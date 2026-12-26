@@ -145,6 +145,107 @@ test("npm downloaders receive the staged file convention only when selected", ()
   }
 });
 
+const fromBuilds = {
+  ...answers,
+  targets: ["github-release", "npm"],
+  npm_from_release: false,
+  npm_build_recipe: "./.github/actions/build-npm",
+  npm_from_builds: true,
+};
+
+test("npm recipes receive the collected archives and the target uses the native runners", () => {
+  for (const handoff of [false, true]) {
+    const run = applied(
+      handoff
+        ? {
+            ...fromBuilds,
+            targets: [...fromBuilds.targets, "ghcr"],
+            ghcr_unit: "intentional",
+            ghcr_image: "example/cli",
+            ghcr_from_npm: true,
+          }
+        : fromBuilds,
+    );
+    const { jobs } = readWorkflow(run, "build");
+    const packing = handoff ? jobs["build-npm"] : jobs.prepare;
+    assert.ok(packing.needs.includes("build"));
+    if (handoff) {
+      assert.deepEqual(packing.needs, ["describe", "build"]);
+      assert.match(packing.if, /needs.build.result == 'success'/);
+      assert.deepEqual(jobs["build-image"].needs, ["describe", "build-npm"]);
+    }
+    const collected = packing.steps.findIndex(({ run }) =>
+      run?.includes("builds/collect.sh"),
+    );
+    const pack = packing.steps.findIndex(
+      ({ uses }) => uses === fromBuilds.npm_build_recipe,
+    );
+    assert.ok(collected >= 0 && collected < pack);
+    assert.match(
+      packing.steps[pack].with["files-directory"],
+      /contains.*github-release.*github-release.*env.STAGED/,
+    );
+    const { npm } = readWorkflow(run, "smoke").jobs;
+    assert.deepEqual(npm.strategy.matrix.runner, [
+      "ubuntu-latest",
+      "ubuntu-24.04-arm",
+      "macos-latest",
+      "windows-latest",
+    ]);
+    assert.doesNotMatch(JSON.stringify(npm.steps), /INTENTIONAL_RELEASE_FILES/);
+  }
+});
+
+test("only the npm target of the GitHub Release's unit gets the archives and its runners", () => {
+  const run = applied({
+    ...fromBuilds,
+    npm_unit: "intentional-docs",
+    npm_packages: ["@wyrd-company/intentional", "@fixture/one"],
+  });
+  const { jobs } = readWorkflow(run, "build");
+  const packs = jobs.prepare.steps.filter(
+    ({ uses }) => uses === fromBuilds.npm_build_recipe,
+  );
+  assert.equal(
+    packs.find(
+      ({ with: input }) => input["release-unit"] === "intentional-docs",
+    ).with["files-directory"],
+    "",
+  );
+  assert.match(
+    packs.find(({ with: input }) => input["release-unit"] === "intentional")
+      .with["files-directory"],
+    /env.STAGED/,
+  );
+  const { npm } = readWorkflow(run, "smoke").jobs;
+  assert.match(
+    npm.strategy.matrix.runner,
+    /target == 'npm-intentional'.*macos-latest.*\|\| '\["ubuntu-latest"\]'/,
+  );
+});
+
+test("the interview refuses archive-backed npm without a matching unit or with a Homebrew formula that installs npm", () => {
+  for (const [additional, message] of [
+    [
+      { npm_unit: "intentional-docs", npm_packages: ["@fixture/one"] },
+      /No npm target uses the GitHub Release's release unit/,
+    ],
+    [
+      {
+        targets: [...fromBuilds.targets, "homebrew"],
+        homebrew_from_release: false,
+        homebrew_from_npm: true,
+      },
+      /Have the formula download the program from the GitHub Release/,
+    ],
+  ]) {
+    const run = render({ ...fromBuilds, ...additional });
+    assert.equal(run.result.status, "ended");
+    assert.equal(run.result.kind, "stop");
+    assert.match(run.result.label, message);
+  }
+});
+
 const homebrewMatrix = (github_release_builds) =>
   readWorkflow(
     applied({
@@ -369,7 +470,6 @@ case "$1:$2" in
 esac`,
     curl: `
 case "\${!#}" in
-  http://127.0.0.1:4873/-/ping) ;;
   http://127.0.0.1:4873/-/user/org.couchdb.user:smoke) printf '%s\n' '{"token":"fixture-token"}' ;;
   *) exit 1 ;;
 esac`,
@@ -379,13 +479,16 @@ case "$1" in
   */smoke-npm.mjs)
     case "$2" in
       list) printf '%s\n' "$PACKAGES" ;;
-      bins|find) ;;
+      bins) ;;
+      find) printf '[]\n' ;;
       *) exit 1 ;;
     esac ;;
   *) exit 1 ;;
 esac`,
-    "template-node":
-      '[[ "$*" == *" --listen 127.0.0.1:4873 --config D:/a/_temp/"* ]]',
+    "template-node": `
+[[ "$1" == "-" && "$2" == D:/a/_temp/npm-smoke-tools && "$3" == D:/a/_temp/npm.*/registry ]]
+printf '%s' 4873 >"$POSIX_RUNNER/\${3#D:/a/_temp/}/port"
+`,
     "runner/npm-smoke-tools/node_modules/.bin/pnpm": record,
   };
   for (const [name, script] of Object.entries(commands)) {

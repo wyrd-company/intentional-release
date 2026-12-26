@@ -294,7 +294,9 @@ describe("the registry publish workflows release.yml calls", () => {
     );
     assert.equal(smoke.npm.if, "needs.download.outputs.kind == 'npm'");
     assert.equal(
-      smoke.npm.steps.at(-1).env.INTENTIONAL_RELEASE_FILES,
+      smoke.npm.steps.find(
+        ({ name }) => name === "Install and test the staged npm tarballs",
+      ).env.INTENTIONAL_RELEASE_FILES,
       `\${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}`,
     );
   });
@@ -493,7 +495,10 @@ test("stages, smoke tests and publishes the tarballs from a custom npm recipe", 
     "24",
   );
   succeeded(await bash(tools.run, tools.env));
-  succeeded(await bash(smoke.steps.at(-1).run));
+  const smokeStep = smoke.steps.find(
+    ({ name }) => name === "Install and test the staged npm tarballs",
+  );
+  succeeded(await bash(smokeStep.run));
 
   const registry = await startRegistry({ delay: 0 });
   try {

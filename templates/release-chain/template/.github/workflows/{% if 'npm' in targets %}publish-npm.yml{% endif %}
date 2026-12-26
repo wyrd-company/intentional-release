@@ -114,6 +114,8 @@ jobs:
         env:{% raw %}
           TARGET: ${{ inputs.target }}
           VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          WAIT_SECONDS: 600
+          POLL_SECONDS: 5
         run: bash .github/actions/intentional-release/publish/npm.sh publish "$RUNNER_TEMP/npm-tarballs"
 
   served:

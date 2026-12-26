@@ -13,17 +13,15 @@ export const targetPackages = (plan, target, version) =>
     file: `${name.replace(/^@/, "").replace("/", "-")}-${version}.tgz`,
   }));
 
-function readManifest(archive) {
-  // Feed tar through stdin so native Windows drive letters never become
-  // part of its archive argument.
+// Feed tar through stdin so native Windows drive letters never become
+// part of its archive argument.
+export function readTar(archive, args) {
   const fd = openSync(archive, "r");
   try {
-    return JSON.parse(
-      execFileSync("tar", ["-xzOf", "-", "package/package.json"], {
-        stdio: [fd, "pipe", "pipe"],
-        encoding: "utf8",
-      }),
-    );
+    return execFileSync("tar", args, {
+      stdio: [fd, "pipe", "pipe"],
+      encoding: "utf8",
+    });
   } finally {
     closeSync(fd);
   }
@@ -33,24 +31,43 @@ export function classifyPackages(packages, archiveOf) {
   const packed = packages.map((entry) => {
     const archive = archiveOf(entry);
     try {
-      return { ...entry, archive, manifest: readManifest(archive) };
+      return {
+        ...entry,
+        archive,
+        manifest: JSON.parse(
+          readTar(archive, ["-xzOf", "-", "package/package.json"]),
+        ),
+      };
     } catch (error) {
-      throw new Error(`${entry.name}: cannot read package.json from ${entry.file}: ${error.message}`);
+      throw new Error(
+        `${entry.name}: cannot read package.json from ${entry.file}: ${error.message}`,
+      );
     }
   });
   const optional = new Set(
-    packed.flatMap(({ manifest }) => Object.keys(manifest.optionalDependencies ?? {})),
+    packed.flatMap(({ manifest }) =>
+      Object.keys(manifest.optionalDependencies ?? {}),
+    ),
   );
   const platforms = packed.filter(
     ({ name, manifest }) =>
-      optional.has(name) && (Object.hasOwn(manifest, "os") || Object.hasOwn(manifest, "cpu")),
+      optional.has(name) &&
+      (Object.hasOwn(manifest, "os") || Object.hasOwn(manifest, "cpu")),
   );
   return packed.map((entry) => ({
     ...entry,
     platform: platforms.includes(entry),
     platforms: platforms
-      .filter(({ name }) => Object.hasOwn(entry.manifest.optionalDependencies ?? {}, name))
-      .map(({ name, version, manifest: { os, cpu, libc } }) => ({ name, version, os, cpu, libc })),
+      .filter(({ name }) =>
+        Object.hasOwn(entry.manifest.optionalDependencies ?? {}, name),
+      )
+      .map(({ name, version, manifest: { os, cpu, libc } }) => ({
+        name,
+        version,
+        os,
+        cpu,
+        libc,
+      })),
   }));
 }
 

@@ -296,7 +296,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-{%- if 'github-release' in targets and npm_from_release %}
+{%- if npm_from_builds and not npm_from_release and npm_groups | length > 1 %}
+        runner: {% raw %}${{ fromJSON(needs.download.outputs.target == '{% endraw %}{{ npm_builds_target }}' && '{{ github_release_smoke_runners | tojson }}' || '["ubuntu-latest"]') }}
+{%- elif 'github-release' in targets and (npm_from_release or npm_from_builds) %}
         runner:
 {%- for runner in github_release_smoke_runners %}
           - {{ runner | tojson }}
@@ -330,7 +332,8 @@ jobs:
         shell: bash
         env:{% raw %}
           TARGET: ${{ needs.download.outputs.target }}
-          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          VERSION: ${{ needs.download.outputs.version }}
+          NPM_SMOKE_INDEX: ${{ strategy.job-index }}{% endraw %}
 {%- if npm_groups | length > 1 %}{% raw %}
           NPM_DEPENDENCIES: ${{ needs.download.outputs.npm-dependencies }}{% endraw %}
 {%- endif %}
@@ -338,6 +341,38 @@ jobs:
           INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
 {%- endif %}
         run: bash .github/actions/intentional-release/download/smoke-npm.sh
+      - name: Save the tested platform packages
+        if: '!cancelled()'
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: npm-tested-${{ needs.download.outputs.target }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/npm-tested/*.txt
+          if-no-files-found: ignore
+          overwrite: true{% endraw %}
+
+  npm-coverage:
+    name: Report npm platform coverage
+    needs: [download, npm]
+    if: "!cancelled() && needs.download.outputs.kind == 'npm'"
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+{{ smoke_files("${{ needs.download.outputs.target }}") }}
+      - name: Gather the tested platform packages
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          pattern: npm-tested-${{ needs.download.outputs.target }}-*
+          path: ${{ runner.temp }}/npm-tested
+          merge-multiple: true{% endraw %}
+      - name: Warn about platform packages no runner tested
+        env:{% raw %}
+          TARGET: ${{ needs.download.outputs.target }}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+{%- if npm_groups | length > 1 %}{% raw %}
+          NPM_DEPENDENCIES: ${{ needs.download.outputs.npm-dependencies }}{% endraw %}
+{%- endif %}
+        run: node .github/actions/intentional-release/download/smoke-npm.mjs coverage "$RUNNER_TEMP/staged" "$TARGET" "$VERSION" "$RUNNER_TEMP/npm-tested"
 {%- endif %}
 {%- if 'homebrew' in targets %}
 

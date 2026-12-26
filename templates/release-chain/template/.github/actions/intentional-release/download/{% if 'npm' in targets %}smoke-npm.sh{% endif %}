@@ -48,6 +48,9 @@ else
 fi
 
 target="${TARGET:-npm}"
+mkdir -p "$runner_files/npm-tested"
+tested_file="$runner_files/npm-tested/${NPM_SMOKE_INDEX:-0}.txt"
+: >"$tested_file"
 helper="$(native "$PWD/.github/actions/intentional-release/download/smoke-npm.mjs")"
 packages="$(node "$helper" list "$(native "$runner_files/staged")" "$target" "$VERSION")"
 work="$(mktemp -d "$runner_files/npm.XXXXXXXX")"
@@ -57,7 +60,6 @@ export npm_config_userconfig="$work_native/npmrc"
 export npm_config_globalconfig="$work_native/npm-globalrc"
 export npm_config_cache="$work_native/cache"
 
-registry=http://127.0.0.1:4873
 stand_in="$work/registry"
 mkdir "$stand_in"
 cat >"$stand_in/config.yml" <<'YAML'
@@ -76,27 +78,39 @@ packages:
     proxy: npmjs
 YAML
 verdaccio_node="$(posix "$(tr -d '\r' <"$tools/node-path")")"
-"$verdaccio_node" "$tools_native/node_modules/verdaccio/bin/verdaccio" \
-  --listen 127.0.0.1:4873 --config "$(native "$stand_in/config.yml")" >"$stand_in/log" 2>&1 &
+# Let the OS choose the port so two smoke jobs on one host each use their
+# own registry and cannot read or publish to the other's.
+"$verdaccio_node" - "$tools_native" "$(native "$stand_in")" >"$stand_in/log" 2>&1 <<'JS' &
+const { writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const [tools, directory] = process.argv.slice(2);
+const { runServer } = require(join(tools, "node_modules/verdaccio"));
+runServer(join(directory, "config.yml")).then((app) => {
+  const server = app.listen(0, "127.0.0.1", () => {
+    writeFileSync(join(directory, "port"), String(server.address().port));
+  });
+});
+JS
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT
 for ((attempt=0; attempt<30; attempt++)); do
-  if curl --silent --fail "$registry/-/ping" >/dev/null; then
+  if [[ -s "$stand_in/port" ]] || ! kill -0 "$server" 2>/dev/null; then
     break
   fi
   sleep 1
 done
-if ! curl --silent --show-error --fail "$registry/-/ping" >/dev/null; then
+if [[ ! -s "$stand_in/port" ]]; then
   cat "$stand_in/log" >&2
   exit 1
 fi
+registry="http://127.0.0.1:$(cat "$stand_in/port")"
 
 # The stand-in accepts only this job's throwaway token and all uploads go to
 # loopback, including packages whose manifest has its own publish registry.
 token="$(curl --silent --show-error --fail --request PUT --header 'Content-Type: application/json' \
   --data '{"name":"smoke","password":"local-smoke-test","email":"smoke@example.invalid"}' \
   "$registry/-/user/org.couchdb.user:smoke" | jq -ber '.token')"
-printf '//127.0.0.1:4873/:_authToken=%s\n' "$token" >"$work/npmrc"
+printf '//%s/:_authToken=%s\n' "${registry#http://}" "$token" >"$work/npmrc"
 while IFS=$'\t' read -r package file; do
   if [[ "$package" == @*/* ]]; then
     printf '%s:registry=%s\n' "${package%%/*}" "$registry" >>"$work/npmrc"
@@ -132,11 +146,11 @@ test_package() {
     fi
   done <<<"$bins"
 
-  [[ -n "$found" ]] || return 0
+  [[ "$found" != "[]" ]] || return 0
   while IFS= read -r platform; do
     number=$((number + 1))
     mv "$(posix "${platform%$'\r'}")" "$PWD/hidden-platform-$number"
-  done <<<"$found"
+  done < <(jq -br '.[].folder' <<<"$found")
   while IFS= read -r bin; do
     [[ -n "$bin" ]] || continue
     if "./node_modules/.bin/$bin" --help; then
@@ -144,6 +158,10 @@ test_package() {
       return 1
     fi
   done <<<"$bins"
+  # The same platforms passed with npm before this pnpm install ran.
+  if [[ "$client" == pnpm ]]; then
+    jq -br '.[].name' <<<"$found" >>"$tested_file"
+  fi
 }
 
 number=0
@@ -166,11 +184,11 @@ while IFS= read -r metadata; do
         echo "::error::pnpm could not install $package@$VERSION with its default settings."
         exit 1
       fi
-      # pnpm lists the blocked packages, separated by commas, on the error line.
-      ignored="$(sed -n 's/.*ERR_PNPM_IGNORED_BUILDS[[:space:]]*Ignored build scripts: //p' install.log | tr -d '\r' | tr ',' '\n')"
+      # pnpm lists blocked packages as comma-separated name@version entries.
+      ignored="$(sed -n 's/.*Ignored build scripts: //p' install.log | tr -d '\r' | tr ',' '\n')"
       allow=()
       while read -r name; do
-        [[ -n "$name" ]] && allow+=("--allow-build=$name")
+        [[ -n "$name" ]] && allow+=("--allow-build=${name%@*}")
       done <<<"$ignored"
       if [[ ${#allow[@]} -eq 0 ]]; then
         exit 1

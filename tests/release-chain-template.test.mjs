@@ -83,6 +83,7 @@ const intentionalPlan = {
 // What the template writes for Intentional's answers.
 const intentionalFiles = [
   ".github/actions/intentional-release/branch-refs.sh",
+  ".github/actions/intentional-release/builds/check-npm.mjs",
   ".github/actions/intentional-release/builds/collect.sh",
   ".github/actions/intentional-release/builds/extract.sh",
   ".github/actions/intentional-release/builds/version.sh",
@@ -182,6 +183,7 @@ const intentionalSetup = [
   "- Keep .cargo/config.toml and .cargo/config out of the repository's root. publish-crates-io.yml runs Cargo there with the crates.io token and refuses to publish when the tagged commit has either, because a Cargo config can choose a credential provider, proxy or registry that receives the token.",
   "- For each brand-new npm package, complete the one-time first-publish bootstrap before adding its Trusted Publisher. See https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm.",
   "- On npmjs.com, add a trusted publisher for this repository and the workflow release.yml to each package, and let it publish with npm publish: @wyrd-company/intentional. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this package's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.",
+  "- If you publish an npm launcher, list its platform packages at the exact release version in optionalDependencies. Set one os and one cpu in each platform package, and provide a smoke runner for each platform you want to test. The chain installs the launcher through a local registry with npm and pnpm.",
   "- Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.",
   "- Let publish-homebrew.yml push to wyrd-company/homebrew-tools: the step needs an SSH key with write access to that repository, saved as the Actions secret FORMULAE_PUBLISH_KEY. It can be an organization secret shared by every product that publishes to the tap.",
   "- Add the action ./.github/actions/announce-release. It takes release (the release's tag), release-url (the public GitHub Release URL), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.",

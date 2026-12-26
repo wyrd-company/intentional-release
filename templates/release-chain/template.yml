@@ -302,6 +302,13 @@ interview:
         default: ""
         validate:
           regex: *action-reference
+      - id: npm_from_builds
+        type: confirm
+        prompt: Do the npm packages carry programs the release builds?
+        description: >-
+          The build recipe for the GitHub Release's release unit receives its collected files, including SHA256SUMS, in files-directory. The npm packages of that unit are smoke tested on the GitHub Release's smoke runners.
+        default: false
+        when: "'github-release' in targets and npm_build_recipe"
       - id: npm_node_version
         type: text
         prompt: Which Node.js version builds, smoke tests and publishes the npm packages? (empty to use the template version)
@@ -352,6 +359,11 @@ interview:
         computed: npm_groups_text | split('\n') | reject('eq', '') | map('split', ' ') | list
       - id: npm_target_names
         computed: npm_groups | map('first') | list
+      - id: npm_builds_target
+        computed: npm_groups | selectattr(1, 'eq', github_release_unit) | map('first') | first | default('') if npm_from_builds else ''
+      - flow: stop
+        label: No npm target uses the GitHub Release's release unit. Choose an npm package of that unit so the recipe can put the release's programs in it.
+        when: npm_from_builds and not npm_builds_target
       - flow: stop
         label: The Release Model assigns an npm package you selected to more than one release unit. Give each selected package one release unit, then run intentional model and apply the template again.
         when: (npm_groups | map('length') | sum) != (npm_packages | length + 2 * (npm_groups | length))
@@ -413,6 +425,9 @@ interview:
       - id: homebrew_installs_npm
         computed: >-
           'npm' in targets and homebrew_from_npm and not ('github-release' in targets and homebrew_from_release)
+      - flow: stop
+        label: The Homebrew formula installs an npm package of this release. Have the formula download the program from the GitHub Release when the npm packages carry the release's programs.
+        when: homebrew_installs_npm and npm_from_builds
       - id: homebrew_npm_targets
         computed: npm_groups | default([], true) | selectattr(1, 'eq', homebrew_unit) | map('first') | list
       - flow: stop
@@ -938,6 +953,10 @@ messages:
     {%- if npm_build_recipe %}
     - Set up {{ npm_build_recipe }} with the version and output-directory inputs. The chain calls the action for each npm release unit in the release. When packages of more than one unit are selected, have the action take release-unit and build the packages of that unit. Have it write one npm pack tarball for each selected package of that unit directly into output-directory. For example, @scope/package at 1.2.3 writes scope-package-1.2.3.tgz. The release chain stages, smoke tests and publishes those files.
     {%- endif %}
+    {%- if npm_from_builds %}
+    - Have {{ npm_build_recipe }} take files-directory. For {{ npm_builds_target }}, it holds the GitHub Release's collected files and SHA256SUMS. Put those programs in the platform packages. The chain passes an empty files-directory for the other npm targets.
+    {%- endif %}
+    - If you publish an npm launcher, list its platform packages at the exact release version in optionalDependencies. Set one os and one cpu in each platform package, and provide a smoke runner for each platform you want to test. The chain installs the launcher through a local registry with npm and pnpm.
     {%- if npm_from_release %}
     - Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.
     {%- endif %}
