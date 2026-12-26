@@ -230,7 +230,7 @@ describe("the rendered workflows", () => {
   });
 
   test("pass ShellCheck for every rendered release action shell script", () => {
-    const { target } = renderIntentional();
+    const { target } = renderedEveryWorkflow();
     const scripts = filesIn(target).filter(
       (path) =>
         path.startsWith(".github/actions/intentional-release/") &&
@@ -247,7 +247,6 @@ describe("the rendered workflows", () => {
       "cut/cut.sh",
       "cut/hooks.sh",
       "stage/index.mjs",
-      "release-targets.jq",
       "describe/describe.sh",
     ]) {
       assert.equal(
@@ -1502,7 +1501,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}system.sh{% endif %}":
     "dbd94e4e2374264201f1973d38cd9fabd60912aa6f88db2be94cc6661e2216ae",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}wait.sh{% endif %}":
-    "a88d1376fe2bf9822b71fe50feb3a83d911bd6c109880791c11e893bbbc2bd67",
+    "572bb04da5175cf4e72f72071fb10cdd77b5695d1e689218eb2a862dfecc8994",
   "template/.github/actions/intentional-release/stage/action.yml":
     "468216983dbc8c686756646f3a7f5ff16c0fb5b7537378954dd753082274701f",
   "template/.github/actions/intentional-release/stage/index.mjs":

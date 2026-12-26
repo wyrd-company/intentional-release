@@ -39,7 +39,7 @@ wait_seconds=600
 deadline=$((SECONDS + wait_seconds))
 interval=10
 wait_for() {
-  local label="$1" image="$2" user="$3" remaining pause answer='' last_answer=''
+  local label="$1" image="$2" user="$3" remaining pause status answer='' last_answer=''
   shift 3
   while ((SECONDS < deadline)); do
     remaining=$((deadline - SECONDS))
@@ -47,8 +47,14 @@ wait_for() {
       timeout "${remaining}s" bash "$@" 2>&1)"; then
       echo "$label downloads."
       return 0
+    else
+      status=$?
     fi
-    if [[ -n "$answer" ]]; then last_answer="$answer"; fi
+    # A refresh cut off at the deadline may have printed only progress.
+    # Keep the previous completed refusal when we have one.
+    if [[ -n "$answer" && ( "$status" != 124 || -z "$last_answer" ) ]]; then
+      last_answer="$answer"
+    fi
     pause=$((deadline - SECONDS))
     if ((pause > interval)); then pause="$interval"; fi
     if ((pause > 0)); then sleep "$pause"; fi

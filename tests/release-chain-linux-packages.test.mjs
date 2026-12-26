@@ -367,7 +367,7 @@ test("renders Linux jobs and secret grants on both approval paths", () => {
 });
 
 test("the dry run can refuse and the publishing job retries the same submission", () => {
-  const run = applied(withAUR);
+  const { run, execute } = dockerFixture();
   const publisher = workflow(run, "publish-linux-packages").jobs.submit;
   const guard = step(publisher, "Check the submit action's secrets");
   const submit = step(publisher, "Submit the release files");
@@ -423,12 +423,26 @@ test("the dry run can refuse and the publishing job retries the same submission"
   const accepted = runBash(run, recipe.run, { ...env, DRY_RUN: dryRun });
   assert.equal(accepted.status, 0, accepted.stderr);
   writeFileSync(log, "");
+  const waitScript = join(run.target, scriptPath("wait.sh"));
+  writeFileSync(
+    waitScript,
+    readFileSync(waitScript, "utf8").replace(
+      /^wait_seconds=600$/m,
+      "wait_seconds=2",
+    ),
+  );
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const result = runBash(run, recipe.run, {
       ...env,
       DRY_RUN: submit.with["dry-run"],
     });
     assert.equal(result.status, 0, result.stderr);
+    const wait = execute(
+      "wait.sh",
+      [env.VERSION, files],
+      attempt === 0 ? "not-served" : "served",
+    );
+    assert.equal(wait.status, attempt === 0 ? 1 : 0, wait.text);
   }
   const contents = readFileSync(log, "utf8");
   assert.match(contents, /false\n0\.6\.2\nintentional@0\.6\.2/);
@@ -577,6 +591,23 @@ test("the wait checks each architecture's downloads and names everything still m
       .length,
     2,
   );
+  const planPath = ".github/intentional/plan.json";
+  const plan = run.read(planPath);
+  const path = plan.targets["linux-packages"].consumer_path;
+  delete path.rpm;
+  delete path.aur;
+  path.architectures = ["amd64"];
+  writeFileSync(join(run.target, planPath), JSON.stringify(plan));
+  writeFileSync(
+    script,
+    original
+      .replace(/^wait_seconds=600$/m, "wait_seconds=3")
+      .replace(/^interval=10$/m, "interval=1"),
+  );
+  const cutOff = probe("final-attempt-cut-off");
+  assert.equal(cutOff.status, 1, cutOff.text);
+  assert.match(cutOff.stderr, /Version 0.6.2 is missing/);
+  assert.doesNotMatch(cutOff.stderr, /Refreshing the index/);
 });
 
 test("served refuses a different installed version or source for either format", () => {

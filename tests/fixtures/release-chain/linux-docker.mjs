@@ -47,6 +47,12 @@ if (
 ) {
   if (process.env.LINUX_SCENARIO === "not-served")
     result(1, "Version 0.6.2 is missing");
+  if (process.env.LINUX_SCENARIO === "final-attempt-cut-off") {
+    const marker = `${process.env.DOCKER_LOG}.timed-out`;
+    if (existsSync(marker)) result(124, "Refreshing the index");
+    writeFileSync(marker, "");
+    result(1, "Version 0.6.2 is missing");
+  }
   if (
     process.env.LINUX_SCENARIO === "delayed" &&
     args.includes("deb") &&
