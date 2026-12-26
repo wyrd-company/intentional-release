@@ -78,9 +78,45 @@ export function classifyPackages(packages, archiveOf) {
   }));
 }
 
+export function checkPublishConfig(packages, plan) {
+  for (const entry of packages) {
+    const publishConfig = entry.manifest.publishConfig;
+    if (
+      !publishConfig ||
+      typeof publishConfig !== "object" ||
+      Array.isArray(publishConfig)
+    ) {
+      continue;
+    }
+    const expected = plan.targets[entry.target]?.consumer_path?.registry?.replace(
+      /\/+$/,
+      "",
+    );
+    if (!expected) continue;
+    for (const [key, value] of Object.entries(publishConfig)) {
+      if (key !== "registry" && !key.endsWith(":registry")) continue;
+      if (
+        typeof value !== "string" ||
+        value.replace(/\/+$/, "") !== expected
+      ) {
+        const field =
+          key === "registry"
+            ? "publishConfig.registry"
+            : `publishConfig[${JSON.stringify(key)}]`;
+        throw new Error(
+          `${entry.name}: ${field} (${JSON.stringify(value)}) does not match ${expected}.`,
+        );
+      }
+    }
+  }
+}
+
 export function stagedPackages(directory, target, version, dependencies = []) {
-  return classifyPackages(
-    [...targetPackages(readPlan(), target, version), ...dependencies],
+  const plan = readPlan();
+  const packages = classifyPackages(
+    [...targetPackages(plan, target, version), ...dependencies],
     ({ file }) => join(directory, file),
   );
+  checkPublishConfig(packages, plan);
+  return packages;
 }

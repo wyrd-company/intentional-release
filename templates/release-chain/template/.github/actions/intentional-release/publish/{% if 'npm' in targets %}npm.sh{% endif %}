@@ -81,9 +81,17 @@ publish_group() {
       exit 1
     fi
     output="$(mktemp)"
-    if npm publish --ignore-scripts --access public --tag "$tag" --registry "$registry/" -- "$archive" >"$output" 2>&1; then
+    local -a publish_args=(publish --ignore-scripts --access public --registry "$registry/")
+    if [[ -n "$tag" ]]; then
+      publish_args+=(--tag "$tag")
+    fi
+    if npm "${publish_args[@]}" -- "$archive" >"$output" 2>&1; then
       cat "$output"
-      echo "Published $package@$VERSION with the tag $tag."
+      if [[ -n "$tag" ]]; then
+        echo "Published $package@$VERSION with the tag $tag."
+      else
+        echo "Published $package@$VERSION."
+      fi
     else
       cat "$output"
       if ! grep -Fq "You cannot publish over the previously published versions: $VERSION." "$output"; then
@@ -96,7 +104,7 @@ publish_group() {
 }
 
 publish() {
-  local folder packed package tag=latest document tarball
+  local folder packed package tag="" document tarball
   local -a platforms others
   folder="$(cd "${1:?the folder of staged tarballs is required}" && pwd)"
   packed="$(node --input-type=module - "$folder" "$target" "$VERSION" <<'JS'
@@ -107,10 +115,18 @@ JS
 )"
   mapfile -t platforms < <(jq -r '.[] | select(.platform) | .name' <<<"$packed")
   mapfile -t others < <(jq -r '.[] | select(.platform | not) | .name' <<<"$packed")
+  # Leave stable tags implicit so npm refuses moving latest backward.
   if [[ "${VERSION%%+*}" == *-* ]]; then
     tag=next
   fi
-  # npm reads no configuration of the checkout's.
+  # npm reads no configuration of the checkout's or runner's.
+  if [[ -z "${NPM_CONFIG_USERCONFIG:-}" && -z "${npm_config_userconfig:-}" ]]; then
+    export NPM_CONFIG_USERCONFIG=/dev/null
+  fi
+  if [[ -z "${NPM_CONFIG_GLOBALCONFIG:-}" && -z "${npm_config_globalconfig:-}" ]]; then
+    export NPM_CONFIG_GLOBALCONFIG=/dev/null
+  fi
+  unset NPM_CONFIG_REGISTRY npm_config_registry
   cd "$(mktemp -d)"
   if ((${#platforms[@]} > 0)); then
     publish_group "$folder" "$tag" "${platforms[@]}"

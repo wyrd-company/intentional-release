@@ -107,6 +107,9 @@ jobs:
           package-manager-cache: false
       - name: Install the npm client for trusted publishing
         working-directory: {% raw %}${{ runner.temp }}{% endraw %}
+        env:
+          NPM_CONFIG_USERCONFIG: /dev/null
+          NPM_CONFIG_GLOBALCONFIG: /dev/null
         run: npm install --global --ignore-scripts --registry=https://registry.npmjs.org npm@{{ npm_version }}
       - name: Download the staged tarballs
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
@@ -117,6 +120,8 @@ jobs:
         env:{% raw %}
           TARGET: ${{ inputs.target }}
           VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          NPM_CONFIG_USERCONFIG: /dev/null
+          NPM_CONFIG_GLOBALCONFIG: /dev/null
           WAIT_SECONDS: 600
           POLL_SECONDS: 5
         run: bash .github/actions/intentional-release/publish/npm.sh publish "$RUNNER_TEMP/npm-tarballs"
