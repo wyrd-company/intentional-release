@@ -980,7 +980,11 @@ describe("the Dev Container Feature scripts", () => {
       GIT_COMMITTER_EMAIL: "test@example.com",
     };
     const git = (args, cwd) => {
-      const out = spawnSync("git", args, { cwd, env: gitEnv, encoding: "utf8" });
+      const out = spawnSync("git", args, {
+        cwd,
+        env: gitEnv,
+        encoding: "utf8",
+      });
       assert.equal(out.status, 0, out.stdout + out.stderr);
     };
     git(["init", "--quiet", "--bare", "--initial-branch=main", bare], work);

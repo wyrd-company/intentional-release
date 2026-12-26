@@ -738,9 +738,13 @@ esac
       const job = Object.values(broken.jobs).find((j) =>
         j.steps?.some((s) => s.env && "CARGO_VERSION" in s.env),
       );
-      job.steps.find((s) => s.env && "CARGO_VERSION" in s.env).env.CARGO_VERSION =
-        "1.90.0";
-      assert.throws(() => checkCargoSync(broken), /differs from installed toolchain/);
+      job.steps.find(
+        (s) => s.env && "CARGO_VERSION" in s.env,
+      ).env.CARGO_VERSION = "1.90.0";
+      assert.throws(
+        () => checkCargoSync(broken),
+        /differs from installed toolchain/,
+      );
     }
 
     // A repository that already changed the Cargo version keeps it after `toha apply --update`.
@@ -764,7 +768,11 @@ esac
       writeFileSync(full, bumped);
     }
     ok("git", ["-C", adopted.target, "commit", "-qam", "bump cargo toolchain"]);
-    ok("yq", ["-i", '.data.cargo_version = "1.103.0"', join(copy, "template.yml")]);
+    ok("yq", [
+      "-i",
+      '.data.cargo_version = "1.103.0"',
+      join(copy, "template.yml"),
+    ]);
     ok("git", ["-C", copy, "commit", "-qam", "bump template cargo pin"]);
     const updated = render(
       { release_model: intentionalModel, ...intentionalAnswers },
@@ -778,7 +786,11 @@ esac
     assert.equal(updated.exit, 0, JSON.stringify(updated.result));
     for (const file of cratesWorkflows) {
       const content = readFileSync(join(adopted.target, file), "utf8");
-      assert.match(content, /toolchain: "1\.102\.0"/, `${file} kept user version`);
+      assert.match(
+        content,
+        /toolchain: "1\.102\.0"/,
+        `${file} kept user version`,
+      );
       assert.match(
         content,
         /CARGO_VERSION: \$\{\{ steps\.rust-toolchain\.outputs\.name \}\}/,
@@ -1541,15 +1553,15 @@ const mintsToken = (workflow, job) => {
 // CLI changes none of them.
 const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/{% if 'npm' in targets %}check-npm.mjs{% endif %}":
-    "5f460fbe3c18c35f0f9c33dcca545217c0b884b0b3fd05e81826beb2018f1646",
+    "fd803bfa0670eba9f15b6be1178096eaef27269cde88f5ef224e3aa285fe79a9",
   "template/.github/actions/intentional-release/{% if 'npm' in targets %}npm-packages.mjs{% endif %}":
-    "e80d15d0a658b87e3b786d1b1cf5be7849f18a872803b6899f3dcad4e7c8e2e0",
+    "849779a23761d865db165573729bdd3a507dc50970d1b4a828dc64ad94857b5b",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.mjs{% endif %}":
     "efbba198d7a18fc545030cee905c0bb557bcd4b4bd001a8e98f68bb42d9e1dbe",
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "c2a438641155f9e620b4e387cb11ff420e57342a6ea16b38adbadc4a6ea20d64",
+    "459562041bf2c362852aa361e8c5a7a241b88e37e4a6d5e8f4ecbc154181f627",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1649,13 +1661,13 @@ const reviewedTemplate = {
   "template/.github/intentional/renovate.json":
     "a6d265fec950dfa1ab0198c358a77ff4fb13d25e5c36341dfc0a387f87ac04a7",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "c9ef6f64fd59ecc6f7f0ac7ebafc795df04ad14b891ccf6bc7e7f212ab19df31",
+    "180f6bdb064db4041e486bf0d98b8affba376966c041071f72ee04196f1b37c3",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/workflows/version.yml":
     "23966ff47e4454e7cd6a3bd6427f4780005903e76dab3c480903a7fb85e88511",
   "template/.github/workflows/build.yml":
-    "e90b00db5ada2cb06b8606986c4d9fd55321ef190e861386b9eff5569327b0e0",
+    "cc72ffbca209f61cd5cc4bfbeb07d94fd75b7cada1b18188e71f20026e1698f5",
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
     "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
@@ -1667,17 +1679,17 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "f7e9dba0e8db733818646dcbd0658050c5509bd7fddd2ee1ff893efd17c9fc1e",
+    "ee140b8509d7fd619dd2527cdfbfa85f121f7d1bd3c9ebca71ae78bc029418e3",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
-    "d4d93c4aefc367f64bc8a209714425664ef71807d0b7b8af87109aad326d817f",
+    "b8dac45f7578829517643f8112b57623dce832960861bcbd05891af57005457b",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
-    "57da0e0f8a3d98b4158fcc43b168c6006f655e8728c9dcbcc4a7a51d8278925b",
+    "fb5e94d339faa086a8d0dadb12daac3c161b0c4191cff2a5f970b504638f7b86",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
-    "9e1d669e49eee2c93a589370d4dddabf155b9c4ff7353e062e94b21d3ea1e0c4",
+    "8cfdfffec641110c719b108f8f15fdfa196e3dbe821de9158b5bb1f411caf03a",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "2b7322e980ee477637b01f3958b4df957c6cd2f236fba47bea401114f052c2d9",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "a0838240132587d3302417a6a0bffacc4196a98c751a1e0021460ae27adccf9d",
+    "088153d732e13e2a96443dca8c6e767e51210e314ca9f587a46339cc27e9f7c1",
   "template/.github/workflows/{% if 'linux-packages' in targets %}publish-linux-packages.yml{% endif %}":
     "be412ac1722e7ff47826eab5b47371b331db95a0a5a2c5c5b0d771cd01540805",
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
@@ -1685,29 +1697,31 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
     "1d54d920612d9d709853eaf9d117636ad39f62e5e7d2ffdacd52287ceffb77d7",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
-    "a0ec6f19bfe9c602086253c5f3b54b8c5d0110332bcf17c40c00069501ebdbea",
+    "a6563ad75afa76ffb63a7e2f11856cdcd3e4c845f02d5084f1bb05742fc53b54",
+  "template/.github/actions/intentional-release/publish/{% if 'homebrew' in targets or 'github-action-major-tag' in targets or 'ghcr' in targets or 'devcontainer-feature' in targets %}newer-release.sh{% endif %}":
+    "bd39135fa59d95638bc192f7d9833116a50974bc917781f0409fbf7afb2f5e0f",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
     "04c61626171ebc26d6cc3e803d19eeee283c1e6230dd8601cd09f5f9b18c65cb",
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets %}npm.sh{% endif %}":
-    "aad3c82147acda8f952a612bcd6881f5b0e3987b49982b5ca65a5224014e7cdb",
+    "7bbb4d5e1d4063b9638b913420ac32c26b356e357664b9aeb435732aeea62cb4",
   "template/.github/actions/intentional-release/publish/{% if 'ghcr' in targets %}ghcr.sh{% endif %}":
-    "463eb34a1ae227debca20f9fac904e2d36b2c284a83b1a1f086c6b9a6a309aef",
+    "f38e7ccda30e9c3d05f469f1536a831b95c897678b80d5ee1845d57d3c9cc1e9",
   "template/.github/actions/intentional-release/publish/{% if 'devcontainer-feature' in targets %}devcontainer-feature.sh{% endif %}":
-    "296f5a692af3d017102a2d88bd2d7cfadf069afdcda170823dc93259c04dc231",
+    "ae2e823c200701a9fad6eb336a6acd851776a6515650d1dea09cc8ead7ad3ea3",
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}":
     "d64fed0336784115c0f41ee7163030049212f44a9f9cfd6dc8bdd6b6b17e8df3",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
-    "2bd9d2a1a3c18cd7b7067a9ba2d0f969250f78c3c3ce78a14ddc775579e5d39a",
+    "46b27bdda6b49988571ffd1367d1688267748c4fb453f43823d2ad88d5333b90",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "9a8d02a054daacb4762e14a5446804347288fd23c3e24e9e3a65e8af444708f2",
+    "17dcea80d1e56c4e725886c49516f99e7acdd639bf14edb55871e8002745be6e",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/build.mjs":
-    "24ee6b7228249c3b660eeef6aa1025557e1b1225334f9b3f0201be4b848bf48c",
+    "b0e7cef25446e13706bdc01ca0041708e4c16a45b838752cbb0d6c701da009b0",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/check.mjs":
-    "06cf19a77d282b883bf5e3df14abfcec501d2ebeb3b643f2cb8223841844a559",
+    "cb40d79cbd362927fd46e8b4516905e1958affa3ccc0a8146e677d4d71334754",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/deploy.mjs":
-    "f5b4620d44c66af90e246765ffa74baadc3d36990501414ecc897ddc4c5ca017",
+    "e92640f00f2e206f99d7e107dc07c10872238e1e54f73f5758f3f735a205a162",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/install.sh":
     "71db14bfabd2c2618bff4f942444b77a99cbbdaa4039f01dd39ae0f6122e0b9d",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/package-lock.json":

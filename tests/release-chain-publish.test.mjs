@@ -485,8 +485,14 @@ test("leaves a newer Homebrew formula in place on both SSH formula check and rem
   writeFileSync(join(workDir, "homebrew-formula/intentional.rb"), older);
   const res = push();
   passed(res);
-  assert.match(res.stdout, /::notice::Leaving Formula\/intentional\.rb at version 1\.3\.0/);
-  assert.equal(git(["show", "main:Formula/intentional.rb"], origin), newer.trim());
+  assert.match(
+    res.stdout,
+    /::notice::Leaving Formula\/intentional\.rb at version 1\.3\.0/,
+  );
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    newer.trim(),
+  );
 
   // Also test the workflow's remote tag check step directly against a bare origin.
   const checkWork = temp("homebrew-tag-guard");
@@ -498,7 +504,8 @@ test("leaves a newer Homebrew formula in place on both SSH formula check and rem
     GIT_COMMITTER_NAME: "Test",
     GIT_COMMITTER_EMAIL: "test@example.com",
   };
-  const g = (args, cwd) => passed(run("git", args, { cwd, env: gitEnv })).trim();
+  const g = (args, cwd) =>
+    passed(run("git", args, { cwd, env: gitEnv })).trim();
   const bare = join(checkWork, "origin.git");
   const clone = join(checkWork, "repo");
   g(["init", "--quiet", "--bare", "--initial-branch=main", bare], checkWork);
@@ -511,7 +518,10 @@ test("leaves a newer Homebrew formula in place on both SSH formula check and rem
   mkdirSync(join(clone, ".github/intentional"), { recursive: true });
   writeFileSync(
     join(clone, ".github/intentional/plan.json"),
-    readFileSync(join(rendered.target, ".github/intentional/plan.json"), "utf8"),
+    readFileSync(
+      join(rendered.target, ".github/intentional/plan.json"),
+      "utf8",
+    ),
   );
   mkdirSync(join(clone, ".github/actions/intentional-release/publish"), {
     recursive: true,
@@ -541,7 +551,12 @@ test("leaves a newer Homebrew formula in place on both SSH formula check and rem
     writeFileSync(out, "");
     const r = bash(checkStep.run, {
       cwd: clone,
-      env: { ...gitEnv, GITHUB_OUTPUT: out, RELEASE: release, VERSION: version },
+      env: {
+        ...gitEnv,
+        GITHUB_OUTPUT: out,
+        RELEASE: release,
+        VERSION: version,
+      },
     });
     passed(r);
     return { stdout: r.stdout, out: readFileSync(out, "utf8") };
@@ -564,7 +579,8 @@ test("publish-github-action-major-tag skips moving the major tag when a newer re
     GIT_COMMITTER_NAME: "Test",
     GIT_COMMITTER_EMAIL: "test@example.com",
   };
-  const g = (args, cwd) => passed(run("git", args, { cwd, env: gitEnv })).trim();
+  const g = (args, cwd) =>
+    passed(run("git", args, { cwd, env: gitEnv })).trim();
   const bare = join(work, "origin.git");
   const clone = join(work, "repo");
   g(["init", "--quiet", "--bare", "--initial-branch=main", bare], work);
@@ -577,7 +593,10 @@ test("publish-github-action-major-tag skips moving the major tag when a newer re
   mkdirSync(join(clone, ".github/intentional"), { recursive: true });
   writeFileSync(
     join(clone, ".github/intentional/plan.json"),
-    readFileSync(join(rendered.target, ".github/intentional/plan.json"), "utf8"),
+    readFileSync(
+      join(rendered.target, ".github/intentional/plan.json"),
+      "utf8",
+    ),
   );
   mkdirSync(join(clone, ".github/actions/intentional-release/publish"), {
     recursive: true,
@@ -623,11 +642,16 @@ test("publish-github-action-major-tag skips moving the major tag when a newer re
       GITHUB_SERVER_URL: "",
       RELEASE: "1.2.3",
       COMMIT: c123,
-      UNITS: JSON.stringify([{ id: "intentional", version: "1.2.3", tag: "1.2.3" }]),
+      UNITS: JSON.stringify([
+        { id: "intentional", version: "1.2.3", tag: "1.2.3" },
+      ]),
     },
   });
   passed(rerunOld);
-  assert.match(rerunOld.stdout, /::notice::Leaving Action major tag 1 alone.*newer release 1\.3\.0/);
+  assert.match(
+    rerunOld.stdout,
+    /::notice::Leaving Action major tag 1 alone.*newer release 1\.3\.0/,
+  );
   assert.equal(g(["rev-parse", "refs/tags/1"], bare), c130);
 
   // Re-run of 1.3.0 (newest in major 1; 2.0.0 is another major and 1.4.0-beta.1
@@ -641,7 +665,9 @@ test("publish-github-action-major-tag skips moving the major tag when a newer re
       GITHUB_SERVER_URL: "",
       RELEASE: "1.3.0",
       COMMIT: c130,
-      UNITS: JSON.stringify([{ id: "intentional", version: "1.3.0", tag: "1.3.0" }]),
+      UNITS: JSON.stringify([
+        { id: "intentional", version: "1.3.0", tag: "1.3.0" },
+      ]),
     },
   });
   passed(rerunNewest);

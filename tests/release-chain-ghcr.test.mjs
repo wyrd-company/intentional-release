@@ -473,7 +473,11 @@ describe("GHCR container image publish target", () => {
         GIT_COMMITTER_EMAIL: "test@example.com",
       };
       const git = (args, cwd) => {
-        const out = spawnSync("git", args, { cwd, env: gitEnv, encoding: "utf8" });
+        const out = spawnSync("git", args, {
+          cwd,
+          env: gitEnv,
+          encoding: "utf8",
+        });
         assert.equal(out.status, 0, out.stdout + out.stderr);
       };
       git(["init", "--quiet", "--bare", "--initial-branch=main", bare], work);
@@ -733,8 +737,14 @@ describe("GHCR container image publish target", () => {
         },
       });
       assert.equal(res.status, 0, res.stdout + res.stderr);
-      assert.match(res.stdout, /Skipping floating tag .*1 for 1\.2\.3: newer release 1\.3\.0/);
-      assert.match(res.stdout, /Skipping floating tag .*latest for 1\.2\.3: newer release 1\.3\.0/);
+      assert.match(
+        res.stdout,
+        /Skipping floating tag .*1 for 1\.2\.3: newer release 1\.3\.0/,
+      );
+      assert.match(
+        res.stdout,
+        /Skipping floating tag .*latest for 1\.2\.3: newer release 1\.3\.0/,
+      );
       const state = docker.readState();
       assert.equal(state.tags[`${image}:1`], digestB);
       assert.equal(state.tags[`${image}:latest`], digestB);

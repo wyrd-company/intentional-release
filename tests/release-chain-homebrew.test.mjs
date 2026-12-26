@@ -180,7 +180,10 @@ describe("a formula that installs an npm package of its release", () => {
       homebrew_unit: "intentional",
       homebrew_from_release: true,
     });
-    const writeWithRelease = workflow(withRelease, "build").jobs.prepare.steps.find(
+    const writeWithRelease = workflow(
+      withRelease,
+      "build",
+    ).jobs.prepare.steps.find(
       ({ name }) => name === "Write the Homebrew formula",
     );
     assert.equal(
@@ -212,8 +215,14 @@ describe("a formula that installs an npm package of its release", () => {
         undefined,
         JSON.stringify(overrides),
       );
-      if (overrides.targets?.includes("github-release") && !overrides.homebrew_from_npm) {
-        const rehearseStep = workflow(withoutFiles, "rehearse").jobs.formula.steps.find(
+      if (
+        overrides.targets?.includes("github-release") &&
+        !overrides.homebrew_from_npm
+      ) {
+        const rehearseStep = workflow(
+          withoutFiles,
+          "rehearse",
+        ).jobs.formula.steps.find(
           ({ name }) => name === "Write the Homebrew formula",
         );
         assert.equal(rehearseStep.with["files-directory"], undefined);
@@ -487,7 +496,10 @@ describe("a tap that takes changes only through pull requests", () => {
     const newerTip = tip();
     const rerun = publish(older, "app@1.2.3");
     passed(rerun);
-    assert.match(rerun.stdout, /::notice::Leaving tap branch .* at version 1\.3\.0/);
+    assert.match(
+      rerun.stdout,
+      /::notice::Leaving tap branch .* at version 1\.3\.0/,
+    );
     assert.equal(held(), newer.trim());
     assert.equal(tip(), newerTip);
     assert.equal(called("pr create").length, 1);
