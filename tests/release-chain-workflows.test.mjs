@@ -1786,13 +1786,13 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/{% if 'npm' in targets %}check-npm.mjs{% endif %}":
     "fd803bfa0670eba9f15b6be1178096eaef27269cde88f5ef224e3aa285fe79a9",
   "template/.github/actions/intentional-release/{% if 'npm' in targets %}npm-packages.mjs{% endif %}":
-    "849779a23761d865db165573729bdd3a507dc50970d1b4a828dc64ad94857b5b",
+    "230ea5ef3bf42b88ad76c663a5103b73a055f767c52ac3b827b83eecf2dd8048",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.mjs{% endif %}":
     "efbba198d7a18fc545030cee905c0bb557bcd4b4bd001a8e98f68bb42d9e1dbe",
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "459562041bf2c362852aa361e8c5a7a241b88e37e4a6d5e8f4ecbc154181f627",
+    "a919ff0b12da0859bb78e90efa65082e4f0c5b4ac6d9648e83b1d5f21d97813c",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1898,7 +1898,7 @@ const reviewedTemplate = {
   "template/.github/workflows/version.yml":
     "23966ff47e4454e7cd6a3bd6427f4780005903e76dab3c480903a7fb85e88511",
   "template/.github/workflows/build.yml":
-    "cc72ffbca209f61cd5cc4bfbeb07d94fd75b7cada1b18188e71f20026e1698f5",
+    "563bacac56a2a5e88074289239aef0fa4c0f50b6154e4ceb5604e735e4788ba6",
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
     "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
@@ -1910,17 +1910,17 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "ee140b8509d7fd619dd2527cdfbfa85f121f7d1bd3c9ebca71ae78bc029418e3",
+    "9973c522f6562f2e8101ae76e31428675cad0332fdc4415763c30a7ad816da3a",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
     "b8dac45f7578829517643f8112b57623dce832960861bcbd05891af57005457b",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
     "fb5e94d339faa086a8d0dadb12daac3c161b0c4191cff2a5f970b504638f7b86",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
-    "8cfdfffec641110c719b108f8f15fdfa196e3dbe821de9158b5bb1f411caf03a",
+    "79bec6ee8b3c23b56feb43ac6ab220a4e2b5ce41ce8970565ee02aa3baf0d65b",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "2b7322e980ee477637b01f3958b4df957c6cd2f236fba47bea401114f052c2d9",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "088153d732e13e2a96443dca8c6e767e51210e314ca9f587a46339cc27e9f7c1",
+    "c03634005fe8fc7fdf2dc25198c5401335a49bbd453ab544960aa0e599609d9d",
   "template/.github/workflows/{% if 'linux-packages' in targets %}publish-linux-packages.yml{% endif %}":
     "be412ac1722e7ff47826eab5b47371b331db95a0a5a2c5c5b0d771cd01540805",
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
@@ -1930,23 +1930,23 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "a6563ad75afa76ffb63a7e2f11856cdcd3e4c845f02d5084f1bb05742fc53b54",
   "template/.github/actions/intentional-release/publish/{% if 'homebrew' in targets or 'github-action-major-tag' in targets or 'ghcr' in targets or 'devcontainer-feature' in targets %}newer-release.sh{% endif %}":
-    "bd39135fa59d95638bc192f7d9833116a50974bc917781f0409fbf7afb2f5e0f",
+    "bf7b35cbc8110e5cf40ce2c8e20cc65b2c11bd8a7bb0ed86c662de185fde2330",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
     "04c61626171ebc26d6cc3e803d19eeee283c1e6230dd8601cd09f5f9b18c65cb",
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets %}npm.sh{% endif %}":
-    "7bbb4d5e1d4063b9638b913420ac32c26b356e357664b9aeb435732aeea62cb4",
+    "17222a7f116d40fb5fe4fc4fafe5c88a67280cfe818e53402c3a5d66348c7d77",
   "template/.github/actions/intentional-release/publish/{% if 'ghcr' in targets %}ghcr.sh{% endif %}":
-    "f38e7ccda30e9c3d05f469f1536a831b95c897678b80d5ee1845d57d3c9cc1e9",
+    "d794fe0bbe90a564f4aabe142b8e3206f4cfa2b28376a87b8c78fcb2d31f1f14",
   "template/.github/actions/intentional-release/publish/{% if 'devcontainer-feature' in targets %}devcontainer-feature.sh{% endif %}":
-    "ae2e823c200701a9fad6eb336a6acd851776a6515650d1dea09cc8ead7ad3ea3",
+    "cfff7c43d00009b24e63c54a06932e27dbf9603c6949c3e2c7e3fa9b8c097d5f",
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}":
     "d64fed0336784115c0f41ee7163030049212f44a9f9cfd6dc8bdd6b6b17e8df3",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
-    "46b27bdda6b49988571ffd1367d1688267748c4fb453f43823d2ad88d5333b90",
+    "7a4a6d3f9e17b8a62ecf7c2289cde21b595191ecc70e83c79b82cda444fa83c5",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "17dcea80d1e56c4e725886c49516f99e7acdd639bf14edb55871e8002745be6e",
+    "236823bf304bd3e993f312320a0b19172c57a1cf3d75cc0cae66f27317d30c5d",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/build.mjs":
     "b0e7cef25446e13706bdc01ca0041708e4c16a45b838752cbb0d6c701da009b0",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/check.mjs":
