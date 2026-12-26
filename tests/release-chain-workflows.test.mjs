@@ -1445,7 +1445,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "1be777eef60b26ed8e83e5c5a1bbdb7ce28852c6f3d4248d4823118ed918a9f9",
+    "ce719d6e2889e975fa677739b17efc750bdbcaf4533f7fa26a6aed46e52f915e",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1455,17 +1455,17 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/version.sh":
     "017a1e06305cf60eed54331d68894650daab0db661b6d4b302804ee79f5f567c",
   "template/.github/actions/intentional-release/builds/{% if 'ghcr' in targets %}stage-image.sh{% endif %}":
-    "330aec45fef8b7d14ec45e07a6609c7d2d595700bc7c6cd655d0d2e1937e7d55",
+    "ed79c084e24d1c9c2d926570c23beda3ce71a48ddbe8ffbcd8316d1a3073bb0a",
   "template/.github/actions/intentional-release/builds/{% if npm_handoff %}npm-directory.sh{% endif %}":
     "f752e9f86dbceec00af515694a1bfa41d0189d0d525abd61ac2118b7b0598a1f",
   "template/.github/actions/intentional-release/builds/{% if npm_package_listing %}npm-packages.jq{% endif %}":
     "f62083bc020795e205bdf47c1a5174ebc7738e33aa5c2992f0b4773d97348c56",
   "template/.github/actions/intentional-release/builds/{% if 'devcontainer-feature' in targets %}stage-devcontainer-feature.sh{% endif %}":
-    "a46eb03c62e29a084716c86b91aeb06a1d9029d47949d607498744200e3e0f3e",
+    "5fd0360f0455650c6089557acbb28d625a387dd16aef261283c4ce844a426fb2",
   "template/.github/actions/intentional-release/describe/action.yml":
     "650b707b6df58849b1db3b6854da703a2da1b1feca4a6a2e4edb22b4fa3074ff",
   "template/.github/actions/intentional-release/describe/describe.sh":
-    "3768380191243563d521e944df255dfaad5f338c9a7841a2f78336a875ed6629",
+    "779e77bcccbd2b3b162cfc71266b93320e1f0d181d95409e4343ce0d270c541e",
   "template/.github/actions/intentional-release/download/smoke-homebrew.sh":
     "cb513b4a035cb4bc0242276b96f3ecca87038c3f3a72c4cf4592990c5f6c1470",
   "template/.github/actions/intentional-release/install/action.yml":
@@ -1533,11 +1533,11 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/service.mjs":
     "69039f3b534a59d10c079f6a07bed70a90a0a499ce60ab2dc34fba6ff7bdd37e",
   "template/.github/actions/intentional-release/staged/check-draft.sh":
-    "897bb20864ed415dfe95fa25bae32579c83a4829068327ede74c4f06d4604c32",
+    "ec618159e34b2c7c601116f4909c1b85ce2f95f21aa73044c330ad53a2c02afb",
   "template/.github/actions/intentional-release/staged/check-files.sh":
     "7456e379febc0b3f9c540880c454b4db3c7e73a79d9360233c45114b647bf9d1",
   "template/.github/actions/intentional-release/staged/publish-notes.sh":
-    "0167e5c546ea41c3918332da4b10c98d4a6e52d0ceb9746e393248ef5fedf1c5",
+    "92a0753877dc23043e91e1ed6095315462049738c9847992983df4fe988eec3f",
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/intentional/plan.json":
@@ -1565,9 +1565,9 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
     "f7e9dba0e8db733818646dcbd0658050c5509bd7fddd2ee1ff893efd17c9fc1e",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
-    "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
+    "d4d93c4aefc367f64bc8a209714425664ef71807d0b7b8af87109aad326d817f",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
-    "2c13c3ca9061c02c610823e5df79042f3bcde3344ab45be70e55c02889ecfbf7",
+    "57da0e0f8a3d98b4158fcc43b168c6006f655e8728c9dcbcc4a7a51d8278925b",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
     "9e1d669e49eee2c93a589370d4dddabf155b9c4ff7353e062e94b21d3ea1e0c4",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
@@ -1595,9 +1595,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}":
     "d64fed0336784115c0f41ee7163030049212f44a9f9cfd6dc8bdd6b6b17e8df3",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
-    "89a1c1fc58efd76b75da33739e4409d60657e41c1be3f598d65a388949b5623e",
+    "2bd9d2a1a3c18cd7b7067a9ba2d0f969250f78c3c3ce78a14ddc775579e5d39a",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "afa02607ac993e49a44662f93ed2f8eb53b24e441f6e90a4efc6c853740250c7",
+    "9a8d02a054daacb4762e14a5446804347288fd23c3e24e9e3a65e8af444708f2",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/build.mjs":
     "24ee6b7228249c3b660eeef6aa1025557e1b1225334f9b3f0201be4b848bf48c",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/check.mjs":
@@ -5262,7 +5262,7 @@ describe("the release's description in release.yml", () => {
     );
   });
 
-  test("uses the GitHub Release target's tag and notes when dispatch uses another tag", async (t) => {
+  test("uses the GitHub Release target's tag and includes all carried units' notes when dispatch uses another tag", async (t) => {
     const repo = repository({ githubReleaseUnit: "app-docs" });
     repo.change("app", "patch", "Fix the app.");
     repo.change("app-docs", "minor", "Document the fix.");
@@ -5339,8 +5339,10 @@ describe("the release's description in release.yml", () => {
     assert.equal(drafts.length, 1);
     const [draft] = drafts;
     assert.equal(draft.tag_name, tag);
+    assert.match(draft.body, /^## app 1\.0\.1$/m);
+    assert.match(draft.body, /^- Fix the app\.$/m);
+    assert.match(draft.body, /^## app-docs 0\.1\.1$/m);
     assert.match(draft.body, /^- Document the fix\.$/m);
-    assert.doesNotMatch(draft.body, /Fix the app/);
 
     const announceWorkflow = JSON.parse(
       ok("yq", ["-o=json", ".", ".github/workflows/announce.yml"], {

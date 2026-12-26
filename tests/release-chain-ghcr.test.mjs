@@ -675,4 +675,108 @@ describe("GHCR container image publish target", () => {
       assert.match(res.stdout + res.stderr, /does not match plan image/);
     }
   });
+
+  test("publish-ghcr.yml resolves the candidate descriptor from GHCR and checks it against STAGED", () => {
+    const run = applied(ghcrAnswers());
+    const image = "ghcr.io/wyrd-company/menagerie";
+    const indexManifestA = JSON.stringify({
+      mediaType: "application/vnd.oci.image.index.v1+json",
+      manifests: [{ digest: "sha256:aaa" }],
+    });
+    const indexManifestB = JSON.stringify({
+      mediaType: "application/vnd.oci.image.index.v1+json",
+      manifests: [{ digest: "sha256:bbb" }],
+    });
+    const indexDigestA = `sha256:${sha256(indexManifestA)}`;
+    const publishWorkflow = workflowOf(run, "publish-ghcr.yml");
+    assert.deepEqual(publishWorkflow.jobs.download.permissions, {
+      contents: "read",
+      packages: "read",
+    });
+    const filesStep = publishWorkflow.jobs.download.steps.find(
+      (step) => step.id === "files",
+    );
+    assert.match(filesStep.run, /stage-image\.sh --resolve/);
+
+    const stageScript = join(
+      run.target,
+      ".github/actions/intentional-release/builds/stage-image.sh",
+    );
+    const checkScript = join(
+      run.target,
+      ".github/actions/intentional-release/staged/check-files.sh",
+    );
+    const work = mkdtempSync(join(scratch, "ghcr-resolve-"));
+    const stagedDir = join(work, "staged");
+    const resolvedDir = join(work, "resolved");
+    const digestFile = join(work, "digest.txt");
+    writeFileSync(digestFile, `${indexDigestA}\n`);
+
+    const docker = fakeDockerEnv(work, {
+      [`${image}:candidate-abc123`]: indexManifestA,
+    });
+    const staged = spawnSync(
+      "bash",
+      [stageScript, image, "candidate-abc123", digestFile, stagedDir],
+      { env: docker.env, encoding: "utf8" },
+    );
+    assert.equal(staged.status, 0, staged.stdout + staged.stderr);
+
+    const resolved = spawnSync(
+      "bash",
+      [stageScript, "--resolve", image, "candidate-abc123", resolvedDir],
+      { env: docker.env, encoding: "utf8" },
+    );
+    assert.equal(resolved.status, 0, resolved.stdout + resolved.stderr);
+
+    const stagedBytes = readFileSync(
+      join(stagedDir, "intentional-release-ghcr-image.json"),
+      "utf8",
+    );
+    const resolvedBytes = readFileSync(
+      join(resolvedDir, "intentional-release-ghcr-image.json"),
+      "utf8",
+    );
+    assert.equal(resolvedBytes, stagedBytes);
+
+    const stagedJson = JSON.stringify({
+      targets: {
+        ghcr: {
+          files: [
+            {
+              name: "intentional-release-ghcr-image.json",
+              sha256: sha256(stagedBytes),
+            },
+          ],
+        },
+      },
+    });
+    const check = spawnSync("bash", [checkScript, resolvedDir], {
+      env: { ...process.env, STAGED: stagedJson },
+      encoding: "utf8",
+    });
+    assert.equal(check.status, 0, check.stdout + check.stderr);
+
+    // If the candidate tag on GHCR changed after staging, check-files.sh refuses it.
+    const tamperedDir = join(work, "tampered");
+    const tamperedDocker = fakeDockerEnv(join(work, "tampered-docker"), {
+      [`${image}:candidate-abc123`]: indexManifestB,
+    });
+    const tamperedResolve = spawnSync(
+      "bash",
+      [stageScript, "--resolve", image, "candidate-abc123", tamperedDir],
+      { env: tamperedDocker.env, encoding: "utf8" },
+    );
+    assert.equal(
+      tamperedResolve.status,
+      0,
+      tamperedResolve.stdout + tamperedResolve.stderr,
+    );
+    const tamperedCheck = spawnSync("bash", [checkScript, tamperedDir], {
+      env: { ...process.env, STAGED: stagedJson },
+      encoding: "utf8",
+    });
+    assert.equal(tamperedCheck.status, 1);
+    assert.match(tamperedCheck.stdout, /has the digest .* not /);
+  });
 });

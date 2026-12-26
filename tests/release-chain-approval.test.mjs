@@ -19,6 +19,7 @@ import {
   intentionalAnswers,
   intentionalModel,
   scratch,
+  setupList,
 } from "./fixtures/release-chain/render.mjs";
 
 // Tests both opt-in approval paths (`github-environment` and `service`) in the
@@ -195,6 +196,89 @@ describe("github-environment approval path rendering", () => {
       actions: "write",
     });
     assert.equal(abandon.jobs.abandon.steps.length, 2);
+  });
+
+  test("binds publish-npm.yml and publish-crates-io.yml OIDC jobs to the approval environment and documents it in setup", () => {
+    const checkRegistryEnvironments = (overrides, expectedEnv) => {
+      const run = renderApproval({
+        targets: ["github-release", "npm", "crates-io"],
+        crates_io_unit: "intentional",
+        crates_io_packages: ["intentional-core", "intentional-cli"],
+        npm_unit: "intentional",
+        npm_packages: ["@wyrd-company/intentional"],
+        ...overrides,
+      });
+      const npm = workflowOf(run, "publish-npm.yml");
+      const crates = workflowOf(run, "publish-crates-io.yml");
+      assert.equal(npm.jobs.publish.environment, expectedEnv);
+      assert.equal(npm.jobs.download.environment, undefined);
+      assert.equal(npm.jobs.served.environment, undefined);
+      assert.equal(crates.jobs.publish.environment, expectedEnv);
+      assert.equal(crates.jobs.served.environment, undefined);
+
+      const setup = setupList(run.result);
+      const cratesLine = setup.find((line) =>
+        line.startsWith("- On crates.io,"),
+      );
+      const npmLine = setup.find((line) => line.startsWith("- On npmjs.com,"));
+      assert.ok(cratesLine);
+      assert.ok(npmLine);
+      if (expectedEnv) {
+        assert.match(
+          cratesLine,
+          new RegExp(
+            `the workflow release\\.yml with the environment ${expectedEnv} to each crate:`,
+          ),
+        );
+        assert.match(
+          npmLine,
+          new RegExp(
+            `the workflow release\\.yml with the environment ${expectedEnv} to each package,`,
+          ),
+        );
+      } else {
+        assert.equal(cratesLine.includes("with the environment"), false);
+        assert.equal(npmLine.includes("with the environment"), false);
+      }
+      actionlint(run.target);
+    };
+
+    checkRegistryEnvironments(
+      {
+        approval: true,
+        approval_path: "github-environment",
+        approval_environment: "production",
+      },
+      "production",
+    );
+    checkRegistryEnvironments(
+      {
+        approval: true,
+        approval_path: "github-environment",
+        approval_environment: "release-prod",
+      },
+      "release-prod",
+    );
+    checkRegistryEnvironments(
+      {
+        approval: true,
+        approval_path: "github-environment",
+        cloudflare_worker: true,
+        cloudflare_worker_unit: "intentional",
+        cloudflare_worker_config: "wrangler.jsonc",
+        environments: "staging production",
+        cloudflare_worker_verify: "./.github/actions/verify-worker",
+      },
+      "production",
+    );
+    checkRegistryEnvironments(
+      {
+        approval: true,
+        approval_path: "service",
+      },
+      undefined,
+    );
+    checkRegistryEnvironments({ approval: false }, undefined);
   });
 });
 

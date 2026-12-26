@@ -1049,7 +1049,7 @@ messages:
     {%- endif %}
     - Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.
     {%- if 'crates-io' in targets %}
-    - On crates.io, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} to each crate: {{ crates_io_packages | join(', ') }}. crates.io trusts the workflow that calls publish-crates-io.yml.
+    - On crates.io, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }}{% if approval and approval_path == 'github-environment' %} with the environment {{ ('production' if cloudflare_worker else approval_environment) }}{% endif %} to each crate: {{ crates_io_packages | join(', ') }}. crates.io trusts the workflow that calls publish-crates-io.yml.
     {%- if requires_pull_requests %}
     - Require the Cargo config check in the default branch's rules. It runs the crates.io publisher's guard on pull requests.
     {%- else %}
@@ -1059,7 +1059,7 @@ messages:
     {%- endif %}
     {%- if 'npm' in targets %}
     - For each brand-new npm package, complete the one-time first-publish bootstrap before adding its Trusted Publisher. See https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm.
-    - On npmjs.com, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this package's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
+    - On npmjs.com, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }}{% if approval and approval_path == 'github-environment' %} with the environment {{ ('production' if cloudflare_worker else approval_environment) }}{% endif %} to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}. npm trusts the workflow that calls publish-npm.yml. Add it shortly before this package's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
     {%- if npm_build_recipe %}
     - Set up {{ npm_build_recipe }} with the version and output-directory inputs. The chain calls the action for each npm release unit in the release. When packages of more than one unit are selected, have the action take release-unit and build the packages of that unit. Have it write one npm pack tarball for each selected package of that unit directly into output-directory. For example, @scope/package at 1.2.3 writes scope-package-1.2.3.tgz. The release chain stages, smoke tests and publishes those files.
     {%- endif %}

@@ -1062,4 +1062,109 @@ describe("the Dev Container Feature scripts", () => {
     const recovered = publish({ transientFailures: unavailable(1) });
     assert.equal(recovered.status, 0, recovered.log);
   });
+
+  test("publish-devcontainer-feature.yml resolves the candidate descriptor from GHCR and checks it against STAGED", () => {
+    const publishJobs = jobsOf(run, "publish-devcontainer-feature.yml");
+    assert.deepEqual(publishJobs.download.permissions, {
+      contents: "read",
+      packages: "read",
+    });
+    const filesStep = publishJobs.download.steps.find(
+      (step) => step.id === "files",
+    );
+    assert.match(filesStep.run, /stage-devcontainer-feature\.sh --resolve/);
+
+    const stageScript = script(run, "builds/stage-devcontainer-feature.sh");
+    const checkScript = script(run, "staged/check-files.sh");
+    const work = mkdtempSync(join(scratch, "feature-resolve-"));
+    const stagedDir = join(work, "staged");
+    const resolvedDir = join(work, "resolved");
+    const digestFile = join(work, "feature.digest");
+    const collectionDigestFile = join(work, "collection.digest");
+    writeFileSync(digestFile, `${digestOf(current)}\n`);
+    writeFileSync(collectionDigestFile, `${digestOf(metadata)}\n`);
+
+    const docker = fakeDockerEnv(work, {
+      [`${feature}:candidate-abc123`]: current,
+      [`${collection}:candidate-abc123`]: metadata,
+    });
+    const staged = spawnSync(
+      "bash",
+      [
+        stageScript,
+        feature,
+        collection,
+        "candidate-abc123",
+        digestFile,
+        collectionDigestFile,
+        stagedDir,
+      ],
+      { env: docker.env, encoding: "utf8" },
+    );
+    assert.equal(staged.status, 0, staged.stdout + staged.stderr);
+
+    const resolved = spawnSync(
+      "bash",
+      [
+        stageScript,
+        "--resolve",
+        feature,
+        collection,
+        "candidate-abc123",
+        resolvedDir,
+      ],
+      { env: docker.env, encoding: "utf8" },
+    );
+    assert.equal(resolved.status, 0, resolved.stdout + resolved.stderr);
+
+    const stagedBytes = readFileSync(join(stagedDir, descriptorName), "utf8");
+    const resolvedBytes = readFileSync(
+      join(resolvedDir, descriptorName),
+      "utf8",
+    );
+    assert.equal(resolvedBytes, stagedBytes);
+
+    const stagedJson = JSON.stringify({
+      targets: {
+        "devcontainer-feature": {
+          files: [{ name: descriptorName, sha256: sha256(stagedBytes) }],
+        },
+      },
+    });
+    const check = spawnSync("bash", [checkScript, resolvedDir], {
+      env: { ...process.env, STAGED: stagedJson },
+      encoding: "utf8",
+    });
+    assert.equal(check.status, 0, check.stdout + check.stderr);
+
+    // If the candidate tag on GHCR changed after staging, check-files.sh refuses it.
+    const tamperedDir = join(work, "tampered");
+    const tamperedDocker = fakeDockerEnv(join(work, "tampered-docker"), {
+      [`${feature}:candidate-abc123`]: older,
+      [`${collection}:candidate-abc123`]: metadata,
+    });
+    const tamperedResolve = spawnSync(
+      "bash",
+      [
+        stageScript,
+        "--resolve",
+        feature,
+        collection,
+        "candidate-abc123",
+        tamperedDir,
+      ],
+      { env: tamperedDocker.env, encoding: "utf8" },
+    );
+    assert.equal(
+      tamperedResolve.status,
+      0,
+      tamperedResolve.stdout + tamperedResolve.stderr,
+    );
+    const tamperedCheck = spawnSync("bash", [checkScript, tamperedDir], {
+      env: { ...process.env, STAGED: stagedJson },
+      encoding: "utf8",
+    });
+    assert.equal(tamperedCheck.status, 1);
+    assert.match(tamperedCheck.stdout, /has the digest .* not /);
+  });
 });

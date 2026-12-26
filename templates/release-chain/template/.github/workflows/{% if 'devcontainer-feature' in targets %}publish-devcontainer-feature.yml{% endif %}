@@ -25,14 +25,15 @@ defaults:
     shell: bash
 
 jobs:
-  # GitHub lists drafts only to a token with push access. This job reads the
-  # staged Feature descriptor, checks its digest against the build's, and only
-  # that verified descriptor crosses into the publisher.
+  # Resolves the candidate Feature descriptor from GHCR and checks its digest
+  # against the build's staged files, so publish-github-release can exclude the
+  # internal descriptor from the public GitHub Release.
   download:
-    name: Download the staged Feature descriptor
+    name: Resolve the staged Feature descriptor
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
+      packages: read
     outputs:{% raw %}
       version: ${{ steps.files.outputs.version }}{% endraw %}
     steps:
@@ -44,17 +45,22 @@ jobs:
         uses: ./.github/actions/intentional-release/describe
         with:{% raw %}
           release: ${{ inputs.release }}{% endraw %}
-      - id: files
-        name: Download the staged Feature descriptor
+      - name: Log in to ghcr.io
         env:{% raw %}
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.describe.outputs.staging-tag }}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - id: files
+        name: Resolve the staged Feature descriptor
+        env:{% raw %}
+          COMMIT: ${{ steps.describe.outputs.commit }}
           VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
         run: |
           plan=.github/intentional/plan.json
           unit="$(jq -er '.targets["devcontainer-feature"].release_unit' "$plan")"
+          collection="ghcr.io/$(jq -er '.targets["devcontainer-feature"].consumer_path.namespace' "$plan")"
+          feature="$collection/$(jq -er '.targets["devcontainer-feature"].consumer_path.feature_id' "$plan")"
           version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
-          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/devcontainer-feature" intentional-release-devcontainer-feature.json
+          bash .github/actions/intentional-release/builds/stage-devcontainer-feature.sh --resolve "$feature" "$collection" "candidate-$COMMIT" "$RUNNER_TEMP/devcontainer-feature"
           echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Check the descriptor against the build's
         env:{% raw %}
