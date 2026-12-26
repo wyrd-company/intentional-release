@@ -27,7 +27,7 @@ expected-outcomes:
     - >-
       A zero-diff `terraform plan -detailed-exitcode` (exit code 0) for an environment whose resources were unaffected by an `infra/` edit can safely advance that environment's ref without an apply.
     - >-
-      Stalling holds `intentional-release/in-flight` with zero active runners, keeps the applied snapshot valid through deployment via pre-apply in-flight guards (`check-in-flight.sh` for both CI and attended runs), post-approval pre-mutate ref re-checks, deferred-work wakeup from `end.sh`/`abandon.yml` via optional `infra_workflow`, and claim-anchored race-safe resume (`resume-stalled.sh`) while preserving the exact staged build artifacts and SHA-256 digests.
+      Stalling holds `intentional-release/in-flight` with zero active runners, enforces write-then-read mutual exclusion across release selection (including the release-PR merge-to-tag interval) and the full apply-to-record window via `refs/intentional-release/infra-applying/<environment>` (`begin-apply.sh`, pre-apply `check-in-flight.sh`, unambiguous `apply-started`/`applied` handoff to `record-applied.sh`, and post-approval pre-mutate `check-applied.sh`), wakes deferred work from `end.sh`/`abandon.yml` via optional `infra_workflow`, and resumes race-safely via claim-anchored `resume-stalled.sh` while preserving the exact staged build artifacts and SHA-256 digests.
   negative:
     - >-
       The gate trusts the recorded ref rather than running a live cloud drift check at deploy time; an out-of-band manual change in the cloud is caught by scheduled drift plans in the repository's own infrastructure workflow rather than by `release.yml`.
