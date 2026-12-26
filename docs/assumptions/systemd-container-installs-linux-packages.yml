@@ -9,7 +9,7 @@ description: >-
 end-descendant-type: spike
 evidence:
   - >-
-    All runs were on x86-64 Boat sandboxes on 2026-12-25, with the packages Wyrd Company publishes at https://repo.wyrd.foo and on the AUR: Toha 0.6.1, Trowel 0.4.1, Wyrwood 0.7.2, Deck 0.1.3 (`wyrd-deck`) and dcb 0.3.1.
+    Unless an item says otherwise, the runs were on x86-64 Boat sandboxes on 2026-12-25, with the packages Wyrd Company publishes at https://repo.wyrd.foo and on the AUR: Toha 0.6.1, Trowel 0.4.1, Wyrwood 0.7.2, Deck 0.1.3 (`wyrd-deck`) and dcb 0.3.1.
   - >-
     Plain containers: `docker run --rm debian:stable-slim`, `ubuntu:22.04` and `fedora:latest` installed Deck, Toha and dcb from their release files and from the repository. Wyrwood failed to install in all three, from either source, with `wyrwood agent service: system service manager operation failed`, because its post-install script manages a systemd unit. Trowel installed, and `trowel --help` exited with a failure status, so no one command tests every program.
   - >-
