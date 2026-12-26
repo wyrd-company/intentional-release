@@ -615,7 +615,9 @@ describe("the npm publisher, against a registry that lists a version after it ac
   });
 
   test("takes the registry's refusal of a version it holds and does not list yet as published, and served checks its bytes", async () => {
-    const registry = await startRegistry({ delay: 3 });
+    // Long enough that a busy machine starts the second run, and reaches its
+    // last package, before the registry lists the first run's uploads.
+    const registry = await startRegistry({ delay: 10 });
     try {
       const release = await npmRelease(registry);
       succeeded(await release.publish());
