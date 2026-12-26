@@ -69,6 +69,40 @@ test("Linux packages share the GitHub Release unit and record only selected repo
   }
 });
 
+test("Renovate leaves the Linux test systems on the current distribution images", () => {
+  const folder = ".github/actions/intentional-release/linux-packages/";
+  const linux = applied({ ...answers, ...apt });
+  const rules = linux.read(".github/intentional/renovate.json").packageRules;
+  assert.deepEqual(
+    rules.filter((rule) => rule.enabled === false).map((r) => r.matchFileNames),
+    [[`${folder}**`]],
+  );
+  assert.ok(
+    setupList(linux.result).some(
+      (line) => line.includes("Renovate") && line.includes(folder),
+    ),
+  );
+  const own = JSON.parse(
+    readFileSync(new URL("../renovate.json", import.meta.url), "utf8"),
+  );
+  assert.ok(
+    own.packageRules.some(
+      (rule) =>
+        rule.enabled === false &&
+        rule.matchFileNames?.includes(
+          `templates/release-chain/template/${folder}**`,
+        ),
+    ),
+  );
+  const { targets, linux_packages, linux_packages_submit_recipe, ...plain } =
+    answers;
+  const without = applied({ ...plain, targets: ["github-release"] });
+  assert.equal(
+    without.read(".github/intentional/renovate.json").packageRules.length,
+    1,
+  );
+});
+
 for (const [name, change, message] of [
   [
     "missing GitHub Release",

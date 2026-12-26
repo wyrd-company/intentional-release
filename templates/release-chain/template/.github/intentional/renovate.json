@@ -20,5 +20,12 @@
       "enabled": false
     }
 {%- endif %}
+{%- if 'linux-packages' in targets %},
+    {
+      "description": "The release chain tests Linux packages on the current Arch Linux, Debian and Fedora images, so they are not pinned.",
+      "matchFileNames": [".github/actions/intentional-release/linux-packages/**"],
+      "enabled": false
+    }
+{%- endif %}
   ]
 }
