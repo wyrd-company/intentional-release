@@ -1129,23 +1129,49 @@ describe("the Dev Container Feature scripts", () => {
     assert.equal(recovered.status, 0, recovered.log);
   });
 
-  test("devcontainer-feature.sh skips floating tags when a newer release exists", () => {
-    const res = publish({
+  test("devcontainer-feature.sh skips floating tags when a newer release is published on GHCR and recovers after abandoned tags", () => {
+    const guarded = publish({
       version: "1.2.3",
       floating: true,
       remoteTags: ["1.2.3", "1.3.0"],
       tags: {
         [`${feature}:1.2.3`]: current,
+        [`${feature}:1.3.0`]: older,
         [`${feature}:1`]: older,
         [`${feature}:latest`]: older,
         [`${collection}:latest`]: older,
       },
     });
-    assert.equal(res.status, 0, res.log);
-    assert.deepEqual(res.created, [`${feature}:1.2`]);
-    assert.equal(res.tags[`${feature}:1`], "other");
-    assert.equal(res.tags[`${feature}:latest`], "other");
-    assert.equal(res.tags[`${collection}:latest`], "other");
+    assert.equal(guarded.status, 0, guarded.log);
+    assert.deepEqual(guarded.created, [`${feature}:1.2`]);
+    assert.equal(guarded.tags[`${feature}:1`], "other");
+    assert.equal(guarded.tags[`${feature}:latest`], "other");
+    assert.equal(guarded.tags[`${collection}:latest`], "other");
+
+    // When 1.3.0 was tagged and abandoned before publishing to GHCR (absent in
+    // GHCR tags), re-running 1.2.3 recovers all floating tags including collection:latest.
+    const recovered = publish({
+      version: "1.2.3",
+      floating: true,
+      remoteTags: ["1.2.3", "1.3.0"],
+      tags: {
+        [`${feature}:1.1.0`]: older,
+        [`${feature}:1`]: older,
+        [`${feature}:latest`]: older,
+        [`${collection}:latest`]: older,
+      },
+    });
+    assert.equal(recovered.status, 0, recovered.log);
+    assert.deepEqual(recovered.created, [
+      `${feature}:1.2.3`,
+      `${feature}:1.2`,
+      `${feature}:1`,
+      `${feature}:latest`,
+      `${collection}:latest`,
+    ]);
+    assert.equal(recovered.tags[`${feature}:1`], "feature");
+    assert.equal(recovered.tags[`${feature}:latest`], "feature");
+    assert.equal(recovered.tags[`${collection}:latest`], "collection");
   });
 
   test("publish-devcontainer-feature.yml resolves the candidate descriptor from GHCR and checks it against STAGED", () => {

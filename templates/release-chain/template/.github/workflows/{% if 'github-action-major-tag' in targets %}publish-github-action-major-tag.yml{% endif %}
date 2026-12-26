@@ -62,15 +62,6 @@ jobs:
             exit 1
           fi
 
-          status_file="$(mktemp)"
-          trap 'rm -f "$status_file"' EXIT
-          bash .github/actions/intentional-release/publish/newer-release.sh remote "$status_file" "$unit_id" "$unit_version" major
-          newer="$(sed -n 's/^major=//p' "$status_file")"
-          if [[ -n "$newer" ]]; then
-            release_notice notice "Leaving Action major tag $major_tag alone for $unit_tag ($unit_version): newer release $newer exists in major version ${unit_version%%.*}."
-            exit 0
-          fi
-
           # Send the token to the repository server only on the remote Git calls.
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
@@ -86,9 +77,17 @@ jobs:
           existing="$(git_remote ls-remote origin "$ref" "$ref^{}")"
           current="$(awk -v ref="$ref" '$2 == ref { print $1 }' <<<"$existing")"
           peeled="$(awk -v ref="$ref^{}" '$2 == ref { print $1 }' <<<"$existing")"
-          if [[ "${peeled:-$current}" == "$COMMIT" ]]; then
+          target_commit="${peeled:-$current}"
+          if [[ "$target_commit" == "$COMMIT" ]]; then
             echo "The Action major tag $major_tag already points to $COMMIT."
             exit 0
+          fi
+          if [[ -n "$target_commit" ]]; then
+            newer="$(bash .github/actions/intentional-release/publish/newer-release.sh action-major "$unit_id" "$unit_version" "$target_commit")"
+            if [[ -n "$newer" ]]; then
+              release_notice notice "Leaving Action major tag $major_tag alone for $unit_tag ($unit_version): it already points to newer release $newer in major version ${unit_version%%.*}."
+              exit 0
+            fi
           fi
           options=()
           if [[ -n "$current" ]]; then

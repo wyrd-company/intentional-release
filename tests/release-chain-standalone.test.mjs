@@ -564,7 +564,7 @@ jobs:
     ).jobs.publish.steps.find(
       (step) => step.name === "Commit and push the staged formula",
     );
-    assert.equal(standalone.if, "steps.current.outputs.proceed == 'true'");
+    assert.equal(standalone.if, undefined);
     assert.doesNotMatch(standalone.run, /Retry on the release check/);
     assert.match(standalone.run, /re-run the failed jobs/i);
     assert.match(standalone.run, /holds_checked ""\n/);

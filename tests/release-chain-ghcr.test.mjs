@@ -722,8 +722,8 @@ describe("GHCR container image publish target", () => {
       assert.match(res.stdout + res.stderr, /does not match plan image/);
     }
 
-    // Rollback guard: re-running 1.2.3 when 1.3.0 exists leaves 1 and latest
-    // untouched, while still verifying 1.2.3 and updating 1.2.
+    // Rollback guard: re-running 1.2.3 when 1.3.0 is published on GHCR leaves 1
+    // and latest untouched, while still verifying 1.2.3 and updating 1.2.
     {
       const { res, docker } = runPublish({
         version: "1.2.3",
@@ -732,6 +732,7 @@ describe("GHCR container image publish target", () => {
         initialTags: {
           [`${image}:1.2.3`]: indexManifestA,
           [`${image}:1.2`]: indexManifestA,
+          [`${image}:1.3.0`]: manifestB,
           [`${image}:1`]: manifestB,
           [`${image}:latest`]: manifestB,
         },
@@ -739,18 +740,64 @@ describe("GHCR container image publish target", () => {
       assert.equal(res.status, 0, res.stdout + res.stderr);
       assert.match(
         res.stdout,
-        /Skipping floating tag .*1 for 1\.2\.3: newer release 1\.3\.0/,
+        /Skipping floating tag .*1 for 1\.2\.3: newer published release 1\.3\.0/,
       );
       assert.match(
         res.stdout,
-        /Skipping floating tag .*latest for 1\.2\.3: newer release 1\.3\.0/,
+        /Skipping floating tag .*latest for 1\.2\.3: newer published release 1\.3\.0/,
       );
       const state = docker.readState();
       assert.equal(state.tags[`${image}:1`], digestB);
       assert.equal(state.tags[`${image}:latest`], digestB);
     }
 
-    // Rollback guard: re-running 1.2.3 when 1.2.4 exists skips 1.2, 1, and latest.
+    // Rollback guard: when a newer tag 1.3.0 was cut and abandoned before
+    // publishing to GHCR (1.3.0 absent on GHCR), re-running 1.2.3 still
+    // recovers and updates 1.2, 1, and latest.
+    {
+      const { res, docker } = runPublish({
+        version: "1.2.3",
+        floating: true,
+        remoteTags: ["1.2.3", "1.3.0"],
+        initialTags: {
+          [`${image}:candidate`]: indexManifestA,
+          [`${image}:1.1.0`]: manifestB,
+          [`${image}:1`]: manifestB,
+          [`${image}:latest`]: manifestB,
+        },
+      });
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      const state = docker.readState();
+      assert.equal(state.tags[`${image}:1.2.3`], indexDigestA);
+      assert.equal(state.tags[`${image}:1.2`], indexDigestA);
+      assert.equal(state.tags[`${image}:1`], indexDigestA);
+      assert.equal(state.tags[`${image}:latest`], indexDigestA);
+    }
+
+    // Rollback guard: when 1.4.0 was abandoned (absent on GHCR) while 1.3.0 was
+    // published on GHCR, re-running 1.2.3 still leaves 1 and latest at 1.3.0
+    // while updating 1.2.
+    {
+      const { res, docker } = runPublish({
+        version: "1.2.3",
+        floating: true,
+        remoteTags: ["1.2.3", "1.3.0", "1.4.0"],
+        initialTags: {
+          [`${image}:candidate`]: indexManifestA,
+          [`${image}:1.3.0`]: manifestB,
+          [`${image}:1`]: manifestB,
+          [`${image}:latest`]: manifestB,
+        },
+      });
+      assert.equal(res.status, 0, res.stdout + res.stderr);
+      const state = docker.readState();
+      assert.equal(state.tags[`${image}:1.2.3`], indexDigestA);
+      assert.equal(state.tags[`${image}:1.2`], indexDigestA);
+      assert.equal(state.tags[`${image}:1`], digestB);
+      assert.equal(state.tags[`${image}:latest`], digestB);
+    }
+
+    // Rollback guard: re-running 1.2.3 when 1.2.4 is published on GHCR skips 1.2, 1, and latest.
     {
       const { res, docker } = runPublish({
         version: "1.2.3",
@@ -758,6 +805,7 @@ describe("GHCR container image publish target", () => {
         remoteTags: ["1.2.3", "1.2.4"],
         initialTags: {
           [`${image}:1.2.3`]: indexManifestA,
+          [`${image}:1.2.4`]: manifestB,
           [`${image}:1.2`]: manifestB,
           [`${image}:1`]: manifestB,
           [`${image}:latest`]: manifestB,
@@ -770,7 +818,7 @@ describe("GHCR container image publish target", () => {
       assert.equal(state.tags[`${image}:latest`], digestB);
     }
 
-    // Rollback guard: 2.0.0 blocks latest only; 1.2.3 still updates 1.2 and 1.
+    // Rollback guard: published 2.0.0 blocks latest only; 1.2.3 still updates 1.2 and 1.
     // A prerelease (1.3.0-beta.1) does not block any floating tag.
     {
       const { res, docker } = runPublish({
@@ -779,6 +827,7 @@ describe("GHCR container image publish target", () => {
         remoteTags: ["1.2.3", "1.3.0-beta.1", "2.0.0"],
         initialTags: {
           [`${image}:candidate`]: indexManifestA,
+          [`${image}:2.0.0`]: manifestB,
           [`${image}:latest`]: manifestB,
         },
       });

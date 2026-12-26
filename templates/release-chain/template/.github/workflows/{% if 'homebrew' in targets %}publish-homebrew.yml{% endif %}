@@ -122,30 +122,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/intentional-release
-            .github/intentional
-            .intentional/release-model.json
-      - id: current
-        name: Check whether a newer release exists
-        env:{% raw %}
-          GH_TOKEN: ${{ github.token }}
-          RELEASE: ${{ inputs.release }}
-          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
-        run: |
-          unit="$(jq -er '.targets.homebrew.release_unit' .github/intentional/plan.json)"
-          status_file="$(mktemp)"
-          trap 'rm -f "$status_file"' EXIT
-          bash .github/actions/intentional-release/publish/newer-release.sh remote "$status_file" "$unit" "$VERSION" all
-          newer="$(sed -n 's/^all=//p' "$status_file")"
-          if [[ -n "$newer" ]]; then
-            message="Skipping Homebrew formula update for $RELEASE ($VERSION): newer release $newer already exists, so the newer formula is left in place."
-            echo "::notice::$message"
-            printf '%s\n\n' "$message" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
-            echo "proceed=false" >>"$GITHUB_OUTPUT"
-          else
-            echo "proceed=true" >>"$GITHUB_OUTPUT"
-          fi
       - name: Checkout the tap's default branch
-        if: steps.current.outputs.proceed == 'true'
         uses: actions/checkout@{{ actions.checkout }}
         with:{% raw %}
           repository: ${{ needs.download.outputs.tap }}
@@ -160,7 +137,6 @@ jobs:
           ssh-key: ${{ secrets.FORMULAE_PUBLISH_KEY }}{% endraw %}
       - name: Commit and push the staged formula
 {%- endif %}
-        if: steps.current.outputs.proceed == 'true'
         working-directory: intentional-release-tap
         env:
 {%- if homebrew_pull_request %}{% raw %}

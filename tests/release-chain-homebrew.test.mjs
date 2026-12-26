@@ -488,13 +488,22 @@ describe("a tap that takes changes only through pull requests", () => {
     );
   });
 
-  test("leaves a newer pull request formula in place when an older release re-runs", () => {
+  test("leaves a newer pull request formula in place when an older release re-runs, and advances older tap PRs", () => {
     const { publish, held, tip, called } = tap();
+    const earliest = 'class Intentional < Formula\n  version "1.1.0"\nend\n';
+    const current = 'class Intentional < Formula\n  version "1.2.3"\nend\n';
     const newer = 'class Intentional < Formula\n  version "1.3.0"\nend\n';
-    const older = 'class Intentional < Formula\n  version "1.2.3"\nend\n';
+    // Tap PR branch holds 1.1.0 (e.g. 1.3.0 was tagged and abandoned before publishing):
+    // 1.2.3 still updates the tap PR to 1.2.3.
+    passed(publish(earliest, "app@1.1.0"));
+    passed(publish(current, "app@1.2.3"));
+    assert.equal(held(), current.trim());
+
+    // Once 1.3.0 reaches the tap PR branch, re-running 1.2.3 leaves 1.3.0 in place.
     passed(publish(newer, "app@1.3.0"));
     const newerTip = tip();
-    const rerun = publish(older, "app@1.2.3");
+    const callsBefore = called("api --silent").length;
+    const rerun = publish(current, "app@1.2.3");
     passed(rerun);
     assert.match(
       rerun.stdout,
@@ -503,7 +512,7 @@ describe("a tap that takes changes only through pull requests", () => {
     assert.equal(held(), newer.trim());
     assert.equal(tip(), newerTip);
     assert.equal(called("pr create").length, 1);
-    assert.equal(called("api --silent").length, 0);
+    assert.equal(called("api --silent").length, callsBefore);
   });
 
   test("leaves a fork's pull request from a branch of the same name alone", () => {
