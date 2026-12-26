@@ -88,6 +88,11 @@ export function checkPublishConfig(packages, plan) {
     ) {
       continue;
     }
+    if (Object.hasOwn(publishConfig, "tag")) {
+      throw new Error(
+        `${entry.name}: publishConfig.tag (${JSON.stringify(publishConfig.tag)}) is not allowed; the release chain manages npm dist-tags.`,
+      );
+    }
     const expected = plan.targets[entry.target]?.consumer_path?.registry?.replace(
       /\/+$/,
       "",

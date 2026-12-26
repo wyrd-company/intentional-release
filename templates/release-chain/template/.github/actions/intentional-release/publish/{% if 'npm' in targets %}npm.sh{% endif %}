@@ -119,12 +119,15 @@ JS
   if [[ "${VERSION%%+*}" == *-* ]]; then
     tag=next
   fi
-  # npm reads no configuration of the checkout's or runner's.
+  # npm reads no configuration of the checkout's or runner's, and npm 11
+  # rejects loading the same path for both user and global config layers.
+  local config_dir
+  config_dir="$(mktemp -d)"
   if [[ -z "${NPM_CONFIG_USERCONFIG:-}" && -z "${npm_config_userconfig:-}" ]]; then
-    export NPM_CONFIG_USERCONFIG=/dev/null
+    export NPM_CONFIG_USERCONFIG="$config_dir/userconfig"
   fi
   if [[ -z "${NPM_CONFIG_GLOBALCONFIG:-}" && -z "${npm_config_globalconfig:-}" ]]; then
-    export NPM_CONFIG_GLOBALCONFIG=/dev/null
+    export NPM_CONFIG_GLOBALCONFIG="$config_dir/globalconfig"
   fi
   unset NPM_CONFIG_REGISTRY npm_config_registry
   cd "$(mktemp -d)"
