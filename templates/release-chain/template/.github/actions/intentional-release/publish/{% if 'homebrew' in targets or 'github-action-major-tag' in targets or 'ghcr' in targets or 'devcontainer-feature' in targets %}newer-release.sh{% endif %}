@@ -4,10 +4,12 @@
 # cut source tag finished publishing.
 #
 # Usage:
-#   newer-release.sh formula-newer <existing-formula> <staged-formula>
-#     Prints the existing formula's SemVer version if both files declare one
-#     explicit bare SemVer `version "..."` stanza and the existing formula's
-#     version is higher than the staged formula's; otherwise prints nothing.
+#   newer-release.sh formula-newer <existing-formula> <staged-formula> [staged-version]
+#     Prints the existing formula's SemVer version if the existing formula's
+#     version (from an explicit `version "..."` stanza or derived consistently
+#     from its formula `url "..."` stanzas) is higher than the staged formula's
+#     version (falling back to optional [staged-version]); otherwise prints
+#     nothing.
 #
 #   newer-release.sh action-major <unit> <version> <target-commit>
 #     Reads .intentional/release-model.json for <unit>'s primary tag template,
@@ -248,14 +250,24 @@ NODE
   formula-newer)
     existing_path="${1:?existing formula path is required}"
     staged_path="${2:?staged formula path is required}"
+    staged_version="${3:-}"
     if [[ ! -f "$existing_path" || ! -f "$staged_path" ]]; then
       exit 0
     fi
-    node --input-type=module - "$existing_path" "$staged_path" <<'NODE'
+    node --input-type=module - "$existing_path" "$staged_path" "$staged_version" <<'NODE'
 import { readFileSync } from "node:fs";
 
-const [existingPath, stagedPath] = process.argv.slice(2);
-const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const [existingPath, stagedPath, stagedVersionArg] = process.argv.slice(2);
+const SEMVER_BODY =
+  "(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?";
+const SEMVER = new RegExp(`^${SEMVER_BODY}$`);
+const TAG_SEMVER = new RegExp(`(?:^|[@_-]v?|v)(${SEMVER_BODY})$`);
+const NPM_TARBALL_SEMVER = new RegExp(
+  `/-/[^/]+-(${SEMVER_BODY})\\.(?:tgz|tar\\.gz)$`,
+);
+const ARCHIVE_SEMVER = new RegExp(
+  `(?:^|[-_/@]|v)(${SEMVER_BODY})(?:\\.(?:tar\\.(?:gz|xz|bz2|zst)|tgz|zip))?$`,
+);
 
 function parseSemVer(raw) {
   const match = SEMVER.exec(raw);
@@ -291,15 +303,97 @@ function compareSemVer(a, b) {
   return 0;
 }
 
+function versionFromUrl(rawUrl) {
+  const clean = rawUrl.split(/[?#]/, 1)[0];
+  let pathname = clean;
+  try {
+    pathname = decodeURIComponent(new URL(clean).pathname);
+  } catch {
+    // Non-standard URL string; fall back to raw path scanning.
+  }
+
+  // 1. GitHub Releases download tag: /releases/download/<tag>/<asset>
+  const ghRelease = pathname.match(/\/releases\/download\/([^/]+)\//);
+  if (ghRelease) {
+    const tagMatch = TAG_SEMVER.exec(ghRelease[1]);
+    if (tagMatch) return parseSemVer(tagMatch[1]);
+  }
+
+  // 2. npm registry tarball: /-/pkg-<version>.tgz
+  const npmMatch = NPM_TARBALL_SEMVER.exec(pathname);
+  if (npmMatch) return parseSemVer(npmMatch[1]);
+
+  // 3. Generic archive filename or path segment carrying a SemVer token.
+  const segments = pathname.split("/").filter(Boolean);
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const segMatch = ARCHIVE_SEMVER.exec(segments[i]);
+    if (segMatch) return parseSemVer(segMatch[1]);
+  }
+  return null;
+}
+
 function formulaVersion(text) {
-  const all = [...text.matchAll(/^\s*version\b/gm)];
-  const explicit = [...text.matchAll(/^\s*version\s+"([^"\r\n]+)"\s*$/gm)];
-  if (all.length !== 1 || explicit.length !== 1) return null;
-  return parseSemVer(explicit[0][1]);
+  let ignoreDepth = 0;
+  const versionLines = [];
+  const explicitVersions = [];
+  const urls = [];
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    if (ignoreDepth > 0) {
+      if (
+        /\bdo(?:\s*\|[^|]*\|)?\s*(?:#.*)?$/.test(trimmed) ||
+        /^(?:if|unless|case|begin|def|class|module)\b/.test(trimmed)
+      ) {
+        ignoreDepth += 1;
+      }
+      if (/^end\b/.test(trimmed)) {
+        ignoreDepth -= 1;
+      }
+      continue;
+    }
+
+    if (/^(?:resource|head|bottle|livecheck|test)\b.*\bdo(?:\s*\|[^|]*\|)?\s*(?:#.*)?$/.test(trimmed)) {
+      ignoreDepth = 1;
+      continue;
+    }
+
+    if (/^version\b/.test(trimmed)) {
+      versionLines.push(trimmed);
+      const match = /^version\s+["']([^"'\r\n]+)["']\s*(?:#.*)?$/.exec(trimmed);
+      if (match) explicitVersions.push(match[1]);
+      continue;
+    }
+
+    const urlMatch = /^url\s+["']([^"'\r\n]+)["'](?:\s*,.*)?(?:\s*#.*)?$/.exec(trimmed);
+    if (urlMatch) urls.push(urlMatch[1]);
+  }
+
+  if (versionLines.length > 0) {
+    if (versionLines.length !== 1 || explicitVersions.length !== 1) return null;
+    return parseSemVer(explicitVersions[0]);
+  }
+
+  if (urls.length === 0) return null;
+  let derived = null;
+  for (const url of urls) {
+    const parsed = versionFromUrl(url);
+    if (!parsed) return null;
+    if (!derived) {
+      derived = parsed;
+    } else if (compareSemVer(derived, parsed) !== 0) {
+      return null;
+    }
+  }
+  return derived;
 }
 
 const existing = formulaVersion(readFileSync(existingPath, "utf8"));
-const staged = formulaVersion(readFileSync(stagedPath, "utf8"));
+const staged =
+  formulaVersion(readFileSync(stagedPath, "utf8")) ??
+  (stagedVersionArg ? parseSemVer(stagedVersionArg) : null);
 if (existing && staged && compareSemVer(existing, staged) > 0) {
   console.log(existing.raw);
 }

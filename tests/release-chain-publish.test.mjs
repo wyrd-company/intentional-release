@@ -515,6 +515,86 @@ test("leaves a newer published Homebrew formula in place and still recovers when
   );
 });
 
+test("leaves a newer URL-versioned Homebrew formula in place on SSH re-runs (no explicit version stanza)", () => {
+  const urlFormula = (ver) => `class Intentional < Formula
+  desc "Intent-driven polyglot release and versioning tool"
+  homepage "https://github.com/wyrd-company/intentional-cli"
+  url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-macos-arm64.tar.gz"
+  sha256 "a6cf63de4c72be297411fbbd2a05f8dd6e8572902b4ba4f207cce3eb66f71d3c"
+  license "Apache-2.0"
+
+  resource "helper" do
+    url "https://example.com/helper-9.9.9.tar.gz"
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-linux-arm64.tar.gz"
+      sha256 "0be17d73731907874c0174ab058e3fb631f9540732643e375b0b2d6cb31c5370"
+    end
+    on_intel do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-linux-x86_64.tar.gz"
+      sha256 "54883c65d0ba1f951712b2650f38767a0637b388d04dd064527dfaf97af99b43"
+    end
+  end
+end
+`;
+  const { origin, tap, git, commitElsewhere, push } = homebrewTap();
+  const workDir = join(tap, "..");
+  // Tap holds 0.6.5 -> 0.6.7 advances it cleanly.
+  commitElsewhere("Formula/intentional.rb", urlFormula("0.6.5"));
+  git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+  writeFileSync(
+    join(workDir, "homebrew-formula/intentional.rb"),
+    urlFormula("0.6.7"),
+  );
+  passed(push());
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    urlFormula("0.6.7").trim(),
+  );
+
+  // Tap now holds 0.6.7 -> re-running 0.6.6 leaves 0.6.7 in place.
+  git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+  writeFileSync(
+    join(workDir, "homebrew-formula/intentional.rb"),
+    urlFormula("0.6.6"),
+  );
+  const rerun = push();
+  passed(rerun);
+  assert.match(
+    rerun.stdout,
+    /::notice::Leaving Formula\/intentional\.rb at version 0\.6\.7/,
+  );
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    urlFormula("0.6.7").trim(),
+  );
+
+  // npm-backed URL-versioned formula (no version stanza): 1.3.0 is not rolled back by 1.2.9.
+  const npmFormula = (ver) => `class Intentional < Formula
+  url "https://registry.npmjs.org/@wyrd-company/intentional/-/intentional-${ver}.tgz"
+  sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+end
+`;
+  commitElsewhere("Formula/intentional.rb", npmFormula("1.3.0"));
+  git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+  writeFileSync(
+    join(workDir, "homebrew-formula/intentional.rb"),
+    npmFormula("1.2.9"),
+  );
+  const npmRerun = push();
+  passed(npmRerun);
+  assert.match(
+    npmRerun.stdout,
+    /::notice::Leaving Formula\/intentional\.rb at version 1\.3\.0/,
+  );
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    npmFormula("1.3.0").trim(),
+  );
+});
+
 test("publish-github-action-major-tag guards against published newer major targets while recovering after abandoned tags", () => {
   const work = temp("action-major-guard");
   const gitEnv = {

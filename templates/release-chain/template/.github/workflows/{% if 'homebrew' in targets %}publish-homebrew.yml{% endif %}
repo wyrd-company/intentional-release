@@ -144,7 +144,8 @@ jobs:
           TAP: ${{ needs.download.outputs.tap }}{% endraw %}
 {%- endif %}{% raw %}
           FORMULA: ${{ needs.download.outputs.formula }}
-          RELEASE: ${{ inputs.release }}{% endraw %}
+          RELEASE: ${{ inputs.release }}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
         run: |
           destination="$(realpath --canonicalize-missing -- "$FORMULA")"
           if [[ "$destination" != "$PWD/$FORMULA" ]]; then
@@ -153,7 +154,7 @@ jobs:
           fi
           staged_formula="$RUNNER_TEMP/homebrew-formula/${FORMULA##*/}"
           if [[ -f "$FORMULA" ]]; then
-            newer_version="$(bash "$GITHUB_WORKSPACE/.github/actions/intentional-release/publish/newer-release.sh" formula-newer "$FORMULA" "$staged_formula")"
+            newer_version="$(bash "$GITHUB_WORKSPACE/.github/actions/intentional-release/publish/newer-release.sh" formula-newer "$FORMULA" "$staged_formula" "${VERSION:-}")"
             if [[ -n "$newer_version" ]]; then
               message="Leaving $FORMULA at version $newer_version: it is newer than the staged formula for $RELEASE."
               echo "::notice::$message"

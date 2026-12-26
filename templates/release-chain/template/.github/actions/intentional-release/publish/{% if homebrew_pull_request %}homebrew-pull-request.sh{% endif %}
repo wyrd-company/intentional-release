@@ -40,7 +40,7 @@ if [[ -n "$tip" ]]; then
     trap 'rm -f "$pr_formula" "$staged_formula"' EXIT
     git show "$tip:$FORMULA" >"$pr_formula"
     git show "HEAD:$FORMULA" >"$staged_formula"
-    newer_version="$(bash "$(dirname "${BASH_SOURCE[0]}")/newer-release.sh" formula-newer "$pr_formula" "$staged_formula")"
+    newer_version="$(bash "$(dirname "${BASH_SOURCE[0]}")/newer-release.sh" formula-newer "$pr_formula" "$staged_formula" "${VERSION:-}")"
     rm -f "$pr_formula" "$staged_formula"
     trap - EXIT
     if [[ -n "$newer_version" ]]; then

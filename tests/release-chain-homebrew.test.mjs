@@ -515,6 +515,36 @@ describe("a tap that takes changes only through pull requests", () => {
     assert.equal(called("api --silent").length, callsBefore);
   });
 
+  test("leaves a newer URL-versioned pull request formula in place when an older release re-runs", () => {
+    const urlFormula = (ver) => `class Intentional < Formula
+  url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-macos-arm64.tar.gz"
+  on_linux do
+    on_arm do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-linux-arm64.tar.gz"
+    end
+    on_intel do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-linux-x86_64.tar.gz"
+    end
+  end
+end
+`;
+    const { publish, held, tip, called } = tap();
+    passed(publish(urlFormula("0.6.5"), "0.6.5"));
+    passed(publish(urlFormula("0.6.7"), "0.6.7"));
+    assert.equal(held(), urlFormula("0.6.7").trim());
+    const newerTip = tip();
+    const callsBefore = called("api --silent").length;
+    const rerun = publish(urlFormula("0.6.6"), "0.6.6");
+    passed(rerun);
+    assert.match(
+      rerun.stdout,
+      /::notice::Leaving tap branch .* at version 0\.6\.7/,
+    );
+    assert.equal(held(), urlFormula("0.6.7").trim());
+    assert.equal(tip(), newerTip);
+    assert.equal(called("api --silent").length, callsBefore);
+  });
+
   test("leaves a fork's pull request from a branch of the same name alone", () => {
     const { publish, called } = tap({
       pulls: [
