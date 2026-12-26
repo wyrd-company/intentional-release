@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.5.10
+
+### Fixes
+
+- Renovate no longer pins the Arch Linux, Debian and Fedora images that the Linux package tests run on, when your configuration extends the generated preset. The tests keep using the current images.
+
 ## 0.5.9
 
 ### Fixes
