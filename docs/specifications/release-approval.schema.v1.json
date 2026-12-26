@@ -136,6 +136,83 @@
               }
             }
           }
+        },
+        {
+          "release": "0.6.2",
+          "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "plan": {
+            "units": [{"id": "toha", "version": "0.6.2", "tag": "0.6.2"}],
+            "targets": {
+              "github-release": {
+                "kind": "github-release",
+                "release_unit": "toha",
+                "follows": [],
+                "consumer_path": {}
+              },
+              "linux-packages": {
+                "kind": "linux-packages",
+                "release_unit": "toha",
+                "follows": ["github-release"],
+                "consumer_path": {
+                  "packages": ["toha"],
+                  "architectures": ["amd64", "arm64"],
+                  "apt": {
+                    "url": "https://repo.wyrd.foo/apt",
+                    "suite": "stable",
+                    "component": "main",
+                    "key": "https://repo.wyrd.foo/pubkey.asc"
+                  },
+                  "rpm": { "repository_file": "https://repo.wyrd.foo/wyrd.repo" },
+                  "aur": {
+                    "packages": ["toha-bin"]
+                  }
+                }
+              }
+            },
+            "workflows": {
+              "built": "build.yml",
+              "smoked:github-release": "smoke.yml",
+              "smoked:linux-packages": "smoke.yml",
+              "published:github-release": "publish-github-release.yml",
+              "published:linux-packages": "publish-linux-packages.yml"
+            }
+          },
+          "staged": {
+            "targets": {
+              "github-release": {
+                "files": [
+                  {
+                    "name": "toha_0.6.2_linux_aarch64.deb",
+                    "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"
+                  },
+                  {
+                    "name": "toha_0.6.2_linux_aarch64.rpm",
+                    "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"
+                  },
+                  {
+                    "name": "toha_0.6.2_linux_aarch64.tar.gz",
+                    "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"
+                  },
+                  {
+                    "name": "toha_0.6.2_linux_x86_64.deb",
+                    "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"
+                  },
+                  {
+                    "name": "toha_0.6.2_linux_x86_64.rpm",
+                    "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"
+                  },
+                  {
+                    "name": "toha_0.6.2_linux_x86_64.tar.gz",
+                    "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"
+                  },
+                  {
+                    "name": "SHA256SUMS",
+                    "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"
+                  }
+                ]
+              }
+            }
+          }
         }
       ]
     },
@@ -177,6 +254,12 @@
           "plan": "{\"units\":[{\"id\":\"truename\",\"version\":\"0.6.0\",\"tag\":\"0.6.0\"}],\"targets\":{},\"workflows\":{\"built\":\"build.yml\"}}",
           "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
           "staged": "{\"targets\":{}}"
+        },
+        {
+          "release": "0.6.2",
+          "plan": "{\"units\":[{\"id\":\"toha\",\"version\":\"0.6.2\",\"tag\":\"0.6.2\"}],\"targets\":{\"github-release\":{\"kind\":\"github-release\",\"release_unit\":\"toha\",\"follows\":[],\"consumer_path\":{}},\"linux-packages\":{\"kind\":\"linux-packages\",\"release_unit\":\"toha\",\"follows\":[\"github-release\"],\"consumer_path\":{\"packages\":[\"toha\"],\"architectures\":[\"amd64\",\"arm64\"],\"apt\":{\"url\":\"https://repo.wyrd.foo/apt\",\"suite\":\"stable\",\"component\":\"main\",\"key\":\"https://repo.wyrd.foo/pubkey.asc\"},\"rpm\":{\"repository_file\":\"https://repo.wyrd.foo/wyrd.repo\"},\"aur\":{\"packages\":[\"toha-bin\"]}}}},\"workflows\":{\"built\":\"build.yml\",\"smoked:github-release\":\"smoke.yml\",\"smoked:linux-packages\":\"smoke.yml\",\"published:github-release\":\"publish-github-release.yml\",\"published:linux-packages\":\"publish-linux-packages.yml\"}}",
+          "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "staged": "{\"targets\":{\"github-release\":{\"files\":[{\"name\":\"toha_0.6.2_linux_aarch64.deb\",\"sha256\":\"3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21\"},{\"name\":\"toha_0.6.2_linux_aarch64.rpm\",\"sha256\":\"3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21\"},{\"name\":\"toha_0.6.2_linux_aarch64.tar.gz\",\"sha256\":\"3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21\"},{\"name\":\"toha_0.6.2_linux_x86_64.deb\",\"sha256\":\"3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21\"},{\"name\":\"toha_0.6.2_linux_x86_64.rpm\",\"sha256\":\"3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21\"},{\"name\":\"toha_0.6.2_linux_x86_64.tar.gz\",\"sha256\":\"3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21\"},{\"name\":\"SHA256SUMS\",\"sha256\":\"3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21\"}]}}}"
         }
       ]
     },
@@ -409,6 +492,17 @@
         "release_unit": { "$ref": "#/$defs/name" }
       }
     },
+    "linux-package-names": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9+._-]*$"
+      }
+    },
+    "https-url": { "type": "string", "maxLength": 512, "pattern": "^https://[^\\s]+$" },
     "deployment-environment": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,62}$"
@@ -425,7 +519,8 @@
             "homebrew",
             "github-action-major-tag",
             "ghcr",
-            "devcontainer-feature"
+            "devcontainer-feature",
+            "linux-packages"
           ]
         },
         "release_unit": { "$ref": "#/$defs/name" },
@@ -510,6 +605,56 @@
                     "type": "string",
                     "maxLength": 64,
                     "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": { "const": "linux-packages" }
+            }
+          },
+          "then": {
+            "properties": {
+              "consumer_path": {
+                "required": ["packages", "architectures"],
+                "anyOf": [{"required": ["apt"]}, {"required": ["rpm"]}],
+                "properties": {
+                  "packages": { "$ref": "#/$defs/linux-package-names" },
+                  "architectures": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "enum": ["amd64", "arm64"]
+                    }
+                  },
+                  "apt": {
+                    "type": "object",
+                    "required": ["url", "suite", "component", "key"],
+                    "properties": {
+                      "url": { "$ref": "#/$defs/https-url" },
+                      "suite": { "type": "string", "pattern": "^[^\\s]+$" },
+                      "component": { "type": "string", "pattern": "^[^\\s]+$" },
+                      "key": { "$ref": "#/$defs/https-url" }
+                    }
+                  },
+                  "rpm": {
+                    "type": "object",
+                    "required": ["repository_file"],
+                    "properties": {
+                      "repository_file": { "$ref": "#/$defs/https-url" }
+                    }
+                  },
+                  "aur": {
+                    "type": "object",
+                    "required": ["packages"],
+                    "properties": {
+                      "packages": { "$ref": "#/$defs/linux-package-names" }
+                    }
                   }
                 }
               }

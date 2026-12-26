@@ -1,0 +1,36 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - publish-target
+    - staged-file
+description: >-
+  On a Linux runner, a privileged Docker container that boots systemd and holds its distribution's base packages installs a `.deb`, an `.rpm` or an AUR package as a person's own system does. That includes a package whose install script needs a running service manager, an upgrade from the version a repository serves to a staged file, and a package that conflicts with one the base system has, which fails. A package installed by name comes from the added repository at its newest version. One x86-64 runner can download what a repository serves for both amd64 and arm64.
+end-descendant-type: spike
+evidence:
+  - >-
+    All runs were on x86-64 Boat sandboxes on 2026-12-25, with the packages Wyrd Company publishes at https://repo.wyrd.foo and on the AUR: Toha 0.6.1, Trowel 0.4.1, Wyrwood 0.7.2, Deck 0.1.3 (`wyrd-deck`) and dcb 0.3.1.
+  - >-
+    Plain containers: `docker run --rm debian:stable-slim`, `ubuntu:22.04` and `fedora:latest` installed Deck, Toha and dcb from their release files and from the repository. Wyrwood failed to install in all three, from either source, with `wyrwood agent service: system service manager operation failed`, because its post-install script manages a systemd unit. Trowel installed, and `trowel --help` exited with a failure status, so no one command tests every program.
+  - >-
+    Containers that boot systemd, started with `--privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock` and `/sbin/init`: all five products installed at the expected version and passed a command chosen for each, on Debian and Fedora, from the release files and from the repository. Toha was tested on `debian:stable-slim` and the other four on `debian:stable`. `systemctl is-system-running` answered `running` or `degraded` when each install began.
+  - >-
+    Upgrades on the same systems, from the previous version in the repository to the staged file: Toha, Trowel, Wyrwood and dcb upgraded as `.deb` and as `.rpm`, and passed their command. Deck has published one version, so it had none to upgrade from. With each distribution's base packages added, Toha, Trowel and Wyrwood also upgraded by name from the repository, with `apt-get install --only-upgrade` and `dnf upgrade`, and passed their command.
+  - >-
+    Installs by name with no version: all five installed the newest version on Debian and Fedora. `dnf repoquery --installed --qf '%{from_repo}'` named `wyrd-company` as the source. `apt-get --print-uris` gave the file's address under `https://repo.wyrd.foo/apt/pool/`. `apt-cache policy` lists every source that holds the installed version, so it does not show which one supplied it.
+  - >-
+    AUR, on `archlinux:latest` with `base-devel` and git: `makepkg` built and pacman installed `toha-bin`, `trowel-bin`, `wyrwood-bin` and `wyrd-deck-bin` from their public recipes. `makepkg --verifysource` with `CARCH=aarch64` downloaded and verified the arm64 source of all five. Trowel's command failed there, because its AUR package leaves out the example configuration the command reads.
+  - >-
+    A conflict with the base system: `dcb-bin` did not install, with `/usr/bin/dcb exists in filesystem (owned by iproute2)`, which Arch's `base` requires. On `fedora:latest` as it is, dcb installed. With the `core` group added, dnf refused it with `file /usr/bin/dcb from install of dcb-0.3.1-1.x86_64 conflicts with file from package iproute-7.0.0-2.fc45.x86_64`. On `debian:stable` with the packages of priority `required` and `important`, dcb installed and its command failed, because root's path finds iproute2's `dcb` first. Toha, Trowel, Wyrwood and Deck installed and passed on both of these fuller systems. https://github.com/wyrd-company/devcontainer-builder/issues/112 records the conflict. On the Fedora system without the `core` group, dcb 0.3.0 installed from the repository and upgraded to the 0.3.1 file, so people can have a version that the fuller system refuses.
+  - >-
+    Building the three images side by side on a large sandbox took 43 seconds for Debian, 55 for Arch and 89 for Fedora.
+  - >-
+    `debian:stable-slim` leaves `/usr/share/doc` out when it installs a package, so Trowel's example configuration was missing there and present on `debian:stable`.
+  - >-
+    Asked for a version the repository does not hold, `apt-get install toha=9.9.9` and `dnf install toha-9.9.9` each exited 1. So did the downloads: `apt-get download toha=9.9.9` exited 100 and `dnf download toha-9.9.9-1` exited 1. `dnf repoquery` exits 0 for a package the repository does not hold and prints nothing.
+  - >-
+    One x86-64 sandbox downloaded Toha 0.6.1 for both architectures as `.deb` and `.rpm`, with `apt-get update` and `apt-get download` under `APT::Architecture=arm64`, and with `dnf --refresh --forcearch=aarch64 --repo=wyrd-company download`.
+  - >-
+    Of the last 40 runs of the repo.wyrd.foo publish workflow, 35 succeeded and five failed. 34 of the successful runs took 83 to 166 seconds from their creation to their end. The other was re-run months later, so its time says nothing about a publication. The times include any wait in the queue and the whole workflow, and do not show when each repository began to serve the new version.
+  - >-
+    Not tested: a GitHub-hosted runner, an arm64 runner, and an AUR upgrade.
