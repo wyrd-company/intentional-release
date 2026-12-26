@@ -85,6 +85,7 @@ data:
     - publish-github-action-major-tag.yml
     - publish-ghcr.yml
     - publish-devcontainer-feature.yml
+    - publish-linux-packages.yml
 
 interview:
   - message: >-
@@ -105,11 +106,11 @@ interview:
     type: multiselect
     prompt: Where do people get what this repository releases?
     description: >-
-      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, github-action-major-tag for a floating major version tag of the Action at this repository's root, ghcr for a container image on GitHub Container Registry (ghcr.io), and devcontainer-feature for a Dev Container Feature on ghcr.io. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets. Every completed release has a published GitHub Release with its notes.
+      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, github-action-major-tag for a floating major version tag of the Action at this repository's root, ghcr for a container image on GitHub Container Registry (ghcr.io), devcontainer-feature for a Dev Container Feature on ghcr.io, and linux-packages for packages on APT and RPM repositories and the AUR. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets. Every completed release has a published GitHub Release with its notes.
     # In chain order. A target can follow only targets before it: the GitHub
     # Release, which follows nothing, and for the GHCR targets npm too, so no
     # target follows itself.
-    options: [github-release, crates-io, npm, homebrew, github-action-major-tag, ghcr, devcontainer-feature]
+    options: [github-release, crates-io, npm, homebrew, github-action-major-tag, ghcr, devcontainer-feature, linux-packages]
     default: []
 
   - id: keep_staged_files
@@ -635,13 +636,116 @@ interview:
         label: The Homebrew formula installs an npm package of this release. Have the formula download the program from the GitHub Release when the npm packages carry the release's programs.
         when: "'homebrew' in targets and homebrew_installs_npm and npm_from_builds"
 
+  - group: linux_package_publishing
+    when: "'linux-packages' in targets"
+    nodes:
+      - flow: stop
+        label: Linux packages need the GitHub Release target. Start the interview again and choose github-release as well.
+        when: "'github-release' not in targets"
+      - id: linux_packages
+        type: text
+        prompt: Name a Linux package and the command that tests it (empty to finish)
+        description: >-
+          One line per package, for example toha toha --version. Use the package name from its metadata. The command runs as root with PACKAGE and VERSION set.
+        required: true
+        loop:
+          min: 1
+        validate:
+          regex: &linux-package-command '^[A-Za-z0-9][A-Za-z0-9+._-]{0,127} +\S[^\r\n]*$'
+      - id: linux_package_names
+        computed: linux_packages | map('split', ' ') | map('first') | list
+      - flow: stop
+        label: A Linux package is named more than once. Start the interview again and name each package once.
+        when: linux_package_names | unique | list | length != linux_package_names | length
+      - id: linux_packages_architectures
+        type: multiselect
+        prompt: Which architectures do the Linux packages support?
+        options: [amd64, arm64]
+        default: [amd64, arm64]
+        required: true
+      - id: linux_packages_apt_source
+        type: text
+        prompt: What is the APT source for the .deb packages? (empty for none)
+        description: >-
+          Give its HTTPS URL, suite and component, for example https://repo.wyrd.foo/apt stable main.
+        validate:
+          regex: '^(?:https://\S{1,504} \S+ \S+)?$'
+      - id: linux_packages_apt_key
+        type: text
+        prompt: What is the URL of the APT repository's public key?
+        description: >-
+          For example https://repo.wyrd.foo/pubkey.asc.
+        when: linux_packages_apt_source
+        validate:
+          regex: &linux-repository-url '^(?:https://\S{1,504})?$'
+      - flow: stop
+        label: The APT source needs the URL of its public key. Start the interview again and give linux_packages_apt_key.
+        when: linux_packages_apt_source and not linux_packages_apt_key
+      - id: linux_packages_rpm_repository
+        type: text
+        prompt: What is the URL of the .repo file for the .rpm packages? (empty for none)
+        description: >-
+          For example https://repo.wyrd.foo/wyrd.repo.
+        validate:
+          regex: *linux-repository-url
+      - flow: stop
+        label: Linux packages need an APT or RPM repository. Start the interview again and give at least one.
+        when: not linux_packages_apt_source and not linux_packages_rpm_repository
+      - id: linux_packages_aur
+        type: text
+        prompt: Name an AUR package and the command that tests it (empty to finish)
+        description: >-
+          One line per AUR package the publisher updates, for example toha-bin toha --version.
+        default: []
+        loop:
+          min: 0
+        validate:
+          regex: *linux-package-command
+      - id: linux_aur_names
+        computed: linux_packages_aur | map('split', ' ') | map('first') | list
+      - flow: stop
+        label: An AUR package is named more than once. Start the interview again and name each package once.
+        when: linux_aur_names | unique | list | length != linux_aur_names | length
+      - id: linux_packages_submit_recipe
+        type: text
+        prompt: Which action submits the Linux packages?
+        description: >-
+          Name a composite action in this repository, as ./ or ./ and its folder, or in another repository, as owner/repository@ref or owner/repository/folder@ref. It takes version, release, files-directory, consumer-path and dry-run.
+        required: true
+        validate:
+          regex: *action-reference
+      - id: linux_packages_secrets
+        type: text
+        prompt: Which secrets does the Linux package submit action read? (empty for none)
+        description: >-
+          Give a comma-separated list of repository or organization secret names. The publishing call receives them as environment variables under those names.
+        validate:
+          regex: '^(?:[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
+      - id: linux_submit_secrets
+        computed: linux_packages_secrets | default('', true) | upper | split(',') | reject('eq', '') | list
+      - flow: stop
+        label: A Linux package submit secret is named more than once, in any case. Start the interview again and name each secret once.
+        when: linux_submit_secrets | unique | list | length != linux_submit_secrets | length
+      - flow: stop
+        label: A Linux package submit secret starts with GITHUB_, which GitHub reserves. Start the interview again and name the repository or organization secrets the action reads.
+        when: linux_submit_secrets | select('startingwith', 'GITHUB_') | list | length > 0
+      - id: linux_apt_source
+        computed: linux_packages_apt_source | split(' ') if linux_packages_apt_source else []
+      - id: linux_packages_target
+        computed: >-
+          {"kind": "linux-packages", "release_unit": github_release_unit, "follows": ["github-release"], "consumer_path": {
+            "packages": linux_package_names, "architectures": linux_packages_architectures,
+            "apt": {"url": linux_apt_source[0], "suite": linux_apt_source[1], "component": linux_apt_source[2], "key": linux_packages_apt_key} if linux_apt_source else none,
+            "rpm": {"repository_file": linux_packages_rpm_repository} if linux_packages_rpm_repository else none,
+            "aur": {"packages": linux_aur_names} if linux_aur_names else none}}
+
   # The plan's publish targets, in chain order.
   - id: plan_target_settings
     computed: >-
-      {"github-release": github_release_target, "crates-io": crates_io_target, "homebrew": homebrew_target, "github-action-major-tag": github_action_target, "ghcr": ghcr_target, "devcontainer-feature": devcontainer_feature_target}
+      {"github-release": github_release_target, "crates-io": crates_io_target, "homebrew": homebrew_target, "github-action-major-tag": github_action_target, "ghcr": ghcr_target, "devcontainer-feature": devcontainer_feature_target, "linux-packages": linux_packages_target}
   - id: plan_targets
     computed: >-
-      (['github-release', 'crates-io'] | select('in', targets) | list) + (npm_target_names if 'npm' in targets else []) + (['homebrew', 'github-action-major-tag', 'ghcr', 'devcontainer-feature'] | select('in', targets) | list)
+      (['github-release', 'crates-io'] | select('in', targets) | list) + (npm_target_names if 'npm' in targets else []) + (['homebrew', 'github-action-major-tag', 'ghcr', 'devcontainer-feature', 'linux-packages'] | select('in', targets) | list)
 
   # Whether build.yml packs the npm packages before the builds of the targets
   # that follow npm, and hands those builds the tarballs.
@@ -748,11 +852,11 @@ interview:
       regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
   - flow: stop
-    label: The release chain allows at most 39 release hooks with a Worker. The deploy workflow uses one of GitHub's 50 reusable workflow slots.
-    when: cloudflare_worker and hooks | length > 39
+    label: The release chain allows at most 38 release hooks with a Worker. The deploy workflow uses one of GitHub's 50 reusable workflow slots.
+    when: cloudflare_worker and hooks | length > 38
   - flow: stop
-    label: The release chain allows at most 40 release hooks without a Worker. Build, smoke, seven publishers and announcement reserve ten of GitHub's 50 reusable workflow slots.
-    when: hooks | length > 40
+    label: The release chain allows at most 39 release hooks without a Worker. Build, smoke, eight publishers and announcement reserve eleven of GitHub's 50 reusable workflow slots.
+    when: hooks | length > 39
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
   - id: hook_workflows
