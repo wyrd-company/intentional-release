@@ -5,4 +5,4 @@ relationships:
     - release-workflow-templates
 title: Deployment environment
 description: >-
-  One named destination in the order a deploy target visits. The name selects both the GitHub environment that supplies its credentials and the Wrangler environment that identifies its Worker and bindings.
+  One named destination in the order a deploy target visits. For `cloudflare-worker`, the name selects both the GitHub environment that supplies its credentials and the Wrangler environment that identifies its Worker and bindings. For `github-pages`, the single destination is `github-pages`, matching the GitHub Pages environment.

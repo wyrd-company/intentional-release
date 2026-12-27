@@ -1,0 +1,35 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Gate infrastructure changes with a per-environment custom ref
+relationships:
+  contextualizes:
+    - release-workflow-templates
+    - repository-trust
+    - gate
+description: >-
+  An application repository that declares its own infrastructure under `infra/` can merge infrastructure changes alongside application changes. Deploying the application before those infrastructure changes apply fails at runtime or binds the wrong cloud resources. The release chain needs a generic, credential-free mechanism to stall a deployment to an environment while `infra/` has unapplied changes for that environment, without embedding any cloud provider, state backend, or Terraform runner inside the public `release-chain` template.
+considered-options:
+  1: >-
+    Record the applied `infra/` commit and Git tree SHA in a per-environment custom ref (`refs/intentional-release/infra/<environment>`) after infrastructure applies, and run an inline credential-free `infra-gate-<environment>` job immediately before `deploy-<environment>` that checks the ref against the release commit's `infra/` tree and fails cleanly when unapplied changes remain.
+  2: >-
+    Read a GitHub commit status or check run on the tagged release commit to determine whether Terraform succeeded for each environment.
+  3: >-
+    Run `terraform plan -detailed-exitcode` directly inside `release.yml` and `promote.yml` using cloud credentials before each deployment job.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    The `infra/` Git tree SHA is invariant across version commits and application-only releases, so comparing `refs/intentional-release/infra/<environment>` against `<release_sha>:<infra_path>` passes in seconds with only `contents: read` whenever `infra/` did not change, and stalls before entering deployment credentials whenever it did. Unlike a commit status or check run tied to one commit SHA, the custom ref carries forward across later application-only commits without re-running Terraform, works identically for CI-applied and locally attended operator applies, sits outside branch protection rulesets like the chain's existing custom refs, spends zero runner minutes while stalled, and keeps Terraform state credentials completely out of `release.yml` and `promote.yml`.
+expected-outcomes:
+  positive:
+    - >-
+      The release chain stays cloud-agnostic and IaC-agnostic: Terraform, OpenTofu, Pulumi, or any other tool integrates by writing one Git custom ref after apply succeeds.
+    - >-
+      Application-only releases pass the gate with zero cloud API calls and zero Terraform runner time.
+    - >-
+      A zero-diff `terraform plan -detailed-exitcode` (exit code 0) for an environment whose resources were unaffected by an `infra/` edit can safely advance that environment's ref without an apply.
+    - >-
+      Stalling holds `intentional-release/in-flight` with zero active runners, enforces write-then-read mutual exclusion across release selection (including the release-PR merge-to-tag interval) and the full apply-to-record window via `refs/intentional-release/infra-applying/<environment>` (`begin-apply.sh`, pre-apply `check-in-flight.sh`, unambiguous `apply-started`/`applied` handoff to `record-applied.sh`, and post-approval pre-mutate `check-applied.sh`), wakes deferred work from `end.sh`/`abandon.yml` via optional `infra_workflow`, and resumes race-safely via claim-anchored `resume-stalled.sh` while preserving the exact staged build artifacts and SHA-256 digests.
+  negative:
+    - >-
+      The gate trusts the recorded ref rather than running a live cloud drift check at deploy time; an out-of-band manual change in the cloud is caught by scheduled drift plans in the repository's own infrastructure workflow rather than by `release.yml`.
+    - >-
+      An infrastructure workflow or operator running an attended apply must execute the chain's `record-applied` helper (or push the ref) to unblock a stalled release, and relies on GitHub retaining custom refs across releases (`custom-refs-persist-across-releases`).

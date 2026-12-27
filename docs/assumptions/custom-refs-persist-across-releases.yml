@@ -1,0 +1,14 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - custom-refs-hold-the-standalone-records
+description: >-
+  GitHub retains custom refs under `refs/intentional-release/infra/<environment>` pointing to parentless empty-tree commits indefinitely across releases without pruning or garbage-collecting them.
+end-descendant-type: spike
+evidence:
+  - >-
+    The prior custom-ref experiment recorded in `custom-refs-hold-the-standalone-records` left `refs/intentional-release/persist/49509948527` in `mmenm/rerun-spike` and verified it was still readable ~13 hours later, explicitly leaving indefinite multi-week retention unverified because short-lived claim and cut records are deleted within one release.
+  - >-
+    Unlike claim and cut records, `refs/intentional-release/infra/<environment>` must persist indefinitely between releases so application-only releases pass without re-running Terraform; a missing ref stalls the next release until restored via a zero-diff plan or `record-applied.sh`. Long-lived retention (re-reading the ref after at least 30 days on a live GitHub repository) remains to be verified and recorded.
