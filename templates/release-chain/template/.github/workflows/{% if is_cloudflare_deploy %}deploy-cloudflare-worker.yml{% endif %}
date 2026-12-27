@@ -64,7 +64,13 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{%- if has_infra_gate %}
+          sparse-checkout: |
+            .github/intentional/wrangler
+            .github/actions/intentional-release
+{%- else %}
           sparse-checkout: .github/intentional/wrangler
+{%- endif %}
       - uses: actions/setup-node@{{ actions["setup-node"] }}
         with:
           node-version: {{ node_version | tojson }}
@@ -80,7 +86,14 @@ jobs:
         env:
           ENVIRONMENT: ${{ inputs.environment }}
           STAGED: ${{ inputs.staged }}
-        run: node .github/intentional/wrangler/check.mjs extract
+        run: node .github/intentional/wrangler/check.mjs extract{% endraw %}
+{%- if has_infra_gate %}
+      - name: Re-check applied infrastructure before deploying
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: ${{ inputs.environment }}{% endraw %}
+        run: bash .github/actions/intentional-release/infra/check-applied.sh "$ENVIRONMENT" {{ infra_path | tojson }}
+{%- endif %}{% raw %}
       - id: deploy
         name: Deploy and check the active Worker version
         working-directory: ${{ steps.check.outputs.directory }}

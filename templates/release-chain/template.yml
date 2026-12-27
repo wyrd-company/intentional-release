@@ -888,6 +888,41 @@ interview:
   - id: has_smoke
     computed: "(targets | length > 0) or (is_github_pages_deploy and (github_pages_smoke | default('', true) != ''))"
 
+  - group: infrastructure_gate
+    when: has_deploy
+    nodes:
+      - id: infra_gate
+        type: confirm
+        prompt: Gate deployments on infrastructure changes in a directory such as infra/?
+        description: >-
+          When enabled, each environment's deployment stalls in a credential-free infra-gate-<environment> job until refs/intentional-release/infra/<environment> matches the release commit's infrastructure tree and no apply lease is active.
+        default: false
+      - id: infra_path
+        type: text
+        prompt: Which directory holds the deployment infrastructure configuration, relative to the repository root?
+        description: >-
+          The repository-relative directory whose Git tree SHA is compared per environment, such as infra.
+        default: infra
+        required: true
+        when: infra_gate
+        validate:
+          regex: '^(?:[^/\\\x00-\x1f]+/)*[^/\\\x00-\x1f]+$'
+      - flow: stop
+        label: Use a repository-relative infrastructure path without leading/trailing slashes, dot or parent components, or a drive letter.
+        when: >-
+          infra_gate and ('.' in infra_path | split('/') or '..' in infra_path | split('/') or ':' in infra_path | split('/') | first)
+      - id: infra_workflow
+        type: text
+        prompt: Which workflow file under .github/workflows/ applies infrastructure changes? (empty for none)
+        description: >-
+          Optional workflow filename such as terraform.yml. When set, end.sh and abandon.yml dispatch it on the default branch after clearing intentional-release/in-flight whenever the default branch's infrastructure tree differs from any environment's applied ref.
+        default: ""
+        when: infra_gate
+        validate:
+          regex: '^(?:[A-Za-z0-9._-]+\.ya?ml)?$'
+  - id: has_infra_gate
+    computed: "has_deploy and (infra_gate | default(false))"
+
   - id: announce
     type: confirm
     prompt: Announce each release once every target serves it?
@@ -976,6 +1011,10 @@ interview:
     label: A release hook names a workflow the template writes. Start the interview again and name the repository's own workflow.
     # Reserve rehearsal and deploy workflow names only when rendered.
     when: hook_workflows | select('in', chain_workflows + (['deploy-cloudflare-worker.yml'] if is_cloudflare_deploy else []) + (['deploy-github-pages.yml'] if is_github_pages_deploy else []) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else [])) | list | length > 0
+  - flow: stop
+    label: The infrastructure workflow collides with a workflow the template writes. Start the interview again and name the repository's own infrastructure workflow.
+    when: >-
+      has_infra_gate and (infra_workflow | default('', true)) in (chain_workflows + (['deploy-cloudflare-worker.yml'] if is_cloudflare_deploy else []) + (['deploy-github-pages.yml'] if is_github_pages_deploy else []) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else []))
 
   - id: ci_workflow
     type: text
@@ -1063,6 +1102,9 @@ messages:
     - Retire competing deployment workflows (including runtime vars.DEPLOY_TARGET switches). Enable GitHub Pages under Settings, Pages with Source set to GitHub Actions for {{ github_pages_unit }}.
     - Add {{ github_pages_build }} to build the static site with inputs tag and output-directory.{% if github_pages_smoke %} Add {{ github_pages_smoke }} to smoke test the extracted archive locally with inputs tag and site-directory.{% endif %}{% if github_pages_verify %} Add {{ github_pages_verify }} to check the live site with inputs tag and page-url after the built-in HTTP 2xx check.{% endif %} Retain run artifacts for retries.
     - Update the github-pages environment's deployment branch and tag policy under Settings, Environments to allow all release dispatch tags (including other units' tags).{% if not approval or approval_path == 'service' %} Leave github-pages without required reviewers.{% endif %}
+    {%- endif %}
+    {%- if has_infra_gate %}
+    - Coordinate every CI and attended local infrastructure apply for {{ infra_path }} with .github/actions/intentional-release/infra/begin-apply.sh, check-in-flight.sh, record-applied.sh (--mode=applied, --mode=zero-diff, --mode=release-lease, or --mode=mark-failed), and resume-stalled.sh <environment>.{% if infra_workflow %} After a release ends or is abandoned, end.sh and abandon.yml automatically dispatch {{ infra_workflow }} on the default branch when {{ infra_path }} differs from any environment's refs/intentional-release/infra/<environment>.{% endif %}
     {%- endif %}
     - If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.{% if is_cloudflare_deploy %} Renovate must also ignore .github/intentional/wrangler/ so the template can update Wrangler and its parsers together.{% endif %}{% if 'linux-packages' in targets %} Renovate must also leave .github/actions/intentional-release/linux-packages/ alone, so the package tests keep running on the current Arch Linux, Debian and Fedora.{% endif %}{% if is_cloudflare_deploy or 'linux-packages' in targets %} Extending .github/intentional/renovate does this automatically.{% endif %}
     {%- if 'github-release' in targets %}

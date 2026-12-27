@@ -53,11 +53,24 @@ jobs:
       name: github-pages
       url: {% raw %}${{ steps.deploy.outputs.page_url }}{% endraw %}
     permissions:
+{%- if has_infra_gate %}
+      contents: read
+{%- endif %}
       pages: write
       id-token: write
     outputs:{% raw %}
       page-url: ${{ steps.deploy.outputs.page_url }}{% endraw %}
     steps:
+{%- if has_infra_gate %}
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - name: Re-check applied infrastructure before deploying
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: bash .github/actions/intentional-release/infra/check-applied.sh "github-pages" {{ infra_path | tojson }}
+{%- endif %}
       - id: deploy
         name: Deploy GitHub Pages artifact
         uses: actions/deploy-pages@{{ actions["deploy-pages"] }}
