@@ -84,18 +84,40 @@ function formatStagedFilesSection(stagedJson: string): string[] {
   return lines;
 }
 
-function formatReleaseNotesSection(notes: string): string[] {
+const RELEASE_NOTES_TRUNCATION_SUFFIX =
+  "\n\n... (truncated; open the draft release for the full notes)";
+const MIN_INLINE_RELEASE_NOTES_CHARS = 80;
+
+function formatReleaseNotesSection(
+  notes: string,
+  maxSectionChars: number,
+): string[] {
   const trimmed = notes.trim();
   if (!trimmed) return [];
-  const bounded =
-    trimmed.length <= MAX_RELEASE_NOTES_CHARS
-      ? trimmed
-      : `${trimmed.slice(0, MAX_RELEASE_NOTES_CHARS).trimEnd()}\n\n... (truncated; open the draft release for the full notes)`;
+  const cap = Math.min(MAX_RELEASE_NOTES_CHARS, maxSectionChars);
+  // Reserve room for "### Release notes\n" + opening/closing fences + newlines.
   const longestBackticks = Math.max(
     2,
-    ...(bounded.match(/`+/g) ?? []).map((run) => run.length),
+    ...(trimmed.match(/`+/g) ?? []).map((run) => run.length),
   );
   const fence = "`".repeat(longestBackticks + 1);
+  const wrapperLength =
+    "### Release notes".length +
+    1 +
+    fence.length +
+    "markdown".length +
+    1 +
+    1 +
+    fence.length;
+  const bodyBudget = cap - wrapperLength;
+  if (bodyBudget < MIN_INLINE_RELEASE_NOTES_CHARS) return [];
+
+  let bounded = trimmed;
+  if (trimmed.length > bodyBudget) {
+    const sliceBudget = bodyBudget - RELEASE_NOTES_TRUNCATION_SUFFIX.length;
+    if (sliceBudget < MIN_INLINE_RELEASE_NOTES_CHARS) return [];
+    bounded = `${trimmed.slice(0, sliceBudget).trimEnd()}${RELEASE_NOTES_TRUNCATION_SUFFIX}`;
+  }
   return ["### Release notes", `${fence}markdown`, bounded, fence];
 }
 
@@ -158,9 +180,20 @@ export function buildCheckRunPayload(
         `- Pending environment: ${production}`,
       ];
     }
-    const releaseNotesSection = approval.releaseNotes
-      ? formatReleaseNotesSection(approval.releaseNotes)
-      : [];
+    const stagedSection = formatStagedFilesSection(approval.stagedJson);
+    const coreTextLength = [
+      ...baseDetails,
+      ...deploymentDetails,
+      "",
+      ...stagedSection,
+    ].join("\n").length;
+    // Budget inline release notes strictly against the space left after the
+    // build details, deployment details, and complete staged-file list.
+    const notesSectionBudget = MAX_CHECK_TEXT_CHARS - coreTextLength - 2;
+    const releaseNotesSection =
+      approval.releaseNotes && notesSectionBudget > 0
+        ? formatReleaseNotesSection(approval.releaseNotes, notesSectionBudget)
+        : [];
     const reviewItems = safeDraftUrl
       ? releaseNotesSection.length > 0
         ? `[build run ${approval.buildRunId}](${buildRunUrl}), the [draft release](${safeDraftUrl}), and the release notes and staged files below`
@@ -184,7 +217,7 @@ export function buildCheckRunPayload(
               ? ["", ...releaseNotesSection]
               : []),
             "",
-            ...formatStagedFilesSection(approval.stagedJson),
+            ...stagedSection,
           ].join("\n"),
         ),
       },

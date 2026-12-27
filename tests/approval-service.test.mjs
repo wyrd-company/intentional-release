@@ -1553,6 +1553,34 @@ describe("check run payloads and GitHub App JWT signing", () => {
     });
     assert.doesNotMatch(foreignDraft.output.summary, /evil\.example/);
     assert.doesNotMatch(foreignDraft.output.text, /evil\.example/);
+
+    // Release notes are budgeted against remaining space so a large staged-file
+    // list (e.g. 371 files) is never truncated by inline release notes.
+    const manyFiles = Array.from({ length: 371 }, (_, index) => ({
+      name: `artifact-${String(index).padStart(3, "0")}.tar.gz`,
+      sha256: "a".repeat(64),
+    }));
+    const manyFilesCheck = buildCheckRunPayload(metadata.full_name, {
+      ...base,
+      stagedJson: canonicalJson({
+        targets: { "github-release": { files: manyFiles } },
+      }),
+      draftReleaseUrl: draftUrl,
+      releaseNotes: "### Changes\n\n- Detailed release notes.\n".repeat(300),
+    });
+    assert.ok(manyFilesCheck.output.text.length <= 65_000);
+    assert.doesNotMatch(
+      manyFilesCheck.output.text,
+      /Output truncated to fit GitHub's check run size limit/,
+    );
+    assert.match(manyFilesCheck.output.text, /artifact&#45;000&#46;tar&#46;gz/);
+    assert.match(manyFilesCheck.output.text, /artifact&#45;370&#46;tar&#46;gz/);
+    assert.match(
+      manyFilesCheck.output.summary,
+      new RegExp(
+        `\\[draft release\\]\\(${draftUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`,
+      ),
+    );
   });
 
   test("builds concise approval-wait notifications and classifies webhook responses", async () => {
