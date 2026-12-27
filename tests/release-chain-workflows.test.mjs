@@ -897,7 +897,7 @@ esac
           `      - name: Set up Cargo {{ cargo_version }}\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ cargo_version | tojson }}\n      - name: Package the crates\n        # The pinned Cargo packages them, as publish-crates-io.yml does, so\n        # the crate crates.io records can match the staged one.\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        env:\n          CARGO_VERSION: {{ cargo_version | tojson }}`,
         ],
         [
-          "template/.github/workflows/{% if targets %}smoke.yml{% endif %}",
+          "template/.github/workflows/{% if has_smoke %}smoke.yml{% endif %}",
           `      - id: rust-toolchain\n        name: Set up Cargo\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}\n      - name: Build and test the packages from their extracted crates\n        env:{% raw %}\n          CARGO_VERSION: \${{ steps.rust-toolchain.outputs.name }}`,
           `      - uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ cargo_version | tojson }}\n      - name: Build and test the packages from their extracted crates\n        env:\n          CARGO_VERSION: {{ cargo_version | tojson }}{% raw %}`,
         ],
