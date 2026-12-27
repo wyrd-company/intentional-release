@@ -96,10 +96,36 @@ jobs:
           sparse-checkout: |
             .github/actions/intentional-release
             .github/intentional
-      - name: Set up .NET SDK
+{%- if nuget_dotnet_version %}
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK
         uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
         with:
-          dotnet-version: {{ (nuget_dotnet_version if nuget_dotnet_version else dotnet_version) | tojson }}
+          dotnet-version: {{ nuget_dotnet_version | tojson }}
+      - name: Verify and activate configured .NET SDK
+        env:
+          NUGET_DOTNET_VERSION: {{ nuget_dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
+{%- else %}
+      - name: Set up .NET SDK from global.json
+        if: hashFiles('global.json') != ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          global-json-file: global.json
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK
+        if: hashFiles('global.json') == ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          dotnet-version: {{ dotnet_version | tojson }}
+      - name: Activate template .NET SDK
+        if: hashFiles('global.json') == ''
+        env:
+          NUGET_DOTNET_VERSION: {{ dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
+{%- endif %}
       - name: Download the staged NuGet packages
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:{% raw %}
@@ -147,10 +173,36 @@ jobs:
           sparse-checkout: |
             .github/actions/intentional-release
             .github/intentional
-      - name: Set up .NET SDK
+{%- if nuget_dotnet_version %}
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK
         uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
         with:
-          dotnet-version: {{ (nuget_dotnet_version if nuget_dotnet_version else dotnet_version) | tojson }}
+          dotnet-version: {{ nuget_dotnet_version | tojson }}
+      - name: Verify and activate configured .NET SDK
+        env:
+          NUGET_DOTNET_VERSION: {{ nuget_dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
+{%- else %}
+      - name: Set up .NET SDK from global.json
+        if: hashFiles('global.json') != ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          global-json-file: global.json
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK
+        if: hashFiles('global.json') == ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          dotnet-version: {{ dotnet_version | tojson }}
+      - name: Activate template .NET SDK
+        if: hashFiles('global.json') == ''
+        env:
+          NUGET_DOTNET_VERSION: {{ dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
+{%- endif %}
       - name: Download the staged NuGet packages
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:{% raw %}

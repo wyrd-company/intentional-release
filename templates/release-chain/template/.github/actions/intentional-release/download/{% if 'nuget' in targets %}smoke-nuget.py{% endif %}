@@ -289,44 +289,107 @@ def verify_snupkgs(staged_dir: Path) -> None:
         print(f"Verified symbol package {snupkg.name} entries match {nupkg.name} assemblies.")
 
 
+def sdk_version_sort_key(version: str) -> tuple[int, int, int, int, str]:
+    core, *pre = version.strip().split("-", 1)
+    parts = core.split(".")
+    nums = [int(p) if p.isdigit() else 0 for p in parts[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    is_stable = 1 if not pre else 0
+    return (nums[0], nums[1], nums[2], is_stable, pre[0] if pre else "")
+
+
+def parse_installed_sdks(dotnet: str, cwd: Path) -> list[str]:
+    res = subprocess.run(
+        [dotnet, "--list-sdks"],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return []
+    versions: list[str] = []
+    for line in res.stdout.splitlines():
+        match = re.match(r"^\s*(\S+)\s+\[.+\]\s*$", line)
+        if match:
+            versions.append(match.group(1))
+    return versions
+
+
 def resolve_smoke_sdk(dotnet: str, repo_root: Path, consumer_dir: Path, selector: str) -> str:
     has_global = (repo_root / "global.json").is_file()
+    if has_global:
+        res = subprocess.run(
+            [dotnet, "--version"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout).strip().splitlines()
+            summary = detail[0] if detail else f"exit {res.returncode}"
+            if selector:
+                fail(
+                    f"Repository global.json conflicts with configured nuget_dotnet_version {selector!r} "
+                    f"(dotnet --version failed in {repo_root} with exit {res.returncode}: {summary}). "
+                    "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
+                )
+            fail(
+                f"Repository global.json prevented dotnet --version from running in {repo_root} "
+                f"(exit {res.returncode}: {summary})."
+            )
+        sdk_version = res.stdout.strip()
+        if selector and not sdk_matches_selector(sdk_version, selector):
+            fail(
+                f"Repository global.json selected .NET SDK {sdk_version!r}, which conflicts with "
+                f"configured nuget_dotnet_version {selector!r}. "
+                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
+            )
+        shutil.copy2(repo_root / "global.json", consumer_dir / "global.json")
+        return sdk_version
+
+    if selector:
+        installed = parse_installed_sdks(dotnet, consumer_dir)
+        if installed:
+            matching = [v for v in installed if sdk_matches_selector(v, selector)]
+            if not matching:
+                fail(
+                    f"No installed .NET SDK matches configured nuget_dotnet_version {selector!r} "
+                    f"(installed SDKs: {', '.join(installed)})."
+                )
+            preferred = os.environ.get("SETUP_DOTNET_VERSION", "").strip()
+            chosen = preferred if preferred in matching else max(matching, key=sdk_version_sort_key)
+            (consumer_dir / "global.json").write_text(
+                json.dumps({"sdk": {"version": chosen, "rollForward": "disable"}}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [dotnet, "--version"],
+                cwd=str(consumer_dir),
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout).strip().splitlines()
+                summary = detail[0] if detail else f"exit {res.returncode}"
+                fail(f"dotnet --version failed for selected SDK {chosen!r} (exit {res.returncode}: {summary}).")
+            return res.stdout.strip()
+
     res = subprocess.run(
         [dotnet, "--version"],
-        cwd=str(repo_root),
+        cwd=str(consumer_dir),
         capture_output=True,
         text=True,
     )
     if res.returncode != 0:
         detail = (res.stderr or res.stdout).strip().splitlines()
         summary = detail[0] if detail else f"exit {res.returncode}"
-        if selector and has_global:
-            fail(
-                f"Repository global.json conflicts with configured nuget_dotnet_version {selector!r} "
-                f"(dotnet --version failed in {repo_root} with exit {res.returncode}: {summary}). "
-                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
-            )
-        if has_global:
-            fail(
-                f"Repository global.json prevented dotnet --version from running in {repo_root} "
-                f"(exit {res.returncode}: {summary})."
-            )
         fail(f"dotnet --version failed (exit {res.returncode}: {summary}).")
-
     sdk_version = res.stdout.strip()
     if selector and not sdk_matches_selector(sdk_version, selector):
-        if has_global:
-            fail(
-                f"Repository global.json selected .NET SDK {sdk_version!r}, which conflicts with "
-                f"configured nuget_dotnet_version {selector!r}. "
-                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
-            )
         fail(
             f"Active .NET SDK {sdk_version!r} does not match configured nuget_dotnet_version {selector!r}."
         )
-
-    if has_global:
-        shutil.copy2(repo_root / "global.json", consumer_dir / "global.json")
     return sdk_version
 
 

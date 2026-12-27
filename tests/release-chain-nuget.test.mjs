@@ -171,6 +171,26 @@ describe("NuGet release-chain template", () => {
       join(rendered.target, ".github/workflows/publish-nuget.yml"),
     );
     assert.equal(publishWf.jobs.publish.environment, undefined);
+    for (const jobName of ["publish", "served"]) {
+      const steps = publishWf.jobs[jobName].steps;
+      assert.ok(
+        steps.some(
+          (s) =>
+            s.uses?.startsWith("actions/setup-dotnet@") &&
+            s.with?.["global-json-file"] === "global.json" &&
+            s.if?.includes("hashFiles('global.json') != ''"),
+        ),
+        `publish-nuget.yml ${jobName} honors root global.json when nuget_dotnet_version is empty`,
+      );
+      assert.ok(
+        steps.some(
+          (s) =>
+            s.run?.includes("builds/nuget.py check-sdk") &&
+            s.if?.includes("hashFiles('global.json') == ''"),
+        ),
+        `publish-nuget.yml ${jobName} activates default SDK when global.json is absent`,
+      );
+    }
     const loginStep = publishWf.jobs.publish.steps.find((s) =>
       s.uses?.startsWith("NuGet/login@"),
     );
@@ -216,6 +236,14 @@ describe("NuGet release-chain template", () => {
       join(envRendered.target, ".github/workflows/publish-nuget.yml"),
     );
     assert.equal(publishWf.jobs.publish.environment, "production");
+    for (const jobName of ["publish", "served"]) {
+      assert.ok(
+        publishWf.jobs[jobName].steps.some((s) =>
+          s.run?.includes("builds/nuget.py check-sdk"),
+        ),
+        `publish-nuget.yml ${jobName} verifies and activates explicit nuget_dotnet_version`,
+      );
+    }
 
     const buildWf = readYaml(
       join(envRendered.target, ".github/workflows/build.yml"),
@@ -669,6 +697,124 @@ exit 0
     assert.match(
       smokeFail155.stdout,
       /global\.json conflicts with configured nuget_dotnet_version/,
+    );
+
+    // Multi-SDK fixture (8.0.100 and 10.0.100 installed, no global.json):
+    // default CLI picks highest (10.0.100), while explicit 8.0.x activates 8.0.100 in both helpers.
+    const multiRoot = join(sdkWork, "multi-dotnet");
+    mkdirSync(join(multiRoot, "sdk", "8.0.100"), { recursive: true });
+    mkdirSync(join(multiRoot, "sdk", "10.0.100"), { recursive: true });
+    mkdirSync(join(multiRoot, "host"), { recursive: true });
+    mkdirSync(join(multiRoot, "shared"), { recursive: true });
+    const multiDotnet = join(multiRoot, "dotnet");
+    writeFileSync(
+      multiDotnet,
+      `#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+root = Path(__file__).resolve().parent
+sdks = sorted(p.name for p in (root / "sdk").iterdir() if p.is_dir())
+if len(sys.argv) >= 2 and sys.argv[1] == "--list-sdks":
+    for v in sdks:
+        print(f"{v} [{root / 'sdk'}]")
+    sys.exit(0)
+if len(sys.argv) >= 2 and sys.argv[1] == "--version":
+    cur = Path.cwd()
+    pinned = None
+    for d in (cur, *cur.parents):
+        g = d / "global.json"
+        if g.is_file():
+            pinned = json.loads(g.read_text()).get("sdk", {}).get("version")
+            break
+    if pinned:
+        if pinned not in sdks:
+            print(f"global.json requested {pinned}", file=sys.stderr)
+            sys.exit(155)
+        print(pinned)
+        sys.exit(0)
+    def key(v): return tuple(int(x) for x in v.split(".")[:3])
+    print(max(sdks, key=key))
+    sys.exit(0)
+sys.exit(0)
+`,
+      { mode: 0o755 },
+    );
+
+    const cleanRepo = join(sdkWork, "clean-repo");
+    mkdirSync(cleanRepo);
+    assert.equal(
+      run(multiDotnet, ["--version"], { cwd: cleanRepo }).stdout.trim(),
+      "10.0.100",
+    );
+
+    const overlayDir = join(sdkWork, "overlay-sdk");
+    const ghEnv = join(sdkWork, "gh-env");
+    const ghPath = join(sdkWork, "gh-path");
+    writeFileSync(ghEnv, "");
+    writeFileSync(ghPath, "");
+    const checkMulti8 = run(
+      "python3",
+      [nugetBuild, "check-sdk", "8.0.x", cleanRepo, overlayDir],
+      {
+        env: {
+          ...process.env,
+          DOTNET_BIN: multiDotnet,
+          GITHUB_ENV: ghEnv,
+          GITHUB_PATH: ghPath,
+        },
+      },
+    );
+    assert.equal(
+      checkMulti8.status,
+      0,
+      checkMulti8.stdout + checkMulti8.stderr,
+    );
+    assert.match(checkMulti8.stdout, /activated \.NET SDK 8\.0\.100/);
+    assert.match(
+      readFileSync(ghEnv, "utf8"),
+      new RegExp(`DOTNET_ROOT=${overlayDir}`),
+    );
+    assert.match(readFileSync(ghPath, "utf8"), new RegExp(overlayDir));
+    assert.equal(
+      run(join(overlayDir, "dotnet"), ["--version"], {
+        cwd: cleanRepo,
+      }).stdout.trim(),
+      "8.0.100",
+    );
+
+    const smokeMulti8 = run(
+      "python3",
+      [
+        nugetSmoke,
+        "smoke",
+        sdkStaged,
+        "1.0.0",
+        '["Sample.Pkg"]',
+        cleanRepo,
+        join(sdkWork, "multi-smoke-work"),
+        "",
+        "8.0.x",
+      ],
+      { env: { ...process.env, DOTNET_BIN: multiDotnet } },
+    );
+    assert.equal(
+      smokeMulti8.status,
+      0,
+      smokeMulti8.stdout + smokeMulti8.stderr,
+    );
+    assert.match(smokeMulti8.stdout, /SDK 8\.0\.100/);
+    assert.match(smokeMulti8.stdout, /TargetFramework: net8\.0/);
+
+    // Incompatible committed global.json (8.0.100) still fails against 10.0.x on the multi-SDK fixture.
+    const conflictCheck = run(
+      "python3",
+      [nugetBuild, "check-sdk", "10.0.x", sdkRepo, overlayDir],
+      { env: { ...process.env, DOTNET_BIN: multiDotnet } },
+    );
+    assert.notEqual(conflictCheck.status, 0);
+    assert.match(
+      conflictCheck.stdout,
+      /global\.json selected \.NET SDK '8\.0\.100'/,
     );
   });
 

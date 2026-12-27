@@ -700,27 +700,36 @@ jobs:
 {%- endif %}
 {%- if 'nuget' in targets %}
 {%- if nuget_dotnet_version %}
-      - name: Set up .NET SDK for NuGet
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK for NuGet
         if: contains(fromJSON(env.TARGETS), 'nuget')
         uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
         with:
           dotnet-version: {{ nuget_dotnet_version | tojson }}
-      - name: Verify .NET SDK matches configured selector
+      - name: Verify and activate configured .NET SDK
         if: contains(fromJSON(env.TARGETS), 'nuget')
         env:
-          NUGET_DOTNET_VERSION: {{ nuget_dotnet_version | tojson }}
-        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD"
+          NUGET_DOTNET_VERSION: {{ nuget_dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
 {%- else %}
       - name: Set up .NET SDK from global.json for NuGet
         if: contains(fromJSON(env.TARGETS), 'nuget') && hashFiles('global.json') != ''
         uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
         with:
           global-json-file: global.json
-      - name: Set up .NET SDK for NuGet
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK for NuGet
         if: contains(fromJSON(env.TARGETS), 'nuget') && hashFiles('global.json') == ''
         uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
         with:
           dotnet-version: {{ dotnet_version | tojson }}
+      - name: Activate template .NET SDK for NuGet
+        if: contains(fromJSON(env.TARGETS), 'nuget') && hashFiles('global.json') == ''
+        env:
+          NUGET_DOTNET_VERSION: {{ dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
 {%- endif %}
 {%- if nuget_build_recipe %}
       - name: Create the NuGet build output directory

@@ -327,15 +327,140 @@ def sdk_matches_selector(resolved: str, selector: str) -> bool:
     return True
 
 
+def sdk_version_sort_key(version: str) -> tuple[int, int, int, int, str]:
+    core, *pre = version.strip().split("-", 1)
+    parts = core.split(".")
+    nums = [int(p) if p.isdigit() else 0 for p in parts[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    is_stable = 1 if not pre else 0
+    return (nums[0], nums[1], nums[2], is_stable, pre[0] if pre else "")
+
+
+def parse_installed_sdks(dotnet: str, cwd: Path) -> list[tuple[str, Path]]:
+    res = subprocess.run(
+        [dotnet, "--list-sdks"],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        return []
+    sdks: list[tuple[str, Path]] = []
+    for line in res.stdout.splitlines():
+        match = re.match(r"^\s*(\S+)\s+\[(.+)\]\s*$", line)
+        if match:
+            sdks.append((match.group(1), Path(match.group(2))))
+    return sdks
+
+
+def activate_sdk_overlay(
+    matched_version: str, sdk_base_dir: Path, overlay_dir: Path
+) -> None:
+    dotnet_root = sdk_base_dir.parent
+    dotnet_exe = dotnet_root / ("dotnet.exe" if os.name == "nt" else "dotnet")
+    if not dotnet_exe.is_file():
+        fail(
+            f"Could not find dotnet launcher at {dotnet_exe} while activating SDK {matched_version}."
+        )
+    if overlay_dir.exists():
+        shutil.rmtree(overlay_dir)
+    overlay_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(dotnet_exe, overlay_dir / dotnet_exe.name)
+    for entry in ("host", "shared", "packs", "templates", "sdk-manifests", "metadata"):
+        src = dotnet_root / entry
+        if src.exists():
+            os.symlink(src, overlay_dir / entry)
+    sdk_dir = overlay_dir / "sdk"
+    sdk_dir.mkdir()
+    os.symlink(sdk_base_dir / matched_version, sdk_dir / matched_version)
+
+    env = os.environ.copy()
+    env["DOTNET_ROOT"] = str(overlay_dir)
+    env["DOTNET_MULTILEVEL_LOOKUP"] = "0"
+    verify = subprocess.run(
+        [str(overlay_dir / dotnet_exe.name), "--version"],
+        cwd=str(overlay_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if verify.returncode != 0 or verify.stdout.strip() != matched_version:
+        fail(
+            f"Activated .NET SDK overlay at {overlay_dir} did not resolve to {matched_version!r} "
+            f"(exit {verify.returncode}, stdout={verify.stdout.strip()!r}, stderr={verify.stderr.strip()!r})."
+        )
+
+    github_env = os.environ.get("GITHUB_ENV")
+    if github_env:
+        with open(github_env, "a", encoding="utf-8") as fh:
+            fh.write(f"DOTNET_ROOT={overlay_dir}\n")
+            fh.write("DOTNET_MULTILEVEL_LOOKUP=0\n")
+    github_path = os.environ.get("GITHUB_PATH")
+    if github_path:
+        with open(github_path, "a", encoding="utf-8") as fh:
+            fh.write(f"{overlay_dir}\n")
+
+
 def cmd_check_sdk(args: list[str]) -> None:
-    if len(args) != 2:
-        fail("Usage: nuget.py check-sdk <selector> <repo-root>")
+    if len(args) not in (2, 3):
+        fail("Usage: nuget.py check-sdk <selector> <repo-root> [overlay-dir]")
     selector = args[0].strip()
     repo_root = Path(args[1])
+    overlay_dir = Path(args[2]) if len(args) == 3 and args[2].strip() else None
     if not selector:
         return
     dotnet = os.environ.get("DOTNET_BIN", "dotnet")
     has_global = (repo_root / "global.json").is_file()
+
+    if has_global:
+        res = subprocess.run(
+            [dotnet, "--version"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout).strip().splitlines()
+            summary = detail[0] if detail else f"exit {res.returncode}"
+            fail(
+                f"Repository global.json conflicts with configured nuget_dotnet_version {selector!r} "
+                f"(dotnet --version failed in {repo_root} with exit {res.returncode}: {summary}). "
+                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
+            )
+        resolved = res.stdout.strip()
+        if not sdk_matches_selector(resolved, selector):
+            fail(
+                f"Repository global.json selected .NET SDK {resolved!r}, which conflicts with "
+                f"configured nuget_dotnet_version {selector!r}. "
+                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
+            )
+        print(f"Verified active .NET SDK {resolved} matches configured selector {selector}.")
+        return
+
+    installed = parse_installed_sdks(dotnet, repo_root)
+    if installed:
+        matching = [(v, d) for v, d in installed if sdk_matches_selector(v, selector)]
+        if not matching:
+            avail = ", ".join(v for v, _ in installed)
+            fail(
+                f"No installed .NET SDK matches configured nuget_dotnet_version {selector!r} "
+                f"(installed SDKs: {avail})."
+            )
+        preferred = os.environ.get("SETUP_DOTNET_VERSION", "").strip()
+        chosen = next((pair for pair in matching if pair[0] == preferred), None)
+        if chosen is None:
+            chosen = max(matching, key=lambda pair: sdk_version_sort_key(pair[0]))
+        matched_version, sdk_base_dir = chosen
+        if overlay_dir is not None and (sdk_base_dir / matched_version).is_dir():
+            activate_sdk_overlay(matched_version, sdk_base_dir, overlay_dir)
+            print(
+                f"Verified and activated .NET SDK {matched_version} for configured selector {selector}."
+            )
+        else:
+            print(f"Verified installed .NET SDK {matched_version} matches configured selector {selector}.")
+        return
+
     res = subprocess.run(
         [dotnet, "--version"],
         cwd=str(repo_root),
@@ -345,24 +470,12 @@ def cmd_check_sdk(args: list[str]) -> None:
     if res.returncode != 0:
         detail = (res.stderr or res.stdout).strip().splitlines()
         summary = detail[0] if detail else f"exit {res.returncode}"
-        if has_global:
-            fail(
-                f"Repository global.json conflicts with configured nuget_dotnet_version {selector!r} "
-                f"(dotnet --version failed in {repo_root} with exit {res.returncode}: {summary}). "
-                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
-            )
         fail(
             f"Configured nuget_dotnet_version {selector!r} could not run dotnet --version "
             f"(exit {res.returncode}: {summary})."
         )
     resolved = res.stdout.strip()
     if not sdk_matches_selector(resolved, selector):
-        if has_global:
-            fail(
-                f"Repository global.json selected .NET SDK {resolved!r}, which conflicts with "
-                f"configured nuget_dotnet_version {selector!r}. "
-                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
-            )
         fail(
             f"Active .NET SDK {resolved!r} does not match configured nuget_dotnet_version {selector!r}."
         )
