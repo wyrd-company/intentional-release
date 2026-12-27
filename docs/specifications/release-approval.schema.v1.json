@@ -13,7 +13,9 @@
         "release": { "$ref": "#/$defs/tag" },
         "plan": { "$ref": "#/$defs/plan" },
         "commit": { "$ref": "#/$defs/commit-sha" },
-        "staged": { "$ref": "#/$defs/staged-files" }
+        "staged": { "$ref": "#/$defs/staged-files" },
+        "draft_release_url": { "$ref": "#/$defs/https-url" },
+        "release_notes": { "type": "string", "minLength": 1, "maxLength": 16384 }
       },
       "examples": [
         {
