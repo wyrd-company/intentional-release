@@ -36,17 +36,6 @@
         "templates/release-chain/template/.github/actions/intentional-release/linux-packages/**"
       ],
       "enabled": false
-    },
-    {
-      "description": "The release-chain template owns the Node.js version in generated workflows.",
-      "matchManagers": ["github-actions"],
-      "matchDepTypes": ["uses-with"],
-      "matchPackageNames": ["actions/node-versions"],
-      "matchFileNames": [
-        ".github/workflows/build.yml",
-        ".github/workflows/deploy-cloudflare-worker.yml"
-      ],
-      "enabled": false
     }
   ]
 }
