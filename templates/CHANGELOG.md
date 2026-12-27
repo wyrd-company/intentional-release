@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.6.0
+
+### Breaking
+
+- Replace cloudflare_worker with deploy_target (none, cloudflare-worker, cloudflare-static-assets, github-pages) with automatic Toha --update migration, add GitHub Pages build/smoke/deploy workflows, and add the pre-deploy infrastructure stall gate and lease helpers.
+
 ## 0.5.11
 
 ### Features

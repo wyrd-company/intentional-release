@@ -2,6 +2,12 @@
 
 This changelog covers the Intentional Release service, the Cloudflare Workers in `src/` that run at release.intentional.foo. The release chain template has its own, in [`templates/CHANGELOG.md`](templates/CHANGELOG.md).
 
+## 0.3.3
+
+### Features
+
+- Accept github-pages deploy plans, optional smoked:github-pages steps, and github-pages.tar.gz staged archives in the v1 approval service and Check Run summary.
+
 ## 0.3.2
 
 ### Features
