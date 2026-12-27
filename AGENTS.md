@@ -29,7 +29,3 @@ The terms an agent most often gets wrong here. Every term only Intentional Relea
 - Checks: `task check`. [CONTRIBUTING.md](CONTRIBUTING.md) has setup and the rest.
 - Product-level documents live in [wyrd-company/intentional](https://github.com/wyrd-company/intentional): the Intentional Release concept, the jobs, the personas and the shared terms. Change them there, not here. A relationship whose slug has no document in `docs/`, such as `intentional-release`, `maintainer`, `approver`, `deliver-changes-users-can-trust` or `release`, names that repository's document.
 - A change users can see needs a matching pull request in [wyrd-company/intentional.foo](https://github.com/wyrd-company/intentional.foo), under `docs/user/`, which holds all user documentation.
-
-## Thar be Dragons
-
-- The template's setup list (`templates/release-chain/template.yml`) sends adopters to the README for the Renovate rule that keeps Renovate off the template's Node pin. Keep the rule in the README until the setup list points at intentional.foo for it.
