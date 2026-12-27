@@ -13,6 +13,10 @@ import { isAccountAllowed, parseAllowedAccountIds } from "../src/allowlist.ts";
 import { createGitHubApp } from "../src/github/app.ts";
 import { buildCheckRunPayload } from "../src/github/release-check.ts";
 import {
+  buildApprovalWaitingNotification,
+  sendApprovalNotification,
+} from "../src/notifications.ts";
+import {
   canonicalJson,
   MAX_ABANDON_REQUEST_BYTES,
   MAX_APPROVAL_REQUEST_BYTES,
@@ -473,6 +477,7 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
       release: approvalExample.release,
       repositoryId: registration.repositoryId,
       repositoryOwnerId: registration.repositoryOwnerId,
+      repositoryFullName: metadata.full_name,
       sha: approvalExample.commit,
       commitSha: approvalExample.commit,
       planJson: canonicalJson(approvalExample.plan),
@@ -490,6 +495,37 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
         actor: abandonProvenance.actor,
       },
     ]);
+  });
+
+  test("persists optional draft_release_url and release_notes and refuses foreign release URLs", async () => {
+    const h = createHarness();
+    const token = await signOidc();
+    const draftReleaseUrl = `https://github.com/${metadata.full_name}/releases/tag/untagged-abc123`;
+    const releaseNotes = "### Added\n\n- Approval notifications.";
+
+    const okRes = await h.postApproval(token, {
+      ...approvalExample,
+      draft_release_url: draftReleaseUrl,
+      release_notes: releaseNotes,
+    });
+    assert.equal(okRes.status, 202);
+    assert.equal(h.approvalRequests[0].draftReleaseUrl, draftReleaseUrl);
+    assert.equal(h.approvalRequests[0].releaseNotes, releaseNotes);
+
+    for (const badUrl of [
+      "https://github.com/Other/Repo/releases/tag/untagged-abc123",
+      `https://github.com/${metadata.full_name}/issues/1`,
+      "https://evil.example/Codertocat/Hello-World/releases/tag/1",
+    ]) {
+      const badRes = await h.postApproval(token, {
+        ...approvalExample,
+        draft_release_url: badUrl,
+      });
+      assert.equal(badRes.status, 400);
+      const body = await badRes.json();
+      assert.equal(validateRefusal(body), true);
+      assert.equal(body.error, "invalid-message");
+    }
   });
 
   test("returns 409 approval-conflict when Durable Object reports conflicting build outputs", async () => {
@@ -1475,6 +1511,151 @@ describe("check run payloads and GitHub App JWT signing", () => {
         assert.ok(action.identifier.length <= 20, action.identifier);
       }
     }
+
+    // Without draftReleaseUrl or releaseNotes, waiting falls back to Releases link.
+    assert.match(
+      waiting.output.summary,
+      /\[GitHub Releases\]\(https:\/\/github\.com\/Codertocat\/Hello-World\/releases\)/,
+    );
+    assert.doesNotMatch(waiting.output.text, /### Release notes/);
+
+    // With draftReleaseUrl and releaseNotes (including fenced backticks),
+    // waiting links the draft release and wraps notes in a wider fence.
+    const draftUrl =
+      "https://github.com/Codertocat/Hello-World/releases/tag/untagged-999";
+    const waitingWithNotes = buildCheckRunPayload(metadata.full_name, {
+      ...base,
+      draftReleaseUrl: draftUrl,
+      releaseNotes: "### Changed\n\n```sh\necho @everyone\n```",
+    });
+    assert.match(
+      waitingWithNotes.output.summary,
+      new RegExp(
+        `\\[draft release\\]\\(${draftUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`,
+      ),
+    );
+    assert.match(
+      waitingWithNotes.output.text,
+      /### Release notes\n````markdown/,
+    );
+    assert.match(waitingWithNotes.output.text, /echo @everyone/);
+    assert.match(
+      waitingWithNotes.output.text,
+      new RegExp(
+        `\\[Draft GitHub Release\\]\\(${draftUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`,
+      ),
+    );
+
+    // Foreign draft URLs are ignored defensively during rendering.
+    const foreignDraft = buildCheckRunPayload(metadata.full_name, {
+      ...base,
+      draftReleaseUrl: "https://evil.example/phish",
+    });
+    assert.doesNotMatch(foreignDraft.output.summary, /evil\.example/);
+    assert.doesNotMatch(foreignDraft.output.text, /evil\.example/);
+
+    // Release notes are budgeted against remaining space so a large staged-file
+    // list (e.g. 371 files) is never truncated by inline release notes.
+    const manyFiles = Array.from({ length: 371 }, (_, index) => ({
+      name: `artifact-${String(index).padStart(3, "0")}.tar.gz`,
+      sha256: "a".repeat(64),
+    }));
+    const manyFilesCheck = buildCheckRunPayload(metadata.full_name, {
+      ...base,
+      stagedJson: canonicalJson({
+        targets: { "github-release": { files: manyFiles } },
+      }),
+      draftReleaseUrl: draftUrl,
+      releaseNotes: "### Changes\n\n- Detailed release notes.\n".repeat(300),
+    });
+    assert.ok(manyFilesCheck.output.text.length <= 65_000);
+    assert.doesNotMatch(
+      manyFilesCheck.output.text,
+      /Output truncated to fit GitHub's check run size limit/,
+    );
+    assert.match(manyFilesCheck.output.text, /artifact&#45;000&#46;tar&#46;gz/);
+    assert.match(manyFilesCheck.output.text, /artifact&#45;370&#46;tar&#46;gz/);
+    assert.match(
+      manyFilesCheck.output.summary,
+      new RegExp(
+        `\\[draft release\\]\\(${draftUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`,
+      ),
+    );
+  });
+
+  test("builds concise approval-wait notifications and classifies webhook responses", async () => {
+    const draftUrl =
+      "https://github.com/Codertocat/Hello-World/releases/tag/untagged-999";
+    const payload = buildApprovalWaitingNotification({
+      fullName: metadata.full_name,
+      release: "0.6.0",
+      commitSha: approvalExample.commit,
+      checkRunId: 5001,
+      buildRunId: 12345,
+      draftReleaseUrl: draftUrl,
+      releaseNotes: "### Added\n\n- Support for approval alerts.\n".repeat(40),
+    });
+    assert.equal(payload.event, "approval.waiting");
+    assert.equal(payload.repository, metadata.full_name);
+    assert.equal(payload.release, "0.6.0");
+    assert.equal(
+      payload.check_run_url,
+      "https://github.com/Codertocat/Hello-World/runs/5001",
+    );
+    assert.equal(
+      payload.build_run_url,
+      "https://github.com/Codertocat/Hello-World/actions/runs/12345",
+    );
+    assert.equal(payload.draft_release_url, draftUrl);
+    assert.ok(payload.release_notes_summary.endsWith("..."));
+    assert.ok(payload.content.length < 2000);
+    assert.equal(payload.text, payload.content);
+
+    const badScheme = await sendApprovalNotification(
+      "http://notify.example.test/hook",
+      payload,
+      AbortSignal.timeout(5_000),
+    );
+    assert.equal(badScheme.outcome, "refused");
+
+    const sent = await sendApprovalNotification(
+      "https://notify.example.test/hook",
+      payload,
+      AbortSignal.timeout(5_000),
+      async () => new Response(null, { status: 204 }),
+    );
+    assert.deepEqual(sent, { outcome: "sent" });
+
+    const refused = await sendApprovalNotification(
+      "https://notify.example.test/hook",
+      payload,
+      AbortSignal.timeout(5_000),
+      async () => new Response("bad payload", { status: 400 }),
+    );
+    assert.equal(refused.outcome, "refused");
+
+    const rateLimited = await sendApprovalNotification(
+      "https://notify.example.test/hook",
+      payload,
+      AbortSignal.timeout(5_000),
+      async () =>
+        new Response("slow down", {
+          status: 429,
+          headers: { "retry-after": "12" },
+        }),
+    );
+    assert.equal(rateLimited.outcome, "retry");
+    assert.equal(rateLimited.retryAfterSeconds, 12);
+
+    const networkErr = await sendApprovalNotification(
+      "https://notify.example.test/hook",
+      payload,
+      AbortSignal.timeout(5_000),
+      async () => {
+        throw new TypeError("connection reset");
+      },
+    );
+    assert.equal(networkErr.outcome, "retry");
   });
 
   test("signs valid RS256 App JWTs for both PKCS#1 and PKCS#8 keys", async () => {

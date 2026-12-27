@@ -492,6 +492,8 @@ jobs:
     assert.deepEqual(Object.keys(build.on.workflow_call.outputs), [
       "commit",
       "staged",
+      "draft-url",
+      "release-notes",
     ]);
     assert.equal(
       build.on.workflow_call.outputs.staged.value,

@@ -1907,9 +1907,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}wait.sh{% endif %}":
     "572bb04da5175cf4e72f72071fb10cdd77b5695d1e689218eb2a862dfecc8994",
   "template/.github/actions/intentional-release/stage/action.yml":
-    "468216983dbc8c686756646f3a7f5ff16c0fb5b7537378954dd753082274701f",
+    "9d0f052489b52ec79953b047dcef1328651d2a2ff1a2c3492dd4016b10c8e955",
   "template/.github/actions/intentional-release/stage/index.mjs":
-    "e941b158cebe59d6936fee16816405ada38775faa7ce5af912043407ad6d85e0",
+    "336a2e4cdec0efda6424f6147fc07439a66b9a967d25d92a71d0da36fc913c35",
   "template/.github/actions/intentional/action.yml":
     "32a32a0623c677cad0be981af7fa760dd0610b9de74c226879ee62a3f3a59368",
   "template/.github/actions/intentional-release/cut/action.yml":
@@ -1955,11 +1955,11 @@ const reviewedTemplate = {
   "template/.github/workflows/version.yml":
     "23966ff47e4454e7cd6a3bd6427f4780005903e76dab3c480903a7fb85e88511",
   "template/.github/workflows/build.yml":
-    "563bacac56a2a5e88074289239aef0fa4c0f50b6154e4ceb5604e735e4788ba6",
+    "4dc0e9356234ec70673d950c09bc676f49c358f282b71de9f6a86699660e9f32",
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
     "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
-    "6811aee42184111fa9551c0b548494d2108a0354ecc40d190ddb3ae064bc529c",
+    "31582e65697780b1b037fe067bfb638c14bb1a9fd3671932b112627514851c22",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
     "767a1e3b8d67cc843c6bd75089734ee96e6c1875d8398e7c700722edc4efe143",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":

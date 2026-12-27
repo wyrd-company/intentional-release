@@ -402,6 +402,8 @@ describe("service approval path rendering", () => {
       PLAN: `\${{ inputs.plan }}`,
       COMMIT: `\${{ needs.build.outputs.commit }}`,
       STAGED: `\${{ needs.build.outputs.staged }}`,
+      DRAFT_RELEASE_URL: `\${{ needs.build.outputs.draft-url }}`,
+      RELEASE_NOTES: `\${{ needs.build.outputs.release-notes }}`,
     });
 
     // No publish secrets or destination workflows live in release.yml.
@@ -1351,6 +1353,101 @@ describe("service approval request and best-effort abandon scripts", async () =>
       staged: sampleStaged,
     });
     assert.match(res.summary, /Requested production approval for 0\.7\.0/);
+  });
+
+  test("request-approval forwards draft_release_url and bounded release_notes when provided", async () => {
+    harness.reset();
+    const draftUrl =
+      "https://github.com/wyrd-company/intentional/releases/tag/untagged-abc123";
+    const res = await runRequest({
+      DRAFT_RELEASE_URL: draftUrl,
+      RELEASE_NOTES: "### Added\n\n- Release notes in approval check.\n",
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const [, approvalReq] = harness.requests;
+    assertSchema("approval-request", approvalReq.body);
+    assert.equal(approvalReq.body.draft_release_url, draftUrl);
+    assert.equal(
+      approvalReq.body.release_notes,
+      "### Added\n\n- Release notes in approval check.",
+    );
+
+    // Oversized release notes are truncated to keep POST /v1/approvals under 64 KiB.
+    harness.reset();
+    const huge = await runRequest({
+      DRAFT_RELEASE_URL: draftUrl,
+      RELEASE_NOTES: "x".repeat(80_000),
+    });
+    assert.equal(huge.status, 0, huge.stdout + huge.stderr);
+    const [, hugeReq] = harness.requests;
+    assertSchema("approval-request", hugeReq.body);
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(hugeReq.body), "utf8") <= 65_536,
+    );
+    assert.ok(hugeReq.body.release_notes.length <= 16_384);
+
+    // When the legacy { release, plan, commit, staged } body is already near
+    // 65,536 bytes, draft_release_url and release_notes are omitted rather than
+    // pushing the request over the service's 64 KiB cap.
+    harness.reset();
+    const nearCapFiles = [];
+    for (let index = 0; index < 600; index += 1) {
+      const next = {
+        name: `pkg-${String(index).padStart(4, "0")}-${"a".repeat(22)}.tar.gz`,
+        sha256: "b".repeat(64),
+      };
+      const candidate = JSON.stringify({
+        release: "0.7.0",
+        plan: samplePlan,
+        commit: sampleCommit,
+        staged: {
+          targets: { "github-release": { files: [...nearCapFiles, next] } },
+        },
+      });
+      if (Buffer.byteLength(candidate, "utf8") > 65_526) break;
+      nearCapFiles.push(next);
+    }
+    const currentLen = Buffer.byteLength(
+      JSON.stringify({
+        release: "0.7.0",
+        plan: samplePlan,
+        commit: sampleCommit,
+        staged: { targets: { "github-release": { files: nearCapFiles } } },
+      }),
+      "utf8",
+    );
+    const pad = 65_526 - currentLen;
+    if (pad > 0) {
+      nearCapFiles[nearCapFiles.length - 1].name =
+        `${"p".repeat(pad)}-${nearCapFiles[nearCapFiles.length - 1].name.slice(1)}`;
+    }
+    const nearCapStaged = {
+      targets: { "github-release": { files: nearCapFiles } },
+    };
+    const baseLen = Buffer.byteLength(
+      JSON.stringify({
+        release: "0.7.0",
+        plan: samplePlan,
+        commit: sampleCommit,
+        staged: nearCapStaged,
+      }),
+      "utf8",
+    );
+    assert.equal(baseLen, 65_526);
+    const nearCap = await runRequest({
+      STAGED: JSON.stringify(nearCapStaged),
+      DRAFT_RELEASE_URL: draftUrl,
+      RELEASE_NOTES: "### Added\n\n- Notes that do not fit.",
+    });
+    assert.equal(nearCap.status, 0, nearCap.stdout + nearCap.stderr);
+    const [, nearCapReq] = harness.requests;
+    assertSchema("approval-request", nearCapReq.body);
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(nearCapReq.body), "utf8") <= 65_536,
+    );
+    assert.equal(nearCapReq.body.draft_release_url, undefined);
+    assert.equal(nearCapReq.body.release_notes, undefined);
+    assert.deepEqual(nearCapReq.body.staged, nearCapStaged);
   });
 
   test("request-approval retries transient 429, 5xx and network errors and succeeds once accepted", async () => {
