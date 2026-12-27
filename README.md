@@ -68,22 +68,7 @@ If the container image or the Feature installs the npm packages of the same rele
 
 Install any packages staged for this release from that folder and pin them by those digests. Use npm for packages of units the release leaves out. The Feature's smoke action receives the same folder, so it can serve the tarballs from a local registry. The chain publishes the image or Feature once npm serves the packages. `npm-directory` is empty in a release that does not carry the npm packages.
 
-If you use Renovate, add this object to the `packageRules` array in your Renovate configuration (create the array if needed). Update the generated workflows by applying a newer template or by changing the npm Node.js answer in the interview.
-
-```json
-{
-  "description": "The release-chain template owns the Node.js version in these generated workflows.",
-  "matchManagers": ["github-actions"],
-  "matchDepTypes": ["uses-with"],
-  "matchPackageNames": ["actions/node-versions"],
-  "matchFileNames": [
-    ".github/workflows/build.yml",
-    ".github/workflows/publish-npm.yml",
-    ".github/workflows/smoke.yml"
-  ],
-  "enabled": false
-}
-```
+If you use Renovate, extend the preset the template writes to `.github/intentional/renovate.json`, as the [adoption guide](https://intentional.foo/docs/release/adopt/#renovate) describes. It keeps Renovate off what the template updates.
 
 The [release chain guide](https://intentional.foo/docs/release/release-chain/) describes each file the template writes and how the chain runs.
 

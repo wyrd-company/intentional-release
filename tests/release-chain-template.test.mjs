@@ -157,7 +157,7 @@ const templateVersion = JSON.parse(
 // The recorded CLI's setup: the line, Renovate's preset, and the Action to
 // allow.
 const actionAllowSetup = [
-  `- .github/actions/intentional/action.yml records the Intentional CLI this chain runs, ${intentionalPin.version} at first. This template runs releases in the compatibility line ${intentionalPin.line} from ${intentionalPin.minimum}; when the file records an older release or another line, move it to such a release in the same pull request as this template, as https://intentional.foo/docs/release/adopt/#the-intentional-cli describes. To let Renovate move it within the line, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. Dependabot is not supported yet; with Dependabot, move the recorded release by hand, as that page describes.`,
+  `- .github/actions/intentional/action.yml records the Intentional CLI this chain runs, ${intentionalPin.version} at first. This template runs releases in the compatibility line ${intentionalPin.line} from ${intentionalPin.minimum}; when the file records an older release or another line, move it to such a release in the same pull request as this template, as https://intentional.foo/docs/release/adopt/#the-intentional-cli describes. To let Renovate move it within the line, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. Dependabot is not supported; with Dependabot, move the recorded release by hand, as that page describes.`,
   `- If your organization or repository allows only selected actions, allow ${intentionalPin.repository}@*, whose Action at the recorded commit installs Intentional in every workflow of this chain. An entry for one commit would block each new pin your dependency bot proposes.`,
 ];
 
@@ -168,7 +168,7 @@ const requiredCargoConfig =
 
 const intentionalSetup = [
   "- Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the release hooks guide at https://intentional.foo/docs/release/hooks/ describes.",
-  "- If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.",
+  "- If you use Renovate, extend .github/intentional/renovate, as https://intentional.foo/docs/release/adopt/#renovate describes, so Renovate leaves alone what the template updates. It keeps Renovate off the Node.js version in the generated workflows.",
   "- Add the action ./.github/actions/build-release, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. build.yml runs it for each of x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-pc-windows-msvc.",
   "- Have ./.github/actions/build-release take the input rehearsal, false by default. rehearse.yml sets it to true when it builds a commit that has no version tag, so the action must then skip any check that needs one.",
   "- Name the archive for each Windows build to check its .exe files for Visual C++ Redistributable imports before the smoke test. A build with no named archive skips this check.",
@@ -1458,7 +1458,7 @@ describe("approval paths in the interview", () => {
     );
     assert.ok(
       setup.some((line) =>
-        line.includes("generated workflow exclusion rule in the README"),
+        line.includes("off the Node.js version in the generated workflows"),
       ),
     );
     assert.ok(
@@ -1515,7 +1515,7 @@ describe("approval paths in the interview", () => {
     );
     assert.ok(
       setup.some((line) =>
-        line.includes("generated workflow exclusion rule in the README"),
+        line.includes("off the Node.js version in the generated workflows"),
       ),
     );
     assert.ok(
@@ -1593,11 +1593,11 @@ describe("Worker interview", () => {
     const path = ".github/intentional/renovate.json";
     const plain = applied(withModel(intentionalAnswers));
     const deployed = applied(worker);
-    const cliRules = plain.read(path).packageRules;
-    assert.equal(cliRules.length, 1);
+    const plainRules = plain.read(path).packageRules;
+    assert.equal(plainRules.length, 2);
     const rules = deployed.read(path).packageRules;
-    assert.equal(rules.length, 2);
-    assert.deepEqual(rules[0], cliRules[0]);
+    assert.equal(rules.length, 3);
+    assert.deepEqual(rules[0], plainRules[0]);
     assert.deepEqual(rules.at(-1).matchFileNames, [
       ".github/intentional/wrangler/**",
     ]);
@@ -1605,9 +1605,81 @@ describe("Worker interview", () => {
     const setup = setupList(deployed.result).join("\n");
     assert.match(
       setup,
-      /Renovate.*ignore \.github\/intentional\/wrangler\/.*\.github\/intentional\/renovate/,
+      /extend \.github\/intentional\/renovate,.*ignore \.github\/intentional\/wrangler\//,
     );
     assert.doesNotMatch(setupList(plain.result).join("\n"), /wrangler/);
+  });
+  test("Renovate leaves the Node.js version of the generated workflows to the release template", () => {
+    const folder = ".github/workflows/";
+    for (const [name, answers, expected] of [
+      [
+        "npm",
+        withModel(intentionalAnswers),
+        ["build.yml", "publish-npm.yml", "smoke.yml"],
+      ],
+      ["Worker", worker, ["build.yml", "deploy-cloudflare-worker.yml"]],
+      [
+        "npm and Worker",
+        {
+          ...withModel(intentionalAnswers),
+          deploy_target: "cloudflare-worker",
+          cloudflare_worker_unit: "intentional-docs",
+          cloudflare_worker_verify: "./verify",
+        },
+        [
+          "build.yml",
+          "deploy-cloudflare-worker.yml",
+          "publish-npm.yml",
+          "smoke.yml",
+        ],
+      ],
+      [
+        "neither",
+        withModel({
+          ...intentionalAnswers,
+          targets: intentionalAnswers.targets.filter((kind) => kind !== "npm"),
+        }),
+        [],
+      ],
+    ]) {
+      const run = applied(answers);
+      // The rule names the generated workflows that set up Node.js and no
+      // others, so a workflow of the repository's own keeps its updates.
+      const settingNode = filesIn(run.target)
+        .filter(
+          (path) =>
+            path.startsWith(folder) &&
+            readFileSync(join(run.target, path), "utf8").includes(
+              "node-version:",
+            ),
+        )
+        .sort();
+      assert.deepEqual(
+        settingNode,
+        expected.map((file) => folder + file),
+        name,
+      );
+      const rules = run
+        .read(".github/intentional/renovate.json")
+        .packageRules.filter((rule) =>
+          rule.matchPackageNames?.includes("actions/node-versions"),
+        );
+      assert.equal(rules.length, expected.length ? 1 : 0, name);
+      if (!expected.length) continue;
+      const { description, matchFileNames, ...rule } = rules[0];
+      assert.ok(description, name);
+      assert.deepEqual([...matchFileNames].sort(), settingNode, name);
+      assert.deepEqual(
+        rule,
+        {
+          matchManagers: ["github-actions"],
+          matchDepTypes: ["uses-with"],
+          matchPackageNames: ["actions/node-versions"],
+          enabled: false,
+        },
+        name,
+      );
+    }
   });
   test("Renovate excludes the toolchain in the template source", () => {
     const config = JSON.parse(
