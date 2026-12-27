@@ -151,7 +151,9 @@ jobs:
           RELEASE: ${{ inputs.release }}
           PLAN: ${{ inputs.plan }}
           COMMIT: ${{ needs.build.outputs.commit }}
-          STAGED: ${{ needs.build.outputs.staged }}{% endraw %}
+          STAGED: ${{ needs.build.outputs.staged }}
+          DRAFT_RELEASE_URL: ${{ needs.build.outputs.draft-url }}
+          RELEASE_NOTES: ${{ needs.build.outputs.release-notes }}{% endraw %}
         run: |{% raw %}
           node --input-type=module <<'EOF'
           import { appendFileSync } from "node:fs";
@@ -265,7 +267,33 @@ jobs:
                 throw new Error(`Could not parse staged JSON: ${error.message}`);
               }
             }
-            const payload = JSON.stringify({ release, plan, commit, staged });
+            const MAX_REQUEST_BYTES = 60_000;
+            const body = { release, plan, commit, staged };
+            const draftReleaseUrl = (process.env.DRAFT_RELEASE_URL ?? "").trim();
+            if (draftReleaseUrl) {
+              body.draft_release_url = draftReleaseUrl;
+            }
+            const rawNotes = (process.env.RELEASE_NOTES ?? "").trim();
+            if (rawNotes) {
+              const baseBytes = Buffer.byteLength(JSON.stringify(body), "utf8");
+              const available = Math.min(16_384, MAX_REQUEST_BYTES - baseBytes - 64);
+              if (available > 64) {
+                let notes = rawNotes.slice(0, available);
+                while (
+                  notes.length > 0 &&
+                  Buffer.byteLength(
+                    JSON.stringify({ ...body, release_notes: notes }),
+                    "utf8",
+                  ) > MAX_REQUEST_BYTES
+                ) {
+                  notes = notes.slice(0, Math.floor(notes.length * 0.8));
+                }
+                if (notes.trim()) {
+                  body.release_notes = notes.trim();
+                }
+              }
+            }
+            const payload = JSON.stringify(body);
             let lastError = "unknown error";
             for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
               let response;

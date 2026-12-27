@@ -402,6 +402,8 @@ describe("service approval path rendering", () => {
       PLAN: `\${{ inputs.plan }}`,
       COMMIT: `\${{ needs.build.outputs.commit }}`,
       STAGED: `\${{ needs.build.outputs.staged }}`,
+      DRAFT_RELEASE_URL: `\${{ needs.build.outputs.draft-url }}`,
+      RELEASE_NOTES: `\${{ needs.build.outputs.release-notes }}`,
     });
 
     // No publish secrets or destination workflows live in release.yml.
@@ -1351,6 +1353,38 @@ describe("service approval request and best-effort abandon scripts", async () =>
       staged: sampleStaged,
     });
     assert.match(res.summary, /Requested production approval for 0\.7\.0/);
+  });
+
+  test("request-approval forwards draft_release_url and bounded release_notes when provided", async () => {
+    harness.reset();
+    const draftUrl =
+      "https://github.com/wyrd-company/intentional/releases/tag/untagged-abc123";
+    const res = await runRequest({
+      DRAFT_RELEASE_URL: draftUrl,
+      RELEASE_NOTES: "### Added\n\n- Release notes in approval check.\n",
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const [, approvalReq] = harness.requests;
+    assertSchema("approval-request", approvalReq.body);
+    assert.equal(approvalReq.body.draft_release_url, draftUrl);
+    assert.equal(
+      approvalReq.body.release_notes,
+      "### Added\n\n- Release notes in approval check.",
+    );
+
+    // Oversized release notes are truncated to keep POST /v1/approvals under 64 KiB.
+    harness.reset();
+    const huge = await runRequest({
+      DRAFT_RELEASE_URL: draftUrl,
+      RELEASE_NOTES: "x".repeat(80_000),
+    });
+    assert.equal(huge.status, 0, huge.stdout + huge.stderr);
+    const [, hugeReq] = harness.requests;
+    assertSchema("approval-request", hugeReq.body);
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(hugeReq.body), "utf8") <= 60_000,
+    );
+    assert.ok(hugeReq.body.release_notes.length <= 16_384);
   });
 
   test("request-approval retries transient 429, 5xx and network errors and succeeds once accepted", async () => {

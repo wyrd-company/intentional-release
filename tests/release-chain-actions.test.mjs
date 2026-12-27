@@ -210,7 +210,11 @@ describe("stage action", () => {
 
   test("creates the draft GitHub Release and stages each target's files on it", async () => {
     resetGitHub();
-    const result = await stageInto(stagingFolder(files));
+    const draftUrls = [];
+    const result = await stageInto(stagingFolder(files), {
+      onDraft: (url) => draftUrls.push(url),
+    });
+    assert.deepEqual(draftUrls, ["https://github.com/o/r/releases/101"]);
     validateBuildResult(result);
     assert.deepEqual(result, {
       targets: {
