@@ -571,42 +571,44 @@ end
     urlFormula("0.6.7").trim(),
   );
 
-  // Slash-containing GitHub Release tag (e.g. cli/v0.6.7) with versioned platform asset names:
-  // re-running cli/v0.6.6 must not roll back 0.6.7.
-  const slashTagFormula = (ver) => `class Intentional < Formula
+  // Slash-containing GitHub Release tags (both prefix/v<ver> like cli/v0.6.7 and v<ver>/suffix
+  // like v0.6.7/cli) with versioned platform asset names: re-running 0.6.6 must not roll back 0.6.7.
+  for (const tagFor of [(ver) => `cli/v${ver}`, (ver) => `v${ver}/cli`]) {
+    const slashTagFormula = (ver) => `class Intentional < Formula
   desc "Slash-tagged CLI release"
   homepage "https://github.com/wyrd-company/intentional-cli"
-  url "https://github.com/wyrd-company/intentional-cli/releases/download/cli/v${ver}/intentional-${ver}-macos-arm64.tar.gz"
+  url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-macos-arm64.tar.gz"
   sha256 "a6cf63de4c72be297411fbbd2a05f8dd6e8572902b4ba4f207cce3eb66f71d3c"
 
   on_linux do
     on_arm do
-      url "https://github.com/wyrd-company/intentional-cli/releases/download/cli/v${ver}/intentional-${ver}-linux-arm64.tar.gz"
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-linux-arm64.tar.gz"
       sha256 "0be17d73731907874c0174ab058e3fb631f9540732643e375b0b2d6cb31c5370"
     end
     on_intel do
-      url "https://github.com/wyrd-company/intentional-cli/releases/download/cli/v${ver}/intentional-${ver}-linux-x86_64.tar.gz"
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-linux-x86_64.tar.gz"
       sha256 "54883c65d0ba1f951712b2650f38767a0637b388d04dd064527dfaf97af99b43"
     end
   end
 end
 `;
-  commitElsewhere("Formula/intentional.rb", slashTagFormula("0.6.7"));
-  git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
-  writeFileSync(
-    join(workDir, "homebrew-formula/intentional.rb"),
-    slashTagFormula("0.6.6"),
-  );
-  const slashRerun = push();
-  passed(slashRerun);
-  assert.match(
-    slashRerun.stdout,
-    /::notice::Leaving Formula\/intentional\.rb at version 0\.6\.7/,
-  );
-  assert.equal(
-    git(["show", "main:Formula/intentional.rb"], origin),
-    slashTagFormula("0.6.7").trim(),
-  );
+    commitElsewhere("Formula/intentional.rb", slashTagFormula("0.6.7"));
+    git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+    writeFileSync(
+      join(workDir, "homebrew-formula/intentional.rb"),
+      slashTagFormula("0.6.6"),
+    );
+    const slashRerun = push();
+    passed(slashRerun);
+    assert.match(
+      slashRerun.stdout,
+      /::notice::Leaving Formula\/intentional\.rb at version 0\.6\.7/,
+    );
+    assert.equal(
+      git(["show", "main:Formula/intentional.rb"], origin),
+      slashTagFormula("0.6.7").trim(),
+    );
+  }
 
   // npm-backed URL-versioned formula (no version stanza): 1.3.0 is not rolled back by 1.2.9.
   const npmFormula = (ver) => `class Intentional < Formula

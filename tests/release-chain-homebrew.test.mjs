@@ -544,40 +544,45 @@ end
     assert.equal(tip(), newerTip);
     assert.equal(called("api --silent").length, callsBefore);
 
-    // Slash-containing GitHub Release tag (cli/v0.6.7) with versioned platform asset names:
-    // re-running cli/v0.6.6 must leave the open PR branch at 0.6.7.
-    const slashTagFormula = (ver) => `class Intentional < Formula
-  url "https://github.com/wyrd-company/intentional-cli/releases/download/cli/v${ver}/intentional-${ver}-macos-arm64.tar.gz"
+    // Slash-containing GitHub Release tags (both cli/v0.6.7 and v0.6.7/cli) with versioned
+    // platform asset names: re-running 0.6.6 must leave the open PR branch at 0.6.7.
+    for (const tagFor of [(ver) => `cli/v${ver}`, (ver) => `v${ver}/cli`]) {
+      const slashTagFormula = (ver) => `class Intentional < Formula
+  url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-macos-arm64.tar.gz"
   sha256 "a6cf63de4c72be297411fbbd2a05f8dd6e8572902b4ba4f207cce3eb66f71d3c"
 
   on_linux do
     on_arm do
-      url "https://github.com/wyrd-company/intentional-cli/releases/download/cli/v${ver}/intentional-${ver}-linux-arm64.tar.gz"
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-linux-arm64.tar.gz"
       sha256 "0be17d73731907874c0174ab058e3fb631f9540732643e375b0b2d6cb31c5370"
     end
     on_intel do
-      url "https://github.com/wyrd-company/intentional-cli/releases/download/cli/v${ver}/intentional-${ver}-linux-x86_64.tar.gz"
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-linux-x86_64.tar.gz"
       sha256 "54883c65d0ba1f951712b2650f38767a0637b388d04dd064527dfaf97af99b43"
     end
   end
 end
 `;
-    const slashTap = tap();
-    passed(slashTap.publish(slashTagFormula("0.6.7"), "cli/v0.6.7"));
-    const slashTip = slashTap.git(["rev-parse", branch]);
-    const slashCallsBefore = slashTap.called("api --silent").length;
-    const slashRerun = slashTap.publish(slashTagFormula("0.6.6"), "cli/v0.6.6");
-    passed(slashRerun);
-    assert.match(
-      slashRerun.stdout,
-      /::notice::Leaving tap branch .* at version 0\.6\.7/,
-    );
-    assert.equal(
-      slashTap.git(["show", `${branch}:Formula/intentional.rb`]),
-      slashTagFormula("0.6.7").trim(),
-    );
-    assert.equal(slashTap.git(["rev-parse", branch]), slashTip);
-    assert.equal(slashTap.called("api --silent").length, slashCallsBefore);
+      const slashTap = tap();
+      passed(slashTap.publish(slashTagFormula("0.6.7"), tagFor("0.6.7")));
+      const slashTip = slashTap.git(["rev-parse", branch]);
+      const slashCallsBefore = slashTap.called("api --silent").length;
+      const slashRerun = slashTap.publish(
+        slashTagFormula("0.6.6"),
+        tagFor("0.6.6"),
+      );
+      passed(slashRerun);
+      assert.match(
+        slashRerun.stdout,
+        /::notice::Leaving tap branch .* at version 0\.6\.7/,
+      );
+      assert.equal(
+        slashTap.git(["show", `${branch}:Formula/intentional.rb`]),
+        slashTagFormula("0.6.7").trim(),
+      );
+      assert.equal(slashTap.git(["rev-parse", branch]), slashTip);
+      assert.equal(slashTap.called("api --silent").length, slashCallsBefore);
+    }
   });
 
   test("leaves a fork's pull request from a branch of the same name alone", () => {

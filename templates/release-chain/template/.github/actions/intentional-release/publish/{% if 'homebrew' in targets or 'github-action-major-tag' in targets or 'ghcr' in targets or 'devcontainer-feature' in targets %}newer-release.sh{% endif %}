@@ -313,11 +313,19 @@ function versionFromUrl(rawUrl) {
   }
 
   // 1. GitHub Releases download tag: /releases/download/<tag>/<asset>
-  // Tags may contain slashes (for example cli/v0.6.7); the asset is always the final path segment.
+  // Tags may contain slashes (for example cli/v0.6.7 or v0.6.7/cli); the asset is always the final path segment.
   const ghRelease = pathname.match(/\/releases\/download\/(.+)\/[^/]+$/);
   if (ghRelease) {
-    const tagMatch = TAG_SEMVER.exec(ghRelease[1]);
+    const tag = ghRelease[1];
+    const tagMatch = TAG_SEMVER.exec(tag);
     if (tagMatch) return parseSemVer(tagMatch[1]);
+    const partVersions = tag
+      .split("/")
+      .map((part) => TAG_SEMVER.exec(part)?.[1])
+      .filter(Boolean)
+      .map((raw) => parseSemVer(raw))
+      .filter(Boolean);
+    if (partVersions.length === 1) return partVersions[0];
   }
 
   // 2. npm registry tarball: /-/pkg-<version>.tgz
