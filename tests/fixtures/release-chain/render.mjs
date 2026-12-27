@@ -211,9 +211,13 @@ export const planProblems = (plan, releaseUnits) => {
     : [];
   if (plan.deploy) {
     if (!releaseUnits.includes(plan.deploy.release_unit))
-      problems.push("Worker deploys an unknown unit");
-    if (environments.at(-1) !== "production")
+      problems.push("Deploy target deploys an unknown unit");
+    if (plan.deploy.kind === "github-pages") {
+      if (environments.length !== 1 || environments[0] !== "github-pages")
+        problems.push("github-pages must deploy to github-pages alone");
+    } else if (environments.at(-1) !== "production") {
       problems.push("production must be last");
+    }
     if (plan.deploy.kind in plan.targets)
       problems.push("a publisher shares the deploy key");
   }
@@ -282,10 +286,22 @@ export const planProblems = (plan, releaseUnits) => {
     if (followsItself(name)) problems.push(`${name} follows itself`);
   }
   const steps = ["built"];
+  const expectedDeployWorkflow =
+    plan.deploy?.kind === "github-pages"
+      ? "deploy-github-pages.yml"
+      : "deploy-cloudflare-worker.yml";
   for (const name of environments) {
     steps.push(`deployed:${name}`);
-    if (plan.workflows[`deployed:${name}`] !== "deploy-cloudflare-worker.yml")
+    if (plan.workflows[`deployed:${name}`] !== expectedDeployWorkflow)
       problems.push(`wrong deployment workflow for ${name}`);
+  }
+  if (
+    plan.deploy?.kind === "github-pages" &&
+    "smoked:github-pages" in plan.workflows
+  ) {
+    steps.push("smoked:github-pages");
+    if (plan.workflows["smoked:github-pages"] !== "smoke.yml")
+      problems.push("wrong smoke workflow for github-pages");
   }
   for (const [name] of targets)
     steps.push(`smoked:${name}`, `published:${name}`);

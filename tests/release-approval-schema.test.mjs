@@ -241,7 +241,7 @@ for (const definition of ["plan", "plan-data"]) {
           deploy: { ...deployPlan.deploy, kind: "cloudflare-pages" },
         },
         "/deploy/kind",
-        "const",
+        "enum",
       ],
       [
         "missing deploy unit",
@@ -278,6 +278,44 @@ for (const definition of ["plan", "plan-data"]) {
       ],
     ];
     for (const [name, message, path, keyword] of invalidDeployment) {
+      test(`refuses ${name}`, () => {
+        const validate = validator(definition);
+        assert.equal(validate(message), false);
+        assert.ok(
+          validate.errors.some(
+            (error) => error.instancePath === path && error.keyword === keyword,
+          ),
+          `expected ${path} ${keyword}, got ${JSON.stringify(validate.errors)}`,
+        );
+      });
+    }
+
+    const pagesPlan = examples(definition).find(
+      ({ deploy }) => deploy?.kind === "github-pages",
+    );
+    test("accepts github-pages deployment with and without smoked:github-pages", () => {
+      const validate = validator(definition);
+      assert.ok(pagesPlan, `${definition} carries a github-pages example`);
+      assert.ok(validate(pagesPlan), ajv.errorsText(validate.errors));
+      const withoutSmoke = clone(pagesPlan);
+      delete withoutSmoke.workflows["smoked:github-pages"];
+      assert.ok(validate(withoutSmoke), ajv.errorsText(validate.errors));
+    });
+
+    for (const [name, message, path, keyword] of [
+      [
+        "github-pages with staging environment",
+        { ...pagesPlan, environments: ["staging", "github-pages"] },
+        "/environments",
+        "const",
+      ],
+      [
+        "github-pages with production environment",
+        { ...pagesPlan, environments: ["production"] },
+        "/environments",
+        "const",
+      ],
+    ]) {
       test(`refuses ${name}`, () => {
         const validate = validator(definition);
         assert.equal(validate(message), false);

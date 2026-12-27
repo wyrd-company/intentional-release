@@ -162,23 +162,41 @@ export function buildCheckRunPayload(
     let deploymentDetails: string[] = [];
     const { deploy } = plan;
     if (deploy) {
-      const workerUnit = plan.units.find(
+      const deployUnit = plan.units.find(
         ({ id }) => id === deploy.release_unit,
       );
-      const verified = plan.environments.slice(0, -1).map(markdown).join(", ");
+      const preApproval = plan.environments
+        .slice(0, -1)
+        .map(markdown)
+        .join(", ");
       const production = markdown(
         plan.environments[plan.environments.length - 1],
       );
-      readiness = Object.keys(plan.targets).length
-        ? "passed smoke testing and pre-production deployment verification"
-        : "passed pre-production deployment verification";
-      deploymentDetails = [
-        "",
-        "### Cloudflare Worker deployment",
-        `- Worker unit: ${markdown(deploy.release_unit)} · Tag: ${markdown(workerUnit?.tag ?? "")}`,
-        `- Verified environments: ${verified}`,
-        `- Pending environment: ${production}`,
-      ];
+      if (deploy.kind === "github-pages") {
+        const hasSmoke =
+          Object.keys(plan.targets).length > 0 ||
+          Object.hasOwn(plan.workflows, "smoked:github-pages");
+        readiness = hasSmoke
+          ? "passed smoke testing"
+          : "completed build and staging";
+        deploymentDetails = [
+          "",
+          "### GitHub Pages deployment",
+          `- Deploy target: ${markdown(deploy.kind)} · Unit: ${markdown(deploy.release_unit)} · Tag: ${markdown(deployUnit?.tag ?? "")}`,
+          `- Pending environment: ${production}`,
+        ];
+      } else {
+        readiness = Object.keys(plan.targets).length
+          ? "passed smoke testing and pre-production deployment verification"
+          : "passed pre-production deployment verification";
+        deploymentDetails = [
+          "",
+          "### Cloudflare Worker deployment",
+          `- Worker unit: ${markdown(deploy.release_unit)} · Tag: ${markdown(deployUnit?.tag ?? "")}`,
+          `- Verified environments: ${preApproval}`,
+          `- Pending environment: ${production}`,
+        ];
+      }
     }
     const stagedSection = formatStagedFilesSection(approval.stagedJson);
     const coreTextLength = [
