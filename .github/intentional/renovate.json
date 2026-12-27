@@ -13,6 +13,17 @@
       "labels": ["intentional-cli"]
     },
     {
+      "description": "The release-chain template owns the Node.js version in the workflows it generates.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchPackageNames": ["actions/node-versions"],
+      "matchFileNames": [
+        "/^\\.github/workflows/build\\.yml$/",
+        "/^\\.github/workflows/deploy-cloudflare-worker\\.yml$/"
+      ],
+      "enabled": false
+    },
+    {
       "description": "The release-chain template owns Wrangler, its parsers and their npm lock.",
       "matchFileNames": [".github/intentional/wrangler/**"],
       "enabled": false
