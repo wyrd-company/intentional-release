@@ -1971,9 +1971,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/{% if has_deploy and infra_gate %}infra{% endif %}/check-in-flight.sh":
     "873e910420b441f26f8e7554d0f19bf67157eba7fc1ebe012fbd1b41340fab16",
   "template/.github/actions/intentional-release/{% if has_deploy and infra_gate %}infra{% endif %}/common.sh":
-    "062f2e1f3d92d49f7859bd4466c87b0b3f454314720dfdd9f4ebbba7179b05e0",
+    "7ba492a4e33f1f2f43494c3a5711785d5a4ac6f7f7bd46469af9a15216c248c3",
   "template/.github/actions/intentional-release/{% if has_deploy and infra_gate %}infra{% endif %}/record-applied.sh":
-    "70b4865eb6dec91316da5920bc3201342717f552324544afb0e70916d18422c1",
+    "318104b4ac1b78d14205dea833892b08c100a9f3ec95528fc99c8879c0e5bc75",
   "template/.github/actions/intentional-release/{% if has_deploy and infra_gate %}infra{% endif %}/resume-stalled.sh":
     "8049c52d50d27f034b998f09b50fbfd7763643d23c5af74fd661024c04b3c869",
   "template/.github/actions/intentional/action.yml":

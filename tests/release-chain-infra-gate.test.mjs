@@ -1162,4 +1162,170 @@ esac
       ),
     );
   });
+
+  test("CI environment with GH_TOKEN masks auth once at source time without polluting infra_detect_release or outputs", () => {
+    const { dir, work, commitA } = setupBareAndClone();
+    const out = join(dir, "out");
+    const ciEnv = {
+      GITHUB_OUTPUT: out,
+      GH_TOKEN: "ghs_dummy_ci_token_for_mask_test",
+      GITHUB_SERVER_URL: "https://github.com",
+    };
+
+    // Zero-diff with GH_TOKEN and no active release succeeds and masks auth once.
+    writeFileSync(out, "");
+    const zd = run(
+      "bash",
+      [
+        join(infraDir, "record-applied.sh"),
+        "staging",
+        "infra",
+        commitA,
+        "--mode=zero-diff",
+        "--expected-infra-oid=",
+      ],
+      work,
+      ciEnv,
+    );
+    pass(zd);
+    assert.match(zd.stdout, /::add-mask::/);
+    assert.equal(parseOutputs(out).recorded, "true");
+    assert.equal(parseOutputs(out)["lease-cleared"], "true");
+
+    // begin-apply.sh --ci with GH_TOKEN and no active release acquires the lease cleanly.
+    writeFileSync(out, "");
+    const begin = run(
+      "bash",
+      [join(infraDir, "begin-apply.sh"), "staging", "infra", commitA, "--ci"],
+      work,
+      ciEnv,
+    );
+    pass(begin);
+    assert.match(begin.stdout, /::add-mask::/);
+    const beginOut = parseOutputs(out);
+    assert.equal(beginOut.proceed, "true");
+    assert.match(beginOut["lease-oid"], /^[0-9a-f]{40}$/);
+
+    // Direct infra_detect_release call with GH_TOKEN emits empty output when no release is active.
+    const detect = run(
+      "bash",
+      [
+        "-c",
+        `source ${JSON.stringify(join(infraDir, "common.sh"))} >/dev/null && infra_detect_release main`,
+      ],
+      work,
+      ciEnv,
+    );
+    pass(detect);
+    assert.equal(detect.stdout.trim(), "");
+  });
+
+  test("record-applied.sh fails closed (exit 1) when a push is rejected while its own lease is still held", () => {
+    const { dir, bare, work, commitA } = setupBareAndClone();
+    const out = join(dir, "out");
+    writeFileSync(out, "");
+
+    pass(
+      run(
+        "bash",
+        [join(infraDir, "begin-apply.sh"), "staging", "infra", commitA, "--ci"],
+        work,
+        { GITHUB_OUTPUT: out },
+      ),
+    );
+    const leaseOid = parseOutputs(out)["lease-oid"];
+    assert.match(leaseOid, /^[0-9a-f]{40}$/);
+
+    // Force remote bare repo to reject all pushes (simulating transient/rejected push).
+    const hookPath = join(bare, "hooks", "pre-receive");
+    writeFileSync(
+      hookPath,
+      "#!/usr/bin/env bash\necho 'rejected for test' >&2\nexit 1\n",
+      {
+        mode: 0o755,
+      },
+    );
+
+    // 1) --mode=applied must fail closed (exit 1) with lease-cleared=false while lease remains held.
+    writeFileSync(out, "");
+    const appliedFail = run(
+      "bash",
+      [
+        join(infraDir, "record-applied.sh"),
+        "staging",
+        "infra",
+        commitA,
+        "--mode=applied",
+        "--lease-oid",
+        leaseOid,
+      ],
+      work,
+      { GITHUB_OUTPUT: out },
+    );
+    assert.equal(appliedFail.status, 1);
+    assert.equal(parseOutputs(out).recorded, "false");
+    assert.equal(parseOutputs(out)["lease-cleared"], "false");
+
+    // 2) --mode=release-lease must ALSO fail closed (exit 1) with lease-cleared=false while lease remains held.
+    writeFileSync(out, "");
+    const releaseFail = run(
+      "bash",
+      [
+        join(infraDir, "record-applied.sh"),
+        "staging",
+        "infra",
+        commitA,
+        "--mode=release-lease",
+        "--lease-oid",
+        leaseOid,
+      ],
+      work,
+      { GITHUB_OUTPUT: out },
+    );
+    assert.equal(releaseFail.status, 1);
+    assert.equal(parseOutputs(out)["lease-cleared"], "false");
+
+    // Remove the rejecting hook -> retry succeeds and clears the lease cleanly, then idempotent recovery still exits 0.
+    writeFileSync(hookPath, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+    writeFileSync(out, "");
+    pass(
+      run(
+        "bash",
+        [
+          join(infraDir, "record-applied.sh"),
+          "staging",
+          "infra",
+          commitA,
+          "--mode=applied",
+          "--lease-oid",
+          leaseOid,
+        ],
+        work,
+        { GITHUB_OUTPUT: out },
+      ),
+    );
+    assert.equal(parseOutputs(out).recorded, "true");
+    assert.equal(parseOutputs(out)["lease-cleared"], "true");
+
+    // Idempotent recovery after lease already cleared still exits 0.
+    writeFileSync(out, "");
+    pass(
+      run(
+        "bash",
+        [
+          join(infraDir, "record-applied.sh"),
+          "staging",
+          "infra",
+          commitA,
+          "--mode=applied",
+          "--lease-oid",
+          leaseOid,
+        ],
+        work,
+        { GITHUB_OUTPUT: out },
+      ),
+    );
+    assert.equal(parseOutputs(out).recorded, "true");
+    assert.equal(parseOutputs(out).recovered, "true");
+  });
 });

@@ -8,11 +8,22 @@ source "$(dirname "${BASH_SOURCE[0]}")/../branch-refs.sh"
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/../standalone-refs.sh"
 
+# Compute and mask the Git HTTP Basic auth header once at source time (on the
+# step's real stdout, outside any command substitution) so infra_git_remote()
+# never pollutes command-captured stdout (such as infra_detect_release or
+# remote_oid) with ::add-mask:: directives.
+INFRA_GIT_AUTH=""
+if [[ -n "${GH_TOKEN:-}" ]]; then
+  INFRA_GIT_AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+  echo "::add-mask::$INFRA_GIT_AUTH"
+fi
+
 infra_git_remote() {
   if [[ -n "${GH_TOKEN:-}" ]]; then
-    local auth
-    auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-    echo "::add-mask::$auth"
+    local auth="$INFRA_GIT_AUTH"
+    if [[ -z "$auth" ]]; then
+      auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+    fi
     GIT_CONFIG_COUNT=1 \
       GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader" \
       GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
@@ -109,7 +120,7 @@ infra_detect_release() {
   if [[ -z "$branch_oid" ]]; then
     return 0
   fi
-  if ! infra_git_remote fetch --quiet --no-tags origin "$branch_ref"; then
+  if ! infra_git_remote fetch --quiet --no-tags origin "$branch_ref" >/dev/null; then
     return 0
   fi
   local tip

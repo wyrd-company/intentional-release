@@ -185,6 +185,12 @@ case "$mode" in
           fi
         fi
       fi
+      if [[ "$current_lease" == "$lease_oid" ]]; then
+        release_notice error "Failed to update $infra_ref and clear $lease_ref while this run still holds lease $lease_oid; retry the recorder job."
+        emit_out recorded false
+        emit_out lease-cleared false
+        exit 1
+      fi
       release_notice warning "Stale apply lease $lease_oid for $lease_ref (current: '${current_lease:-absent}'); leaving $infra_ref untouched."
       emit_out recorded false
       emit_out lease-cleared false
@@ -212,6 +218,12 @@ case "$mode" in
       emit_out recovered true
       infra_summary "Apply lease $lease_ref is already absent; continuing without modifying $infra_ref."
       exit 0
+    fi
+    if [[ "$current_lease" == "$lease_oid" ]]; then
+      release_notice error "Failed to delete apply lease $lease_ref while this run still holds lease $lease_oid; retry the recorder job."
+      emit_out recorded false
+      emit_out lease-cleared false
+      exit 1
     fi
     release_notice warning "Apply lease $lease_ref is now held by a different run ($current_lease != $lease_oid); leaving refs untouched and skipping wakeup."
     emit_out recorded false
