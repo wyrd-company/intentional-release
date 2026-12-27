@@ -40,7 +40,7 @@ export const intentionalAnswers = fixture("intentional-answers.json");
 export const schema = JSON.parse(
   readFileSync(
     new URL(
-      "../../../docs/specifications/release-approval.schema.v1.json",
+      "../../../docs/specifications/release-approval.schema.v2.json",
       import.meta.url,
     ),
     "utf8",
@@ -325,7 +325,7 @@ export const planProblems = (plan, releaseUnits) => {
   return problems;
 };
 
-// The standalone chain's plan data conforms to release-approval.schema.v1.json's
+// The standalone chain's plan data conforms to release-approval.schema.v2.json's
 // plan-data definition and must carry no legacy level, gates or approval fields.
 const standaloneSchema = structuredClone(schema);
 standaloneSchema.$id = `${schema.$id}/standalone-plan-data`;

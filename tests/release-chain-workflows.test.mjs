@@ -1973,9 +1973,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/{% if has_deploy and infra_gate %}infra{% endif %}/common.sh":
     "062f2e1f3d92d49f7859bd4466c87b0b3f454314720dfdd9f4ebbba7179b05e0",
   "template/.github/actions/intentional-release/{% if has_deploy and infra_gate %}infra{% endif %}/record-applied.sh":
-    "5e53e2ed82b5316f4d8df3454369e06a0c4c09a9bbf99ab21a9d6066fe51f6af",
+    "70b4865eb6dec91316da5920bc3201342717f552324544afb0e70916d18422c1",
   "template/.github/actions/intentional-release/{% if has_deploy and infra_gate %}infra{% endif %}/resume-stalled.sh":
-    "b942bb34508361110e98d4b94df59eaded59b8face4735fa3a8c118cf2231721",
+    "8049c52d50d27f034b998f09b50fbfd7763643d23c5af74fd661024c04b3c869",
   "template/.github/actions/intentional/action.yml":
     "32a32a0623c677cad0be981af7fa760dd0610b9de74c226879ee62a3f3a59368",
   "template/.github/intentional/plan.json":
@@ -2031,7 +2031,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if is_cloudflare_deploy %}deploy-cloudflare-worker.yml{% endif %}":
     "a2e8acb83d1e5f5dfdc842139ebce39daa3310d4947a0c5dd11f5f55e69cb13a",
   "template/.github/workflows/{% if is_github_pages_deploy %}deploy-github-pages.yml{% endif %}":
-    "94d018b1ad43938695216b53999f379c0ac334c97404676a337ec04003f0be96",
+    "e602946926751c45f7abf5bbd6d4422479c11d46b78978cdb1230737348dc062",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
 };

@@ -65,13 +65,18 @@ while true; do
   run_status="$(jq -r '.status // ""' <<<"$run_json")"
   run_conclusion="$(jq -r '.conclusion // ""' <<<"$run_json")"
 
-  gate_state="$(jq -r --arg gate "$gate_job_pattern" '
-    [.jobs[] | select(.name == $gate or (.name | contains($gate)) or (.name == ("Check " + ($gate | ltrimstr("infra-gate-")) + " infrastructure")))]
+  gate_state="$(jq -r --arg gate "$gate_job_pattern" --arg env "$env_name" '
+    [.jobs[] | select(.name == $gate or .name == ("Check " + $env + " infrastructure"))]
     | last // empty
     | "\(.status // ""):\(.conclusion // "")"
   ' <<<"$jobs_json")"
   deploy_failed="$(jq -r --arg dep "$deploy_job_pattern" '
-    [.jobs[] | select((.name == $dep or (.name | startswith($dep + " /")) or (.name | contains("Deploy"))) and .conclusion == "failure")]
+    [.jobs[] | select(
+      (.name == ($dep + " / deploy") or .name == ($dep + " / Deploy to GitHub Pages"))
+      and .conclusion == "failure"
+      and (([.steps[]? | select(.conclusion == "failure")] | length == 1)
+           and ([.steps[]? | select(.conclusion == "failure")][0].name == "Re-check applied infrastructure before deploying"))
+    )]
     | length > 0
   ' <<<"$jobs_json")"
 

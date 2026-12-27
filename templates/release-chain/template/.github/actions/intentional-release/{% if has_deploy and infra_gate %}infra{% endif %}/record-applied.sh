@@ -100,6 +100,10 @@ emit_out() {
 
 case "$mode" in
   zero-diff)
+    if [[ "$has_expected_infra_oid" != true ]]; then
+      release_notice error "--mode=zero-diff requires --expected-infra-oid <oid> (pass an empty string when no marker existed before planning)."
+      exit 2
+    fi
     held_lease="$(remote_oid infra_git_remote "$lease_ref")"
     if [[ -n "$held_lease" ]]; then
       release_notice warning "Cannot record zero-diff for $env_name while apply lease $lease_ref is held ($held_lease)."
@@ -119,7 +123,7 @@ case "$mode" in
       fi
     fi
     prev_infra_oid="$(remote_oid infra_git_remote "$infra_ref")"
-    if [[ "$has_expected_infra_oid" == true && "$prev_infra_oid" != "$expected_infra_oid" ]]; then
+    if [[ "$prev_infra_oid" != "$expected_infra_oid" ]]; then
       release_notice warning "Refusing stale zero-diff recording for $env_name: $infra_ref moved from '${expected_infra_oid:-absent}' to '${prev_infra_oid:-absent}' since the plan ran."
       emit_out recorded false
       emit_out lease-cleared false

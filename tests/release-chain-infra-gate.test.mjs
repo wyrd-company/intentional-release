@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
@@ -252,6 +258,7 @@ describe("Infrastructure stall gate (#221)", () => {
           "infra",
           commitA,
           "--mode=zero-diff",
+          "--expected-infra-oid=",
         ],
         work,
         { GITHUB_OUTPUT: out },
@@ -547,6 +554,7 @@ describe("Infrastructure stall gate (#221)", () => {
           "infra",
           commitA,
           "--mode=zero-diff",
+          "--expected-infra-oid=",
         ],
         work,
         { GITHUB_OUTPUT: out },
@@ -720,17 +728,51 @@ echo '{"html_url":"https://github.com/owner/repo/actions/runs/99"}'
     assert.equal(parseOutputs(out)["lease-cleared"], "true");
     assert.equal(parseOutputs(out).recovered, "true");
 
-    // If a new lease3 is held, stale release-lease for lease2 does NOT clear it.
+    // Fixed-timestamp test: two leases acquired for the same commit with identical
+    // Git commit timestamps still receive distinct OIDs thanks to the random nonce.
+    const fixedTime = "2026-12-27T12:00:00Z";
+    const fixedEnv = {
+      GITHUB_OUTPUT: out,
+      GIT_AUTHOR_DATE: fixedTime,
+      GIT_COMMITTER_DATE: fixedTime,
+    };
     writeFileSync(out, "");
     pass(
       run(
         "bash",
         [join(infraDir, "begin-apply.sh"), "staging", "infra", commitA, "--ci"],
         work,
+        fixedEnv,
+      ),
+    );
+    const fixedLeaseA = parseOutputs(out)["lease-oid"];
+    pass(
+      run(
+        "bash",
+        [
+          join(infraDir, "record-applied.sh"),
+          "staging",
+          "infra",
+          commitA,
+          "--mode=release-lease",
+          "--lease-oid",
+          fixedLeaseA,
+        ],
+        work,
         { GITHUB_OUTPUT: out },
       ),
     );
+    writeFileSync(out, "");
+    pass(
+      run(
+        "bash",
+        [join(infraDir, "begin-apply.sh"), "staging", "infra", commitA, "--ci"],
+        work,
+        fixedEnv,
+      ),
+    );
     const lease3 = parseOutputs(out)["lease-oid"];
+    assert.notEqual(lease3, fixedLeaseA);
     assert.notEqual(lease3, lease2);
     writeFileSync(out, "");
     pass(
@@ -868,10 +910,193 @@ esac
     );
   });
 
-  test("issue #244: zero-diff recording fenced with --expected-infra-oid refuses to overwrite a newer apply", () => {
+  test("resume-stalled.sh retries only an infrastructure failure for the requested environment", () => {
+    const scenarios = [
+      {
+        name: "retries deploy job when Re-check applied infrastructure step failed for target env",
+        env: "production",
+        jobs: [
+          {
+            name: "deploy-production / deploy",
+            status: "completed",
+            conclusion: "failure",
+            steps: [
+              {
+                name: "Re-check applied infrastructure before deploying",
+                conclusion: "failure",
+              },
+            ],
+          },
+        ],
+        expectRerun: true,
+      },
+      {
+        name: "does NOT retry an ordinary deploy failure in the target environment",
+        env: "production",
+        jobs: [
+          {
+            name: "deploy-production / deploy",
+            status: "completed",
+            conclusion: "failure",
+            steps: [
+              {
+                name: "Re-check applied infrastructure before deploying",
+                conclusion: "success",
+              },
+              {
+                name: "Deploy and check the active Worker version",
+                conclusion: "failure",
+              },
+            ],
+          },
+        ],
+        expectRerun: false,
+      },
+      {
+        name: "does NOT retry a staging infrastructure failure when production records",
+        env: "production",
+        jobs: [
+          {
+            name: "Check staging infrastructure",
+            status: "completed",
+            conclusion: "failure",
+            steps: [],
+          },
+        ],
+        expectRerun: false,
+      },
+      {
+        name: "does NOT retry an ordinary GitHub Pages deploy failure",
+        env: "github-pages",
+        jobs: [
+          {
+            name: "deploy-github-pages / Deploy to GitHub Pages",
+            status: "completed",
+            conclusion: "failure",
+            steps: [
+              {
+                name: "Re-check applied infrastructure before deploying",
+                conclusion: "success",
+              },
+              {
+                name: "Deploy GitHub Pages artifact",
+                conclusion: "failure",
+              },
+            ],
+          },
+        ],
+        expectRerun: false,
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const { dir, work, commitA } = setupBareAndClone();
+      pass(
+        run(
+          "git",
+          [
+            "push",
+            "origin",
+            `${commitA}:refs/heads/intentional-release/in-flight`,
+          ],
+          work,
+        ),
+      );
+      const emptyTree = execFileSync("git", ["mktree"], {
+        cwd: work,
+        input: "",
+        encoding: "utf8",
+      }).trim();
+      const claimCommit = execFileSync(
+        "git",
+        [
+          "commit-tree",
+          emptyTree,
+          "-m",
+          `Claim release 1.0.0 at ${commitA} for workflow run 3333`,
+        ],
+        { cwd: work, encoding: "utf8" },
+      ).trim();
+      pass(
+        run(
+          "git",
+          [
+            "push",
+            "origin",
+            `${claimCommit}:refs/intentional-release/claim/${commitA}`,
+          ],
+          work,
+        ),
+      );
+
+      const mockBin = join(dir, "bin");
+      mkdirSync(mockBin);
+      const rerunFile = join(dir, "rerun-calls");
+      const jobsPayload = JSON.stringify({ jobs: scenario.jobs });
+      writeFileSync(
+        join(mockBin, "gh"),
+        `#!/usr/bin/env bash
+set -eu
+case "$*" in
+  *"actions/runs/3333/rerun-failed-jobs"*)
+    echo "$*" >>${JSON.stringify(rerunFile)}
+    echo '{}'
+    ;;
+  *"actions/runs/3333/jobs"*)
+    cat <<'JSON'
+${jobsPayload}
+JSON
+    ;;
+  *"actions/runs/3333"*)
+    echo '{"id":3333,"status":"completed","conclusion":"failure"}'
+    ;;
+  *)
+    echo "unexpected gh call: $*" >&2
+    exit 1
+    ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+
+      pass(
+        run("bash", [join(infraDir, "resume-stalled.sh"), scenario.env], work, {
+          PATH: `${mockBin}:${process.env.PATH}`,
+          GITHUB_REPOSITORY: "owner/repo",
+          INFRA_RESUME_POLL_SECONDS: "0",
+          INFRA_RESUME_TIMEOUT_SECONDS: "5",
+        }),
+      );
+      const triggered =
+        existsSync(rerunFile) &&
+        readFileSync(rerunFile, "utf8").includes("rerun-failed-jobs");
+      assert.equal(triggered, scenario.expectRerun, scenario.name);
+    }
+  });
+
+  test("issue #244: zero-diff recording requires --expected-infra-oid and refuses to overwrite a newer apply", () => {
     const { dir, work, commitA } = setupBareAndClone();
     const out = join(dir, "out");
     writeFileSync(out, "");
+
+    // Omitting --expected-infra-oid on --mode=zero-diff fails closed (exit 2).
+    const omitted = run(
+      "bash",
+      [
+        join(infraDir, "record-applied.sh"),
+        "staging",
+        "infra",
+        commitA,
+        "--mode=zero-diff",
+      ],
+      work,
+      { GITHUB_OUTPUT: out },
+    );
+    assert.equal(omitted.status, 2);
+    assert.match(
+      omitted.stdout + omitted.stderr,
+      /requires --expected-infra-oid/,
+    );
 
     // Initial state: no infra/staging ref (expected_oid="").
     // Commit B advances infra/staging to B.

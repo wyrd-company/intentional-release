@@ -414,6 +414,44 @@ esac
     ]);
   });
 
+  test("deploy-github-pages.yml verify step enforces a strict wall-clock deadline and caps --max-time", () => {
+    const rendered = applied({
+      release_model: intentionalModel,
+      targets: [],
+      announce: false,
+      deploy_target: "github-pages",
+      github_pages_unit: "intentional-docs",
+      github_pages_build: "./.github/actions/build-site",
+    });
+    const wf = workflowOf(rendered, "deploy-github-pages.yml");
+    const verifyRun = wf.jobs.verify.steps[0].run;
+    const dir = temp("pages-verify-deadline-");
+    const curlLog = join(dir, "curl.log");
+    writeFileSync(
+      join(dir, "curl"),
+      `#!/usr/bin/env bash
+echo "$*" >>${JSON.stringify(curlLog)}
+sleep 1
+printf '000'
+`,
+      { mode: 0o755 },
+    );
+    const start = Date.now();
+    const result = run("bash", ["-e", "-c", verifyRun], dir, {
+      PATH: `${dir}:${process.env.PATH}`,
+      TAG: "docs@1.0.0",
+      PAGE_URL: "https://example.github.io/docs/",
+      VERIFY_TIMEOUT_SECONDS: "2",
+      GITHUB_STEP_SUMMARY: join(dir, "summary.md"),
+    });
+    const elapsedMs = Date.now() - start;
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout + result.stderr, /within 2s/);
+    assert.ok(elapsedMs < 5000, `expected <=5s wall-clock, got ${elapsedMs}ms`);
+    const logged = readFileSync(curlLog, "utf8");
+    assert.match(logged, /--max-time [12]\b/);
+  });
+
   test("toha apply --update migrates cloudflare_worker: true repositories cleanly to deploy_target", () => {
     // Build a Git-backed template repository whose first commit is the prior
     // 0.5.11 template (cloudflare_worker: true) and whose second commit is the

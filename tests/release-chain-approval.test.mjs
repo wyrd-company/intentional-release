@@ -32,7 +32,7 @@ import {
 const approvalSchema = JSON.parse(
   readFileSync(
     new URL(
-      "../docs/specifications/release-approval.schema.v1.json",
+      "../docs/specifications/release-approval.schema.v2.json",
       import.meta.url,
     ),
     "utf8",
@@ -1720,7 +1720,7 @@ describe("partial multi-unit release skipping smoke jobs", () => {
     // Run request-approval with a docs-only plan when build's Stage job was
     // skipped (so GitHub Actions supplies STAGED="") and verify the wire
     // payload defaults staged to { targets: {} } and validates against
-    // release-approval.schema.v1.json, while a plan with a staging target
+    // release-approval.schema.v2.json, while a plan with a staging target
     // still fails if STAGED is empty.
     const harness = await createMockApprovalHarness();
     try {

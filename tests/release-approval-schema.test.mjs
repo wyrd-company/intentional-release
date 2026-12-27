@@ -7,6 +7,16 @@ import Ajv2020 from "ajv/dist/2020.js";
 const schema = JSON.parse(
   readFileSync(
     new URL(
+      "../docs/specifications/release-approval.schema.v2.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+
+const v1Schema = JSON.parse(
+  readFileSync(
+    new URL(
       "../docs/specifications/release-approval.schema.v1.json",
       import.meta.url,
     ),
@@ -577,6 +587,39 @@ test("approval request accepts optional draft_release_url and release_notes", ()
     true,
     ajv.errorsText(validate.errors),
   );
+});
+
+test("v1 schema remains immutable at release-approval/1 and rejects github-pages while v2 accepts all v1 and github-pages examples", () => {
+  assert.equal(
+    v1Schema.$id,
+    "https://intentional.foo/schemas/release-approval/1",
+  );
+  assert.equal(
+    schema.$id,
+    "https://intentional.foo/schemas/release-approval/2",
+  );
+  const v1Ajv = new Ajv2020({ allErrors: true, strictTypes: false });
+  v1Ajv.addSchema(v1Schema);
+  const v1PlanData = v1Ajv.getSchema(`${v1Schema.$id}#/$defs/plan-data`);
+  const v2PlanData = validator("plan-data");
+  for (const example of v1Schema.$defs["plan-data"].examples ?? []) {
+    assert.equal(v1PlanData(example), true, "v1 accepts its own example");
+    assert.equal(
+      v2PlanData(example),
+      true,
+      "v2 stays backward-compatible with v1 example",
+    );
+  }
+  const pagesPlan = examples("plan-data").find(
+    (entry) => entry.deploy?.kind === "github-pages",
+  );
+  assert.ok(pagesPlan, "v2 carries a github-pages plan-data example");
+  assert.equal(
+    v1PlanData(pagesPlan),
+    false,
+    "immutable v1 rejects github-pages",
+  );
+  assert.equal(v2PlanData(pagesPlan), true, "v2 accepts github-pages");
 });
 
 describe("release approval schema refuses", () => {

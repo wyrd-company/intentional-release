@@ -91,18 +91,34 @@ jobs:
             echo "::error::Expected an https:// page-url output from deploy-pages, received '${PAGE_URL}'."
             exit 1
           fi
-          attempts=24
-          for ((attempt = 1; attempt <= attempts; attempt++)); do
-            code="$(curl --silent --show-error --location --max-time 10 --output /dev/null --write-out '%{http_code}' "$PAGE_URL" || echo 000)"
+          timeout_seconds="${VERIFY_TIMEOUT_SECONDS:-120}"
+          deadline=$(( $(date +%s) + timeout_seconds ))
+          attempt=0
+          code="000"
+          while true; do
+            now="$(date +%s)"
+            remaining=$(( deadline - now ))
+            if ((remaining <= 0)); then
+              break
+            fi
+            attempt=$((attempt + 1))
+            req_timeout=$(( remaining < 10 ? remaining : 10 ))
+            code="$(curl --silent --show-error --location --max-time "$req_timeout" --output /dev/null --write-out '%{http_code}' "$PAGE_URL" || echo 000)"
             if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
               echo "GitHub Pages runs $TAG at $PAGE_URL (HTTP $code)" >>"$GITHUB_STEP_SUMMARY"
               echo "Verified $PAGE_URL returned HTTP $code for $TAG."
               exit 0
             fi
-            echo "Attempt $attempt/$attempts: $PAGE_URL returned HTTP $code" >&2
-            if ((attempt < attempts)); then sleep 5; fi
+            echo "Attempt $attempt: $PAGE_URL returned HTTP $code" >&2
+            now="$(date +%s)"
+            remaining=$(( deadline - now ))
+            if ((remaining <= 0)); then
+              break
+            fi
+            pause=$(( remaining < 5 ? remaining : 5 ))
+            sleep "$pause"
           done
-          echo "::error::$PAGE_URL did not return HTTP 2xx within 2 minutes (last status: $code)."
+          echo "::error::$PAGE_URL did not return HTTP 2xx within ${timeout_seconds}s (last status: $code)."
           exit 1
 {%- if github_pages_verify %}
       - uses: actions/checkout@{{ actions.checkout }}

@@ -140,35 +140,6 @@
           }
         },
         {
-          "release": "0.2.0",
-          "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-          "plan": {
-            "units": [
-              { "id": "docs-site", "version": "0.2.0", "tag": "0.2.0" }
-            ],
-            "targets": {},
-            "deploy": { "kind": "github-pages", "release_unit": "docs-site" },
-            "environments": ["github-pages"],
-            "workflows": {
-              "built": "build.yml",
-              "smoked:github-pages": "smoke.yml",
-              "deployed:github-pages": "deploy-github-pages.yml"
-            }
-          },
-          "staged": {
-            "targets": {
-              "github-pages": {
-                "files": [
-                  {
-                    "name": "github-pages.tar.gz",
-                    "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"
-                  }
-                ]
-              }
-            }
-          }
-        },
-        {
           "release": "0.6.2",
           "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
           "plan": {
@@ -364,47 +335,16 @@
           "additionalProperties": { "$ref": "#/$defs/workflow-file" }
         }
       },
-      "allOf": [
-        {
-          "if": { "required": ["deploy"] },
-          "then": { "required": ["environments"] },
-          "else": { "properties": { "environments": { "maxItems": 0 } } }
-        },
-        {
-          "if": {
-            "required": ["deploy"],
-            "properties": {
-              "deploy": {
-                "type": "object",
-                "properties": { "kind": { "const": "cloudflare-worker" } },
-                "required": ["kind"]
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "environments": { "minItems": 2, "contains": { "const": "production" } }
-            }
-          }
-        },
-        {
-          "if": {
-            "required": ["deploy"],
-            "properties": {
-              "deploy": {
-                "type": "object",
-                "properties": { "kind": { "const": "github-pages" } },
-                "required": ["kind"]
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "environments": { "const": ["github-pages"] }
-            }
-          }
+      "if": { "required": ["deploy"] },
+      "then": {
+        "required": ["environments"],
+        "properties": {
+          "environments": { "minItems": 2, "contains": { "const": "production" } }
         }
-      ],
+      },
+      "else": {
+        "properties": { "environments": { "maxItems": 0 } }
+      },
       "examples": [
         {
           "targets": {
@@ -445,16 +385,6 @@
             "deployed:staging": "deploy-cloudflare-worker.yml",
             "deployed:production": "deploy-cloudflare-worker.yml"
           }
-        },
-        {
-          "targets": {},
-          "deploy": { "kind": "github-pages", "release_unit": "docs-site" },
-          "environments": ["github-pages"],
-          "workflows": {
-            "built": "build.yml",
-            "smoked:github-pages": "smoke.yml",
-            "deployed:github-pages": "deploy-github-pages.yml"
-          }
         }
       ]
     },
@@ -491,47 +421,16 @@
           "additionalProperties": { "$ref": "#/$defs/workflow-file" }
         }
       },
-      "allOf": [
-        {
-          "if": { "required": ["deploy"] },
-          "then": { "required": ["environments"] },
-          "else": { "properties": { "environments": { "maxItems": 0 } } }
-        },
-        {
-          "if": {
-            "required": ["deploy"],
-            "properties": {
-              "deploy": {
-                "type": "object",
-                "properties": { "kind": { "const": "cloudflare-worker" } },
-                "required": ["kind"]
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "environments": { "minItems": 2, "contains": { "const": "production" } }
-            }
-          }
-        },
-        {
-          "if": {
-            "required": ["deploy"],
-            "properties": {
-              "deploy": {
-                "type": "object",
-                "properties": { "kind": { "const": "github-pages" } },
-                "required": ["kind"]
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "environments": { "const": ["github-pages"] }
-            }
-          }
+      "if": { "required": ["deploy"] },
+      "then": {
+        "required": ["environments"],
+        "properties": {
+          "environments": { "minItems": 2, "contains": { "const": "production" } }
         }
-      ],
+      },
+      "else": {
+        "properties": { "environments": { "maxItems": 0 } }
+      },
       "examples": [
         {
           "units": [
@@ -575,19 +474,6 @@
             "deployed:staging": "deploy-cloudflare-worker.yml",
             "deployed:production": "deploy-cloudflare-worker.yml"
           }
-        },
-        {
-          "units": [
-            { "id": "docs-site", "version": "0.2.0", "tag": "0.2.0" }
-          ],
-          "targets": {},
-          "deploy": { "kind": "github-pages", "release_unit": "docs-site" },
-          "environments": ["github-pages"],
-          "workflows": {
-            "built": "build.yml",
-            "smoked:github-pages": "smoke.yml",
-            "deployed:github-pages": "deploy-github-pages.yml"
-          }
         }
       ]
     },
@@ -604,7 +490,7 @@
       "type": "object",
       "required": ["kind", "release_unit"],
       "properties": {
-        "kind": { "enum": ["cloudflare-worker", "github-pages"] },
+        "kind": { "const": "cloudflare-worker" },
         "release_unit": { "$ref": "#/$defs/name" }
       }
     },
@@ -886,18 +772,6 @@
                 },
                 {
                   "name": "cloudflare-worker-staging.tar.gz",
-                  "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "targets": {
-            "github-pages": {
-              "files": [
-                {
-                  "name": "github-pages.tar.gz",
                   "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"
                 }
               ]
