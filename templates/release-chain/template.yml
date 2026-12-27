@@ -49,7 +49,7 @@ data:
   verdaccio_version: "6.11.4"
   # The default Python and .NET SDK versions for PyPI and NuGet targets.
   python_version: "3.13"
-  dotnet_version: "10.0.x"
+  dotnet_version: "10.0"
   # Build smoke runners that identify a native x86-64 Linux archive.
   linux_x64_smoke_runners: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, ubuntu-slim, linux-x64, linux-x86_64]
   # The actions the workflows use, pinned to a commit.
@@ -1302,9 +1302,13 @@ interview:
   - id: effective_approval_environment
     computed: "production_environment if has_deploy else (approval_environment | default('production', true))"
   - flow: stop
-    label: crates.io and PyPI trusted publishing refuse environment names containing ', ", `, ,, ; or \. Start the interview again and choose an environment name without those characters.
+    label: crates.io trusted publishing refuses environment names containing ', ", `, ,, ; or \. Start the interview again and choose an environment name without those characters.
     when: >-
-      approval and approval_path == 'github-environment' and not has_deploy and ('crates-io' in targets or 'pypi' in targets) and ("'" in approval_environment or '"' in approval_environment or '`' in approval_environment or ',' in approval_environment or ';' in approval_environment or '\\' in approval_environment)
+      approval and approval_path == 'github-environment' and not has_deploy and 'crates-io' in targets and ("'" in approval_environment or '"' in approval_environment or '`' in approval_environment or ',' in approval_environment or ';' in approval_environment or '\\' in approval_environment)
+  - flow: stop
+    label: PyPI trusted publishing refuses environment names containing ', ", `, ,, ; or \. Start the interview again and choose an environment name without those characters.
+    when: >-
+      approval and approval_path == 'github-environment' and not has_deploy and 'pypi' in targets and ("'" in approval_environment or '"' in approval_environment or '`' in approval_environment or ',' in approval_environment or ';' in approval_environment or '\\' in approval_environment)
 
 messages:
   after-apply: |-

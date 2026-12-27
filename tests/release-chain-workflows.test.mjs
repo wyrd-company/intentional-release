@@ -101,12 +101,22 @@ const everyStandaloneTarget = [
   "github-release",
   "crates-io",
   "npm",
+  "pypi",
+  "nuget",
   "homebrew",
   "github-action-major-tag",
   "ghcr",
   "devcontainer-feature",
   "linux-packages",
 ];
+
+const pypiNugetAnswers = {
+  pypi_unit: "intentional",
+  pypi_packages: ["sample-sdk"],
+  pypi_registry: "pypi",
+  nuget_unit: "intentional",
+  nuget_packages: ["Community.NServiceBus.Transport.Nats"],
+};
 
 // The answers of the targets on GHCR, both of which follow npm, so that
 // build.yml packs the npm packages in a job of their own.
@@ -1551,6 +1561,7 @@ const intentionalHooks = [
 const everyWorkflowAnswers = {
   ...intentionalAnswers,
   targets: everyStandaloneTarget,
+  ...pypiNugetAnswers,
   ...ghcrAnswers,
   requires_pull_requests: true,
   release_contents_check: true,
@@ -1606,6 +1617,8 @@ const pinsIn = (data) =>
     [["npm_version"], "version"],
     [["pnpm_version"], "version"],
     [["verdaccio_version"], "version"],
+    [["python_version"], "version"],
+    [["dotnet_version"], "version"],
     ...Object.keys(data.yq.sha256).map((platform) => [
       ["yq", "sha256", platform],
       "digest",
@@ -1686,6 +1699,8 @@ test("every workflow the template renders is read", () => {
     "publish-homebrew.yml",
     "publish-linux-packages.yml",
     "publish-npm.yml",
+    "publish-nuget.yml",
+    "publish-pypi.yml",
     "rehearse.yml",
     "release-contents.yml",
     "release.yml",
@@ -1774,6 +1789,7 @@ describe("the secrets the rendered workflows pass", () => {
         renderIntentional({
           ...intentionalAnswers,
           targets: everyStandaloneTarget,
+          ...pypiNugetAnswers,
           ...ghcrAnswers,
         }),
       ),
@@ -1843,7 +1859,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "7e4a66969c20b188887d867e78b01c441dcf5aea63ff3e378544f25bc63280c5",
+    "19e061b84348c7d01ea95c9cd299b9b7bda89d4c0c7462f8d2435ee9a2da08e6",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1858,6 +1874,10 @@ const reviewedTemplate = {
     "ed79c084e24d1c9c2d926570c23beda3ce71a48ddbe8ffbcd8316d1a3073bb0a",
   "template/.github/actions/intentional-release/builds/{% if 'npm' in targets %}check-npm.mjs{% endif %}":
     "fd803bfa0670eba9f15b6be1178096eaef27269cde88f5ef224e3aa285fe79a9",
+  "template/.github/actions/intentional-release/builds/{% if 'nuget' in targets %}nuget.py{% endif %}":
+    "6e3af53d02aa062b3ea242f1eba0b7caf34be5ddb124ed9ef483a757ff53564e",
+  "template/.github/actions/intentional-release/builds/{% if 'pypi' in targets %}pypi.py{% endif %}":
+    "5f982f19063c7028dfe8836a60b999ff3b471dbfb9782184dbc6b99597d540c3",
   "template/.github/actions/intentional-release/builds/{% if is_github_pages_deploy %}github-pages.sh{% endif %}":
     "f261d7e6bfa90cee4ee5bc54ed051b2dde0f3140d4e48399f161ecfbfea87af4",
   "template/.github/actions/intentional-release/builds/{% if npm_handoff %}npm-directory.sh{% endif %}":
@@ -1884,6 +1904,10 @@ const reviewedTemplate = {
     "efbba198d7a18fc545030cee905c0bb557bcd4b4bd001a8e98f68bb42d9e1dbe",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
     "1d54d920612d9d709853eaf9d117636ad39f62e5e7d2ffdacd52287ceffb77d7",
+  "template/.github/actions/intentional-release/download/{% if 'nuget' in targets %}smoke-nuget.py{% endif %}":
+    "782a3fdb165d111f3bcf1e75f86363d6b74874bd7e63ed67b9d83f3fb0aace94",
+  "template/.github/actions/intentional-release/download/{% if 'pypi' in targets %}smoke-pypi.py{% endif %}":
+    "a33f2568273036397042c121e210cbdb4c74df4f9ab35c19b7a5beae54e4e93f",
   "template/.github/actions/intentional-release/install/action.yml":
     "51d1c7dd13caf1c385d344f14148835ba7107190e7fe2e4d3ad04cfcbf0c5ec2",
   "template/.github/actions/intentional-release/install/check-pin.sh":
@@ -1928,8 +1952,12 @@ const reviewedTemplate = {
     "bbf28c24aa834e19df2603d975e4f6ff71e4c0396d4b523af43b60905f9a283f",
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets %}npm.sh{% endif %}":
     "17222a7f116d40fb5fe4fc4fafe5c88a67280cfe818e53402c3a5d66348c7d77",
-  "template/.github/actions/intentional-release/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}":
-    "d64fed0336784115c0f41ee7163030049212f44a9f9cfd6dc8bdd6b6b17e8df3",
+  "template/.github/actions/intentional-release/publish/{% if 'npm' in targets or 'crates-io' in targets or 'pypi' in targets or 'nuget' in targets %}registry-wait.sh{% endif %}":
+    "c72cc33eb914a32a2de238d950f9e9666d2a4be2ac3a60ec4b95dc5c57bca45c",
+  "template/.github/actions/intentional-release/publish/{% if 'nuget' in targets %}nuget.sh{% endif %}":
+    "e71bd97989e6bfa83980fb0f012ccc77b50c08f5aaccb7840ac838ae041d99fc",
+  "template/.github/actions/intentional-release/publish/{% if 'pypi' in targets %}pypi.sh{% endif %}":
+    "f1a2ee6a8d548302293005f7c11a04499de235f96193b139919f6a71874eae0b",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "45b3ed58d0b67dfe8a325b043a4dc6b42fddb8071d71c48b3b9803236722fd03",
   "template/.github/actions/intentional-release/release-targets.jq":
@@ -1997,9 +2025,9 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "d0822b9fe59059c130f82f6a66a0739b5437fe61e1daa6dcf76c9d1b6371b42c",
   "template/.github/workflows/build.yml":
-    "be0eeb3d7e3c38f249b7c4fa85644fb67b294ae6627209030f984ecee840e109",
+    "1c98b6a894fb08fac449fe7195bc71a63e251d66a6912b0fa33ecbee418824e0",
   "template/.github/workflows/release.yml":
-    "82fc76b5c523c8b28268eeef29bcaa566799279af478618c49545ad79c683cb9",
+    "e2cb77e448afc6398e9733730d02beb7808bef2e27650fcfe11e5549ed2fe1e8",
   "template/.github/workflows/version.yml":
     "3a2558b632d90cc0f5b21d2de3f9fa38e6084dae203492f06d67ad30db69adb2",
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
@@ -2022,12 +2050,16 @@ const reviewedTemplate = {
     "be412ac1722e7ff47826eab5b47371b331db95a0a5a2c5c5b0d771cd01540805",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
     "9f1a041653ba6ebf0ee9ce2142090027ba9c0d7b8141ea609082f48f98622874",
+  "template/.github/workflows/{% if 'nuget' in targets %}publish-nuget.yml{% endif %}":
+    "5ccab4f4de57dcbeac11cd451d95227cfb308a465c3076a731659f1d5e60f58e",
+  "template/.github/workflows/{% if 'pypi' in targets %}publish-pypi.yml{% endif %}":
+    "cad04f250d3066510579352029c9a615f1d90b198c2fe534e88ab339864d35c1",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "6e7133408b11680dbb2ad9e3a90d452fcf2066c0088394c8e52bfb23cfb748ba",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "57f57209f70b84dacf7523dc7d850221ba3b3cb9fe160c0680ddc9f4a70e6356",
+    "e84ca614e817398a50c9cb965afa372f45005c42403cf380f6207b4a782cbc8b",
   "template/.github/workflows/{% if has_smoke %}smoke.yml{% endif %}":
-    "8e221e3ad940994b16595f2ad57f89f73e1171a4828ac44e158d444479fbc4e3",
+    "e3ed2c9ef6e42765379e537b240506fc79462e269c24804082ab6ac841f47990",
   "template/.github/workflows/{% if is_cloudflare_deploy %}deploy-cloudflare-worker.yml{% endif %}":
     "a2e8acb83d1e5f5dfdc842139ebce39daa3310d4947a0c5dd11f5f55e69cb13a",
   "template/.github/workflows/{% if is_github_pages_deploy %}deploy-github-pages.yml{% endif %}":
@@ -2145,9 +2177,13 @@ const standaloneTokenJobs = [
   "build.yml stage",
   "publish-crates-io.yml publish",
   "publish-npm.yml publish",
+  "publish-nuget.yml publish",
+  "publish-pypi.yml publish",
   "release.yml build",
   "release.yml publish-crates-io",
   "release.yml publish-npm",
+  "release.yml publish-nuget",
+  "release.yml publish-pypi",
 ];
 const listedInventory = { jobs: standaloneTokenJobs, outside: {} };
 
@@ -2218,8 +2254,12 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
           "build.yml stage",
           "promote.yml publish-crates-io",
           "promote.yml publish-npm",
+          "promote.yml publish-nuget",
+          "promote.yml publish-pypi",
           "publish-crates-io.yml publish",
           "publish-npm.yml publish",
+          "publish-nuget.yml publish",
+          "publish-pypi.yml publish",
           "release.yml build",
           "release.yml request-approval",
         ],
@@ -2234,6 +2274,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         renderIntentional({
           ...intentionalAnswers,
           targets: everyStandaloneTarget,
+          ...pypiNugetAnswers,
           ...ghcrAnswers,
         }),
       ),
@@ -2339,7 +2380,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
       `template/${actions}/service.mjs`,
       `template/${actions}/release-targets.jq`,
       `template/${actions}/publish/{% if 'npm' in targets %}npm.sh{% endif %}`,
-      `template/${actions}/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}`,
+      `template/${actions}/publish/{% if 'npm' in targets or 'crates-io' in targets or 'pypi' in targets or 'nuget' in targets %}registry-wait.sh{% endif %}`,
     ])
       assert.deepEqual(
         pathsOf(

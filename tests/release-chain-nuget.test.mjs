@@ -1,0 +1,832 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import {
+  actionlint,
+  applied,
+  assertValidPlan,
+  intentionalModel,
+  render,
+  scratch,
+  setupList,
+} from "./fixtures/release-chain/render.mjs";
+
+const run = (command, args, options = {}) => {
+  const result = spawnSync(command, args, { encoding: "utf8", ...options });
+  assert.ifError(result.error);
+  return result;
+};
+
+const runAsync = (command, args, options = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      ...options,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+
+const readYaml = (path) => {
+  const result = run("yq", ["-o=json", ".", path]);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+};
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+const msbuildModel = () => {
+  const model = structuredClone(intentionalModel);
+  model.release_units.intentional.projections.push({
+    adapter: "msbuild",
+    file: "src/Transport.csproj",
+    workspace_file: "src/Transport.csproj",
+    mode: "committed",
+    generic: false,
+    native_identity: "Community.NServiceBus.Transport.Nats",
+  });
+  return model;
+};
+
+const makeNupkg = (
+  outPath,
+  { id, version, tfms = ["net8.0"], extraEntries = {}, signature = false },
+) => {
+  const script = `
+import json, sys, zipfile
+out_path, pkg_id, version, tfms_json, extras_json, add_sig = sys.argv[1:7]
+tfms = json.loads(tfms_json)
+extras = json.loads(extras_json)
+nuspec = (
+    '<?xml version="1.0" encoding="utf-8"?>'
+    '<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">'
+    '<metadata>'
+    f'<id>{pkg_id}</id><version>{version}</version>'
+    '<authors>Test</authors><description>Test</description>'
+    '</metadata></package>'
+)
+with zipfile.ZipFile(out_path, "w") as zf:
+    zf.writestr(f"{pkg_id}.nuspec", nuspec)
+    for tfm in tfms:
+        key = f"lib/{tfm}/{pkg_id}.dll"
+        if key not in extras:
+            zf.writestr(key, f"DLL-{pkg_id}-{version}-{tfm}".encode())
+    for k, v in extras.items():
+        zf.writestr(k, v.encode() if isinstance(v, str) else bytes(v))
+    if add_sig == "true":
+        zf.writestr(".signature.p7s", b"REPOSITORY-SIGNATURE-BYTES")
+`;
+  const res = run("python3", [
+    "-c",
+    script,
+    outPath,
+    id,
+    version,
+    JSON.stringify(tfms),
+    JSON.stringify(extraEntries),
+    String(signature),
+  ]);
+  assert.equal(res.status, 0, res.stderr);
+};
+
+const makeSnupkg = (
+  outPath,
+  { id, version, tfms = ["net8.0"], portable = true },
+) => {
+  const script = `
+import json, sys, zipfile
+out_path, pkg_id, version, tfms_json, portable = sys.argv[1:6]
+tfms = json.loads(tfms_json)
+nuspec = (
+    '<?xml version="1.0" encoding="utf-8"?>'
+    '<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">'
+    '<metadata>'
+    f'<id>{pkg_id}</id><version>{version}</version>'
+    '<packageTypes><packageType name="SymbolsPackage" /></packageTypes>'
+    '</metadata></package>'
+)
+magic = b"BSJB\\x01\\x00\\x01\\x00" if portable == "true" else b"Microsoft C/C++ MSF 7.00"
+with zipfile.ZipFile(out_path, "w") as zf:
+    zf.writestr(f"{pkg_id}.nuspec", nuspec)
+    for tfm in tfms:
+        zf.writestr(f"lib/{tfm}/{pkg_id}.pdb", magic + b"payload")
+`;
+  const res = run("python3", [
+    "-c",
+    script,
+    outPath,
+    id,
+    version,
+    JSON.stringify(tfms),
+    String(portable),
+  ]);
+  assert.equal(res.status, 0, res.stderr);
+};
+
+describe("NuGet release-chain template", () => {
+  test("renders default dotnet pack workflows, plan, and setup list", () => {
+    const model = msbuildModel();
+    const rendered = applied({
+      release_model: model,
+      targets: ["nuget"],
+      nuget_unit: "intentional",
+      announce: false,
+      ci_workflow: "CI",
+    });
+    actionlint(rendered.target);
+
+    const plan = rendered.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(model.release_units));
+    assert.deepEqual(plan.targets.nuget, {
+      kind: "nuget",
+      release_unit: "intentional",
+      follows: [],
+      consumer_path: {
+        registry: "https://api.nuget.org/v3/index.json",
+        packages: ["Community.NServiceBus.Transport.Nats"],
+      },
+    });
+    assert.equal(plan.workflows["smoked:nuget"], "smoke.yml");
+    assert.equal(plan.workflows["published:nuget"], "publish-nuget.yml");
+
+    const publishWf = readYaml(
+      join(rendered.target, ".github/workflows/publish-nuget.yml"),
+    );
+    assert.equal(publishWf.jobs.publish.environment, undefined);
+    const loginStep = publishWf.jobs.publish.steps.find((s) =>
+      s.uses?.startsWith("NuGet/login@"),
+    );
+    assert.ok(loginStep, "publish-nuget.yml uses NuGet/login");
+    assert.equal(loginStep.with.user, "${{ vars.NUGET_USER }}");
+
+    const setup = setupList(rendered.result).join("\n");
+    assert.match(setup, /publish-nuget\.yml/);
+    assert.match(setup, /NUGET_USER/);
+    assert.match(setup, /7 days/);
+  });
+
+  test("renders custom recipes, github-environment binding, and service promote.yml", () => {
+    const model = msbuildModel();
+    const envRendered = applied({
+      release_model: model,
+      targets: ["github-release", "nuget"],
+      github_release_unit: "intentional",
+      github_release_builds: ["linux-x86_64 ubuntu-latest"],
+      github_release_recipe: "./.github/actions/build-release",
+      github_release_smoke_recipe: "./.github/actions/smoke-release",
+      github_release_rehearse: false,
+      nuget_unit: "intentional",
+      nuget_packages: ["Community.NServiceBus.Transport.Nats"],
+      nuget_build_recipe: "./.github/actions/pack-nuget",
+      nuget_dotnet_version: "10.0.x",
+      nuget_smoke_tfm: "net10.0",
+      nuget_smoke_recipe: "./.github/actions/smoke-nuget",
+      nuget_from_release: true,
+      approval: true,
+      approval_path: "github-environment",
+      approval_environment: "production",
+      announce: false,
+      ci_workflow: "CI",
+    });
+    actionlint(envRendered.target);
+
+    const plan = envRendered.read(".github/intentional/plan.json");
+    assertValidPlan(plan, Object.keys(model.release_units));
+    assert.deepEqual(plan.targets.nuget.follows, ["github-release"]);
+
+    const publishWf = readYaml(
+      join(envRendered.target, ".github/workflows/publish-nuget.yml"),
+    );
+    assert.equal(publishWf.jobs.publish.environment, "production");
+
+    const svcRendered = applied({
+      release_model: model,
+      targets: ["nuget"],
+      nuget_unit: "intentional",
+      nuget_packages: ["Community.NServiceBus.Transport.Nats"],
+      approval: true,
+      approval_path: "service",
+      announce: false,
+      ci_workflow: "CI",
+    });
+    actionlint(svcRendered.target);
+    const promoteWf = readYaml(
+      join(svcRendered.target, ".github/workflows/promote.yml"),
+    );
+    assert.equal(
+      promoteWf.jobs["publish-nuget"].uses,
+      "./.github/workflows/publish-nuget.yml",
+    );
+    assert.deepEqual(promoteWf.jobs["publish-nuget"].permissions, {
+      contents: "write",
+      "id-token": "write",
+    });
+    const svcSetup = setupList(svcRendered.result).join("\n");
+    assert.match(svcSetup, /publish-nuget\.yml/);
+  });
+
+  test("rejects case-insensitive duplicate NuGet IDs and invalid package IDs", () => {
+    const model = msbuildModel();
+    const dup = render({
+      release_model: model,
+      targets: ["nuget"],
+      nuget_unit: "intentional",
+      nuget_packages: ["Foo.Bar", "foo.bar"],
+      announce: false,
+      ci_workflow: "CI",
+    });
+    assert.notEqual(dup.result.status, "applied");
+    assert.match(JSON.stringify(dup.result), /case-insensitively/);
+
+    for (const badId of ["Sample..Sdk", "Sample-", ".Sample"]) {
+      const res = render({
+        release_model: model,
+        targets: ["nuget"],
+        nuget_unit: "intentional",
+        nuget_packages: [badId],
+        announce: false,
+        ci_workflow: "CI",
+      });
+      assert.notEqual(res.result.status, "applied", `should reject ${badId}`);
+    }
+  });
+});
+
+describe("NuGet build, smoke, and publish scripts", () => {
+  const rendered = applied({
+    release_model: msbuildModel(),
+    targets: ["nuget"],
+    nuget_unit: "intentional",
+    nuget_packages: ["Community.NServiceBus.Transport.Nats"],
+    announce: false,
+    ci_workflow: "CI",
+  });
+  const nugetBuild = join(
+    rendered.target,
+    ".github/actions/intentional-release/builds/nuget.py",
+  );
+  const nugetSmoke = join(
+    rendered.target,
+    ".github/actions/intentional-release/download/smoke-nuget.py",
+  );
+  const nugetPublish = join(
+    rendered.target,
+    ".github/actions/intentional-release/publish/nuget.sh",
+  );
+
+  test("nuget.py validates .nupkg/.snupkg, rejects native PDBs and .symbols.nupkg, and compares entries excluding .signature.p7s", () => {
+    const work = mkdtempSync(join(scratch, "nuget-build-"));
+    const src = join(work, "src");
+    const dest = join(work, "dest");
+    mkdirSync(src);
+
+    const pkgId = "Community.NServiceBus.Transport.Nats";
+    makeNupkg(join(src, `${pkgId}.2.1.0.nupkg`), {
+      id: pkgId,
+      version: "2.1.0",
+    });
+    makeSnupkg(join(src, `${pkgId}.2.1.0.snupkg`), {
+      id: pkgId,
+      version: "2.1.0",
+      portable: true,
+    });
+
+    const okRes = run("python3", [
+      nugetBuild,
+      "validate-and-stage",
+      "2.1.0",
+      JSON.stringify([pkgId]),
+      src,
+      dest,
+    ]);
+    assert.equal(okRes.status, 0, okRes.stdout + okRes.stderr);
+    assert.deepEqual(readdirSync(dest).sort(), [
+      `${pkgId}.2.1.0.nupkg`,
+      `${pkgId}.2.1.0.snupkg`,
+    ]);
+
+    // Native Windows PDB rejected.
+    const nativeDir = join(work, "native");
+    mkdirSync(nativeDir);
+    makeNupkg(join(nativeDir, `${pkgId}.2.1.0.nupkg`), {
+      id: pkgId,
+      version: "2.1.0",
+    });
+    makeSnupkg(join(nativeDir, `${pkgId}.2.1.0.snupkg`), {
+      id: pkgId,
+      version: "2.1.0",
+      portable: false,
+    });
+    const badPdb = run("python3", [
+      nugetBuild,
+      "validate-and-stage",
+      "2.1.0",
+      JSON.stringify([pkgId]),
+      nativeDir,
+      join(work, "d-native"),
+    ]);
+    assert.notEqual(badPdb.status, 0);
+    assert.match(badPdb.stdout, /Portable PDB/);
+
+    // Legacy .symbols.nupkg rejected.
+    const legacyDir = join(work, "legacy");
+    mkdirSync(legacyDir);
+    makeNupkg(join(legacyDir, `${pkgId}.2.1.0.nupkg`), {
+      id: pkgId,
+      version: "2.1.0",
+    });
+    makeNupkg(join(legacyDir, `${pkgId}.2.1.0.symbols.nupkg`), {
+      id: pkgId,
+      version: "2.1.0",
+    });
+    const badLegacy = run("python3", [
+      nugetBuild,
+      "validate-and-stage",
+      "2.1.0",
+      JSON.stringify([pkgId]),
+      legacyDir,
+      join(work, "d-legacy"),
+    ]);
+    assert.notEqual(badLegacy.status, 0);
+    assert.match(badLegacy.stdout, /Legacy symbol package/);
+
+    // Entry comparison ignores .signature.p7s and catches tampered DLLs.
+    const signedCopy = join(work, "signed.nupkg");
+    makeNupkg(signedCopy, { id: pkgId, version: "2.1.0", signature: true });
+    const cmpOk = run("python3", [
+      nugetBuild,
+      "compare-entries",
+      join(dest, `${pkgId}.2.1.0.nupkg`),
+      signedCopy,
+    ]);
+    assert.equal(cmpOk.status, 0, cmpOk.stdout + cmpOk.stderr);
+
+    const tamperedCopy = join(work, "tampered.nupkg");
+    makeNupkg(tamperedCopy, {
+      id: pkgId,
+      version: "2.1.0",
+      signature: true,
+      extraEntries: { [`lib/net8.0/${pkgId}.dll`]: "TAMPERED" },
+    });
+    const cmpBad = run("python3", [
+      nugetBuild,
+      "compare-entries",
+      join(dest, `${pkgId}.2.1.0.nupkg`),
+      tamperedCopy,
+    ]);
+    assert.notEqual(cmpBad.status, 0);
+    assert.match(cmpBad.stdout, /differing entries/);
+  });
+
+  test("smoke-nuget.py selects TFMs deterministically, builds isolated nuget.config, and rejects non-HTTPS sources", () => {
+    const work = mkdtempSync(join(scratch, "nuget-smoke-"));
+    const staged = join(work, "staged");
+    mkdirSync(staged);
+    makeNupkg(join(staged, "Sample.Pkg.1.0.0.nupkg"), {
+      id: "Sample.Pkg",
+      version: "1.0.0",
+      tfms: ["netstandard2.0", "net8.0"],
+    });
+
+    const tfm10 = run("python3", [
+      nugetSmoke,
+      "select-tfm",
+      staged,
+      "10.0.100",
+    ]);
+    assert.equal(tfm10.status, 0, tfm10.stderr);
+    assert.equal(tfm10.stdout.trim(), "net10.0");
+
+    const tfmExplicit = run("python3", [
+      nugetSmoke,
+      "select-tfm",
+      staged,
+      "10.0.100",
+      "net8.0",
+    ]);
+    assert.equal(tfmExplicit.stdout.trim(), "net8.0");
+
+    // Analyzer-only / framework-agnostic package defaults to net<SDK_MAJOR>.0.
+    const analyzerDir = join(work, "analyzer");
+    mkdirSync(analyzerDir);
+    makeNupkg(join(analyzerDir, "My.Analyzer.1.0.0.nupkg"), {
+      id: "My.Analyzer",
+      version: "1.0.0",
+      tfms: [],
+      extraEntries: { "analyzers/dotnet/cs/My.Analyzer.dll": "ANALYZER" },
+    });
+    const tfmAnalyzer = run("python3", [
+      nugetSmoke,
+      "select-tfm",
+      analyzerDir,
+      "10.0.100",
+    ]);
+    assert.equal(tfmAnalyzer.status, 0);
+    assert.equal(tfmAnalyzer.stdout.trim(), "net10.0");
+
+    // Incompatible net11.0-only package on SDK 10.0 fails clearly.
+    const futureDir = join(work, "future");
+    mkdirSync(futureDir);
+    makeNupkg(join(futureDir, "Future.Pkg.1.0.0.nupkg"), {
+      id: "Future.Pkg",
+      version: "1.0.0",
+      tfms: ["net11.0"],
+    });
+    const tfmFail = run("python3", [
+      nugetSmoke,
+      "select-tfm",
+      futureDir,
+      "10.0.100",
+    ]);
+    assert.notEqual(tfmFail.status, 0);
+    assert.match(tfmFail.stdout, /nuget_dotnet_version/);
+
+    // Isolated nuget.config preserves HTTPS sources & strips staged package from upstream mapping.
+    const repoWithHttps = join(work, "repo-https");
+    mkdirSync(repoWithHttps);
+    writeFileSync(
+      join(repoWithHttps, "nuget.config"),
+      `<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="extra" value="https://packages.example.com/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="nuget.org">
+      <package pattern="*" />
+      <package pattern="Sample.Pkg" />
+    </packageSource>
+    <packageSource key="extra">
+      <package pattern="Extra.*" />
+    </packageSource>
+  </packageSourceMapping>
+</configuration>`,
+    );
+    const outCfg = join(work, "out-nuget.config");
+    const cfgOk = run("python3", [
+      nugetSmoke,
+      "write-config",
+      staged,
+      '["Sample.Pkg"]',
+      repoWithHttps,
+      outCfg,
+    ]);
+    assert.equal(cfgOk.status, 0, cfgOk.stdout + cfgOk.stderr);
+    const xml = readFileSync(outCfg, "utf8");
+    assert.match(
+      xml,
+      /<packageSource key="local-staged">\s*<package pattern="Sample\.Pkg" \/>/,
+    );
+    assert.match(
+      xml,
+      /<add key="extra" value="https:\/\/packages\.example\.com\/v3\/index\.json" \/>/,
+    );
+    assert.doesNotMatch(
+      xml,
+      /<packageSource key="nuget\.org">[\s\S]*?<package pattern="Sample\.Pkg"/,
+    );
+
+    // Non-HTTPS repo source rejected.
+    const repoBad = join(work, "repo-bad");
+    mkdirSync(repoBad);
+    writeFileSync(
+      join(repoBad, "nuget.config"),
+      `<configuration><packageSources><add key="local" value="http://insecure.local/v3" /></packageSources></configuration>`,
+    );
+    const cfgBad = run("python3", [
+      nugetSmoke,
+      "write-config",
+      staged,
+      '["Sample.Pkg"]',
+      repoBad,
+      join(work, "bad.config"),
+    ]);
+    assert.notEqual(cfgBad.status, 0);
+    assert.match(cfgBad.stdout, /non-HTTPS/);
+
+    // verify-snupkg catches PDB without matching assembly in .nupkg and passes when matched.
+    const symWork = mkdtempSync(join(scratch, "nuget-sym-"));
+    makeNupkg(join(symWork, "Sample.Pkg.1.0.0.nupkg"), {
+      id: "Sample.Pkg",
+      version: "1.0.0",
+      tfms: ["net8.0"],
+    });
+    makeSnupkg(join(symWork, "Sample.Pkg.1.0.0.snupkg"), {
+      id: "Sample.Pkg",
+      version: "1.0.0",
+      tfms: ["net8.0"],
+    });
+    const symOk = run("python3", [nugetSmoke, "verify-snupkg", symWork]);
+    assert.equal(symOk.status, 0, symOk.stdout + symOk.stderr);
+
+    makeSnupkg(join(symWork, "Sample.Pkg.1.0.0.snupkg"), {
+      id: "Sample.Pkg",
+      version: "1.0.0",
+      tfms: ["net9.0"],
+    });
+    const symMismatch = run("python3", [nugetSmoke, "verify-snupkg", symWork]);
+    assert.notEqual(symMismatch.status, 0);
+    assert.match(symMismatch.stdout, /no matching assembly/);
+  });
+
+  test("publish/nuget.sh check, publish (.snupkg 409 retry & fail-closed), and served (verify + entry compare)", async () => {
+    const work = mkdtempSync(join(scratch, "nuget-pub-"));
+    const repo = join(work, "repo");
+    const stagedDir = join(work, "staged");
+    const planDir = join(work, "plan");
+    mkdirSync(join(repo, ".github/intentional"), { recursive: true });
+    mkdirSync(stagedDir);
+
+    const pkgId = "Community.NServiceBus.Transport.Nats";
+    const pkgLower = pkgId.toLowerCase();
+    const nupkgName = `${pkgId}.2.1.0.nupkg`;
+    const snupkgName = `${pkgId}.2.1.0.snupkg`;
+    makeNupkg(join(stagedDir, nupkgName), { id: pkgId, version: "2.1.0" });
+    makeSnupkg(join(stagedDir, snupkgName), { id: pkgId, version: "2.1.0" });
+    const signedNupkgPath = join(work, "signed.nupkg");
+    makeNupkg(signedNupkgPath, {
+      id: pkgId,
+      version: "2.1.0",
+      signature: true,
+    });
+    const tamperedNupkgPath = join(work, "tampered.nupkg");
+    makeNupkg(tamperedNupkgPath, {
+      id: pkgId,
+      version: "2.1.0",
+      signature: true,
+      extraEntries: { [`lib/net8.0/${pkgId}.dll`]: "TAMPERED" },
+    });
+
+    const nupkgSha = sha256(readFileSync(join(stagedDir, nupkgName)));
+    const snupkgSha = sha256(readFileSync(join(stagedDir, snupkgName)));
+
+    let mode = "404";
+    let pollCount = 0;
+    const server = createServer((req, res) => {
+      if (req.url === "/v3/index.json") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            version: "3.0.0",
+            resources: [
+              {
+                "@id": `${baseUrl}/v3-flatcontainer/`,
+                "@type": "PackageBaseAddress/3.0.0",
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === `/v3-flatcontainer/${pkgLower}/index.json`) {
+        if (mode === "404") {
+          res.writeHead(404).end();
+          return;
+        }
+        if (mode === "poll" && ++pollCount < 2) {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ versions: ["2.0.1", "2.1.0"] }));
+        return;
+      }
+      if (
+        req.url ===
+        `/v3-flatcontainer/${pkgLower}/2.1.0/${pkgLower}.2.1.0.nupkg`
+      ) {
+        res.writeHead(200, { "Content-Type": "application/octet-stream" });
+        res.end(
+          readFileSync(
+            mode === "tampered" ? tamperedNupkgPath : signedNupkgPath,
+          ),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address();
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // Mock dotnet shim recording commands and simulating 409 Conflict retries.
+    const logFile = join(work, "dotnet.log");
+    const countFile = join(work, "snupkg.count");
+    const mockDotnet = join(work, "mock-dotnet");
+    writeFileSync(
+      mockDotnet,
+      `#!/usr/bin/env bash
+echo "$*" >> "$MOCK_DOTNET_LOG"
+if [[ "$1 $2" == "nuget push" ]]; then
+  if [[ "$3" == *.snupkg ]]; then
+    for arg in "$@"; do
+      if [[ "$arg" == "--skip-duplicate" ]]; then
+        echo "ERROR: --skip-duplicate must never be passed for .snupkg" >&2
+        exit 99
+      fi
+    done
+    count=0
+    if [[ -f "$MOCK_SNUPKG_COUNT" ]]; then count="$(cat "$MOCK_SNUPKG_COUNT")"; fi
+    count=$((count + 1))
+    echo "$count" > "$MOCK_SNUPKG_COUNT"
+    if (( count <= \${MOCK_SNUPKG_409_COUNT:-0} )); then
+      echo "error: Response status code does not indicate success: 409 (Conflict)." >&2
+      exit 1
+    fi
+  fi
+  exit 0
+fi
+if [[ "$1 $2 $3" == "nuget verify --all" ]]; then
+  if [[ "\${MOCK_VERIFY_FAIL:-0}" == "1" ]]; then
+    echo "Signature verification failed" >&2
+    exit 1
+  fi
+  exit 0
+fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+
+    try {
+      writeFileSync(
+        join(repo, ".github/intentional/plan.json"),
+        JSON.stringify({
+          targets: {
+            nuget: {
+              kind: "nuget",
+              release_unit: "intentional",
+              follows: [],
+              consumer_path: {
+                registry: `${baseUrl}/v3/index.json`,
+                packages: [pkgId],
+              },
+            },
+          },
+          workflows: {
+            built: "build.yml",
+            "smoked:nuget": "smoke.yml",
+            "published:nuget": "publish-nuget.yml",
+          },
+        }),
+      );
+
+      const outFile = join(work, "gh-out");
+      const baseEnv = {
+        ...process.env,
+        VERSION: "2.1.0",
+        GITHUB_OUTPUT: outFile,
+        DOTNET_BIN: mockDotnet,
+        MOCK_DOTNET_LOG: logFile,
+        MOCK_SNUPKG_COUNT: countFile,
+        NUGET_API_KEY: "temporary-oidc-key",
+        STAGED: JSON.stringify({
+          targets: {
+            nuget: {
+              files: [
+                { name: nupkgName, sha256: nupkgSha },
+                { name: snupkgName, sha256: snupkgSha },
+              ],
+            },
+          },
+        }),
+        WAIT_SECONDS: "10",
+        POLL_SECONDS: "1",
+        SNUPKG_WAIT_SECONDS: "3",
+        SNUPKG_POLL_SECONDS: "1",
+      };
+
+      // 404 -> plans both .nupkg and .snupkg.
+      writeFileSync(outFile, "");
+      const check404 = await runAsync(
+        "bash",
+        [nugetPublish, "check", stagedDir, planDir],
+        {
+          cwd: repo,
+          env: baseEnv,
+        },
+      );
+      assert.equal(check404.status, 0, check404.stdout + check404.stderr);
+      assert.match(readFileSync(outFile, "utf8"), /has-pushes=true/);
+      assert.match(
+        readFileSync(join(planDir, "nupkgs.txt"), "utf8"),
+        new RegExp(nupkgName),
+      );
+      assert.match(
+        readFileSync(join(planDir, "snupkgs.txt"), "utf8"),
+        new RegExp(snupkgName),
+      );
+
+      // publish: 1st .snupkg attempt returns 409, 2nd succeeds (201).
+      writeFileSync(logFile, "");
+      writeFileSync(countFile, "0");
+      const pubOk = await runAsync(
+        "bash",
+        [nugetPublish, "publish", stagedDir, planDir],
+        {
+          cwd: repo,
+          env: { ...baseEnv, MOCK_SNUPKG_409_COUNT: "1" },
+        },
+      );
+      assert.equal(pubOk.status, 0, pubOk.stdout + pubOk.stderr);
+      const logText = readFileSync(logFile, "utf8");
+      assert.match(logText, /--no-symbols --skip-duplicate/);
+      assert.equal(readFileSync(countFile, "utf8").trim(), "2");
+
+      // publish: persistent 409 fails closed after SNUPKG_WAIT_SECONDS.
+      writeFileSync(countFile, "0");
+      const pubFail409 = await runAsync(
+        "bash",
+        [nugetPublish, "publish", stagedDir, planDir],
+        {
+          cwd: repo,
+          env: { ...baseEnv, MOCK_SNUPKG_409_COUNT: "99" },
+        },
+      );
+      assert.notEqual(pubFail409.status, 0);
+      assert.match(pubFail409.stdout, /HTTP 409 Conflict/);
+
+      // check on retry when signed .nupkg is already served identically: skips .nupkg, keeps .snupkg.
+      mode = "ok";
+      writeFileSync(outFile, "");
+      const checkRetry = await runAsync(
+        "bash",
+        [nugetPublish, "check", stagedDir, planDir],
+        {
+          cwd: repo,
+          env: baseEnv,
+        },
+      );
+      assert.equal(checkRetry.status, 0, checkRetry.stdout + checkRetry.stderr);
+      assert.equal(
+        readFileSync(join(planDir, "nupkgs.txt"), "utf8").trim(),
+        "",
+      );
+      assert.match(
+        readFileSync(join(planDir, "snupkgs.txt"), "utf8"),
+        new RegExp(snupkgName),
+      );
+
+      // check when served .nupkg has tampered entry: fails closed before sign-in.
+      mode = "tampered";
+      const checkTampered = await runAsync(
+        "bash",
+        [nugetPublish, "check", stagedDir, planDir],
+        {
+          cwd: repo,
+          env: baseEnv,
+        },
+      );
+      assert.notEqual(checkTampered.status, 0);
+      assert.match(checkTampered.stdout, /differing entries/);
+
+      // served: polls past 404, verifies signature, compares entries excluding .signature.p7s.
+      mode = "poll";
+      pollCount = 0;
+      const servedOk = await runAsync(
+        "bash",
+        [nugetPublish, "served", stagedDir],
+        {
+          cwd: repo,
+          env: baseEnv,
+        },
+      );
+      assert.equal(servedOk.status, 0, servedOk.stdout + servedOk.stderr);
+      assert.ok(pollCount >= 2);
+
+      // served: dotnet nuget verify --all failure fails immediately.
+      mode = "ok";
+      const servedBadSig = await runAsync(
+        "bash",
+        [nugetPublish, "served", stagedDir],
+        {
+          cwd: repo,
+          env: { ...baseEnv, MOCK_VERIFY_FAIL: "1" },
+        },
+      );
+      assert.notEqual(servedBadSig.status, 0);
+      assert.match(servedBadSig.stdout, /dotnet nuget verify --all failed/);
+    } finally {
+      server.close();
+    }
+  });
+});

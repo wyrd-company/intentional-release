@@ -32,7 +32,7 @@ import {
 const approvalSchema = JSON.parse(
   readFileSync(
     new URL(
-      "../docs/specifications/release-approval.schema.v2.json",
+      "../docs/specifications/release-approval.schema.v3.json",
       import.meta.url,
     ),
     "utf8",

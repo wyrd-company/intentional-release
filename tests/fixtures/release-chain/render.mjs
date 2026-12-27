@@ -40,7 +40,7 @@ export const intentionalAnswers = fixture("intentional-answers.json");
 export const schema = JSON.parse(
   readFileSync(
     new URL(
-      "../../../docs/specifications/release-approval.schema.v2.json",
+      "../../../docs/specifications/release-approval.schema.v3.json",
       import.meta.url,
     ),
     "utf8",
@@ -231,6 +231,46 @@ export const planProblems = (plan, releaseUnits) => {
         problems.push(`${name} has invalid registry URL ${registry}`);
       }
     }
+    if (target.kind === "pypi") {
+      const registry = target.consumer_path?.registry;
+      if (
+        registry !== "https://pypi.org" &&
+        registry !== "https://test.pypi.org"
+      ) {
+        problems.push(`${name} has invalid PyPI registry URL ${registry}`);
+      }
+      const seen = new Set();
+      for (const pkg of target.consumer_path?.packages ?? []) {
+        const norm = pkg.toLowerCase().replace(/[-_.]+/g, "-");
+        if (seen.has(norm)) {
+          problems.push(`${name} has duplicate PEP 503 package ${pkg}`);
+        }
+        seen.add(norm);
+      }
+      if (plan.workflows[`published:${name}`] !== "publish-pypi.yml") {
+        problems.push(`${name} must use publish-pypi.yml`);
+      }
+    }
+    if (target.kind === "nuget") {
+      if (
+        target.consumer_path?.registry !== "https://api.nuget.org/v3/index.json"
+      ) {
+        problems.push(
+          `${name} has invalid NuGet registry URL ${target.consumer_path?.registry}`,
+        );
+      }
+      const seen = new Set();
+      for (const pkg of target.consumer_path?.packages ?? []) {
+        const norm = pkg.toLowerCase();
+        if (seen.has(norm)) {
+          problems.push(`${name} has duplicate NuGet package ${pkg}`);
+        }
+        seen.add(norm);
+      }
+      if (plan.workflows[`published:${name}`] !== "publish-nuget.yml") {
+        problems.push(`${name} must use publish-nuget.yml`);
+      }
+    }
     if (target.kind === "homebrew") {
       const formulaPath = target.consumer_path?.path;
       if (
@@ -325,7 +365,7 @@ export const planProblems = (plan, releaseUnits) => {
   return problems;
 };
 
-// The standalone chain's plan data conforms to release-approval.schema.v2.json's
+// The standalone chain's plan data conforms to release-approval.schema.v3.json's
 // plan-data definition and must carry no legacy level, gates or approval fields.
 const standaloneSchema = structuredClone(schema);
 standaloneSchema.$id = `${schema.$id}/standalone-plan-data`;
