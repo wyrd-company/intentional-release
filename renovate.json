@@ -31,6 +31,13 @@
       "enabled": false
     },
     {
+      "description": "The release chain tests Linux packages on the current distribution images, so they are not pinned.",
+      "matchFileNames": [
+        "templates/release-chain/template/.github/actions/intentional-release/linux-packages/**"
+      ],
+      "enabled": false
+    },
+    {
       "description": "The release-chain template owns the Node.js version in generated workflows.",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["uses-with"],

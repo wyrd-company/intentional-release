@@ -2,6 +2,7 @@ $schema: https://refinery.systems/ontology/assumption
 relationships:
   references:
     - wrangler-prebuilt-bundle-and-tag
+    - wrangler-wasm-sidecar-bundle
 description: >-
   A Worker built with Wrangler's dry-run bundle output can be deployed to Cloudflare with `--no-bundle` when the deploy job supplies the complete module tree, the environment's static assets and migration files, and the Wrangler configuration with the custom build command removed.
 end-descendant-type: spike
@@ -9,3 +10,5 @@ evidence:
   - Wrangler 4.176.0 emitted the same entry and auxiliary module bytes on local replay, with a difference in the auxiliary module's multipart name prefix. Local runtime checks passed for SQLite Durable Objects, Secrets Store, static assets and D1 in both fixture environments.
   - Wrangler 4.176.0 calls the custom build before checking the bundling flag or authenticating. The no-bundle dry run omitted the additional module when module discovery was disabled.
   - Live Cloudflare verification on 2026-12-22 with Wrangler 4.176.0 (https://github.com/wyrd-company/intentional-release/issues/173#issuecomment-7972072541) proved `--no-bundle` upload of the prebuilt entry and auxiliary text module (`50097454dfd021229b64a471e6ae33804b956260-payload.txt`), static HTML asset sync, SQLite Durable Object migration `v1`, Secrets Store secret resolution, idempotent remote D1 migrations (`0001_fixture.sql`), and custom-domain HTTPS routing (`ir-spike-staging.intentional.foo`) on disposable resources, followed by full teardown and `wrangler logout`.
+  - Wrangler 4.176.0 emitted identical JS and `.wasm` sidecar bytes (`application/wasm`, `CompiledWasm`) on direct `--no-bundle --dry-run` replay from the `check.mjs extract` directory for both a synthetic 55-byte `.wasm` + handwritten `initSync` shim fixture and an independent 19,530-byte Rust `wasm-bindgen 0.2.126 --target web` fixture alongside `assets.directory`, D1, R2, Secrets Store, and Cron bindings; local `wrangler dev --no-bundle --local` instantiated both `.wasm` modules and served static assets, disabling `find_additional_modules` silently omitted the `.wasm` part, and `deploy.mjs` upload argument construction and tag read-back passed their separate mocked unit tests.
+  - Live acceptance of a `--no-bundle` `CompiledWasm` sidecar part (without the `./` prefix) remains unverified.

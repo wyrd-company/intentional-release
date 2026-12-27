@@ -33,7 +33,7 @@ validation-criteria: |-
 
   `plan` holds `units` (ordered, non-empty, first unit's `tag` equal to `release`), `targets` (keyed by target name with `kind`, `release_unit`, `follows` and kind-specific `consumer_path`), optional `hooks` (keyed by hook name with `release_unit`, `follows` and optional `tag_input`), and `workflows` (mapping each step key to its workflow filename). `consumer_path` holds `registry` and `packages` for `npm` and `crates-io`, `repository` and `path` for `homebrew`, `tag` for `github-action-major-tag`, `registry` (`ghcr.io`) and `image` for `ghcr`, `registry` (`ghcr.io`), `namespace` and `feature_id` for `devcontainer-feature`, `packages`, `architectures` (`amd64`, `arm64`), at least one of `apt` (`url`, `suite`, `component`, `key`) and `rpm` (`repository_file`), and optional `aur` (`packages`) for `linux-packages`, and nothing for `github-release`. A `linux-packages` target follows the `github-release` target of its release unit. The service keeps every member named here in the plan it passes to `promote.yml`. `plan-data` is `plan` without `units` and is what `.github/intentional/plan.json` stores on disk. `staged-files` holds `targets`, mapping each target with staged files to `{ files: [{ name, sha256 }] }`, with an empty `targets` object when a release stages no files. In `approval-request`, `release` must equal `plan.units[0].tag`, `commit` must equal the verified OIDC token's `sha`, and the JSON-serialized `promote-dispatch-inputs` object must be at most 65,535 characters. Optional `draft_release_url` (an HTTPS URL under `https://github.com/<owner>/<repo>/releases/`) and optional `release_notes` (1 to 16,384 characters of UTF-8 Markdown) give the service the draft GitHub Release link and release notes to display on the `Intentional Release` check run and include in approver notifications; both are omitted when absent and are not forwarded in `promote-dispatch-inputs`.
 
-  A release can carry one deploy target alongside any publish targets. The following v1 approval request deploys the second unit. Its `plan` without `units` is the complete `plan-data` for a repository with that target alone. Its `staged` is the complete `staged-files` value. The dispatch tag identifies the release throughout approval. The Worker receives the tag of the unit named by `deploy.release_unit`.
+  A release can carry one deploy target (`cloudflare-worker` or `github-pages`) alongside any publish targets. The following v1 approval request deploys a `cloudflare-worker` unit. Its `plan` without `units` is the complete `plan-data` for a repository with that target alone. Its `staged` is the complete `staged-files` value. The dispatch tag identifies the release throughout approval. The deploy target receives the tag of the unit named by `deploy.release_unit`.
 
   ```json
   {
@@ -66,13 +66,46 @@ validation-criteria: |-
   }
   ```
 
-  The v1 schema defines these additions under `$defs` in both `plan-data` and `plan`.
+  The following v1 approval request deploys a `github-pages` static site with an optional pre-deploy static smoke test (`smoked:github-pages` is omitted from `workflows` when `github_pages_smoke` is not configured).
 
-  - Optional `deploy` references `deploy-target`, an object requiring `kind` (constant `cloudflare-worker`) and `release_unit` (reference to `name`). The publish target kinds, consumer paths and `follows` graph stay separate.
-  - Optional `environments` is an array of unique strings referencing `deployment-environment` (pattern `^[a-z][a-z0-9-]{0,62}$`). When `deploy` is present, require `environments` with at least two entries including `production`. Without `deploy`, only an empty array is valid when supplied. Absent and empty are equivalent without deployment. The static renderer writes the empty array in that case.
-  - Extend the anchored `step` alternatives with `deployed:[a-z][a-z0-9-]{0,62}`. Each such step covers deployment and live verification in one called workflow. Configuration paths, recipes and database bindings belong to the tagged workflows and Wrangler configuration.
-  - `staged-files` uses the existing target map and file schema unchanged. The deploy target uses its kind as the key. Every file has a name and SHA-256 digest. The service validates the correspondence to the plan across fields.
+  ```json
+  {
+    "release": "0.2.0",
+    "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "plan": {
+      "units": [
+        {"id": "docs-site", "version": "0.2.0", "tag": "0.2.0"}
+      ],
+      "targets": {},
+      "deploy": {"kind": "github-pages", "release_unit": "docs-site"},
+      "environments": ["github-pages"],
+      "workflows": {
+        "built": "build.yml",
+        "smoked:github-pages": "smoke.yml",
+        "deployed:github-pages": "deploy-github-pages.yml"
+      }
+    },
+    "staged": {
+      "targets": {
+        "github-pages": {
+          "files": [
+            {"name": "github-pages.tar.gz", "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"}
+          ]
+        }
+      }
+    }
+  }
+  ```
 
-  For both plan forms, the deploy unit must exist in the corresponding release model or carried units, `production` must be last when deploying, and the workflow map must include exactly one `deployed:<environment>` entry per environment pointing to `deploy-cloudflare-worker.yml`. Reject stray deployment steps and a publish target sharing the deploy key. Existing build, publish, smoke, hook and announcement rules apply independently. A Worker adds no smoke or publish step.
+  The v1 schema defines these additions under `$defs` in both `plan-data` and `plan` (updated in `docs/specifications/release-approval.schema.v1.json` and the approval service validator in a backward-compatible service release before `release-chain` emits `github-pages` plans):
 
-  In an approval request with a deploy target, require `staged.targets["cloudflare-worker"].files` to contain exactly one `cloudflare-worker-<environment>.tar.gz` per planned environment, including those already verified, without duplicate or extra names. File order does not select deployment order. Each other staged key must name a planned publish target. Without a deploy target the existing publish-only checks apply. Cross-field violations return `400` `invalid-message` before persistence.
+  - Optional `deploy` references `deploy-target`, an object requiring `kind` (`enum: ["cloudflare-worker", "github-pages"]`) and `release_unit` (reference to `name`). The publish target kinds, consumer paths and `follows` graph stay separate.
+  - Optional `environments` is an array of unique strings referencing `deployment-environment` (pattern `^[a-z][a-z0-9-]{0,62}$`). When `deploy.kind` is `cloudflare-worker`, require `environments` with at least two entries ending with `production`. When `deploy.kind` is `github-pages`, require `environments` to equal `["github-pages"]`. Without `deploy`, only an empty array is valid when supplied. Absent and empty are equivalent without deployment. The static renderer writes the empty array in that case.
+  - Extend the anchored `step` alternatives with `deployed:[a-z][a-z0-9-]{0,62}` and allow `smoked:github-pages` when `deploy.kind` is `github-pages`. Each `deployed:<environment>` step covers deployment and live verification in one called workflow. Configuration paths, recipes, infrastructure gate settings and database bindings belong to the tagged workflows and Wrangler configuration.
+  - `staged-files` uses the existing target map and file schema unchanged. The deploy target uses its kind as the key (`cloudflare-worker` or `github-pages`). Every file has a name and SHA-256 digest. The service validates the correspondence to the plan across fields.
+
+  For both plan forms, the deploy unit must exist in the corresponding release model or carried units, and the workflow map must match the deploy kind: for `cloudflare-worker`, `production` must be last in `environments`, every `deployed:<environment>` entry must point to `deploy-cloudflare-worker.yml`, and no `smoked:github-pages` step is allowed; for `github-pages`, `environments` must equal `["github-pages"]`, `deployed:github-pages` must point to `deploy-github-pages.yml`, and optional `smoked:github-pages` (when present) must point to `smoke.yml`. Reject stray deployment steps and any publish target sharing the deploy key (`cloudflare-worker` or `github-pages`). Existing build, publish, smoke, hook and announcement rules apply independently.
+
+  In an approval request with `deploy.kind == "cloudflare-worker"`, require `staged.targets["cloudflare-worker"].files` to contain exactly one `cloudflare-worker-<environment>.tar.gz` per planned environment, including those already verified, without duplicate or extra names. In an approval request with `deploy.kind == "github-pages"`, require `staged.targets["github-pages"].files` to contain exactly one file named `github-pages.tar.gz` without duplicate or extra names. File order does not select deployment order. Each other staged key must name a planned publish target. Without a deploy target the existing publish-only checks apply. Cross-field violations return `400` `invalid-message` before persistence.
+
+  Rollout compatibility: deploy the approval service update accepting `github-pages` (while remaining fully backward-compatible with publish-only and `cloudflare-worker` v1 plans) to `staging` and `production` before releasing `release-chain` `0.6.0` templates that emit `github-pages` plans.

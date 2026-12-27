@@ -5,4 +5,4 @@ relationships:
     - release-workflow-templates
 title: Deploy target
 description: >-
-  The application a release unit puts into service in each deployment environment. The cloudflare-worker target deploys one Worker, or a static site as a Worker that has only files, and verifies it live.
+  The application or static site a release unit puts into service in each deployment environment. The `cloudflare-worker` target deploys a module Worker or a Cloudflare Workers Static Assets site across ordered environments and verifies each live. The `github-pages` target deploys a static site to GitHub Pages through the `github-pages` environment and verifies the live URL.

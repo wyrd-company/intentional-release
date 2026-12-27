@@ -1,0 +1,13 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - release-concurrency-holds-reruns-and-abandon
+description: >-
+  Calling `POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs` from a separate workflow (using `GITHUB_TOKEN` with `actions: write`) or by a maintainer re-runs a failed `infra-gate-<environment>` job in `release.yml` or `promote.yml`, carries `claim` and `build` outputs over unchanged, and allows the subsequent `deploy-<environment>` job to enter its GitHub environment (including required-reviewer review on `production`).
+end-descendant-type: spike
+evidence:
+  - >-
+    Prior hosted verification in `run 49285520622` of `mmenm/rerun-spike` (recorded on `wyrd-company/intentional-release#106`) confirmed that GitHub's Re-run failed jobs carries prior jobs' outputs and artifacts over within the 30-day window.
+  - >-
+    Live verification that an automated `rerun-failed-jobs` API call from a separate workflow using `GITHUB_TOKEN` (`actions: write`) resumes a failed `release.yml` or `promote.yml` run across the `intentional-release` concurrency group and enters a protected GitHub environment is required during `0.6.0` acceptance.
