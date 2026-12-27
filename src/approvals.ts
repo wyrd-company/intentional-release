@@ -182,6 +182,7 @@ function canApplyButton(
 export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
   private readonly sql = this.ctx.storage.sql;
   #turns: Promise<unknown> = Promise.resolve();
+  #inFlightNotifications = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: ApprovalServiceEnv) {
     super(ctx, env);
@@ -260,7 +261,8 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
   }
 
   async #scheduleNextAlarm(now: number): Promise<void> {
-    const [row] = this.sql
+    const candidates: number[] = [];
+    const [dispatchAndCheck] = this.sql
       .exec<{ next_at: number | null }>(
         `SELECT MIN(next_at) AS next_at FROM (
            SELECT COALESCE(next_attempt_at, ?) AS next_at
@@ -270,20 +272,34 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
            SELECT COALESCE(check_run_next_attempt_at, ?) AS next_at
              FROM approvals
              WHERE check_run_dirty = 1 AND dispatch_state != 'sending'
-           UNION ALL
-           SELECT COALESCE(notification_next_attempt_at, ?) AS next_at
-             FROM approvals
-             WHERE state = 'waiting'
-               AND check_run_id IS NOT NULL
-               AND notification_state = 'pending'
          )`,
-        now,
         now,
         now,
       )
       .toArray();
-    if (typeof row?.next_at === "number") {
-      await this.ctx.storage.setAlarm(row.next_at);
+    if (typeof dispatchAndCheck?.next_at === "number") {
+      candidates.push(dispatchAndCheck.next_at);
+    }
+    const pendingNotifications = this.sql
+      .exec<{ release: string; next_at: number | null }>(
+        `SELECT release, COALESCE(notification_next_attempt_at, ?) AS next_at
+           FROM approvals
+           WHERE state = 'waiting'
+             AND check_run_id IS NOT NULL
+             AND notification_state = 'pending'`,
+        now,
+      )
+      .toArray();
+    for (const row of pendingNotifications) {
+      if (
+        !this.#inFlightNotifications.has(row.release) &&
+        typeof row.next_at === "number"
+      ) {
+        candidates.push(row.next_at);
+      }
+    }
+    if (candidates.length > 0) {
+      await this.ctx.storage.setAlarm(Math.min(...candidates));
     }
   }
 
@@ -880,121 +896,137 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
     }
   }
 
-  async #sendNotification(row: ApprovalRow): Promise<void> {
-    let webhookUrl: string | undefined;
+  async #deliverNotificationOutsideLock(row: ApprovalRow): Promise<void> {
     try {
-      webhookUrl = await readOptionalSecret(
-        this.env.APPROVAL_NOTIFICATION_WEBHOOK_URL,
+      let webhookUrl: string | undefined;
+      try {
+        webhookUrl = await readOptionalSecret(
+          this.env.APPROVAL_NOTIFICATION_WEBHOOK_URL,
+        );
+      } catch (error) {
+        logDependencyFailure(
+          "Approval notification configuration failed",
+          "notification secret",
+          error,
+        );
+        await this.#serially(async () => {
+          this.sql.exec(
+            `UPDATE approvals
+             SET notification_state = 'failed',
+                 notification_next_attempt_at = NULL
+             WHERE release = ? AND state = 'waiting' AND notification_state = 'pending'`,
+            row.release,
+          );
+        });
+        return;
+      }
+
+      if (!webhookUrl) {
+        await this.#serially(async () => {
+          this.sql.exec(
+            `UPDATE approvals
+             SET notification_state = 'none',
+                 notification_next_attempt_at = NULL
+             WHERE release = ? AND state = 'waiting' AND notification_state = 'pending'`,
+            row.release,
+          );
+        });
+        return;
+      }
+
+      if (!row.check_run_id || !row.repository_full_name) {
+        await this.#serially(async () => {
+          this.sql.exec(
+            `UPDATE approvals
+             SET notification_state = 'failed',
+                 notification_next_attempt_at = NULL
+             WHERE release = ? AND state = 'waiting' AND notification_state = 'pending'`,
+            row.release,
+          );
+        });
+        return;
+      }
+
+      const payload = buildApprovalWaitingNotification({
+        fullName: row.repository_full_name,
+        release: row.release,
+        commitSha: row.commit_sha,
+        checkRunId: row.check_run_id,
+        buildRunId: row.build_run_id,
+        draftReleaseUrl: row.draft_release_url,
+        releaseNotes: row.release_notes,
+      });
+      const result = await sendApprovalNotification(
+        webhookUrl,
+        payload,
+        AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
       );
-    } catch (error) {
-      logDependencyFailure(
-        "Approval notification configuration failed",
-        "notification secret",
-        error,
-      );
-      this.sql.exec(
-        `UPDATE approvals
-         SET notification_state = 'failed',
-             notification_next_attempt_at = NULL
-         WHERE release = ?`,
-        row.release,
-      );
-      return;
+      const attempts = row.notification_attempts + 1;
+
+      await this.#serially(async () => {
+        if (result.outcome === "sent") {
+          this.sql.exec(
+            `UPDATE approvals
+             SET notification_state = 'sent',
+                 notification_attempts = ?,
+                 notification_next_attempt_at = NULL,
+                 notified_at = ?
+             WHERE release = ? AND state = 'waiting' AND notification_state = 'pending'`,
+            attempts,
+            new Date().toISOString(),
+            row.release,
+          );
+          return;
+        }
+
+        logDependencyFailure(
+          "Approval notification delivery failed",
+          "approval notification",
+          new DependencyFailure(result.error),
+        );
+
+        if (
+          result.outcome === "refused" ||
+          attempts >= MAX_NOTIFICATION_ATTEMPTS
+        ) {
+          this.sql.exec(
+            `UPDATE approvals
+             SET notification_state = 'failed',
+                 notification_attempts = ?,
+                 notification_next_attempt_at = NULL
+             WHERE release = ? AND state = 'waiting' AND notification_state = 'pending'`,
+            attempts,
+            row.release,
+          );
+          return;
+        }
+
+        const delay = backoffDelay(
+          attempts,
+          MAX_NOTIFICATION_BACKOFF_MS,
+          result.retryAfterSeconds !== undefined
+            ? new GitHubRateLimit(result.retryAfterSeconds, true)
+            : undefined,
+        );
+        this.sql.exec(
+          `UPDATE approvals
+           SET notification_state = 'pending',
+               notification_attempts = ?,
+               notification_next_attempt_at = ?
+           WHERE release = ? AND state = 'waiting' AND notification_state = 'pending'`,
+          attempts,
+          Date.now() + delay,
+          row.release,
+        );
+        await this.#scheduleNextAlarm(Date.now());
+      });
+    } finally {
+      this.#inFlightNotifications.delete(row.release);
     }
-
-    if (!webhookUrl) {
-      this.sql.exec(
-        `UPDATE approvals
-         SET notification_state = 'none',
-             notification_next_attempt_at = NULL
-         WHERE release = ?`,
-        row.release,
-      );
-      return;
-    }
-
-    if (!row.check_run_id || !row.repository_full_name) {
-      this.sql.exec(
-        `UPDATE approvals
-         SET notification_state = 'failed',
-             notification_next_attempt_at = NULL
-         WHERE release = ?`,
-        row.release,
-      );
-      return;
-    }
-
-    const payload = buildApprovalWaitingNotification({
-      fullName: row.repository_full_name,
-      release: row.release,
-      commitSha: row.commit_sha,
-      checkRunId: row.check_run_id,
-      buildRunId: row.build_run_id,
-      draftReleaseUrl: row.draft_release_url,
-      releaseNotes: row.release_notes,
-    });
-    const result = await sendApprovalNotification(
-      webhookUrl,
-      payload,
-      AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
-    );
-    const attempts = row.notification_attempts + 1;
-
-    if (result.outcome === "sent") {
-      this.sql.exec(
-        `UPDATE approvals
-         SET notification_state = 'sent',
-             notification_attempts = ?,
-             notification_next_attempt_at = NULL,
-             notified_at = ?
-         WHERE release = ?`,
-        attempts,
-        new Date().toISOString(),
-        row.release,
-      );
-      return;
-    }
-
-    logDependencyFailure(
-      "Approval notification delivery failed",
-      "approval notification",
-      new DependencyFailure(result.error),
-    );
-
-    if (result.outcome === "refused" || attempts >= MAX_NOTIFICATION_ATTEMPTS) {
-      this.sql.exec(
-        `UPDATE approvals
-         SET notification_state = 'failed',
-             notification_attempts = ?,
-             notification_next_attempt_at = NULL
-         WHERE release = ?`,
-        attempts,
-        row.release,
-      );
-      return;
-    }
-
-    const delay = backoffDelay(
-      attempts,
-      MAX_NOTIFICATION_BACKOFF_MS,
-      result.retryAfterSeconds !== undefined
-        ? new GitHubRateLimit(result.retryAfterSeconds, true)
-        : undefined,
-    );
-    this.sql.exec(
-      `UPDATE approvals
-       SET notification_state = 'pending',
-           notification_attempts = ?,
-           notification_next_attempt_at = ?
-       WHERE release = ? AND state = 'waiting'`,
-      attempts,
-      Date.now() + delay,
-      row.release,
-    );
   }
 
   async alarm(): Promise<void> {
-    await this.#serially(async () => {
+    const dueNotifications = await this.#serially(async () => {
       // 1. Recover any row interrupted while `dispatch_state = 'sending'`
       // without auto-retrying the dispatch.
       this.ctx.storage.transactionSync(() => {
@@ -1040,9 +1072,9 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         await this.#syncCheckRun(row);
       }
 
-      // 4. Send approval-wait notifications for waiting releases whose check
-      // run is live and whose notification is due.
-      const dueNotifications = this.sql
+      // 4. Claim due approval-wait notifications so their outbound HTTP POST
+      // runs outside `#serially` without blocking approval/abandon webhooks.
+      const notifications = this.sql
         .exec<ApprovalRow>(
           `SELECT * FROM approvals
            WHERE state = 'waiting'
@@ -1052,13 +1084,19 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
            ORDER BY requested_at ASC`,
           Date.now(),
         )
-        .toArray();
-      for (const row of dueNotifications) {
-        await this.#sendNotification(row);
+        .toArray()
+        .filter((row) => !this.#inFlightNotifications.has(row.release));
+      for (const row of notifications) {
+        this.#inFlightNotifications.add(row.release);
       }
 
-      // 5. Arm the next alarm once for the earliest remaining due work.
+      // 5. Arm the next alarm for any remaining non-in-flight work.
       await this.#scheduleNextAlarm(Date.now());
+      return notifications;
     });
+
+    for (const row of dueNotifications) {
+      await this.#deliverNotificationOutsideLock(row);
+    }
   }
 }

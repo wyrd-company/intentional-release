@@ -1616,3 +1616,92 @@ test("transient webhook failure retries without blocking approval and cancels if
     await upstream.close();
   }
 });
+
+test("stalled notification POST does not block approval webhook or promotion dispatch", async () => {
+  const upstream = await startUpstreamMock();
+  let releaseNotify;
+  const notifyGate = new Promise((resolve) => {
+    releaseNotify = resolve;
+  });
+  upstream.state.notificationResponder = async () => {
+    await notifyGate;
+    return { status: 204, body: {} };
+  };
+  const harness = await startWorker(upstream.baseUrl, String(ownerId), {
+    APPROVAL_NOTIFICATION_WEBHOOK_URL: "https://notify.example.test/notify",
+  });
+
+  try {
+    const worker = harness.getWorker("intentional-release");
+    const env = await worker.getEnv();
+    const approvals = env.REPOSITORY_APPROVALS.getByName(String(repositoryId));
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", installed),
+        )
+      ).status,
+      204,
+    );
+
+    const token = await signOidc();
+    const res = await worker.fetch("/v1/approvals", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(approvalBase),
+    });
+    assert.equal(res.status, 202);
+
+    // Wait until the waiting check run is live and the notification POST is actively in flight.
+    await until(
+      () =>
+        upstream.state.checkRuns.length === 1 &&
+        upstream.state.notifications.length === 1,
+      "check run creation and in-flight notification POST",
+    );
+
+    // Approve while /notify is still stalled open; webhook must reply fast and promotion must dispatch.
+    const started = Date.now();
+    const approvePayload = {
+      ...approvePressed,
+      check_run: { ...approvePressed.check_run, id: 5001 },
+    };
+    const pressRes = await worker.fetch(
+      "/webhooks/github",
+      webhookInit("check_run", approvePayload),
+    );
+    const elapsedMs = Date.now() - started;
+    assert.equal(pressRes.status, 202);
+    assert.ok(
+      elapsedMs < 2_000,
+      `expected approval webhook to reply immediately while notification is stalled, took ${elapsedMs}ms`,
+    );
+
+    await until(
+      () =>
+        upstream.state.dispatches.length === 1 &&
+        upstream.state.checkRuns.length === 2,
+      "promotion dispatch and success check run while notification is still in flight",
+    );
+
+    // Release the stalled notification response and verify it does not overwrite approved state.
+    releaseNotify();
+    await setTimeout(100);
+    const approvedRecord = await approvals.getApproval(approvalBase.release);
+    assert.equal(approvedRecord.state, "approved");
+    assert.equal(approvedRecord.dispatchState, "dispatched");
+    assert.equal(approvedRecord.notificationState, "none");
+  } catch (error) {
+    releaseNotify?.();
+    harness.debug();
+    throw error;
+  } finally {
+    releaseNotify?.();
+    await harness.close();
+    await upstream.close();
+  }
+});
