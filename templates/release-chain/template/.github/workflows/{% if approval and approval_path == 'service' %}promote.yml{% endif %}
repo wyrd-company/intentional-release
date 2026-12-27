@@ -63,7 +63,7 @@ jobs:
         run: bash .github/actions/intentional-release/release/claim.sh "$RELEASE" "$PLAN" promote
 {%- set ready = "" %}
 {%- set gate = [] %}
-{%- if cloudflare_worker %}
+{%- if is_cloudflare_deploy %}
 {%- set gate = ["deploy-production"] %}
 {%- set ready = " && (!fromJSON(inputs.plan).deploy || needs.deploy-production.result == 'success')" %}
 
@@ -81,6 +81,23 @@ jobs:
       staged: ${{ inputs.staged }}
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}{% endraw %}
+{%- elif is_github_pages_deploy %}
+{%- set gate = ["deploy-github-pages"] %}
+{%- set ready = " && (!fromJSON(inputs.plan).deploy || needs.deploy-github-pages.result == 'success')" %}
+
+  deploy-github-pages:
+    needs: claim
+    if: >-
+      needs.claim.outputs.claimed == 'true' && fromJSON(inputs.plan).deploy.kind == 'github-pages'
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/deploy-github-pages.yml
+    with:{% raw %}
+      tag: ${{ fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).deploy.release_unit] }}
+      draft-tag: ${{ fromJSON(inputs.plan).targets['github-release'] && fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).targets['github-release'].release_unit] || inputs.release }}
+      staged: ${{ inputs.staged }}{% endraw %}
 {%- endif %}
 {%- set jobs = namespace(publish=[], hook=[]) %}
 {%- for name in plan_targets %}

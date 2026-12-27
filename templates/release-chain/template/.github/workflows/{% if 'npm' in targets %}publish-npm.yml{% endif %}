@@ -85,7 +85,7 @@ jobs:
     name: Publish npm
     needs: download
 {%- if approval and approval_path == 'github-environment' %}
-    environment: {{ ('production' if cloudflare_worker else approval_environment) | tojson }}
+    environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
     runs-on: ubuntu-latest
     permissions:

@@ -1,0 +1,103 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+name: Deploy GitHub Pages
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      draft-tag:
+        required: true
+        type: string
+      staged:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  download:
+    name: Download and verify the GitHub Pages archive
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # draft release access
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - name: Download the GitHub Pages archive from the draft
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_TAG: ${{ inputs.draft-tag }}{% endraw %}
+        run: bash .github/actions/intentional-release/publish/download.sh --draft "$DRAFT_TAG" "$RUNNER_TEMP/staged" "github-pages.tar.gz"
+      - name: Check the staged archive digest
+        env:{% raw %}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/staged"
+      - name: Extract the verified GitHub Pages archive
+        run: bash .github/actions/intentional-release/builds/github-pages.sh extract "$RUNNER_TEMP/staged/github-pages.tar.gz" "$RUNNER_TEMP/github-pages"
+      - name: Upload the GitHub Pages artifact
+        uses: actions/upload-pages-artifact@{{ actions["upload-pages-artifact"] }}
+        with:{% raw %}
+          path: ${{ runner.temp }}/github-pages{% endraw %}
+          retention-days: 30
+          include-hidden-files: true
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: download
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: {% raw %}${{ steps.deploy.outputs.page_url }}{% endraw %}
+    permissions:
+      pages: write
+      id-token: write
+    outputs:{% raw %}
+      page-url: ${{ steps.deploy.outputs.page_url }}{% endraw %}
+    steps:
+      - id: deploy
+        name: Deploy GitHub Pages artifact
+        uses: actions/deploy-pages@{{ actions["deploy-pages"] }}
+
+  verify:
+    name: Verify the live GitHub Pages site
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check the live GitHub Pages URL
+        env:{% raw %}
+          TAG: ${{ inputs.tag }}
+          PAGE_URL: ${{ needs.deploy.outputs.page-url }}{% endraw %}
+        run: |
+          if [[ -z "$PAGE_URL" || ! "$PAGE_URL" =~ ^https:// ]]; then
+            echo "::error::Expected an https:// page-url output from deploy-pages, received '${PAGE_URL}'."
+            exit 1
+          fi
+          attempts=24
+          for ((attempt = 1; attempt <= attempts; attempt++)); do
+            code="$(curl --silent --show-error --location --max-time 10 --output /dev/null --write-out '%{http_code}' "$PAGE_URL" || echo 000)"
+            if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
+              echo "GitHub Pages runs $TAG at $PAGE_URL (HTTP $code)" >>"$GITHUB_STEP_SUMMARY"
+              echo "Verified $PAGE_URL returned HTTP $code for $TAG."
+              exit 0
+            fi
+            echo "Attempt $attempt/$attempts: $PAGE_URL returned HTTP $code" >&2
+            if ((attempt < attempts)); then sleep 5; fi
+          done
+          echo "::error::$PAGE_URL did not return HTTP 2xx within 2 minutes (last status: $code)."
+          exit 1
+{%- if github_pages_verify %}
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - name: Run custom GitHub Pages verification
+        uses: {{ github_pages_verify | tojson }}
+        with:{% raw %}
+          tag: ${{ inputs.tag }}
+          page-url: ${{ needs.deploy.outputs.page-url }}{% endraw %}
+{%- endif %}

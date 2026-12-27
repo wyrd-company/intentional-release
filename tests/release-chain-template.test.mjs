@@ -1580,7 +1580,7 @@ describe("Worker interview", () => {
   const worker = withModel({
     targets: [],
     announce: false,
-    cloudflare_worker: true,
+    deploy_target: "cloudflare-worker",
     cloudflare_worker_unit: "intentional-docs",
     cloudflare_worker_verify: "./verify",
   });

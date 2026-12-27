@@ -1742,7 +1742,7 @@ describe("the secrets the rendered workflows pass", () => {
       const rendered = renderIntentional({
         targets: [],
         announce: false,
-        cloudflare_worker: true,
+        deploy_target: "cloudflare-worker",
         cloudflare_worker_verify: "./verify",
         approval: path !== null,
         ...(path && { approval_path: path }),
@@ -2614,7 +2614,7 @@ const repository = ({
       github_release_builds: ["linux ubuntu-latest"],
       github_release_unit: githubReleaseUnit,
       ...(workerUnit && {
-        cloudflare_worker: true,
+        deploy_target: "cloudflare-worker",
         cloudflare_worker_unit: workerUnit,
         cloudflare_worker_verify: "./verify",
       }),

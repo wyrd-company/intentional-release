@@ -23,7 +23,7 @@ const rendered = applied({
   release_model: intentionalModel,
   targets: [],
   announce: false,
-  cloudflare_worker: true,
+  deploy_target: "cloudflare-worker",
   cloudflare_worker_build: "./prepare",
   cloudflare_worker_verify: "./verify",
   cloudflare_worker_d1: "DB AUDIT",
@@ -696,4 +696,311 @@ esac
   pass(check());
   assert.equal(text(join(dir, "log")), "deleted\ndeleted\n");
   assert.deepEqual(json(join(dir, "assets")), [{ id: 1, name: "app.zip" }]);
+});
+
+function parseMultipart(buffer) {
+  const firstCrLf = buffer.indexOf("\r\n");
+  assert.ok(firstCrLf > 2, "multipart payload starts with boundary line");
+  const boundary = buffer.subarray(0, firstCrLf).toString("latin1");
+  const delimiter = Buffer.from(`\r\n${boundary}`);
+  const parts = [];
+  let offset = firstCrLf + 2;
+  while (offset < buffer.length) {
+    const headerEnd = buffer.indexOf("\r\n\r\n", offset);
+    if (headerEnd === -1) break;
+    const headerText = buffer.subarray(offset, headerEnd).toString("utf8");
+    const bodyStart = headerEnd + 4;
+    const nextBoundary = buffer.indexOf(delimiter, bodyStart);
+    assert.ok(nextBoundary !== -1, "multipart part ends with boundary");
+    const body = buffer.subarray(bodyStart, nextBoundary);
+    const headers = Object.fromEntries(
+      headerText.split("\r\n").map((line) => {
+        const colon = line.indexOf(":");
+        return [
+          line.slice(0, colon).trim().toLowerCase(),
+          line.slice(colon + 1).trim(),
+        ];
+      }),
+    );
+    const nameMatch = headers["content-disposition"]?.match(/name="([^"]+)"/);
+    const fileMatch =
+      headers["content-disposition"]?.match(/filename="([^"]+)"/);
+    parts.push({
+      name: nameMatch?.[1] ?? "",
+      filename: fileMatch?.[1] ?? "",
+      contentType: headers["content-type"] ?? "",
+      body,
+    });
+    offset = nextBoundary + delimiter.length;
+    if (buffer.subarray(offset, offset + 2).toString("latin1") === "--") break;
+    offset += 2;
+  }
+  return parts;
+}
+
+test("the locked Wrangler packages and replays a TS Worker with a compiled WASM sidecar, assets, D1, R2, Secrets Store, and Cron", () => {
+  // Minimal valid 55-byte WebAssembly module exporting memory and add(i32, i32) -> i32.
+  const wasmBytes = Buffer.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60,
+    0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01,
+    0x00, 0x01, 0x07, 0x10, 0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79,
+    0x02, 0x00, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00, 0x0a, 0x09, 0x01, 0x07,
+    0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
+  ]);
+  assert.equal(wasmBytes.length, 55);
+  const wasmHash = createHash("sha256").update(wasmBytes).digest("hex");
+
+  const dir = temp();
+  const env = variables(dir);
+  pass(run("bash", [join(tool, "install.sh")], dir, env));
+  const tools = text(env.GITHUB_OUTPUT).trim().slice("tools=".length);
+  const binary = join(tools, "node_modules/.bin/wrangler");
+
+  mkdirSync(join(dir, "hosted/src/service"), { recursive: true });
+  mkdirSync(join(dir, "hosted/wasm"), { recursive: true });
+  mkdirSync(join(dir, "hosted/dist"), { recursive: true });
+  mkdirSync(join(dir, "hosted/migrations"), { recursive: true });
+
+  writeFileSync(join(dir, "hosted/wasm/airlock_bg.wasm"), wasmBytes);
+  writeFileSync(
+    join(dir, "hosted/wasm/airlock.js"),
+    `let instance;
+export function initSync({ module }) {
+  instance = new WebAssembly.Instance(module);
+  return instance.exports;
+}
+export function add(a, b) {
+  return instance.exports.add(a, b);
+}
+`,
+  );
+  writeFileSync(
+    join(dir, "hosted/src/service/worker.ts"),
+    `import wasmModule from "../../wasm/airlock_bg.wasm";
+import { add, initSync } from "../../wasm/airlock.js";
+
+export default {
+  async fetch(request: Request, env: { ENV_NAME: string }): Promise<Response> {
+    initSync({ module: wasmModule });
+    const url = new URL(request.url);
+    const a = Number(url.searchParams.get("a") ?? "19");
+    const b = Number(url.searchParams.get("b") ?? "23");
+    return Response.json({
+      sum: add(a, b),
+      env: env.ENV_NAME,
+      wasmIsModule: wasmModule instanceof WebAssembly.Module,
+    });
+  },
+  async scheduled(): Promise<void> {},
+};
+`,
+  );
+  writeFileSync(
+    join(dir, "hosted/dist/index.html"),
+    "<!doctype html><h1>Airlock Static Asset</h1>",
+  );
+  writeFileSync(
+    join(dir, "hosted/migrations/0001_init.sql"),
+    "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY);\n",
+  );
+  writeFileSync(
+    join(dir, "hosted/wrangler.jsonc"),
+    `{
+  // JSONC fixture matching Airlock's TS + Rust/WASM Worker shape.
+  "main": "src/service/worker.ts",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+  },
+  "triggers": {
+    "crons": ["0 * * * *"],
+  },
+  "env": {
+    "staging": {
+      "name": "airlock-spike-staging",
+      "vars": { "ENV_NAME": "staging" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "airlock-staging",
+          "database_id": "00000000-0000-0000-0000-000000000001",
+          "migrations_dir": "./migrations",
+        },
+      ],
+      "r2_buckets": [{ "binding": "STORAGE", "bucket_name": "airlock-staging" }],
+      "secrets_store_secrets": [
+        {
+          "binding": "APP_SECRET",
+          "store_id": "00000000000000000000000000000001",
+          "secret_name": "AIRLOCK_STAGING_SECRET",
+        },
+      ],
+    },
+    "production": {
+      "name": "airlock-spike-production",
+      "vars": { "ENV_NAME": "production" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "airlock-production",
+          "database_id": "00000000-0000-0000-0000-000000000002",
+          "migrations_dir": "./migrations",
+        },
+      ],
+      "r2_buckets": [{ "binding": "STORAGE", "bucket_name": "airlock-production" }],
+      "secrets_store_secrets": [
+        {
+          "binding": "APP_SECRET",
+          "store_id": "00000000000000000000000000000001",
+          "secret_name": "AIRLOCK_PRODUCTION_SECRET",
+        },
+      ],
+    },
+  },
+}
+`,
+  );
+
+  pass(
+    run("node", [join(tools, "build.mjs"), "bundle"], dir, {
+      ...env,
+      CONFIG: "hosted/wrangler.jsonc",
+      D1: "DB",
+    }),
+  );
+  const checkEnv = { ...env, STAGED: staged(dir) };
+  pass(script("check.mjs", checkEnv));
+  writeFileSync(checkEnv.GITHUB_OUTPUT, "");
+  pass(script("check.mjs", checkEnv, root, "extract"));
+  const extractDir = text(checkEnv.GITHUB_OUTPUT).match(/directory=(.+)/)[1];
+
+  const entry = text(join(extractDir, "entry.txt")).trim();
+  assert.equal(entry, "bundle/worker.js");
+  const normalized = json(join(extractDir, "wrangler.json"));
+  assert.deepEqual(normalized.triggers, { crons: ["0 * * * *"] });
+  assert.equal(normalized.find_additional_modules, true);
+  assert.equal(normalized.env.staging.find_additional_modules, true);
+  assert.equal(
+    text(join(extractDir, "assets/index.html")),
+    "<!doctype html><h1>Airlock Static Asset</h1>",
+  );
+  assert.ok(existsSync(join(extractDir, "migrations/DB/0001_init.sql")));
+
+  const originalMultipart = join(dir, "original.multipart");
+  const replayMultipart = join(dir, "replay.multipart");
+  pass(
+    run(
+      binary,
+      [
+        "deploy",
+        "--config",
+        "hosted/wrangler.jsonc",
+        "--env",
+        "staging",
+        "--dry-run",
+        "--outdir",
+        join(dir, "orig-out"),
+        "--outfile",
+        originalMultipart,
+      ],
+      dir,
+      env,
+    ),
+  );
+  pass(
+    run(
+      binary,
+      [
+        "deploy",
+        entry,
+        "--no-bundle",
+        "--dry-run",
+        "--config",
+        "wrangler.json",
+        "--env",
+        "staging",
+        "--tag",
+        "airlock@0.1.0",
+        "--outdir",
+        join(dir, "replay-out"),
+        "--outfile",
+        replayMultipart,
+      ],
+      extractDir,
+      env,
+    ),
+  );
+
+  const origParts = parseMultipart(readFileSync(originalMultipart));
+  const replayParts = parseMultipart(readFileSync(replayMultipart));
+
+  const origWasm = origParts.find((part) => part.name.endsWith(".wasm"));
+  const replayWasm = replayParts.find((part) => part.name.endsWith(".wasm"));
+  assert.ok(origWasm, "original dry-run emits .wasm part");
+  assert.ok(replayWasm, "no-bundle replay emits .wasm part");
+  assert.equal(origWasm.contentType, "application/wasm");
+  assert.equal(replayWasm.contentType, "application/wasm");
+  assert.equal(
+    createHash("sha256").update(origWasm.body).digest("hex"),
+    wasmHash,
+  );
+  assert.equal(
+    createHash("sha256").update(replayWasm.body).digest("hex"),
+    wasmHash,
+  );
+
+  const origWorker = origParts.find((part) => part.name === "worker.js");
+  const replayWorker = replayParts.find((part) => part.name === "worker.js");
+  assert.ok(origWorker && replayWorker);
+  assert.deepEqual(replayWorker.body, origWorker.body);
+
+  const origMeta = JSON.parse(
+    origParts.find((part) => part.name === "metadata").body.toString("utf8"),
+  );
+  const replayMeta = JSON.parse(
+    replayParts.find((part) => part.name === "metadata").body.toString("utf8"),
+  );
+  assert.deepEqual(replayMeta.bindings, origMeta.bindings);
+  assert.equal(origMeta.annotations?.["workers/tag"], undefined);
+  assert.equal(replayMeta.annotations?.["workers/tag"], "airlock@0.1.0");
+
+  // Negative control: disabling find_additional_modules in env.staging omits the .wasm sidecar.
+  const withoutDiscovery = structuredClone(normalized);
+  withoutDiscovery.find_additional_modules = false;
+  withoutDiscovery.env.staging.find_additional_modules = false;
+  writeFileSync(
+    join(extractDir, "wrangler-no-discovery.json"),
+    JSON.stringify(withoutDiscovery, null, 2),
+  );
+  const negativeMultipart = join(dir, "negative.multipart");
+  pass(
+    run(
+      binary,
+      [
+        "deploy",
+        entry,
+        "--no-bundle",
+        "--dry-run",
+        "--config",
+        "wrangler-no-discovery.json",
+        "--env",
+        "staging",
+        "--tag",
+        "airlock@0.1.0",
+        "--outdir",
+        join(dir, "negative-out"),
+        "--outfile",
+        negativeMultipart,
+      ],
+      extractDir,
+      env,
+    ),
+  );
+  const negativeParts = parseMultipart(readFileSync(negativeMultipart));
+  assert.equal(
+    negativeParts.find((part) => part.name.endsWith(".wasm")),
+    undefined,
+    "disabling find_additional_modules omits the .wasm sidecar",
+  );
 });

@@ -284,7 +284,7 @@ describe("github-environment approval path rendering", () => {
       {
         approval: true,
         approval_path: "github-environment",
-        cloudflare_worker: true,
+        deploy_target: "cloudflare-worker",
         cloudflare_worker_unit: "intentional",
         cloudflare_worker_config: "wrangler.jsonc",
         environments: "staging production",
@@ -1874,7 +1874,7 @@ describe("ordered Worker deployment", () => {
       const rendered = renderApproval({
         approval: !!path,
         ...(path ? { approval_path: path } : {}),
-        cloudflare_worker: true,
+        deploy_target: "cloudflare-worker",
         cloudflare_worker_unit: "intentional-docs",
         cloudflare_worker_verify: "./verify",
         environments: "qa staging production",
@@ -1999,7 +1999,7 @@ describe("ordered Worker deployment", () => {
       announce: false,
       approval: true,
       approval_path: "service",
-      cloudflare_worker: true,
+      deploy_target: "cloudflare-worker",
       cloudflare_worker_unit: "intentional-docs",
       cloudflare_worker_verify: "./verify",
     });
