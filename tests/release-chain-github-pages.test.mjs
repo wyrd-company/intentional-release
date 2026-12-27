@@ -453,32 +453,59 @@ printf '000'
   });
 
   test("toha apply --update migrates cloudflare_worker: true repositories cleanly to deploy_target", () => {
-    // Build a Git-backed template repository whose first commit is the prior
-    // 0.5.11 template (cloudflare_worker: true) and whose second commit is the
-    // current working tree's 0.6.0 template (deploy_target with toha_previous).
+    // Build a self-contained Git-backed template repository whose first commit
+    // models the pre-0.6.0 template (cloudflare_worker: true, version 0.5.10)
+    // and whose second commit is the current working tree's template
+    // (deploy_target with toha_previous). Avoid reading moving Git refs so the
+    // fixture passes on epic branches, on main after merge, and in shallow clones.
     const repo = temp("toha-upgrade-");
     const templateRepo = join(repo, "template-repo");
+    const destTpl = join(templateRepo, "templates/release-chain");
     mkdirSync(templateRepo, { recursive: true });
     pass(run("git", ["init", "-b", "main", templateRepo], repo));
     pass(run("git", ["config", "user.name", "Test"], templateRepo));
     pass(
       run("git", ["config", "user.email", "test@example.com"], templateRepo),
     );
-    // Extract templates/release-chain from HEAD~1 (origin/epic/release-0.6.0)
-    // as commit 1 of the template repo.
-    const repoRoot = join(template, "../..");
-    const archiveOut = spawnSync(
-      "git",
-      ["archive", "origin/epic/release-0.6.0", "templates/release-chain"],
-      { cwd: repoRoot },
+    cpSync(template, destTpl, { recursive: true });
+    const oldManifestPath = join(destTpl, "template.yml");
+    const oldManifest = readFileSync(oldManifestPath, "utf8")
+      .replace(/^version:\s*"[^"]+"$/m, 'version: "0.5.10"')
+      .replace(
+        /  - id: deploy_target\n[\s\S]*?  - id: has_deploy\n    computed: deploy_target != 'none'/,
+        `  - id: cloudflare_worker
+    type: confirm
+    prompt: Deploy a Cloudflare Worker?
+    default: false
+  - id: is_cloudflare_deploy
+    computed: cloudflare_worker
+  - id: is_github_pages_deploy
+    computed: "false"
+  - id: has_deploy
+    computed: cloudflare_worker`,
+      )
+      .replaceAll("deploy_target == 'cloudflare-worker'", "cloudflare_worker");
+    assert.ok(
+      !oldManifest.includes("deploy_target"),
+      "synthetic pre-0.6.0 manifest must not reference deploy_target",
     );
-    assert.equal(archiveOut.status, 0);
-    const untar = spawnSync("tar", ["-x", "-C", templateRepo], {
-      input: archiveOut.stdout,
-    });
-    assert.equal(untar.status, 0);
+    writeFileSync(oldManifestPath, oldManifest, "utf8");
+    for (const rel of [
+      "template/.github/workflows/{% if is_cloudflare_deploy %}deploy-cloudflare-worker.yml{% endif %}",
+      "template/.github/workflows/build.yml",
+    ]) {
+      const file = join(destTpl, rel);
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8").replaceAll(
+          "deploy_target == 'cloudflare-worker'",
+          "cloudflare_worker",
+        ),
+        "utf8",
+      );
+    }
     pass(run("git", ["add", "."], templateRepo));
-    pass(run("git", ["commit", "-m", "v0.5.11"], templateRepo));
+    pass(run("git", ["commit", "-m", "v0.5.10"], templateRepo));
 
     for (const variant of ["module-worker", "static-site"]) {
       const target = join(repo, `adopter-${variant}`);
@@ -537,7 +564,6 @@ printf '000'
     }
 
     // Commit current working-tree template as commit 2 in templateRepo
-    const destTpl = join(templateRepo, "templates/release-chain");
     pass(run("git", ["rm", "-rf", "templates/release-chain"], templateRepo));
     cpSync(template, destTpl, { recursive: true });
     pass(run("git", ["add", "."], templateRepo));
