@@ -1,20 +1,61 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
-const { TOOLS, ENVIRONMENT, TAG, D1, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } =
-  process.env;
+const {
+  TOOLS,
+  ENVIRONMENT,
+  TAG,
+  D1,
+  RUNNER_TEMP,
+  GITHUB_OUTPUT,
+  GITHUB_STEP_SUMMARY,
+} = process.env;
 if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID)
   throw new Error(
     `Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID for ${ENVIRONMENT}`,
   );
 if (!TAG) throw new Error("Missing Worker release tag");
+if (!RUNNER_TEMP) throw new Error("Missing RUNNER_TEMP");
+
+const ENV_FILE = /^(?:\.env(?:\..+)?|\.dev\.vars(?:\..+)?)$/;
+for (const entry of readdirSync(process.cwd(), {
+  recursive: true,
+  withFileTypes: true,
+})) {
+  if (ENV_FILE.test(entry.name))
+    throw new Error(
+      `Unexpected environment file ${entry.name} in Worker deployment directory`,
+    );
+}
+
+const isolated = mkdtempSync(join(RUNNER_TEMP, "wrangler-env-"));
+const wranglerEnv = {
+  ...process.env,
+  HOME: join(isolated, "home"),
+  XDG_CONFIG_HOME: join(isolated, "xdg"),
+  WRANGLER_LOG_PATH: join(isolated, "logs"),
+};
+for (const dir of [
+  wranglerEnv.HOME,
+  wranglerEnv.XDG_CONFIG_HOME,
+  wranglerEnv.WRANGLER_LOG_PATH,
+])
+  mkdirSync(dir, { recursive: true });
+
 const config = "wrangler.json";
 function wrangler(args, initial = false) {
   const result = spawnSync(
     join(TOOLS, "node_modules/.bin/wrangler"),
     [...args, "--config", config, "--env", ENVIRONMENT],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: wranglerEnv },
   );
   if (result.error) throw result.error;
   if (result.status !== 0) {
@@ -66,8 +107,11 @@ let current = active(true);
 if (current?.tag !== TAG) {
   for (const binding of D1.split(" ").filter(Boolean))
     wrangler(["d1", "migrations", "apply", binding, "--remote"]);
-  const entry = readFileSync("entry.txt", "utf8");
-  wrangler(["deploy", entry, "--no-bundle", "--tag", TAG]);
+  // A static site has no script, so it has no entry to name.
+  const entry = existsSync("entry.txt")
+    ? [readFileSync("entry.txt", "utf8")]
+    : [];
+  wrangler(["deploy", ...entry, "--no-bundle", "--tag", TAG]);
   current = active(false);
   if (current.tag !== TAG)
     throw new Error(
