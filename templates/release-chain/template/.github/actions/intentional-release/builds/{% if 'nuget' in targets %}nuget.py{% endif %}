@@ -298,14 +298,87 @@ def cmd_compare_entries(args: list[str]) -> None:
     )
 
 
+def sdk_matches_selector(resolved: str, selector: str) -> bool:
+    """Return True if a resolved `dotnet --version` matches a setup-dotnet selector."""
+    res_core, *res_pre = resolved.strip().split("-", 1)
+    sel_core, *sel_pre = selector.strip().split("-", 1)
+    res_parts = res_core.split(".")
+    sel_parts = sel_core.split(".")
+    if len(res_parts) < 3 or not all(p.isdigit() for p in res_parts[:3]):
+        return False
+    if len(sel_parts) < 2 or len(sel_parts) > 3:
+        return False
+    if res_parts[0] != sel_parts[0]:
+        return False
+    if sel_parts[1].lower() == "x":
+        return True
+    if res_parts[1] != sel_parts[1]:
+        return False
+    if len(sel_parts) == 2 or sel_parts[2].lower() == "x":
+        return True
+    band_match = re.fullmatch(r"([0-9]+)xx", sel_parts[2], re.IGNORECASE)
+    if band_match:
+        prefix = band_match.group(1)
+        return len(res_parts[2]) == len(prefix) + 2 and res_parts[2].startswith(prefix)
+    if res_parts[2] != sel_parts[2]:
+        return False
+    if sel_pre:
+        return bool(res_pre) and res_pre[0].lower() == sel_pre[0].lower()
+    return True
+
+
+def cmd_check_sdk(args: list[str]) -> None:
+    if len(args) != 2:
+        fail("Usage: nuget.py check-sdk <selector> <repo-root>")
+    selector = args[0].strip()
+    repo_root = Path(args[1])
+    if not selector:
+        return
+    dotnet = os.environ.get("DOTNET_BIN", "dotnet")
+    has_global = (repo_root / "global.json").is_file()
+    res = subprocess.run(
+        [dotnet, "--version"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout).strip().splitlines()
+        summary = detail[0] if detail else f"exit {res.returncode}"
+        if has_global:
+            fail(
+                f"Repository global.json conflicts with configured nuget_dotnet_version {selector!r} "
+                f"(dotnet --version failed in {repo_root} with exit {res.returncode}: {summary}). "
+                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
+            )
+        fail(
+            f"Configured nuget_dotnet_version {selector!r} could not run dotnet --version "
+            f"(exit {res.returncode}: {summary})."
+        )
+    resolved = res.stdout.strip()
+    if not sdk_matches_selector(resolved, selector):
+        if has_global:
+            fail(
+                f"Repository global.json selected .NET SDK {resolved!r}, which conflicts with "
+                f"configured nuget_dotnet_version {selector!r}. "
+                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
+            )
+        fail(
+            f"Active .NET SDK {resolved!r} does not match configured nuget_dotnet_version {selector!r}."
+        )
+    print(f"Verified active .NET SDK {resolved} matches configured selector {selector}.")
+
+
 def main() -> None:
     if len(sys.argv) < 2:
-        fail("Usage: nuget.py <normalize-version|pack-default|validate-and-stage|verify-filenames|compare-entries> ...")
+        fail("Usage: nuget.py <normalize-version|check-sdk|pack-default|validate-and-stage|verify-filenames|compare-entries> ...")
     cmd, *args = sys.argv[1:]
     if cmd == "normalize-version":
         if len(args) != 1:
             fail("Usage: nuget.py normalize-version <version>")
         print(normalize_nuget_version(args[0]))
+    elif cmd == "check-sdk":
+        cmd_check_sdk(args)
     elif cmd == "pack-default":
         cmd_pack_default(args)
     elif cmd == "validate-and-stage":

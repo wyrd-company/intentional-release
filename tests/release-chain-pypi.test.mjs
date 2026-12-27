@@ -250,6 +250,14 @@ describe("PyPI release-chain template", () => {
         (s) => s.env?.INTENTIONAL_RELEASE_FILES,
       ),
     );
+    assert.ok(
+      smokeWf.jobs["pypi-wheel-recipe"],
+      "smoke.yml renders pypi-wheel-recipe when pypi_smoke_recipe is configured",
+    );
+    const covStep = smokeWf.jobs["pypi-coverage"].steps.find(
+      (s) => s.id === "coverage",
+    );
+    assert.ok(covStep?.env?.EXPECTED_LEGS);
 
     const svcRendered = applied({
       release_model: model,
@@ -515,8 +523,10 @@ print("PRERELEASE_SELECTOR_OK")
     const covWork = mkdtempSync(join(scratch, "pypi-cov-"));
     const covStaged = join(covWork, "staged");
     const covReports = join(covWork, "reports");
+    const covEmpty = join(covWork, "empty-reports");
     mkdirSync(covStaged);
     mkdirSync(covReports);
+    mkdirSync(covEmpty);
     makeDistFixture(covStaged, {
       name: "sample-sdk",
       version: "1.0.0",
@@ -526,13 +536,46 @@ print("PRERELEASE_SELECTOR_OK")
       join(covStaged, "sample_sdk-1.0.0-cp313-cp313-win_arm64.whl"),
       readFileSync(join(covStaged, "sample_sdk-1.0.0-py3-none-any.whl")),
     );
+
+    // Empty reports directory must fail closed (never treat missing reports as unsupported platforms).
+    const covEmptyFail = run("uvx", [
+      "--quiet",
+      "--with",
+      "packaging",
+      "python3",
+      pypiSmoke,
+      "coverage",
+      covStaged,
+      covEmpty,
+    ]);
+    assert.notEqual(covEmptyFail.status, 0);
+    assert.match(covEmptyFail.stdout, /No valid PyPI wheel smoke reports/);
+
     writeFileSync(
       join(covReports, "leg-0.json"),
       JSON.stringify({
+        leg: "ubuntu-latest 3.13",
         tested: ["sample_sdk-1.0.0-py3-none-any.whl"],
         platforms: ["any", "manylinux_2_17_x86_64"],
       }),
     );
+
+    // Missing report for one of two configured legs must fail closed before classifying untested wheels.
+    const covMissingLeg = run("uvx", [
+      "--quiet",
+      "--with",
+      "packaging",
+      "python3",
+      pypiSmoke,
+      "coverage",
+      covStaged,
+      covReports,
+      "--expected-legs",
+      JSON.stringify(["ubuntu-latest 3.13", "ubuntu-latest 3.12"]),
+    ]);
+    assert.notEqual(covMissingLeg.status, 0);
+    assert.match(covMissingLeg.stdout, /ubuntu-latest 3\.12/);
+
     const covWarn = run("uvx", [
       "--quiet",
       "--with",
@@ -542,6 +585,8 @@ print("PRERELEASE_SELECTOR_OK")
       "coverage",
       covStaged,
       covReports,
+      "--expected-legs",
+      JSON.stringify(["ubuntu-latest 3.13"]),
     ]);
     assert.equal(covWarn.status, 0, covWarn.stdout + covWarn.stderr);
     assert.match(covWarn.stdout, /::warning::.*win_arm64\.whl/);
@@ -550,6 +595,7 @@ print("PRERELEASE_SELECTOR_OK")
     writeFileSync(
       join(covReports, "leg-0.json"),
       JSON.stringify({
+        leg: "ubuntu-latest 3.13",
         tested: [],
         platforms: ["any", "manylinux_2_17_x86_64"],
       }),
@@ -563,6 +609,8 @@ print("PRERELEASE_SELECTOR_OK")
       "coverage",
       covStaged,
       covReports,
+      "--expected-legs",
+      JSON.stringify(["ubuntu-latest 3.13"]),
     ]);
     assert.notEqual(covFail.status, 0);
     assert.match(
@@ -570,21 +618,26 @@ print("PRERELEASE_SELECTOR_OK")
       /::error::.*sample_sdk-1\.0\.0-py3-none-any\.whl/,
     );
 
-    // Real isolated venv wheel + sdist installation using --no-index --find-links.
+    // Real isolated venv wheel + sdist installation using --no-index --find-links,
+    // including two compatible wheel variants for the same package with --recipe-venv.
     const realWork = mkdtempSync(join(scratch, "pypi-real-smoke-"));
     const realStaged = join(realWork, "staged");
     mkdirSync(realStaged);
-    makeDistFixture(realStaged, {
+    const baseWhl = makeDistFixture(realStaged, {
       name: "sample-sdk",
       version: "0.3.0",
       kind: "wheel",
     });
+    // Second compatible build variant for the same distribution and version (PEP 427 build tag).
+    const variantWhlName = "sample_sdk-0.3.0-1-py3-none-any.whl";
+    writeFileSync(join(realStaged, variantWhlName), readFileSync(baseWhl));
     makeDistFixture(realStaged, {
       name: "sample-sdk",
       version: "0.3.0",
       kind: "sdist",
     });
     const reportPath = join(realWork, "reports/leg-0.json");
+    const recipeVenv = join(realWork, "recipe-venv");
     const wheelRes = run(
       "uvx",
       [
@@ -598,13 +651,117 @@ print("PRERELEASE_SELECTOR_OK")
         "0.3.0",
         join(realWork, "wheel-venvs"),
         reportPath,
+        "--leg",
+        "ubuntu-latest 3.13",
+        "--recipe-venv",
+        recipeVenv,
       ],
       { env: { ...process.env, PYPI_SMOKE_PIP_ARGS: "--no-index" } },
     );
     assert.equal(wheelRes.status, 0, wheelRes.stdout + wheelRes.stderr);
     const report = JSON.parse(readFileSync(reportPath, "utf8"));
-    assert.deepEqual(report.tested, ["sample_sdk-0.3.0-py3-none-any.whl"]);
+    assert.deepEqual(report.tested, [
+      variantWhlName,
+      "sample_sdk-0.3.0-py3-none-any.whl",
+    ]);
+    assert.deepEqual(report.extra_recipe_variants, [
+      ["sample_sdk-0.3.0-py3-none-any.whl"],
+    ]);
     assert.ok(report.platforms.includes("any"));
+
+    // Coverage emits the extra variant matrix for pypi-wheel-recipe, and recipe-venv installs it cleanly.
+    const ghOut = join(realWork, "gh-out");
+    writeFileSync(ghOut, "");
+    const covMulti = run(
+      "uvx",
+      [
+        "--quiet",
+        "--with",
+        "packaging",
+        "python3",
+        pypiSmoke,
+        "coverage",
+        realStaged,
+        join(realWork, "reports"),
+        "--expected-legs",
+        JSON.stringify(["ubuntu-latest 3.13"]),
+      ],
+      { env: { ...process.env, GITHUB_OUTPUT: ghOut } },
+    );
+    assert.equal(covMulti.status, 0, covMulti.stdout + covMulti.stderr);
+    const outText = readFileSync(ghOut, "utf8");
+    assert.match(outText, /has-extra-variants=true/);
+    const matrixLine = outText
+      .split("\n")
+      .find((line) => line.startsWith("extra-variants="));
+    assert.ok(matrixLine);
+    const extraMatrix = JSON.parse(matrixLine.slice("extra-variants=".length));
+    assert.equal(extraMatrix.include.length, 1);
+    assert.deepEqual(JSON.parse(extraMatrix.include[0].wheels), [
+      "sample_sdk-0.3.0-py3-none-any.whl",
+    ]);
+
+    const extraVenvRes = run(
+      "uvx",
+      [
+        "--quiet",
+        "--with",
+        "packaging",
+        "python3",
+        pypiSmoke,
+        "recipe-venv",
+        realStaged,
+        "0.3.0",
+        join(realWork, "recipe-venv-2"),
+        extraMatrix.include[0].wheels,
+      ],
+      { env: { ...process.env, PYPI_SMOKE_PIP_ARGS: "--no-index" } },
+    );
+    assert.equal(
+      extraVenvRes.status,
+      0,
+      extraVenvRes.stdout + extraVenvRes.stderr,
+    );
+
+    // Non-canonical PEP 440 filename spelling must be rejected at staging even when packaging is installed.
+    const nonCanonDir = join(realWork, "non-canon");
+    mkdirSync(nonCanonDir);
+    const devWhl = makeDistFixture(nonCanonDir, {
+      name: "sample-sdk",
+      version: "1.0.0.dev1",
+      kind: "wheel",
+    });
+    writeFileSync(
+      join(nonCanonDir, "sample_sdk-1.0.0dev1-py3-none-any.whl"),
+      readFileSync(devWhl),
+    );
+    const nonCanonOnly = join(realWork, "non-canon-only");
+    mkdirSync(nonCanonOnly);
+    writeFileSync(
+      join(nonCanonOnly, "sample_sdk-1.0.0dev1-py3-none-any.whl"),
+      readFileSync(devWhl),
+    );
+    const nonCanonRes = run(
+      "uvx",
+      [
+        "--quiet",
+        "--with",
+        "packaging",
+        "python3",
+        pypiBuild,
+        "collect-and-validate",
+        "1.0.0-dev.1",
+        '["sample-sdk"]',
+        "false",
+        join(realWork, "non-canon-dest"),
+        nonCanonOnly,
+      ],
+      {
+        env: { ...process.env, PYPI_TWINE_BIN: makeStubTwine(realWork) },
+      },
+    );
+    assert.notEqual(nonCanonRes.status, 0);
+    assert.match(nonCanonRes.stdout, /1\.0\.0dev1.*1\.0\.0\.dev1/);
 
     const sdistRes = run(
       "uvx",

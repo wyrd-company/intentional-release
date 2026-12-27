@@ -154,14 +154,83 @@ def cmd_sdist(args: list[str]) -> None:
         run_checked([str(py), "-m", "pip", "check"])
 
 
+def build_recipe_variants(compatible: list[Path]) -> list[list[Path]]:
+    """Partition compatible wheels into minimal sets with at most one wheel per package."""
+    by_pkg: dict[str, list[Path]] = {}
+    for wheel in compatible:
+        pkg_name, _ver, _build, _tags = parse_wheel_filename(wheel.name)
+        by_pkg.setdefault(normalize_pep503(str(pkg_name)), []).append(wheel)
+    if not by_pkg:
+        return []
+    num_variants = max(len(ws) for ws in by_pkg.values())
+    ordered_pkgs = sorted(by_pkg)
+    return [
+        [by_pkg[pkg][min(index, len(by_pkg[pkg]) - 1)] for pkg in ordered_pkgs]
+        for index in range(num_variants)
+    ]
+
+
+def install_wheel_variant(
+    staged_dir: Path,
+    pep440: str,
+    venv_dir: Path,
+    wheels: list[Path],
+    extra_pip_args: list[str],
+) -> None:
+    seen_pkgs: set[str] = set()
+    pkg_names: list[str] = []
+    for wheel in wheels:
+        pkg_name, _ver, _build, _tags = parse_wheel_filename(wheel.name)
+        norm = normalize_pep503(str(pkg_name))
+        if norm in seen_pkgs:
+            fail(
+                f"Cannot install multiple wheel variants for package {norm!r} into one smoke environment."
+            )
+        seen_pkgs.add(norm)
+        pkg_names.append(norm)
+
+    py = create_venv(venv_dir)
+    run_checked(
+        [
+            str(py),
+            "-m",
+            "pip",
+            "install",
+            "--find-links",
+            str(staged_dir),
+            *extra_pip_args,
+            *[str(w) for w in wheels],
+        ]
+    )
+    for norm in pkg_names:
+        verify_installed(py, norm, pep440)
+
+
 def cmd_wheel(args: list[str]) -> None:
-    if len(args) < 4:
-        fail("Usage: smoke-pypi.py wheel <staged-dir> <pep440-version> <work-dir> <report-file> [--recipe-venv <dir>]")
-    staged_dir = Path(args[0])
-    pep440 = args[1]
-    work_dir = Path(args[2])
-    report_file = Path(args[3])
-    recipe_venv = Path(args[5]) if len(args) >= 6 and args[4] == "--recipe-venv" else None
+    positional: list[str] = []
+    recipe_venv: Path | None = None
+    leg_id: str | None = None
+    i = 0
+    while i < len(args):
+        if args[i] == "--recipe-venv" and i + 1 < len(args):
+            recipe_venv = Path(args[i + 1])
+            i += 2
+        elif args[i] == "--leg" and i + 1 < len(args):
+            leg_id = args[i + 1]
+            i += 2
+        else:
+            positional.append(args[i])
+            i += 1
+
+    if len(positional) != 4:
+        fail(
+            "Usage: smoke-pypi.py wheel <staged-dir> <pep440-version> <work-dir> <report-file> "
+            "[--leg '<runner> <python>'] [--recipe-venv <dir>]"
+        )
+    staged_dir = Path(positional[0])
+    pep440 = positional[1]
+    work_dir = Path(positional[2])
+    report_file = Path(positional[3])
 
     wheels = sorted(staged_dir.glob("*.whl"))
     if not wheels:
@@ -187,7 +256,7 @@ def cmd_wheel(args: list[str]) -> None:
     for index, wheel in enumerate(compatible):
         pkg_name, _ver, _build, _tags = parse_wheel_filename(wheel.name)
         norm = normalize_pep503(str(pkg_name))
-        venv_dir = recipe_venv if (recipe_venv is not None and len(compatible) == 1) else (work_dir / f"wheel-{index}")
+        venv_dir = work_dir / f"wheel-{index}"
         py = create_venv(venv_dir)
         run_checked(
             [
@@ -204,43 +273,146 @@ def cmd_wheel(args: list[str]) -> None:
         verify_installed(py, norm, pep440)
         tested.append(wheel.name)
 
-    if recipe_venv is not None and len(compatible) > 1:
-        py = create_venv(recipe_venv)
-        run_checked(
-            [
-                str(py),
-                "-m",
-                "pip",
-                "install",
-                "--find-links",
-                str(staged_dir),
-                *extra_pip_args,
-                *[str(w) for w in compatible],
-            ]
-        )
-        run_checked([str(py), "-m", "pip", "check"])
+    extra_recipe_variants: list[list[str]] = []
+    if recipe_venv is not None:
+        variants = build_recipe_variants(compatible)
+        install_wheel_variant(staged_dir, pep440, recipe_venv, variants[0], extra_pip_args)
+        extra_recipe_variants = [[w.name for w in variant] for variant in variants[1:]]
+
+    payload: dict[str, object] = {
+        "tested": tested,
+        "platforms": supported_platforms,
+        "extra_recipe_variants": extra_recipe_variants,
+    }
+    if leg_id is not None:
+        payload["leg"] = leg_id
 
     report_file.parent.mkdir(parents=True, exist_ok=True)
-    report_file.write_text(
-        json.dumps({"tested": tested, "platforms": supported_platforms}, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    report_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def cmd_recipe_venv(args: list[str]) -> None:
+    if len(args) != 4:
+        fail("Usage: smoke-pypi.py recipe-venv <staged-dir> <pep440-version> <venv-dir> <wheels-json>")
+    staged_dir = Path(args[0])
+    pep440 = args[1]
+    venv_dir = Path(args[2])
+    raw_wheels = json.loads(args[3])
+    if not isinstance(raw_wheels, list) or not raw_wheels or not all(isinstance(w, str) and w for w in raw_wheels):
+        fail("wheels-json must be a non-empty JSON array of staged wheel filenames.")
+    wheel_paths: list[Path] = []
+    for name in raw_wheels:
+        if "/" in name or "\\" in name:
+            fail(f"Invalid wheel basename {name!r}.")
+        path = staged_dir / name
+        if not path.is_file():
+            fail(f"Staged wheel {name!r} not found in {staged_dir}.")
+        wheel_paths.append(path)
+    extra_pip_args = os.environ.get("PYPI_SMOKE_PIP_ARGS", "").split()
+    install_wheel_variant(staged_dir, pep440, venv_dir, wheel_paths, extra_pip_args)
 
 
 def cmd_coverage(args: list[str]) -> None:
-    if len(args) != 2:
-        fail("Usage: smoke-pypi.py coverage <staged-dir> <reports-dir>")
-    staged_dir = Path(args[0])
-    reports_dir = Path(args[1])
+    positional: list[str] = []
+    expected_legs_raw: str | None = None
+    i = 0
+    while i < len(args):
+        if args[i] == "--expected-legs" and i + 1 < len(args):
+            expected_legs_raw = args[i + 1]
+            i += 2
+        else:
+            positional.append(args[i])
+            i += 1
+
+    if len(positional) != 2:
+        fail("Usage: smoke-pypi.py coverage <staged-dir> <reports-dir> [--expected-legs <legs-json>]")
+    staged_dir = Path(positional[0])
+    reports_dir = Path(positional[1])
 
     wheels = sorted(staged_dir.glob("*.whl"))
+    if not reports_dir.is_dir():
+        fail(f"PyPI wheel smoke reports directory does not exist: {reports_dir}.")
+
+    expected_legs: list[str] | None = None
+    if expected_legs_raw is not None:
+        parsed_expected = json.loads(expected_legs_raw)
+        if (
+            not isinstance(parsed_expected, list)
+            or not parsed_expected
+            or not all(isinstance(leg, str) and leg.strip() for leg in parsed_expected)
+        ):
+            fail("--expected-legs must be a non-empty JSON array of '<runner> <python>' strings.")
+        expected_legs = [leg.strip() for leg in parsed_expected]
+
     tested: set[str] = set()
     runner_platforms: set[str] = set()
-    if reports_dir.is_dir():
-        for report in sorted(reports_dir.glob("*.json")):
+    seen_legs: set[str] = set()
+    valid_reports = 0
+    extra_include: list[dict[str, object]] = []
+
+    for report in sorted(reports_dir.glob("*.json")):
+        try:
             data = json.loads(report.read_text(encoding="utf-8"))
-            tested.update(data.get("tested", []))
-            runner_platforms.update(data.get("platforms", []))
+        except Exception as exc:
+            fail(f"Invalid JSON in PyPI wheel smoke report {report.name}: {exc}")
+        if not isinstance(data, dict):
+            fail(f"PyPI wheel smoke report {report.name} must be a JSON object.")
+        rep_tested = data.get("tested")
+        rep_platforms = data.get("platforms")
+        if (
+            not isinstance(rep_tested, list)
+            or not all(isinstance(item, str) and item for item in rep_tested)
+            or not isinstance(rep_platforms, list)
+            or not rep_platforms
+            or not all(isinstance(item, str) and item for item in rep_platforms)
+        ):
+            fail(
+                f"PyPI wheel smoke report {report.name} is missing a valid 'tested' list "
+                "or non-empty 'platforms' list."
+            )
+        rep_leg = data.get("leg")
+        if rep_leg is not None:
+            if not isinstance(rep_leg, str) or not rep_leg.strip():
+                fail(f"PyPI wheel smoke report {report.name} has an invalid 'leg' field.")
+            seen_legs.add(rep_leg.strip())
+        rep_extra = data.get("extra_recipe_variants", [])
+        if not isinstance(rep_extra, list) or not all(
+            isinstance(v, list) and v and all(isinstance(w, str) and w for w in v)
+            for v in rep_extra
+        ):
+            fail(f"PyPI wheel smoke report {report.name} has an invalid 'extra_recipe_variants' field.")
+        if rep_extra:
+            if not isinstance(rep_leg, str) or len(rep_leg.strip().split()) != 2:
+                fail(
+                    f"PyPI wheel smoke report {report.name} declared extra_recipe_variants "
+                    "without a valid '<runner> <python>' leg."
+                )
+            runner_name, python_ver = rep_leg.strip().split()
+            for idx, variant_wheels in enumerate(rep_extra, start=2):
+                extra_include.append(
+                    {
+                        "runner": runner_name,
+                        "python": python_ver,
+                        "variant": idx,
+                        "wheels": json.dumps(variant_wheels),
+                    }
+                )
+        tested.update(rep_tested)
+        runner_platforms.update(rep_platforms)
+        valid_reports += 1
+
+    if valid_reports == 0:
+        fail(
+            f"No valid PyPI wheel smoke reports found in {reports_dir}; "
+            "refusing to treat missing smoke reports as unsupported platforms."
+        )
+    if expected_legs is not None:
+        missing_legs = [leg for leg in expected_legs if leg not in seen_legs]
+        if missing_legs:
+            fail(
+                "Missing valid PyPI wheel smoke report(s) for configured leg(s): "
+                f"{', '.join(missing_legs)}."
+            )
 
     untested_fail: list[str] = []
     untested_warn: list[str] = []
@@ -266,17 +438,26 @@ def cmd_coverage(args: list[str]) -> None:
                 "but was not tested by any Python leg. Add a compatible Python version to smoke-pythons=."
             )
         sys.exit(1)
+
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        with open(github_output, "a", encoding="utf-8") as fh:
+            fh.write(f"has-extra-variants={'true' if extra_include else 'false'}\n")
+            fh.write(f"extra-variants={json.dumps({'include': extra_include})}\n")
+
     print(f"PyPI wheel coverage verified: {len(tested)}/{len(wheels)} wheel(s) tested.")
 
 
 def main() -> None:
     if len(sys.argv) < 2:
-        fail("Usage: smoke-pypi.py <sdist|wheel|coverage> ...")
+        fail("Usage: smoke-pypi.py <sdist|wheel|recipe-venv|coverage> ...")
     cmd, *args = sys.argv[1:]
     if cmd == "sdist":
         cmd_sdist(args)
     elif cmd == "wheel":
         cmd_wheel(args)
+    elif cmd == "recipe-venv":
+        cmd_recipe_venv(args)
     elif cmd == "coverage":
         cmd_coverage(args)
     else:

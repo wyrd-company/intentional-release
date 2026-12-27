@@ -62,7 +62,7 @@ def semver_to_pep440(version: str) -> str:
 
 
 def parse_dist_filename(filename: str) -> tuple[str, str, str]:
-    """Return (kind, normalized_name, canonical_version) for a .whl or .tar.gz."""
+    """Return (kind, normalized_name, raw_filename_version) for a .whl or .tar.gz."""
     try:
         from packaging.utils import parse_sdist_filename, parse_wheel_filename
     except ImportError:
@@ -70,27 +70,27 @@ def parse_dist_filename(filename: str) -> tuple[str, str, str]:
         parse_sdist_filename = None
 
     if filename.endswith(".whl"):
-        if parse_wheel_filename is not None:
-            try:
-                name, version, _build, _tags = parse_wheel_filename(filename)
-                return ("wheel", normalize_pep503(str(name)), str(version))
-            except Exception as exc:
-                fail(f"Invalid wheel filename {filename!r}: {exc}")
         match = WHEEL_RE.fullmatch(filename)
         if not match:
             fail(f"Invalid PEP 427 wheel filename {filename!r}.")
+        if parse_wheel_filename is not None:
+            try:
+                name, _version, _build, _tags = parse_wheel_filename(filename)
+            except Exception as exc:
+                fail(f"Invalid wheel filename {filename!r}: {exc}")
+            return ("wheel", normalize_pep503(str(name)), match.group("version"))
         return ("wheel", normalize_pep503(match.group("name")), match.group("version"))
 
     if filename.endswith(".tar.gz"):
-        if parse_sdist_filename is not None:
-            try:
-                name, version = parse_sdist_filename(filename)
-                return ("sdist", normalize_pep503(str(name)), str(version))
-            except Exception as exc:
-                fail(f"Invalid sdist filename {filename!r}: {exc}")
         match = SDIST_RE.fullmatch(filename)
         if not match:
             fail(f"Invalid PEP 625 sdist filename {filename!r}.")
+        if parse_sdist_filename is not None:
+            try:
+                name, _version = parse_sdist_filename(filename)
+            except Exception as exc:
+                fail(f"Invalid sdist filename {filename!r}: {exc}")
+            return ("sdist", normalize_pep503(str(name)), match.group("version"))
         return ("sdist", normalize_pep503(match.group("name")), match.group("version"))
 
     fail(f"Unexpected PyPI distribution filename {filename!r}: expected .whl or .tar.gz.")

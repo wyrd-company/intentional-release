@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -231,11 +232,41 @@ def write_isolated_nuget_config(
     )
 
 
+def sdk_matches_selector(resolved: str, selector: str) -> bool:
+    """Return True if a resolved `dotnet --version` matches a setup-dotnet selector."""
+    res_core, *res_pre = resolved.strip().split("-", 1)
+    sel_core, *sel_pre = selector.strip().split("-", 1)
+    res_parts = res_core.split(".")
+    sel_parts = sel_core.split(".")
+    if len(res_parts) < 3 or not all(p.isdigit() for p in res_parts[:3]):
+        return False
+    if len(sel_parts) < 2 or len(sel_parts) > 3:
+        return False
+    if res_parts[0] != sel_parts[0]:
+        return False
+    if sel_parts[1].lower() == "x":
+        return True
+    if res_parts[1] != sel_parts[1]:
+        return False
+    if len(sel_parts) == 2 or sel_parts[2].lower() == "x":
+        return True
+    band_match = re.fullmatch(r"([0-9]+)xx", sel_parts[2], re.IGNORECASE)
+    if band_match:
+        prefix = band_match.group(1)
+        return len(res_parts[2]) == len(prefix) + 2 and res_parts[2].startswith(prefix)
+    if res_parts[2] != sel_parts[2]:
+        return False
+    if sel_pre:
+        return bool(res_pre) and res_pre[0].lower() == sel_pre[0].lower()
+    return True
+
+
 def verify_snupkgs(staged_dir: Path) -> None:
+    nupkgs_by_lower = {p.name.lower(): p for p in sorted(staged_dir.glob("*.nupkg"))}
     for snupkg in sorted(staged_dir.glob("*.snupkg")):
-        nupkg = snupkg.with_suffix(".nupkg")
-        if not nupkg.is_file():
-            fail(f"Staged symbol package {snupkg.name} has no matching {nupkg.name}.")
+        nupkg = nupkgs_by_lower.get(snupkg.with_suffix(".nupkg").name.lower())
+        if nupkg is None:
+            fail(f"Staged symbol package {snupkg.name} has no matching {snupkg.with_suffix('.nupkg').name}.")
         with zipfile.ZipFile(nupkg, "r") as nzf:
             nupkg_entries = {name.lower() for name in nzf.namelist()}
         with zipfile.ZipFile(snupkg, "r") as szf:
@@ -258,27 +289,68 @@ def verify_snupkgs(staged_dir: Path) -> None:
         print(f"Verified symbol package {snupkg.name} entries match {nupkg.name} assemblies.")
 
 
+def resolve_smoke_sdk(dotnet: str, repo_root: Path, consumer_dir: Path, selector: str) -> str:
+    has_global = (repo_root / "global.json").is_file()
+    res = subprocess.run(
+        [dotnet, "--version"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout).strip().splitlines()
+        summary = detail[0] if detail else f"exit {res.returncode}"
+        if selector and has_global:
+            fail(
+                f"Repository global.json conflicts with configured nuget_dotnet_version {selector!r} "
+                f"(dotnet --version failed in {repo_root} with exit {res.returncode}: {summary}). "
+                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
+            )
+        if has_global:
+            fail(
+                f"Repository global.json prevented dotnet --version from running in {repo_root} "
+                f"(exit {res.returncode}: {summary})."
+            )
+        fail(f"dotnet --version failed (exit {res.returncode}: {summary}).")
+
+    sdk_version = res.stdout.strip()
+    if selector and not sdk_matches_selector(sdk_version, selector):
+        if has_global:
+            fail(
+                f"Repository global.json selected .NET SDK {sdk_version!r}, which conflicts with "
+                f"configured nuget_dotnet_version {selector!r}. "
+                "Update or remove global.json, or leave nuget_dotnet_version empty to use global.json."
+            )
+        fail(
+            f"Active .NET SDK {sdk_version!r} does not match configured nuget_dotnet_version {selector!r}."
+        )
+
+    if has_global:
+        shutil.copy2(repo_root / "global.json", consumer_dir / "global.json")
+    return sdk_version
+
+
 def cmd_smoke(args: list[str]) -> None:
-    if len(args) < 5 or len(args) > 6:
-        fail("Usage: smoke-nuget.py smoke <staged-dir> <version> <packages-json> <repo-root> <work-dir> [explicit-tfm]")
+    if len(args) < 5 or len(args) > 7:
+        fail("Usage: smoke-nuget.py smoke <staged-dir> <version> <packages-json> <repo-root> <work-dir> [explicit-tfm] [dotnet-selector]")
     staged_dir = Path(args[0])
     version = args[1]
     packages = json.loads(args[2])
     repo_root = Path(args[3])
     work_dir = Path(args[4])
-    explicit_tfm = args[5] if len(args) == 6 else ""
-
-    dotnet = os.environ.get("DOTNET_BIN", "dotnet")
-    sdk_res = subprocess.run([dotnet, "--version"], capture_output=True, text=True, check=True)
-    sdk_version = sdk_res.stdout.strip()
-
-    tfm = select_tfm(staged_dir, sdk_version, explicit_tfm)
-    print(f"Selected NuGet smoke TargetFramework: {tfm} (SDK {sdk_version})")
+    explicit_tfm = args[5] if len(args) >= 6 else ""
+    dotnet_selector = (args[6] if len(args) >= 7 else os.environ.get("NUGET_DOTNET_VERSION", "")).strip()
 
     consumer_dir = work_dir / "nuget-smoke-consumer"
     cache_dir = work_dir / "nuget-cache"
     consumer_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
+
+    dotnet = os.environ.get("DOTNET_BIN", "dotnet")
+    sdk_version = resolve_smoke_sdk(dotnet, repo_root, consumer_dir, dotnet_selector)
+
+    tfm = select_tfm(staged_dir, sdk_version, explicit_tfm)
+    print(f"Selected NuGet smoke TargetFramework: {tfm} (SDK {sdk_version})")
 
     config_path = consumer_dir / "nuget.config"
     write_isolated_nuget_config(staged_dir, packages, repo_root, config_path)
@@ -314,6 +386,7 @@ def cmd_smoke(args: list[str]) -> None:
             str(cache_dir),
             "--no-cache",
         ],
+        cwd=str(consumer_dir),
         check=True,
     )
     subprocess.run(
@@ -325,6 +398,7 @@ def cmd_smoke(args: list[str]) -> None:
             "--configuration",
             "Release",
         ],
+        cwd=str(consumer_dir),
         check=True,
     )
     verify_snupkgs(staged_dir)

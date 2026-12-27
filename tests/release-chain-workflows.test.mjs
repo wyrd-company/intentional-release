@@ -1859,7 +1859,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "19e061b84348c7d01ea95c9cd299b9b7bda89d4c0c7462f8d2435ee9a2da08e6",
+    "cbc46b8ff5c8c17945396f28ad23c9038417d3f77810cc4404657834a90ab9f4",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1875,9 +1875,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/{% if 'npm' in targets %}check-npm.mjs{% endif %}":
     "fd803bfa0670eba9f15b6be1178096eaef27269cde88f5ef224e3aa285fe79a9",
   "template/.github/actions/intentional-release/builds/{% if 'nuget' in targets %}nuget.py{% endif %}":
-    "6e3af53d02aa062b3ea242f1eba0b7caf34be5ddb124ed9ef483a757ff53564e",
+    "15dfef92f4389914b25b4a4ab96a9c7f9e6dc32568be56c0bda985dced16a6f6",
   "template/.github/actions/intentional-release/builds/{% if 'pypi' in targets %}pypi.py{% endif %}":
-    "5f982f19063c7028dfe8836a60b999ff3b471dbfb9782184dbc6b99597d540c3",
+    "5eba264e9931fd970b5a17059fd57a499e38bbb1d8f74b392ea8e486c7c7863e",
   "template/.github/actions/intentional-release/builds/{% if is_github_pages_deploy %}github-pages.sh{% endif %}":
     "f261d7e6bfa90cee4ee5bc54ed051b2dde0f3140d4e48399f161ecfbfea87af4",
   "template/.github/actions/intentional-release/builds/{% if npm_handoff %}npm-directory.sh{% endif %}":
@@ -1905,9 +1905,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
     "1d54d920612d9d709853eaf9d117636ad39f62e5e7d2ffdacd52287ceffb77d7",
   "template/.github/actions/intentional-release/download/{% if 'nuget' in targets %}smoke-nuget.py{% endif %}":
-    "782a3fdb165d111f3bcf1e75f86363d6b74874bd7e63ed67b9d83f3fb0aace94",
+    "3f96f47fcb0a33549f89c704997a23d6e31d8998dc7495317d158b3054cdd277",
   "template/.github/actions/intentional-release/download/{% if 'pypi' in targets %}smoke-pypi.py{% endif %}":
-    "a33f2568273036397042c121e210cbdb4c74df4f9ab35c19b7a5beae54e4e93f",
+    "ab96dbaff531099fdc6b2e14fbebb1943fe896106a2d2d6cc6eb46914611598c",
   "template/.github/actions/intentional-release/install/action.yml":
     "51d1c7dd13caf1c385d344f14148835ba7107190e7fe2e4d3ad04cfcbf0c5ec2",
   "template/.github/actions/intentional-release/install/check-pin.sh":
@@ -1955,7 +1955,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets or 'crates-io' in targets or 'pypi' in targets or 'nuget' in targets %}registry-wait.sh{% endif %}":
     "c72cc33eb914a32a2de238d950f9e9666d2a4be2ac3a60ec4b95dc5c57bca45c",
   "template/.github/actions/intentional-release/publish/{% if 'nuget' in targets %}nuget.sh{% endif %}":
-    "e71bd97989e6bfa83980fb0f012ccc77b50c08f5aaccb7840ac838ae041d99fc",
+    "679406f9698443fd7c83f6469b174fed5d3d7b4f07518d9c73391e365a3fa35b",
   "template/.github/actions/intentional-release/publish/{% if 'pypi' in targets %}pypi.sh{% endif %}":
     "f1a2ee6a8d548302293005f7c11a04499de235f96193b139919f6a71874eae0b",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
@@ -2025,7 +2025,7 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "d0822b9fe59059c130f82f6a66a0739b5437fe61e1daa6dcf76c9d1b6371b42c",
   "template/.github/workflows/build.yml":
-    "1c98b6a894fb08fac449fe7195bc71a63e251d66a6912b0fa33ecbee418824e0",
+    "827a144d5f447da7ae8e0d9c42ac63e38bdcd397a4b58aac6d63dbab48253532",
   "template/.github/workflows/release.yml":
     "e2cb77e448afc6398e9733730d02beb7808bef2e27650fcfe11e5549ed2fe1e8",
   "template/.github/workflows/version.yml":
@@ -2059,7 +2059,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
     "e84ca614e817398a50c9cb965afa372f45005c42403cf380f6207b4a782cbc8b",
   "template/.github/workflows/{% if has_smoke %}smoke.yml{% endif %}":
-    "e3ed2c9ef6e42765379e537b240506fc79462e269c24804082ab6ac841f47990",
+    "4aadd7b477c2dd3e6cdbede288d1a86697bf7f7ed235ed021e9baf95670d590d",
   "template/.github/workflows/{% if is_cloudflare_deploy %}deploy-cloudflare-worker.yml{% endif %}":
     "a2e8acb83d1e5f5dfdc842139ebce39daa3310d4947a0c5dd11f5f55e69cb13a",
   "template/.github/workflows/{% if is_github_pages_deploy %}deploy-github-pages.yml{% endif %}":

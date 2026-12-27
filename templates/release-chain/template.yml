@@ -556,7 +556,7 @@ interview:
         type: text
         prompt: Which .NET SDK version packs, smoke tests and publishes the NuGet packages? (empty to follow global.json or the template version)
         description: >-
-          Use a .NET SDK version selector such as 10.0.x or 8.0.x. Leave this empty to read global.json when present or fall back to the template's pinned .NET SDK version.
+          Use a .NET SDK version selector such as 10.0.x or 8.0.x. Leave this empty to read global.json when present or fall back to the template's pinned .NET SDK version. Setting a selector that conflicts with a committed global.json fails setup before build or smoke.
         default: ""
         validate:
           regex: '^(?:[1-9][0-9]*\.(?:0|[1-9][0-9]*|x)(?:\.(?:0|[1-9][0-9]*|x|[0-9]+xx))?(?:-(?:preview|rc|alpha|beta)\.[0-9]+(?:\.[0-9]+)*)?)?$'
@@ -1419,7 +1419,7 @@ messages:
     {%- endif %}
     {%- endif %}
     {%- if 'pypi' in targets %}
-    - On {{ 'TestPyPI (https://test.pypi.org)' if pypi_registry == 'testpypi' else 'PyPI (https://pypi.org)' }}, add a Trusted Publisher for this repository with workflow filename publish-pypi.yml{% if approval and approval_path == 'github-environment' %} and environment {{ effective_approval_environment }}{% else %} (leave the environment blank){% endif %} to each package: {{ pypi_packages | join(', ') }}. PyPI verifies job_workflow_ref, so the workflow filename is publish-pypi.yml on every approval path (not release.yml or promote.yml). For a single brand-new project, register a Pending Trusted Publisher; for multiple brand-new projects in one target, either publish them sequentially first or pre-create the additional projects before attaching Project Trusted Publishers.
+    - On {{ 'TestPyPI (https://test.pypi.org)' if pypi_registry == 'testpypi' else 'PyPI (https://pypi.org)' }}, add a Trusted Publisher for this repository with workflow filename publish-pypi.yml{% if approval and approval_path == 'github-environment' %} and environment {{ effective_approval_environment }}{% else %} (leave the environment blank){% endif %} to each package: {{ pypi_packages | join(', ') }}. PyPI and pypa/gh-action-pypi-publish document reusable-workflow Trusted Publishing as unsupported; Intentional Release relies on Warehouse's job_workflow_ref check with attestations disabled and treats live acceptance as a pilot assumption, so validate with a successful pilot release before retiring any previous PyPI publishing workflow. For a single brand-new project, register a Pending Trusted Publisher; for multiple brand-new projects in one target, either publish them sequentially first or pre-create the additional projects before attaching Project Trusted Publishers.
     {%- if pypi_build_recipe %}
     - Provide {{ pypi_build_recipe }} with inputs target, version, pep440-version, and output-directory. build.yml runs it for each configured leg in pypi_builds and validates the emitted wheels and sdists with twine check --strict.
     {%- endif %}

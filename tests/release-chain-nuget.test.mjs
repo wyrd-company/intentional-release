@@ -217,6 +217,25 @@ describe("NuGet release-chain template", () => {
     );
     assert.equal(publishWf.jobs.publish.environment, "production");
 
+    const buildWf = readYaml(
+      join(envRendered.target, ".github/workflows/build.yml"),
+    );
+    assert.ok(
+      buildWf.jobs.prepare.steps.some((s) =>
+        s.run?.includes("builds/nuget.py check-sdk"),
+      ),
+      "build.yml verifies active .NET SDK matches explicit nuget_dotnet_version",
+    );
+    const smokeWf = readYaml(
+      join(envRendered.target, ".github/workflows/smoke.yml"),
+    );
+    assert.ok(
+      smokeWf.jobs.nuget.steps.some(
+        (s) => s.env?.NUGET_DOTNET_VERSION === "10.0.x",
+      ),
+      "smoke.yml forwards explicit nuget_dotnet_version to smoke-nuget.py",
+    );
+
     const svcRendered = applied({
       release_model: model,
       targets: ["nuget"],
@@ -523,14 +542,15 @@ describe("NuGet build, smoke, and publish scripts", () => {
     assert.notEqual(cfgBad.status, 0);
     assert.match(cfgBad.stdout, /non-HTTPS/);
 
-    // verify-snupkg catches PDB without matching assembly in .nupkg and passes when matched.
+    // verify-snupkg matches companions case-insensitively, catches PDB without matching assembly,
+    // and passes when matched.
     const symWork = mkdtempSync(join(scratch, "nuget-sym-"));
     makeNupkg(join(symWork, "Sample.Pkg.1.0.0.nupkg"), {
       id: "Sample.Pkg",
       version: "1.0.0",
       tfms: ["net8.0"],
     });
-    makeSnupkg(join(symWork, "Sample.Pkg.1.0.0.snupkg"), {
+    makeSnupkg(join(symWork, "sample.pkg.1.0.0.snupkg"), {
       id: "Sample.Pkg",
       version: "1.0.0",
       tfms: ["net8.0"],
@@ -538,7 +558,7 @@ describe("NuGet build, smoke, and publish scripts", () => {
     const symOk = run("python3", [nugetSmoke, "verify-snupkg", symWork]);
     assert.equal(symOk.status, 0, symOk.stdout + symOk.stderr);
 
-    makeSnupkg(join(symWork, "Sample.Pkg.1.0.0.snupkg"), {
+    makeSnupkg(join(symWork, "sample.pkg.1.0.0.snupkg"), {
       id: "Sample.Pkg",
       version: "1.0.0",
       tfms: ["net9.0"],
@@ -546,9 +566,113 @@ describe("NuGet build, smoke, and publish scripts", () => {
     const symMismatch = run("python3", [nugetSmoke, "verify-snupkg", symWork]);
     assert.notEqual(symMismatch.status, 0);
     assert.match(symMismatch.stdout, /no matching assembly/);
+
+    // Conflicting global.json vs configured nuget_dotnet_version fails closed with a setup error
+    // in both nuget.py check-sdk and smoke-nuget.py smoke.
+    const sdkWork = mkdtempSync(join(scratch, "nuget-sdk-"));
+    const sdkRepo = join(sdkWork, "repo");
+    const sdkStaged = join(sdkWork, "staged");
+    mkdirSync(sdkRepo);
+    mkdirSync(sdkStaged);
+    makeNupkg(join(sdkStaged, "Sample.Pkg.1.0.0.nupkg"), {
+      id: "Sample.Pkg",
+      version: "1.0.0",
+      tfms: ["net8.0"],
+    });
+    writeFileSync(
+      join(sdkRepo, "global.json"),
+      JSON.stringify({ sdk: { version: "8.0.100", rollForward: "disable" } }),
+    );
+    const fakeDotnet = join(sdkWork, "fake-dotnet");
+    writeFileSync(
+      fakeDotnet,
+      `#!/usr/bin/env bash
+if [[ "$1" == "--version" ]]; then
+  if [[ "\${FAKE_DOTNET_MODE:-}" == "exit155" ]]; then
+    echo "The command could not be loaded, possibly because global.json requested 8.0.100" >&2
+    exit 155
+  fi
+  echo "\${FAKE_DOTNET_VERSION:-10.0.100}"
+  exit 0
+fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+
+    const checkFail155 = run(
+      "python3",
+      [nugetBuild, "check-sdk", "10.0.x", sdkRepo],
+      {
+        env: {
+          ...process.env,
+          DOTNET_BIN: fakeDotnet,
+          FAKE_DOTNET_MODE: "exit155",
+        },
+      },
+    );
+    assert.notEqual(checkFail155.status, 0);
+    assert.match(
+      checkFail155.stdout,
+      /global\.json conflicts with configured nuget_dotnet_version/,
+    );
+
+    const checkFailWrongSdk = run(
+      "python3",
+      [nugetBuild, "check-sdk", "10.0.x", sdkRepo],
+      {
+        env: {
+          ...process.env,
+          DOTNET_BIN: fakeDotnet,
+          FAKE_DOTNET_VERSION: "8.0.404",
+        },
+      },
+    );
+    assert.notEqual(checkFailWrongSdk.status, 0);
+    assert.match(checkFailWrongSdk.stdout, /8\.0\.404.*10\.0\.x/);
+
+    const checkOkSdk = run(
+      "python3",
+      [nugetBuild, "check-sdk", "10.0.x", sdkRepo],
+      {
+        env: {
+          ...process.env,
+          DOTNET_BIN: fakeDotnet,
+          FAKE_DOTNET_VERSION: "10.0.100",
+        },
+      },
+    );
+    assert.equal(checkOkSdk.status, 0, checkOkSdk.stdout + checkOkSdk.stderr);
+
+    const smokeFail155 = run(
+      "python3",
+      [
+        nugetSmoke,
+        "smoke",
+        sdkStaged,
+        "1.0.0",
+        '["Sample.Pkg"]',
+        sdkRepo,
+        join(sdkWork, "work"),
+        "",
+        "10.0.x",
+      ],
+      {
+        env: {
+          ...process.env,
+          DOTNET_BIN: fakeDotnet,
+          FAKE_DOTNET_MODE: "exit155",
+        },
+      },
+    );
+    assert.notEqual(smokeFail155.status, 0);
+    assert.match(
+      smokeFail155.stdout,
+      /global\.json conflicts with configured nuget_dotnet_version/,
+    );
   });
 
-  test("publish/nuget.sh check, publish (.snupkg 409 retry & fail-closed), and served (verify + entry compare)", async () => {
+  test("publish/nuget.sh check, publish (.snupkg HTTP 201/202/409 retry & deadline), and served (verify + entry compare)", async () => {
     const work = mkdtempSync(join(scratch, "nuget-pub-"));
     const repo = join(work, "repo");
     const stagedDir = join(work, "staged");
@@ -581,6 +705,9 @@ describe("NuGet build, smoke, and publish scripts", () => {
 
     let mode = "404";
     let pollCount = 0;
+    let snupkgMode = "409-then-201";
+    let snupkgAttempts = 0;
+    let sawApiKey = "";
     const server = createServer((req, res) => {
       if (req.url === "/v3/index.json") {
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -592,9 +719,58 @@ describe("NuGet build, smoke, and publish scripts", () => {
                 "@id": `${baseUrl}/v3-flatcontainer/`,
                 "@type": "PackageBaseAddress/3.0.0",
               },
+              {
+                "@id": `${baseUrl}/api/v2/symbolpackage`,
+                "@type": "SymbolPackagePublish/4.9.0",
+              },
             ],
           }),
         );
+        return;
+      }
+      if (req.url === "/api/v2/symbolpackage" && req.method === "PUT") {
+        sawApiKey = String(req.headers["x-nuget-apikey"] ?? "");
+        const chunks = [];
+        req.on("data", (chunk) => chunks.push(chunk));
+        req.on("end", () => {
+          snupkgAttempts += 1;
+          if (snupkgMode === "202") {
+            res.writeHead(202, { "Content-Type": "text/plain" });
+            res.end("Accepted");
+            return;
+          }
+          if (snupkgMode === "always-409") {
+            res.writeHead(409, { "Content-Type": "text/plain" });
+            res.end("Pending symbol validation");
+            return;
+          }
+          if (snupkgMode === "409-then-201") {
+            if (snupkgAttempts === 1) {
+              res.writeHead(409, { "Content-Type": "text/plain" });
+              res.end("Pending symbol validation");
+            } else {
+              res.writeHead(201, { "Content-Type": "text/plain" });
+              res.end("Created");
+            }
+            return;
+          }
+          if (snupkgMode === "409-then-slow-201") {
+            if (snupkgAttempts === 1) {
+              res.writeHead(409, { "Content-Type": "text/plain" });
+              res.end("Pending symbol validation");
+            } else {
+              const timer = setTimeout(() => {
+                if (!res.writableEnded) {
+                  res.writeHead(201, { "Content-Type": "text/plain" });
+                  res.end("Created too late");
+                }
+              }, 5000);
+              res.on("close", () => clearTimeout(timer));
+            }
+            return;
+          }
+          res.writeHead(201).end("Created");
+        });
         return;
       }
       if (req.url === `/v3-flatcontainer/${pkgLower}/index.json`) {
@@ -628,33 +804,13 @@ describe("NuGet build, smoke, and publish scripts", () => {
     const { port } = server.address();
     const baseUrl = `http://127.0.0.1:${port}`;
 
-    // Mock dotnet shim recording commands and simulating 409 Conflict retries.
+    // Mock dotnet shim for .nupkg push and verify --all (.snupkg uses the real curl V3 client).
     const logFile = join(work, "dotnet.log");
-    const countFile = join(work, "snupkg.count");
     const mockDotnet = join(work, "mock-dotnet");
     writeFileSync(
       mockDotnet,
       `#!/usr/bin/env bash
 echo "$*" >> "$MOCK_DOTNET_LOG"
-if [[ "$1 $2" == "nuget push" ]]; then
-  if [[ "$3" == *.snupkg ]]; then
-    for arg in "$@"; do
-      if [[ "$arg" == "--skip-duplicate" ]]; then
-        echo "ERROR: --skip-duplicate must never be passed for .snupkg" >&2
-        exit 99
-      fi
-    done
-    count=0
-    if [[ -f "$MOCK_SNUPKG_COUNT" ]]; then count="$(cat "$MOCK_SNUPKG_COUNT")"; fi
-    count=$((count + 1))
-    echo "$count" > "$MOCK_SNUPKG_COUNT"
-    if (( count <= \${MOCK_SNUPKG_409_COUNT:-0} )); then
-      echo "error: Response status code does not indicate success: 409 (Conflict)." >&2
-      exit 1
-    fi
-  fi
-  exit 0
-fi
 if [[ "$1 $2 $3" == "nuget verify --all" ]]; then
   if [[ "\${MOCK_VERIFY_FAIL:-0}" == "1" ]]; then
     echo "Signature verification failed" >&2
@@ -697,7 +853,6 @@ exit 0
         GITHUB_OUTPUT: outFile,
         DOTNET_BIN: mockDotnet,
         MOCK_DOTNET_LOG: logFile,
-        MOCK_SNUPKG_COUNT: countFile,
         NUGET_API_KEY: "temporary-oidc-key",
         STAGED: JSON.stringify({
           targets: {
@@ -736,30 +891,72 @@ exit 0
         new RegExp(snupkgName),
       );
 
-      // publish: 1st .snupkg attempt returns 409, 2nd succeeds (201).
+      // publish: 1st .snupkg PUT returns 409, 2nd returns HTTP 201 Created within budget.
       writeFileSync(logFile, "");
-      writeFileSync(countFile, "0");
+      snupkgMode = "409-then-201";
+      snupkgAttempts = 0;
+      sawApiKey = "";
       const pubOk = await runAsync(
         "bash",
         [nugetPublish, "publish", stagedDir, planDir],
         {
           cwd: repo,
-          env: { ...baseEnv, MOCK_SNUPKG_409_COUNT: "1" },
+          env: baseEnv,
         },
       );
       assert.equal(pubOk.status, 0, pubOk.stdout + pubOk.stderr);
       const logText = readFileSync(logFile, "utf8");
       assert.match(logText, /--no-symbols --skip-duplicate/);
-      assert.equal(readFileSync(countFile, "utf8").trim(), "2");
+      assert.equal(snupkgAttempts, 2);
+      assert.equal(sawApiKey, "temporary-oidc-key");
+
+      // publish: HTTP 202 Accepted must fail closed (only HTTP 201 Created confirms symbol acceptance).
+      snupkgMode = "202";
+      snupkgAttempts = 0;
+      const pubFail202 = await runAsync(
+        "bash",
+        [nugetPublish, "publish", stagedDir, planDir],
+        {
+          cwd: repo,
+          env: baseEnv,
+        },
+      );
+      assert.notEqual(pubFail202.status, 0);
+      assert.match(
+        pubFail202.stdout,
+        /HTTP 202 Accepted instead of HTTP 201 Created/,
+      );
+      assert.equal(snupkgAttempts, 1);
+
+      // publish: 409 followed by a slow 201 (5s delay) with a 3s budget must abort in-flight and fail within budget.
+      snupkgMode = "409-then-slow-201";
+      snupkgAttempts = 0;
+      const startSlow = Date.now();
+      const pubFailSlow = await runAsync(
+        "bash",
+        [nugetPublish, "publish", stagedDir, planDir],
+        {
+          cwd: repo,
+          env: baseEnv,
+        },
+      );
+      const elapsedSlowMs = Date.now() - startSlow;
+      assert.notEqual(pubFailSlow.status, 0);
+      assert.equal(snupkgAttempts, 2);
+      assert.ok(
+        elapsedSlowMs < 4500,
+        `expected in-flight deadline enforcement under 4.5s, got ${elapsedSlowMs}ms`,
+      );
 
       // publish: persistent 409 fails closed after SNUPKG_WAIT_SECONDS.
-      writeFileSync(countFile, "0");
+      snupkgMode = "always-409";
+      snupkgAttempts = 0;
       const pubFail409 = await runAsync(
         "bash",
         [nugetPublish, "publish", stagedDir, planDir],
         {
           cwd: repo,
-          env: { ...baseEnv, MOCK_SNUPKG_409_COUNT: "99" },
+          env: baseEnv,
         },
       );
       assert.notEqual(pubFail409.status, 0);
