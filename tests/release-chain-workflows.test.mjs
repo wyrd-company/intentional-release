@@ -1843,7 +1843,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "8575803c5cea3748624378cb37fa590ef07f2632b433a1fefce3693e9382cae7",
+    "7e4a66969c20b188887d867e78b01c441dcf5aea63ff3e378544f25bc63280c5",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1981,7 +1981,7 @@ const reviewedTemplate = {
   "template/.github/intentional/plan.json":
     "2ec3ece26768943511e291aae0415cad33c91a4a0180384e8b3d566baa756b5e",
   "template/.github/intentional/renovate.json":
-    "6ec5db9950b996b75dc44eda804661caf8984c18fef9c09c38854287a5a4a421",
+    "e936af671b53e62abd87d74606d1d0ecdf559df9f3a17101e48882ee101b5a69",
   "template/.github/intentional/{% if is_cloudflare_deploy %}wrangler{% endif %}/build.mjs":
     "b8f35ccba87162ef0eb160956d04a9fe8901ac07b5350718cd8b9075fab5b228",
   "template/.github/intentional/{% if is_cloudflare_deploy %}wrangler{% endif %}/check.mjs":

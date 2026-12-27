@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.6.1
+
+### Fixes
+
+- Keep Renovate off the Node.js version in the generated workflows through the generated preset, `.github/intentional/renovate.json`. If you extend the preset, remove your own copy of that rule.
+
 ## 0.6.0
 
 ### Breaking

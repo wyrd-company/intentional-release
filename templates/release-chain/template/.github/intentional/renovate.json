@@ -1,4 +1,5 @@
 {%- set escaped_line = intentional.line | replace(".", "\\.") -%}
+{%- set node_workflows = (["build.yml"] if 'npm' in targets or is_cloudflare_deploy else []) + (["publish-npm.yml", "smoke.yml"] if 'npm' in targets else []) + (["deploy-cloudflare-worker.yml"] if is_cloudflare_deploy else []) -%}
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Written by Intentional Release's release-chain template, which keeps it in step with the Intentional CLI compatibility line it works with. Extend it as local>OWNER/REPO//.github/intentional/renovate.",
@@ -13,6 +14,20 @@
       "minimumReleaseAge": "1 day",
       "labels": ["intentional-cli"]
     }
+{%- if node_workflows %},
+    {
+      "description": "The release-chain template owns the Node.js version in the workflows it generates.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchPackageNames": ["actions/node-versions"],
+      "matchFileNames": [
+{%- for workflow in node_workflows %}
+        {{ ("/^\\.github/workflows/" ~ workflow | replace(".", "\\.") ~ "$/") | tojson }}{% if not loop.last %},{% endif %}
+{%- endfor %}
+      ],
+      "enabled": false
+    }
+{%- endif %}
 {%- if is_cloudflare_deploy %},
     {
       "description": "The release-chain template owns Wrangler, its parsers and their npm lock.",
@@ -23,7 +38,9 @@
 {%- if 'linux-packages' in targets %},
     {
       "description": "The release chain tests Linux packages on the current Arch Linux, Debian and Fedora images, so they are not pinned.",
-      "matchFileNames": [".github/actions/intentional-release/linux-packages/**"],
+      "matchFileNames": [
+        ".github/actions/intentional-release/linux-packages/**"
+      ],
       "enabled": false
     }
 {%- endif %}
