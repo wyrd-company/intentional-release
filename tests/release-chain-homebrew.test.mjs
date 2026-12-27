@@ -156,6 +156,80 @@ describe("a formula that installs an npm package of its release", () => {
     assert.equal(existsSync(join(target, ".github")), false);
   });
 
+  test("refuses homebrew_from_release with a different unit and passes files-directory conditionally", () => {
+    const mismatch = rendering(
+      {
+        targets: ["github-release", "homebrew"],
+        github_release_unit: "intentional",
+        homebrew_unit: "intentional-docs",
+        homebrew_from_release: true,
+      },
+      render,
+    );
+    assert.equal(mismatch.result.kind, "stop");
+    assert.match(
+      mismatch.result.label,
+      /GitHub Release of another release unit/,
+    );
+    assert.equal(existsSync(join(mismatch.target, ".github")), false);
+
+    // With homebrew_from_release: true, build.yml passes files-directory conditionally.
+    const withRelease = rendering({
+      targets: ["github-release", "homebrew"],
+      github_release_unit: "intentional",
+      homebrew_unit: "intentional",
+      homebrew_from_release: true,
+    });
+    const writeWithRelease = workflow(
+      withRelease,
+      "build",
+    ).jobs.prepare.steps.find(
+      ({ name }) => name === "Write the Homebrew formula",
+    );
+    assert.equal(
+      writeWithRelease.with["files-directory"],
+      `\${{ contains(fromJSON(env.TARGETS), 'github-release') && format('{0}/github-release', env.STAGED) || '' }}`,
+    );
+    assert.equal(
+      workflow(withRelease, "rehearse").jobs.formula.steps.find(
+        ({ name }) => name === "Write the Homebrew formula",
+      ).with["files-directory"],
+      `\${{ runner.temp }}/staged/github-release`,
+    );
+
+    // Without github-release or with homebrew_from_release: false, files-directory is omitted.
+    for (const overrides of [
+      { targets: ["homebrew"] },
+      {
+        targets: ["github-release", "homebrew"],
+        homebrew_from_release: false,
+      },
+      fromNpm,
+    ]) {
+      const withoutFiles = rendering(overrides);
+      const step = workflow(withoutFiles, "build").jobs.prepare.steps.find(
+        ({ name }) => name === "Write the Homebrew formula",
+      );
+      assert.equal(
+        step.with["files-directory"],
+        undefined,
+        JSON.stringify(overrides),
+      );
+      if (
+        overrides.targets?.includes("github-release") &&
+        !overrides.homebrew_from_npm
+      ) {
+        const rehearseStep = workflow(
+          withoutFiles,
+          "rehearse",
+        ).jobs.formula.steps.find(
+          ({ name }) => name === "Write the Homebrew formula",
+        );
+        assert.equal(rehearseStep.with["files-directory"], undefined);
+      }
+    }
+  });
+
   // The smoke script with a stand-in for brew, which reports the formula's
   // URL, names a cache file and refuses to install without it, as an npm
   // without the version would make it.
@@ -412,6 +486,103 @@ describe("a tap that takes changes only through pull requests", () => {
     assert.ok(
       called("api --silent").at(-1).includes("example/project app@1.3.0"),
     );
+  });
+
+  test("leaves a newer pull request formula in place when an older release re-runs, and advances older tap PRs", () => {
+    const { publish, held, tip, called } = tap();
+    const earliest = 'class Intentional < Formula\n  version "1.1.0"\nend\n';
+    const current = 'class Intentional < Formula\n  version "1.2.3"\nend\n';
+    const newer = 'class Intentional < Formula\n  version "1.3.0"\nend\n';
+    // Tap PR branch holds 1.1.0 (e.g. 1.3.0 was tagged and abandoned before publishing):
+    // 1.2.3 still updates the tap PR to 1.2.3.
+    passed(publish(earliest, "app@1.1.0"));
+    passed(publish(current, "app@1.2.3"));
+    assert.equal(held(), current.trim());
+
+    // Once 1.3.0 reaches the tap PR branch, re-running 1.2.3 leaves 1.3.0 in place.
+    passed(publish(newer, "app@1.3.0"));
+    const newerTip = tip();
+    const callsBefore = called("api --silent").length;
+    const rerun = publish(current, "app@1.2.3");
+    passed(rerun);
+    assert.match(
+      rerun.stdout,
+      /::notice::Leaving tap branch .* at version 1\.3\.0/,
+    );
+    assert.equal(held(), newer.trim());
+    assert.equal(tip(), newerTip);
+    assert.equal(called("pr create").length, 1);
+    assert.equal(called("api --silent").length, callsBefore);
+  });
+
+  test("leaves a newer URL-versioned pull request formula in place when an older release re-runs", () => {
+    const urlFormula = (ver) => `class Intentional < Formula
+  url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-macos-arm64.tar.gz"
+  on_linux do
+    on_arm do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-linux-arm64.tar.gz"
+    end
+    on_intel do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-linux-x86_64.tar.gz"
+    end
+  end
+end
+`;
+    const { publish, held, tip, called } = tap();
+    passed(publish(urlFormula("0.6.5"), "0.6.5"));
+    passed(publish(urlFormula("0.6.7"), "0.6.7"));
+    assert.equal(held(), urlFormula("0.6.7").trim());
+    const newerTip = tip();
+    const callsBefore = called("api --silent").length;
+    const rerun = publish(urlFormula("0.6.6"), "0.6.6");
+    passed(rerun);
+    assert.match(
+      rerun.stdout,
+      /::notice::Leaving tap branch .* at version 0\.6\.7/,
+    );
+    assert.equal(held(), urlFormula("0.6.7").trim());
+    assert.equal(tip(), newerTip);
+    assert.equal(called("api --silent").length, callsBefore);
+
+    // Slash-containing GitHub Release tags (both cli/v0.6.7 and v0.6.7/cli) with versioned
+    // platform asset names: re-running 0.6.6 must leave the open PR branch at 0.6.7.
+    for (const tagFor of [(ver) => `cli/v${ver}`, (ver) => `v${ver}/cli`]) {
+      const slashTagFormula = (ver) => `class Intentional < Formula
+  url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-macos-arm64.tar.gz"
+  sha256 "a6cf63de4c72be297411fbbd2a05f8dd6e8572902b4ba4f207cce3eb66f71d3c"
+
+  on_linux do
+    on_arm do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-linux-arm64.tar.gz"
+      sha256 "0be17d73731907874c0174ab058e3fb631f9540732643e375b0b2d6cb31c5370"
+    end
+    on_intel do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-linux-x86_64.tar.gz"
+      sha256 "54883c65d0ba1f951712b2650f38767a0637b388d04dd064527dfaf97af99b43"
+    end
+  end
+end
+`;
+      const slashTap = tap();
+      passed(slashTap.publish(slashTagFormula("0.6.7"), tagFor("0.6.7")));
+      const slashTip = slashTap.git(["rev-parse", branch]);
+      const slashCallsBefore = slashTap.called("api --silent").length;
+      const slashRerun = slashTap.publish(
+        slashTagFormula("0.6.6"),
+        tagFor("0.6.6"),
+      );
+      passed(slashRerun);
+      assert.match(
+        slashRerun.stdout,
+        /::notice::Leaving tap branch .* at version 0\.6\.7/,
+      );
+      assert.equal(
+        slashTap.git(["show", `${branch}:Formula/intentional.rb`]),
+        slashTagFormula("0.6.7").trim(),
+      );
+      assert.equal(slashTap.git(["rev-parse", branch]), slashTip);
+      assert.equal(slashTap.called("api --silent").length, slashCallsBefore);
+    }
   });
 
   test("leaves a fork's pull request from a branch of the same name alone", () => {

@@ -307,6 +307,7 @@ const homebrewTap = () => {
     ...gitEnv,
     FORMULA: "Formula/intentional.rb",
     GITHUB_REPOSITORY: sourceRepo,
+    GITHUB_WORKSPACE: rendered.target,
     RELEASE: releaseTag,
     RUNNER_TEMP: work,
     TAP_RETRY_SECONDS: "0",
@@ -472,6 +473,271 @@ test("fails plainly when someone else changed this product's formula in the mean
     git(["log", "--format=%s", "main"], origin).split("\n").length,
     2,
   );
+});
+
+test("leaves a newer published Homebrew formula in place and still recovers when a newer release never published", () => {
+  const { origin, tap, git, commitElsewhere, push } = homebrewTap();
+  const older = 'class Intentional < Formula\n  version "1.1.0"\nend\n';
+  const current = 'class Intentional < Formula\n  version "1.2.3"\nend\n';
+  const newer = 'class Intentional < Formula\n  version "1.3.0"\nend\n';
+  // Tap holds 1.1.0 (as when 1.3.0 was tagged and abandoned before publishing):
+  // re-running 1.2.3 must publish 1.2.3 without consulting source tags.
+  commitElsewhere("Formula/intentional.rb", older);
+  git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+  const workDir = join(tap, "..");
+  writeFileSync(join(workDir, "homebrew-formula/intentional.rb"), current);
+  passed(push());
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    current.trim(),
+  );
+
+  // Once 1.3.0 is actually published to the tap, re-running 1.2.3 leaves 1.3.0 in place.
+  commitElsewhere("Formula/intentional.rb", newer);
+  git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+  writeFileSync(join(workDir, "homebrew-formula/intentional.rb"), current);
+  const res = push();
+  passed(res);
+  assert.match(
+    res.stdout,
+    /::notice::Leaving Formula\/intentional\.rb at version 1\.3\.0/,
+  );
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    newer.trim(),
+  );
+  assert.equal(
+    workflow("publish-homebrew").jobs.publish.steps.find(
+      ({ id }) => id === "current",
+    ),
+    undefined,
+    "publish-homebrew guards against the tap's published formula, not source tags",
+  );
+});
+
+test("leaves a newer URL-versioned Homebrew formula in place on SSH re-runs (no explicit version stanza)", () => {
+  const urlFormula = (ver) => `class Intentional < Formula
+  desc "Intent-driven polyglot release and versioning tool"
+  homepage "https://github.com/wyrd-company/intentional-cli"
+  url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-macos-arm64.tar.gz"
+  sha256 "a6cf63de4c72be297411fbbd2a05f8dd6e8572902b4ba4f207cce3eb66f71d3c"
+  license "Apache-2.0"
+
+  resource "helper" do
+    url "https://example.com/helper-9.9.9.tar.gz"
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-linux-arm64.tar.gz"
+      sha256 "0be17d73731907874c0174ab058e3fb631f9540732643e375b0b2d6cb31c5370"
+    end
+    on_intel do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${ver}/intentional-linux-x86_64.tar.gz"
+      sha256 "54883c65d0ba1f951712b2650f38767a0637b388d04dd064527dfaf97af99b43"
+    end
+  end
+end
+`;
+  const { origin, tap, git, commitElsewhere, push } = homebrewTap();
+  const workDir = join(tap, "..");
+  // Tap holds 0.6.5 -> 0.6.7 advances it cleanly.
+  commitElsewhere("Formula/intentional.rb", urlFormula("0.6.5"));
+  git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+  writeFileSync(
+    join(workDir, "homebrew-formula/intentional.rb"),
+    urlFormula("0.6.7"),
+  );
+  passed(push());
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    urlFormula("0.6.7").trim(),
+  );
+
+  // Tap now holds 0.6.7 -> re-running 0.6.6 leaves 0.6.7 in place.
+  git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+  writeFileSync(
+    join(workDir, "homebrew-formula/intentional.rb"),
+    urlFormula("0.6.6"),
+  );
+  const rerun = push();
+  passed(rerun);
+  assert.match(
+    rerun.stdout,
+    /::notice::Leaving Formula\/intentional\.rb at version 0\.6\.7/,
+  );
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    urlFormula("0.6.7").trim(),
+  );
+
+  // Slash-containing GitHub Release tags (both prefix/v<ver> like cli/v0.6.7 and v<ver>/suffix
+  // like v0.6.7/cli) with versioned platform asset names: re-running 0.6.6 must not roll back 0.6.7.
+  for (const tagFor of [(ver) => `cli/v${ver}`, (ver) => `v${ver}/cli`]) {
+    const slashTagFormula = (ver) => `class Intentional < Formula
+  desc "Slash-tagged CLI release"
+  homepage "https://github.com/wyrd-company/intentional-cli"
+  url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-macos-arm64.tar.gz"
+  sha256 "a6cf63de4c72be297411fbbd2a05f8dd6e8572902b4ba4f207cce3eb66f71d3c"
+
+  on_linux do
+    on_arm do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-linux-arm64.tar.gz"
+      sha256 "0be17d73731907874c0174ab058e3fb631f9540732643e375b0b2d6cb31c5370"
+    end
+    on_intel do
+      url "https://github.com/wyrd-company/intentional-cli/releases/download/${tagFor(ver)}/intentional-${ver}-linux-x86_64.tar.gz"
+      sha256 "54883c65d0ba1f951712b2650f38767a0637b388d04dd064527dfaf97af99b43"
+    end
+  end
+end
+`;
+    commitElsewhere("Formula/intentional.rb", slashTagFormula("0.6.7"));
+    git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+    writeFileSync(
+      join(workDir, "homebrew-formula/intentional.rb"),
+      slashTagFormula("0.6.6"),
+    );
+    const slashRerun = push();
+    passed(slashRerun);
+    assert.match(
+      slashRerun.stdout,
+      /::notice::Leaving Formula\/intentional\.rb at version 0\.6\.7/,
+    );
+    assert.equal(
+      git(["show", "main:Formula/intentional.rb"], origin),
+      slashTagFormula("0.6.7").trim(),
+    );
+  }
+
+  // npm-backed URL-versioned formula (no version stanza): 1.3.0 is not rolled back by 1.2.9.
+  const npmFormula = (ver) => `class Intentional < Formula
+  url "https://registry.npmjs.org/@wyrd-company/intentional/-/intentional-${ver}.tgz"
+  sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+end
+`;
+  commitElsewhere("Formula/intentional.rb", npmFormula("1.3.0"));
+  git(["pull", "--quiet", "--ff-only", "origin", "main"], tap);
+  writeFileSync(
+    join(workDir, "homebrew-formula/intentional.rb"),
+    npmFormula("1.2.9"),
+  );
+  const npmRerun = push();
+  passed(npmRerun);
+  assert.match(
+    npmRerun.stdout,
+    /::notice::Leaving Formula\/intentional\.rb at version 1\.3\.0/,
+  );
+  assert.equal(
+    git(["show", "main:Formula/intentional.rb"], origin),
+    npmFormula("1.3.0").trim(),
+  );
+});
+
+test("publish-github-action-major-tag guards against published newer major targets while recovering after abandoned tags", () => {
+  const work = temp("action-major-guard");
+  const gitEnv = {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  const g = (args, cwd) =>
+    passed(run("git", args, { cwd, env: gitEnv })).trim();
+  const bare = join(work, "origin.git");
+  const clone = join(work, "repo");
+  g(["init", "--quiet", "--bare", "--initial-branch=main", bare], work);
+  g(["clone", "--quiet", bare, clone], work);
+  mkdirSync(join(clone, ".intentional"), { recursive: true });
+  writeFileSync(
+    join(clone, ".intentional/release-model.json"),
+    JSON.stringify(intentionalModel),
+  );
+  mkdirSync(join(clone, ".github/intentional"), { recursive: true });
+  writeFileSync(
+    join(clone, ".github/intentional/plan.json"),
+    readFileSync(
+      join(rendered.target, ".github/intentional/plan.json"),
+      "utf8",
+    ),
+  );
+  mkdirSync(join(clone, ".github/actions/intentional-release/publish"), {
+    recursive: true,
+  });
+  for (const rel of [
+    "branch-refs.sh",
+    "release-targets.jq",
+    "publish/newer-release.sh",
+  ]) {
+    writeFileSync(
+      join(clone, ".github/actions/intentional-release", rel),
+      readFileSync(
+        join(rendered.target, ".github/actions/intentional-release", rel),
+        "utf8",
+      ),
+    );
+  }
+  g(["add", "-A"], clone);
+  g(["commit", "--quiet", "-m", "v1.1.0"], clone);
+  const c110 = g(["rev-parse", "HEAD"], clone);
+  g(["tag", "-a", "1.1.0", "-m", "1.1.0"], clone);
+  g(["commit", "--quiet", "--allow-empty", "-m", "v1.2.3"], clone);
+  const c123 = g(["rev-parse", "HEAD"], clone);
+  g(["tag", "-a", "1.2.3", "-m", "1.2.3"], clone);
+  g(["commit", "--quiet", "--allow-empty", "-m", "v1.3.0"], clone);
+  const c130 = g(["rev-parse", "HEAD"], clone);
+  g(["tag", "-a", "1.3.0", "-m", "1.3.0"], clone);
+  g(["tag", "1", c130], clone);
+  g(["commit", "--quiet", "--allow-empty", "-m", "v2.0.0"], clone);
+  g(["tag", "-a", "2.0.0", "-m", "2.0.0"], clone);
+  g(["commit", "--quiet", "--allow-empty", "-m", "v1.4.0-beta.1"], clone);
+  g(["tag", "-a", "1.4.0-beta.1", "-m", "1.4.0-beta.1"], clone);
+  g(["push", "--quiet", "origin", "main", "--tags"], clone);
+
+  const pointScript = script(
+    "publish-github-action-major-tag",
+    "publish",
+    "Point the major tag at the release commit",
+  );
+  const runPoint = (version, commit) =>
+    bash(pointScript, {
+      cwd: clone,
+      env: {
+        ...gitEnv,
+        GH_TOKEN: "unused",
+        GITHUB_SERVER_URL: "",
+        RELEASE: version,
+        COMMIT: commit,
+        UNITS: JSON.stringify([{ id: "intentional", version, tag: version }]),
+      },
+    });
+
+  // Re-run of 1.2.3 must NOT roll tag `1` back from published 1.3.0 (c130) to c123.
+  const rerunOld = runPoint("1.2.3", c123);
+  passed(rerunOld);
+  assert.match(
+    rerunOld.stdout,
+    /::notice::Leaving Action major tag 1 alone.*newer release 1\.3\.0/,
+  );
+  assert.equal(g(["rev-parse", "refs/tags/1"], bare), c130);
+
+  // Abandoned newer tag: 1.3.0 exists on origin at c130, but tag `1` still points
+  // to older published 1.1.0 (c110). Re-running 1.2.3 must recover and move tag `1` to c123.
+  g(["update-ref", "refs/tags/1", c110], bare);
+  passed(runPoint("1.2.3", c123));
+  assert.equal(g(["rev-parse", "refs/tags/1"], bare), c123);
+
+  // Abandoned newer tag when tag `1` does not exist yet: 1.2.3 still creates tag `1`.
+  g(["update-ref", "-d", "refs/tags/1"], bare);
+  passed(runPoint("1.2.3", c123));
+  assert.equal(g(["rev-parse", "refs/tags/1"], bare), c123);
+
+  // Re-run of 1.3.0 (newest in major 1; 2.0.0 is another major and 1.4.0-beta.1
+  // is a prerelease) moves tag `1` forward to c130.
+  passed(runPoint("1.3.0", c130));
+  assert.equal(g(["rev-parse", "refs/tags/1"], bare), c130);
 });
 
 test("accepts a tap that already holds the staged formula after it moved", () => {

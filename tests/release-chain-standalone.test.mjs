@@ -571,10 +571,8 @@ jobs:
   });
 
   test("selects the smoke files from the targets of the release being tested", () => {
-    // The GitHub Release and the formula carry different release units, and
-    // the formula downloads from the GitHub Release.
     const rendered = renderStandalone(["github-release", "homebrew"], {
-      homebrew_unit: "intentional-docs",
+      homebrew_unit: "intentional",
       homebrew_from_release: true,
     });
     const smoke = workflowOf(rendered, "smoke.yml");
@@ -604,12 +602,10 @@ jobs:
           .map((line) => line.split("=")),
       );
     };
-    // A release of the formula's unit alone stages the formula, and the
-    // formula installs archives an earlier release published.
     assert.deepEqual(selected(["homebrew"]), {
       target: "homebrew",
       kind: "homebrew",
-      version: "0.4.0",
+      version: "1.2.0",
       files: '["intentional.rb"]',
       archives: "false",
     });
@@ -666,8 +662,9 @@ describe("the standalone Homebrew publisher", () => {
     ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: tap });
     mkdirSync(join(work, "homebrew-formula"));
     writeFileSync(join(work, "homebrew-formula", "app.rb"), formula);
+    const rendered = renderStandalone(offered);
     const script = workflowOf(
-      renderStandalone(offered),
+      rendered,
       "publish-homebrew.yml",
     ).jobs.publish.steps.find(
       (step) => step.name === "Commit and push the staged formula",
@@ -678,6 +675,7 @@ describe("the standalone Homebrew publisher", () => {
         env: {
           FORMULA: "Formula/app.rb",
           GITHUB_REPOSITORY: "example/app",
+          GITHUB_WORKSPACE: rendered.target,
           RELEASE: "app@1.0.0",
           RUNNER_TEMP: work,
           TAP_RETRY_SECONDS: "0",

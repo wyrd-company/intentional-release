@@ -141,10 +141,37 @@ describe("the registry publish workflows release.yml calls", () => {
       named("download", "Check the tarballs against the build's").run,
       'bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/npm-tarballs"',
     );
+    const installNpm = named(
+      "publish",
+      "Install the npm client for trusted publishing",
+    );
     assert.equal(
-      named("publish", "Publish the staged tarballs with trusted publishing")
-        .run,
+      installNpm.env.NPM_CONFIG_USERCONFIG,
+      "${{ runner.temp }}/intentional-release-npm-userconfig",
+    );
+    assert.equal(
+      installNpm.env.NPM_CONFIG_GLOBALCONFIG,
+      "${{ runner.temp }}/intentional-release-npm-globalconfig",
+    );
+    const publishNpm = named(
+      "publish",
+      "Publish the staged tarballs with trusted publishing",
+    );
+    assert.equal(
+      publishNpm.run,
       'bash .github/actions/intentional-release/publish/npm.sh publish "$RUNNER_TEMP/npm-tarballs"',
+    );
+    assert.equal(
+      publishNpm.env.NPM_CONFIG_USERCONFIG,
+      "${{ runner.temp }}/intentional-release-npm-userconfig",
+    );
+    assert.equal(
+      publishNpm.env.NPM_CONFIG_GLOBALCONFIG,
+      "${{ runner.temp }}/intentional-release-npm-globalconfig",
+    );
+    assert.notEqual(
+      publishNpm.env.NPM_CONFIG_USERCONFIG,
+      publishNpm.env.NPM_CONFIG_GLOBALCONFIG,
     );
     const served = named("served", "Check that npm serves the staged tarballs");
     assert.equal(
@@ -605,10 +632,177 @@ describe("the npm publisher, against a registry that lists a version after it ac
         served.output,
         /npm serves @fixture\/two@0\.2\.0-beta\.1 with the staged tarball/,
       );
-      // A stable version is tagged latest.
+      // A stable version leaves the tag implicit so npm refuses moving latest backward.
       const stable = await npmRelease(registry, { version: "0.2.0" });
-      succeeded(await stable.publish());
+      const stablePublished = succeeded(await stable.publish());
+      assert.match(stablePublished.output, /Published @fixture\/two@0\.2\.0\./);
       assert.equal(registry.npmVersion("@fixture/two", "0.2.0").tag, "latest");
+    } finally {
+      await registry.close();
+    }
+  });
+
+  test("isolates npm config, leaves stable tag implicit, and refuses unexpected publishConfig settings", async () => {
+    const registry = await startRegistry({ delay: 0 });
+    try {
+      // 1. Unexpected publishConfig.registry, scoped :registry, and publishConfig.tag are refused before upload.
+      for (const [badConfig, expectedError] of [
+        [
+          { registry: "https://evil.example/npm" },
+          /publishConfig\.registry .* does not match/,
+        ],
+        [
+          { "@fixture:registry": "https://evil.example/npm" },
+          /publishConfig\[.*@fixture:registry.*\] .* does not match/,
+        ],
+        [{ tag: "latest" }, /publishConfig\.tag .* is not allowed/],
+        [{ tag: "beta" }, /publishConfig\.tag .* is not allowed/],
+      ]) {
+        const folder = mkdtempSync(join(scratch, "npm-bad-pc-"));
+        for (const name of npmPackages) {
+          const source = mkdtempSync(join(scratch, "npm-pkg-pc-"));
+          cpSync(fixturePath(`registry/npm/${name.split("/")[1]}`), source, {
+            recursive: true,
+          });
+          const manifest = JSON.parse(
+            readFileSync(join(source, "package.json")),
+          );
+          if (name === "@fixture/one") manifest.publishConfig = badConfig;
+          writeFileSync(
+            join(source, "package.json"),
+            JSON.stringify({ ...manifest, version: "0.3.0" }),
+          );
+          succeeded(
+            await exec("npm", ["pack", source, "--pack-destination", folder], {
+              cwd: source,
+              env: { npm_config_update_notifier: "false" },
+            }),
+          );
+        }
+        const release = await npmRelease(registry, {
+          version: "0.3.0",
+          tarballs: folder,
+        });
+        const refused = failed(await release.publish());
+        assert.match(refused.output, expectedError);
+        assert.deepEqual(registry.log, []);
+      }
+
+      // 2. Exercise the rendered workflow env with the real npm binary and a poisoned HOME/.npmrc.
+      const { jobs } = workflow("publish-npm.yml");
+      const runnerTemp = mkdtempSync(join(scratch, "npm-runner-temp-"));
+      const poisonedHome = mkdtempSync(join(scratch, "npm-poisoned-home-"));
+      writeFileSync(
+        join(poisonedHome, ".npmrc"),
+        "registry=https://hostile.example/\n",
+      );
+      for (const stepName of [
+        "Install the npm client for trusted publishing",
+        "Publish the staged tarballs with trusted publishing",
+      ]) {
+        const step = jobs.publish.steps.find((s) => s.name === stepName);
+        const stepEnv = {
+          HOME: poisonedHome,
+          NPM_CONFIG_USERCONFIG: step.env.NPM_CONFIG_USERCONFIG.replaceAll(
+            "${{ runner.temp }}",
+            runnerTemp,
+          ),
+          NPM_CONFIG_GLOBALCONFIG: step.env.NPM_CONFIG_GLOBALCONFIG.replaceAll(
+            "${{ runner.temp }}",
+            runnerTemp,
+          ),
+          npm_config_update_notifier: "false",
+        };
+        const realRegistry = succeeded(
+          await exec("npm", ["config", "get", "registry"], {
+            cwd: runnerTemp,
+            env: stepEnv,
+          }),
+        );
+        assert.equal(realRegistry.output.trim(), "https://registry.npmjs.org/");
+      }
+
+      // 3. Verify npm.sh fallback sets two distinct isolated config files and omits --tag on stable releases.
+      const bin = mkdtempSync(join(scratch, "npm-shim-"));
+      const argsLog = join(bin, "args.log");
+      writeFileSync(
+        join(bin, "npm"),
+        `#!/usr/bin/env bash
+printf 'ARGS:%s\\nUSERCONFIG:%s\\nGLOBALCONFIG:%s\\nREGISTRY:%s\\n' "$*" "\${NPM_CONFIG_USERCONFIG:-}" "\${NPM_CONFIG_GLOBALCONFIG:-}" "\${NPM_CONFIG_REGISTRY:-}" >>"${argsLog}"
+`,
+        { mode: 0o755 },
+      );
+      const runShim = async (version) => {
+        writeFileSync(argsLog, "");
+        const tarballs = await packNpm(["@fixture/one"], version);
+        const cwd = checkout({
+          npm: {
+            kind: "npm",
+            release_unit: "fixture",
+            follows: [],
+            consumer_path: {
+              registry: registry.npm,
+              packages: ["@fixture/one"],
+            },
+          },
+        });
+        succeeded(
+          await exec(
+            "bash",
+            [
+              ".github/actions/intentional-release/publish/npm.sh",
+              "publish",
+              tarballs,
+            ],
+            {
+              cwd,
+              env: {
+                PATH: `${bin}:${process.env.PATH}`,
+                HOME: poisonedHome,
+                NPM_CONFIG_REGISTRY: "https://hostile.example/",
+                VERSION: version,
+                WAIT_SECONDS: "5",
+                POLL_SECONDS: "1",
+              },
+            },
+          ),
+        );
+        return readFileSync(argsLog, "utf8");
+      };
+      const stableLog = await runShim("1.2.3");
+      assert.doesNotMatch(stableLog, /--tag/);
+      const userCfg = stableLog.match(/^USERCONFIG:(.+)$/m)?.[1];
+      const globalCfg = stableLog.match(/^GLOBALCONFIG:(.+)$/m)?.[1];
+      assert.ok(userCfg && globalCfg, stableLog);
+      assert.notEqual(userCfg, globalCfg);
+      assert.match(stableLog, /^REGISTRY:$/m);
+      const fallbackCheck = succeeded(
+        await exec("npm", ["config", "get", "registry"], {
+          cwd: runnerTemp,
+          env: {
+            HOME: poisonedHome,
+            NPM_CONFIG_USERCONFIG: userCfg,
+            NPM_CONFIG_GLOBALCONFIG: globalCfg,
+            npm_config_update_notifier: "false",
+          },
+        }),
+      );
+      assert.equal(fallbackCheck.output.trim(), "https://registry.npmjs.org/");
+
+      const preLog = await runShim("1.2.3-rc.1");
+      assert.match(preLog, /--tag next/);
+
+      // 4. With real npm, publishing 1.2.3 leaves the stable tag implicit (latest) and refuses rolling back to 1.2.2.
+      const newer = await npmRelease(registry, { version: "1.2.3" });
+      succeeded(await newer.publish());
+      assert.equal(registry.npmVersion("@fixture/one", "1.2.3")?.tag, "latest");
+      const older = await npmRelease(registry, { version: "1.2.2" });
+      const rollback = failed(await older.publish());
+      assert.match(
+        rollback.output,
+        /You must specify a tag using --tag|cannot publish/i,
+      );
+      assert.equal(registry.npmVersion("@fixture/one", "1.2.2"), undefined);
     } finally {
       await registry.close();
     }
@@ -998,6 +1192,31 @@ describe("the crates.io publisher, against a registry that lists a version after
             `crates\\.io serves ${name} 0\\.1\\.0 with the staged bytes from http://\\S+/crates/dl/${name}/0\\.1\\.0/download\\.`,
           ),
         );
+
+      // Rehearse the smoke workflow script against the extracted dependent crates
+      // on the pinned Cargo version.
+      const smokeTemp = mkdtempSync(join(scratch, "crates-smoke-"));
+      mkdirSync(join(smokeTemp, "staged"));
+      for (const name of crateNames) {
+        cpSync(
+          join(release.crates, `${name}-0.1.0.crate`),
+          join(smokeTemp, "staged", `${name}-0.1.0.crate`),
+        );
+      }
+      succeeded(
+        await exec(
+          "bash",
+          [".github/actions/intentional-release/download/smoke-crates.sh"],
+          {
+            cwd: release.cwd,
+            env: {
+              ...cargoEnvironment(registry),
+              RUNNER_TEMP: smokeTemp,
+              VERSION: "0.1.0",
+            },
+          },
+        ),
+      );
     } finally {
       await registry.close();
     }

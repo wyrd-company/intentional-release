@@ -53,10 +53,10 @@ jobs:
             release_targets($units)["github-action-major-tag"] as $target
             | if $target == null then error("this release has no Action major tag")
               else ($units[] | select(.id == $target.release_unit)) as $unit
-                | [$target.consumer_path.tag, $unit.tag] | @tsv
+                | [$target.consumer_path.tag, $unit.tag, $unit.id, $unit.version] | @tsv
               end
           ' "$plan")"
-          IFS=$'\t' read -r major_tag unit_tag <<<"$refs"
+          IFS=$'\t' read -r major_tag unit_tag unit_id unit_version <<<"$refs"
           if [[ "$(git rev-parse --verify "refs/tags/$unit_tag^{commit}")" != "$COMMIT" ]]; then
             echo "::error::Action unit tag $unit_tag does not point to the commit the build built, $COMMIT."
             exit 1
@@ -77,9 +77,17 @@ jobs:
           existing="$(git_remote ls-remote origin "$ref" "$ref^{}")"
           current="$(awk -v ref="$ref" '$2 == ref { print $1 }' <<<"$existing")"
           peeled="$(awk -v ref="$ref^{}" '$2 == ref { print $1 }' <<<"$existing")"
-          if [[ "${peeled:-$current}" == "$COMMIT" ]]; then
+          target_commit="${peeled:-$current}"
+          if [[ "$target_commit" == "$COMMIT" ]]; then
             echo "The Action major tag $major_tag already points to $COMMIT."
             exit 0
+          fi
+          if [[ -n "$target_commit" ]]; then
+            newer="$(bash .github/actions/intentional-release/publish/newer-release.sh action-major "$unit_id" "$unit_version" "$target_commit")"
+            if [[ -n "$newer" ]]; then
+              release_notice notice "Leaving Action major tag $major_tag alone for $unit_tag ($unit_version): it already points to newer release $newer in major version ${unit_version%%.*}."
+              exit 0
+            fi
           fi
           options=()
           if [[ -n "$current" ]]; then

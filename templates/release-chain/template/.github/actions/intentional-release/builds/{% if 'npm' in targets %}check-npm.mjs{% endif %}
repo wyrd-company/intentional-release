@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  checkPublishConfig,
   classifyPackages,
   readPlan,
   readTar,
@@ -217,6 +218,7 @@ try {
       ),
     ({ target, file }) => join(stage, target, file),
   );
+  checkPublishConfig(packages, plan);
   checkReferences(packages);
   const platforms = packages.filter(({ platform }) => platform);
   const digests = platforms.some(({ target }) => target === buildsTarget)

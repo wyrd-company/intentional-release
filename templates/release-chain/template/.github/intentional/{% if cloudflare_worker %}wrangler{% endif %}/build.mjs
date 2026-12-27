@@ -128,6 +128,10 @@ function bundle(config) {
   })) {
     if (!file.isDirectory() && !file.isFile())
       throw new Error(`Unexpected non-regular Worker input ${file.name}`);
+    if (/^(?:\.env(?:\..+)?|\.dev\.vars(?:\..+)?)$/.test(file.name))
+      throw new Error(
+        `Unexpected environment file ${file.name} in Worker bundle`,
+      );
   }
   execFileSync("tar", [
     "-czf",

@@ -103,6 +103,7 @@ const intentionalFiles = [
   ".github/actions/intentional-release/publish/cargo-config.sh",
   ".github/actions/intentional-release/publish/crates.sh",
   ".github/actions/intentional-release/publish/download.sh",
+  ".github/actions/intentional-release/publish/newer-release.sh",
   ".github/actions/intentional-release/publish/npm.sh",
   ".github/actions/intentional-release/publish/registry-wait.sh",
   ".github/actions/intentional-release/release-targets.jq",
@@ -426,6 +427,28 @@ describe("release chain template", () => {
       /run intentional model, commit \.intentional\/release-model\.json and \.gitattributes/,
     );
     assert.match(question.description, /release-model-stale/);
+  });
+
+  test("warns against requiring rehearsal checks when version commits push directly to the default branch", () => {
+    const question = JSON.parse(
+      execFileSync(
+        "yq",
+        [
+          "-o=json",
+          '.interview[] | select(.group == "github_release") | .nodes[] | select(.id == "github_release_rehearsal_paths")',
+          join(template, "template.yml"),
+        ],
+        { encoding: "utf8" },
+      ),
+    );
+    assert.match(
+      question.description,
+      /require the rehearsal's checks only when every pull request is rehearsed and the default branch takes version commits through the release pull request/,
+    );
+    assert.match(
+      question.description,
+      /commits versions directly to the default branch, do not require any check in that branch's rules, because GitHub would refuse the version commit/,
+    );
   });
 
   test("takes each target's release unit from the release model", () => {
@@ -783,6 +806,11 @@ describe("release chain template", () => {
           "devcontainer-feature",
         ),
         "publish/ghcr.sh": targets.includes("ghcr"),
+        "publish/newer-release.sh":
+          targets.includes("homebrew") ||
+          targets.includes("github-action-major-tag") ||
+          targets.includes("ghcr") ||
+          targets.includes("devcontainer-feature"),
         "publish/npm.sh": targets.includes("npm"),
         "download/smoke-crates.sh": targets.includes("crates-io"),
         "publish/crates.sh": targets.includes("crates-io"),

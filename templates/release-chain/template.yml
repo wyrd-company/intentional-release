@@ -36,11 +36,10 @@ data:
     version: "0.6.4"
     line: "0.6"
     minimum: "0.6.3"
-  # The Cargo that packages the crates in build.yml, which
-  # publish-crates-io.yml pins too. Cargo 1.88.0 cannot package a crate before
-  # the workspace crates it depends on are published; 1.90.0 packages them
-  # together.
-  cargo_version: "1.90.0"
+  # The Cargo that packages, smoke tests and publishes crates. Cargo 1.88.0
+  # cannot package a crate before the workspace crates it depends on are
+  # published; 1.90.0 and later package them together.
+  cargo_version: "1.101.0"
   # The Node.js that packs and installs npm packages.
   node_version: "24"
   # The npm CLI that exchanges the workflow identity with npmjs.
@@ -212,7 +211,7 @@ interview:
         when: github_release_rehearse
         prompt: Name a path pattern whose changes in a pull request rehearse the builds (empty to finish, or none to rehearse every pull request)
         description: >-
-          A pattern of GitHub's paths filter, such as src/** or Cargo.lock, or one that starts with ! to leave paths out. A pull request that changes rehearse.yml, the chain's own actions, or a build, smoke or formula action in this repository rehearses too, whatever your patterns leave out. A pull request that changes none of these paths skips the rehearsal, so a required check from it would never report; require the rehearsal's checks only when every pull request is rehearsed. On the release pull request route, version.yml opens and updates the release pull request with its GITHUB_TOKEN, so GitHub holds its rehearsal until someone with write access selects Approve workflows to run.
+          A pattern of GitHub's paths filter, such as src/** or Cargo.lock, or one that starts with ! to leave paths out. A pull request that changes rehearse.yml, the chain's own actions, or a build, smoke or formula action in this repository rehearses too, whatever your patterns leave out. A pull request that changes none of these paths skips the rehearsal, so a required check from it would never report; require the rehearsal's checks only when every pull request is rehearsed and the default branch takes version commits through the release pull request. When version.yml commits versions directly to the default branch, do not require any check in that branch's rules, because GitHub would refuse the version commit. On the release pull request route, version.yml opens and updates the release pull request with its GITHUB_TOKEN, so GitHub holds its rehearsal until someone with write access selects Approve workflows to run.
         loop:
           min: 0
         default: []
@@ -256,6 +255,14 @@ interview:
           If they do, the crates are published only once the GitHub Release is public.
         default: false
         when: "'github-release' in targets"
+      - id: crates_io_cargo_version
+        type: text
+        prompt: Which Rust toolchain version packages, smoke tests and publishes the crates? (empty to use the template version)
+        description: >-
+          Use a Rust toolchain version such as 1.101.0 (Cargo 1.90.0 or later is required to package dependent workspace crates together). Leave this empty to follow the release-chain template's pinned Cargo version on template updates. When upgrading from an earlier dual-pin template where the Cargo version was hand-edited in place, migrate non-destructively without --force: first restore only the previously generated toolchain:, CARGO_VERSION:, and versioned Set up Cargo lines in build.yml, smoke.yml, and publish-crates-io.yml and commit those restored lines (toha apply --update refuses uncommitted changes), then run toha apply --update with crates_io_cargo_version set to your custom pin, and verify no conflict markers remain.
+        default: ""
+        validate:
+          regex: '^(?:[1-9][0-9]*\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?)?$'
       - id: crates_io_target
         computed: >-
           {"name": "crates-io", "kind": "crates-io", "release_unit": crates_io_unit, "follows": ["github-release"] if crates_io_from_release and 'github-release' in targets else [], "consumer_path": {"registry": "https://index.crates.io", "packages": crates_io_packages}}
@@ -415,6 +422,9 @@ interview:
           'npm' in targets and homebrew_from_npm and not ('github-release' in targets and homebrew_from_release)
       - id: homebrew_npm_targets
         computed: npm_groups | default([], true) | selectattr(1, 'eq', homebrew_unit) | map('first') | list
+      - flow: stop
+        label: The Homebrew formula installs files from the GitHub Release of another release unit. Start the interview again and choose one release unit for both, so the formula's version is the version of the files it installs.
+        when: "'github-release' in targets and homebrew_from_release and homebrew_unit != github_release_unit"
       - flow: stop
         label: The Homebrew formula installs an npm package of another release unit. Start the interview again and choose one release unit for both, so the formula's version is the version of the package it installs.
         when: homebrew_installs_npm and not homebrew_npm_targets
@@ -1011,7 +1021,11 @@ messages:
     - Have {{ github_release_smoke_recipe }} add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.
     {%- endif %}
     {%- if 'homebrew' in targets %}
+    {%- if 'github-release' in targets and homebrew_from_release %}
     - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version, files-directory and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use release in archive download URLs and version for the formula version; write the formula to output using the files in files-directory.
+    {%- else %}
+    - Add the action {{ homebrew_formula_recipe }}, which writes the Homebrew formula: given the inputs release, version and output, release is the staging GitHub Release tag (for example package@1.2.3) and version is the release unit's bare version (for example 1.2.3). Use version for the formula version and write the formula to output.
+    {%- endif %}
     {%- if homebrew_installs_npm %}
     - Have {{ homebrew_formula_recipe }} take the input npm-directory, the folder with this release's packed npm tarballs and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity. Write the formula's url as the package's tarball URL on https://registry.npmjs.org, such as https://registry.npmjs.org/@scope/package/-/package-1.2.3.tgz, and take its sha256 from the list, because npm does not have the package yet.
     {%- endif %}

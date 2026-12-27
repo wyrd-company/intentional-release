@@ -5,6 +5,7 @@ import {
   existsSync,
   lstatSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -26,15 +27,31 @@ if (!actual || expected !== actual) {
   throw new Error(message);
 }
 
+const ENV_FILE = /^(?:\.env(?:\..+)?|\.dev\.vars(?:\..+)?)$/;
+
 if (process.argv[2] === "extract") {
   const directory = mkdtempSync(join(RUNNER_TEMP, "worker-deploy-"));
-  // GNU tar refuses parent traversals. Reject links and special files before extraction.
+  // GNU tar refuses parent traversals. Reject links, special files, and
+  // environment files before extraction.
   const listing = execFileSync("tar", ["-tvzf", path], {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
   if (/^[^d-]/m.test(listing.trimEnd()))
     throw new Error("Unexpected Worker archive member");
+  const members = execFileSync("tar", ["-tzf", path], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  })
+    .split(/\r?\n/)
+    .filter(Boolean);
+  for (const member of members) {
+    const base = member.replace(/\/+$/, "").split("/").at(-1) ?? "";
+    if (ENV_FILE.test(base))
+      throw new Error(
+        `Unexpected environment file ${member} in Worker archive`,
+      );
+  }
   execFileSync("tar", [
     "-xzf",
     path,
@@ -43,6 +60,15 @@ if (process.argv[2] === "extract") {
     "--no-same-owner",
     "--no-same-permissions",
   ]);
+  for (const entry of readdirSync(directory, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (ENV_FILE.test(entry.name))
+      throw new Error(
+        `Unexpected environment file ${entry.name} in Worker deployment directory`,
+      );
+  }
   const read = (file) => readFileSync(join(directory, file), "utf8");
   const config = JSON.parse(read("wrangler.json"), (key, value) => {
     if (key === "build")
