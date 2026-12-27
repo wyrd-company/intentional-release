@@ -1686,6 +1686,12 @@ test("stalled notification POST does not block approval webhook or promotion dis
         upstream.state.dispatches.length === 1 &&
         upstream.state.checkRuns.length === 2,
       "promotion dispatch and success check run while notification is still in flight",
+      3_000,
+    );
+    const dispatchElapsedMs = Date.now() - started;
+    assert.ok(
+      dispatchElapsedMs < 3_000,
+      `expected promotion and success check run while /notify is still stalled, took ${dispatchElapsedMs}ms`,
     );
 
     // Release the stalled notification response and verify it does not overwrite approved state.
@@ -1701,6 +1707,69 @@ test("stalled notification POST does not block approval webhook or promotion dis
     throw error;
   } finally {
     releaseNotify?.();
+    await harness.close();
+    await upstream.close();
+  }
+});
+
+test("transient 503 notification arms its retry alarm and delivers automatically on retry", async () => {
+  const upstream = await startUpstreamMock();
+  let attempts = 0;
+  upstream.state.notificationResponder = () => {
+    attempts += 1;
+    if (attempts === 1) {
+      return {
+        status: 503,
+        body: { message: "temporarily unavailable" },
+        headers: { "retry-after": "1" },
+      };
+    }
+    return { status: 204, body: {} };
+  };
+  const harness = await startWorker(upstream.baseUrl, String(ownerId), {
+    APPROVAL_NOTIFICATION_WEBHOOK_URL: "https://notify.example.test/notify",
+  });
+
+  try {
+    const worker = harness.getWorker("intentional-release");
+    const env = await worker.getEnv();
+    const approvals = env.REPOSITORY_APPROVALS.getByName(String(repositoryId));
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", installed),
+        )
+      ).status,
+      204,
+    );
+
+    const token = await signOidc();
+    const res = await worker.fetch("/v1/approvals", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(approvalBase),
+    });
+    assert.equal(res.status, 202);
+
+    // Without any external wake-up, the retry alarm must fire after Retry-After: 1s
+    // and deliver the second notification POST.
+    await until(
+      () => upstream.state.notifications.length === 2,
+      "automatic retry alarm to deliver second notification POST",
+      6_000,
+    );
+    await until(async () => {
+      const record = await approvals.getApproval(approvalBase.release);
+      return record?.notificationState === "sent" && record.notifiedAt;
+    }, "notification state to transition to sent after retry");
+  } catch (error) {
+    harness.debug();
+    throw error;
+  } finally {
     await harness.close();
     await upstream.close();
   }

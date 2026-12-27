@@ -1018,6 +1018,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
           Date.now() + delay,
           row.release,
         );
+        this.#inFlightNotifications.delete(row.release);
         await this.#scheduleNextAlarm(Date.now());
       });
     } finally {
@@ -1096,7 +1097,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
     });
 
     for (const row of dueNotifications) {
-      await this.#deliverNotificationOutsideLock(row);
+      this.ctx.waitUntil(this.#deliverNotificationOutsideLock(row));
     }
   }
 }
