@@ -1,0 +1,218 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+# The release's run calls this to publish the .NET packages to NuGet.org, once
+# every smoke test has passed and the targets nuget follows have published. It
+# succeeds only once NuGet.org's v3-flatcontainer serves every signed .nupkg
+# with matching uncompressed ZIP entries (excluding .signature.p7s). To retry,
+# re-run the failed jobs of the release's run: publish skips .nupkg versions
+# already served identically, and after a slow index only served runs again.
+name: Publish NuGet
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: The release's version tag, at which the release's run runs.
+        required: true
+        type: string
+      staged:
+        description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
+        required: true
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # GitHub lists drafts only to a token with push access. This job reads
+  # the staged .nupkg and .snupkg files, checks them against the build's
+  # digests, and only those verified bytes cross into the publisher.
+  download:
+    name: Download the staged files
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:{% raw %}
+      version: ${{ steps.files.outputs.version }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - id: files
+        name: Download the NuGet packages
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          TARGETS: ${{ steps.describe.outputs.targets }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          jq -e 'index("nuget") != null' <<<"$TARGETS" >/dev/null
+          settings="$(jq -ec '.targets.nuget | select(.kind == "nuget")' "$plan")"
+          unit="$(jq -er '.release_unit' <<<"$settings")"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+          packages="$(jq -ec '.consumer_path.packages' <<<"$settings")"
+          mapfile -t files < <(jq -er '.targets.nuget.files[].name' <<<"$STAGED")
+          python3 .github/actions/intentional-release/builds/nuget.py verify-filenames "$version" "$packages" "${files[@]}"
+          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/nuget-files" "${files[@]}"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - name: Check the NuGet packages against the build's
+        env:{% raw %}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/nuget-files"
+      - name: Save the staged NuGet packages
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-nuget-files
+          path: ${{ runner.temp }}/nuget-files/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+
+  publish:
+    name: Publish NuGet
+    needs: download
+{%- if approval and approval_path == 'github-environment' %}
+    environment: {{ effective_approval_environment | tojson }}
+{%- endif %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # NuGet/login exchanges a single-use OIDC token (audience:
+      # https://www.nuget.org) for a temporary 1-hour NUGET_API_KEY.
+      id-token: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/intentional-release
+            .github/intentional
+{%- if nuget_dotnet_version %}
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          dotnet-version: {{ nuget_dotnet_version | tojson }}
+      - name: Verify and activate configured .NET SDK
+        env:
+          NUGET_DOTNET_VERSION: {{ nuget_dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
+{%- else %}
+      - name: Set up .NET SDK from global.json
+        if: hashFiles('global.json') != ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          global-json-file: global.json
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK
+        if: hashFiles('global.json') == ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          dotnet-version: {{ dotnet_version | tojson }}
+      - name: Activate template .NET SDK
+        if: hashFiles('global.json') == ''
+        env:
+          NUGET_DOTNET_VERSION: {{ dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
+{%- endif %}
+      - name: Download the staged NuGet packages
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: staged-nuget-files
+          path: ${{ runner.temp }}/nuget-files{% endraw %}
+      - id: check
+        name: Pre-check NuGet.org V3 flat container
+        env:{% raw %}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+        run: bash .github/actions/intentional-release/publish/nuget.sh check "$RUNNER_TEMP/nuget-files" "$RUNNER_TEMP/nuget-to-push"
+      - name: Verify NUGET_USER is configured
+        if: steps.check.outputs.has-pushes == 'true'
+        env:{% raw %}
+          NUGET_USER: ${{ vars.NUGET_USER }}{% endraw %}
+        run: |
+          if [[ -z "${NUGET_USER// /}" ]]; then
+            echo "::error::GitHub Actions variable NUGET_USER is unset. Set NUGET_USER (on the approval environment or repository) to the NuGet.org profile username of the Trusted Publishing policy creator, then re-run failed jobs."
+            exit 1
+          fi
+      - id: nuget-login
+        name: Sign in to NuGet.org with Trusted Publishing
+        if: steps.check.outputs.has-pushes == 'true'
+        uses: NuGet/login@{{ actions["nuget-login"] }}
+        with:{% raw %}
+          user: ${{ vars.NUGET_USER }}{% endraw %}
+      - name: Push the staged NuGet packages
+        if: steps.check.outputs.has-pushes == 'true'
+        env:{% raw %}
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          SNUPKG_WAIT_SECONDS: 300
+          SNUPKG_POLL_SECONDS: 15
+        run: bash .github/actions/intentional-release/publish/nuget.sh publish "$RUNNER_TEMP/nuget-files" "$RUNNER_TEMP/nuget-to-push"
+
+  served:
+    name: Wait for NuGet.org to serve the packages
+    needs: [download, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/intentional-release
+            .github/intentional
+{%- if nuget_dotnet_version %}
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          dotnet-version: {{ nuget_dotnet_version | tojson }}
+      - name: Verify and activate configured .NET SDK
+        env:
+          NUGET_DOTNET_VERSION: {{ nuget_dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
+{%- else %}
+      - name: Set up .NET SDK from global.json
+        if: hashFiles('global.json') != ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          global-json-file: global.json
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK
+        if: hashFiles('global.json') == ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          dotnet-version: {{ dotnet_version | tojson }}
+      - name: Activate template .NET SDK
+        if: hashFiles('global.json') == ''
+        env:
+          NUGET_DOTNET_VERSION: {{ dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
+{%- endif %}
+      - name: Download the staged NuGet packages
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: staged-nuget-files
+          path: ${{ runner.temp }}/nuget-files{% endraw %}
+      - name: Check that NuGet.org serves every staged package
+        env:{% raw %}
+          VERSION: ${{ needs.download.outputs.version }}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+          # Every ten seconds, within fifteen minutes for all packages.
+          WAIT_SECONDS: 900
+          POLL_SECONDS: 10
+        run: bash .github/actions/intentional-release/publish/nuget.sh served "$RUNNER_TEMP/nuget-files"

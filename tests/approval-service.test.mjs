@@ -37,7 +37,7 @@ import {
 const schema = JSON.parse(
   readFileSync(
     new URL(
-      "../docs/specifications/release-approval.schema.v2.json",
+      "../docs/specifications/release-approval.schema.v3.json",
       import.meta.url,
     ),
     "utf8",
@@ -1759,6 +1759,90 @@ describe("check run payloads and GitHub App JWT signing", () => {
       },
     );
     assert.equal(networkErr.outcome, "retry");
+  });
+
+  test("validates release-approval/3 PyPI and NuGet targets, preserves consumer_path, and rejects normalized duplicates and wrong publish workflows", () => {
+    const pypiExample = schema.$defs["approval-request"].examples.find(
+      ({ plan }) => plan.targets?.pypi?.kind === "pypi",
+    );
+    const nugetExample = schema.$defs["approval-request"].examples.find(
+      ({ plan }) => plan.targets?.nuget?.kind === "nuget",
+    );
+    assert.ok(pypiExample, "v3 schema carries a PyPI approval example");
+    assert.ok(nugetExample, "v3 schema carries a NuGet approval example");
+
+    const pypiOk = validateApprovalRequest(pypiExample, pypiExample.commit);
+    assert.equal(pypiOk.ok, true);
+    assert.deepEqual(
+      JSON.parse(pypiOk.value.planJson).targets.pypi.consumer_path,
+      {
+        packages: ["sample-sdk"],
+        registry: "https://pypi.org",
+      },
+    );
+
+    const testPypi = structuredClone(pypiExample);
+    testPypi.plan.targets.pypi.consumer_path.registry = "https://test.pypi.org";
+    assert.equal(validateApprovalRequest(testPypi, testPypi.commit).ok, true);
+
+    const nugetOk = validateApprovalRequest(nugetExample, nugetExample.commit);
+    assert.equal(nugetOk.ok, true);
+    assert.deepEqual(
+      JSON.parse(nugetOk.value.planJson).targets.nuget.consumer_path,
+      {
+        packages: ["Community.NServiceBus.Transport.Nats"],
+        registry: "https://api.nuget.org/v3/index.json",
+      },
+    );
+
+    const pypiDup = structuredClone(pypiExample);
+    pypiDup.plan.targets.pypi.consumer_path.packages = [
+      "Sample-SDK",
+      "sample_sdk",
+    ];
+    const pypiDupResult = validateApprovalRequest(pypiDup, pypiDup.commit);
+    assert.equal(pypiDupResult.ok, false);
+    assert.match(pypiDupResult.detail, /PEP 503/);
+
+    const pypiWrongWorkflow = structuredClone(pypiExample);
+    pypiWrongWorkflow.plan.workflows["published:pypi"] = "publish-npm.yml";
+    const pypiWrongWfResult = validateApprovalRequest(
+      pypiWrongWorkflow,
+      pypiWrongWorkflow.commit,
+    );
+    assert.equal(pypiWrongWfResult.ok, false);
+    assert.match(pypiWrongWfResult.detail, /publish-pypi\.yml/);
+
+    const nugetDup = structuredClone(nugetExample);
+    nugetDup.plan.targets.nuget.consumer_path.packages = ["Foo.Bar", "foo.bar"];
+    const nugetDupResult = validateApprovalRequest(nugetDup, nugetDup.commit);
+    assert.equal(nugetDupResult.ok, false);
+    assert.match(nugetDupResult.detail, /duplicate NuGet/);
+
+    const nugetWrongWorkflow = structuredClone(nugetExample);
+    nugetWrongWorkflow.plan.workflows["published:nuget"] = "publish-npm.yml";
+    const nugetWrongWfResult = validateApprovalRequest(
+      nugetWrongWorkflow,
+      nugetWrongWorkflow.commit,
+    );
+    assert.equal(nugetWrongWfResult.ok, false);
+    assert.match(nugetWrongWfResult.detail, /publish-nuget\.yml/);
+
+    const pypiBadRegistry = structuredClone(pypiExample);
+    pypiBadRegistry.plan.targets.pypi.consumer_path.registry =
+      "https://example.com";
+    assert.equal(
+      validateApprovalRequest(pypiBadRegistry, pypiBadRegistry.commit).ok,
+      false,
+    );
+
+    const nugetBadRegistry = structuredClone(nugetExample);
+    nugetBadRegistry.plan.targets.nuget.consumer_path.registry =
+      "https://example.com/v3/index.json";
+    assert.equal(
+      validateApprovalRequest(nugetBadRegistry, nugetBadRegistry.commit).ok,
+      false,
+    );
   });
 
   test("signs valid RS256 App JWTs for both PKCS#1 and PKCS#8 keys", async () => {

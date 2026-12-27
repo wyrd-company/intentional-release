@@ -150,6 +150,7 @@
 {%- if is_github_pages_deploy %}{% set builds.jobs = builds.jobs + ["build-github-pages"] %}{% endif %}
 {%- if 'github-release' in targets %}{% set builds.jobs = builds.jobs + ["build"] %}{% endif %}
 {%- if npm_handoff %}{% set builds.jobs = builds.jobs + ["build-npm"] %}{% endif %}
+{%- if 'pypi' in targets and pypi_build_recipe %}{% set builds.jobs = builds.jobs + ["build-pypi"] %}{% endif %}
 {%- if 'ghcr' in targets %}{% set builds.jobs = builds.jobs + ["build-image"] %}{% endif %}
 {%- if 'devcontainer-feature' in targets %}{% set builds.jobs = builds.jobs + ["build-devcontainer-feature"] %}{% endif -%}
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
@@ -202,7 +203,7 @@ jobs:
 {%- if is_github_pages_deploy %}{% raw %}
       pages-tag: ${{ steps.pages.outputs.tag }}{% endraw %}
 {%- endif %}
-{%- if npm_handoff or 'ghcr' in targets or 'devcontainer-feature' in targets %}{% raw %}
+{%- if npm_handoff or ('pypi' in targets and pypi_build_recipe) or 'ghcr' in targets or 'devcontainer-feature' in targets %}{% raw %}
       versions: ${{ steps.describe.outputs.versions }}{% endraw %}
 {%- endif %}
     steps:
@@ -389,6 +390,58 @@ jobs:
         with:{% raw %}
           name: npm-packages
           path: ${{ runner.temp }}/npm-directory/{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+{%- endif %}
+{%- if 'pypi' in targets and pypi_build_recipe %}
+
+  build-pypi:
+    name: Build PyPI{% raw %} (${{ matrix.name }}){% endraw %}
+    needs: describe
+    if: contains(fromJSON(needs.describe.outputs.targets), 'pypi')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+{%- for leg in pypi_builds %}
+          - name: {{ leg | split(" ") | first | tojson }}
+            runner: {{ (leg | split(" "))[1] | tojson }}
+{%- endfor %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - id: setup-python
+        uses: actions/setup-python@{{ actions["setup-python"] }}
+        with:
+          python-version: {{ (pypi_python_version if pypi_python_version else python_version) | tojson }}
+      - id: version
+        name: Compute canonical PEP 440 version
+        shell: bash
+        env:
+          PYTHON_BIN: {% raw %}${{ steps.setup-python.outputs.python-path }}{% endraw %}
+          VERSION: {% raw %}${{ fromJSON(needs.describe.outputs.versions)[{% endraw %}{{ pypi_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+        run: |
+          pep440="$("$PYTHON_BIN" .github/actions/intentional-release/builds/pypi.py pep440 "$VERSION")"
+          echo "pep440=$pep440" >>"$GITHUB_OUTPUT"
+      - name: Create the PyPI build output directory
+        shell: bash
+        run: mkdir -- "$RUNNER_TEMP/pypi-build"
+      - name: Build Python distributions
+        uses: {{ pypi_build_recipe | tojson }}
+        with:{% raw %}
+          target: ${{ matrix.name }}{% endraw %}
+          version: {% raw %}${{ fromJSON(needs.describe.outputs.versions)[{% endraw %}{{ pypi_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          pep440-version: ${{ steps.version.outputs.pep440 }}
+          output-directory: ${{ runner.temp }}/pypi-build{% endraw %}
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: pypi-build-${{ matrix.name }}
+          path: ${{ runner.temp }}/pypi-build/{% endraw %}
           if-no-files-found: error
           overwrite: true
           retention-days: 30
@@ -599,6 +652,113 @@ jobs:
 {%- endif %}
 {%- if 'npm' in targets and not npm_handoff %}
 {{- pack_npm("steps") }}
+{%- endif %}
+{%- if 'pypi' in targets %}
+      - id: setup-pypi-python
+        name: Set up Python for PyPI
+        if: contains(fromJSON(env.TARGETS), 'pypi')
+        uses: actions/setup-python@{{ actions["setup-python"] }}
+        with:
+          python-version: {{ (pypi_python_version if pypi_python_version else python_version) | tojson }}
+{%- if pypi_build_recipe %}
+{%- for leg in pypi_builds %}
+{%- set leg_name = leg | split(" ") | first %}
+      - name: Download the {{ leg_name }} PyPI build
+        if: contains(fromJSON(env.TARGETS), 'pypi')
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: pypi-build-{{ leg_name }}
+          path: {% raw %}${{ runner.temp }}{% endraw %}/pypi-builds/{{ leg_name }}
+{%- endfor %}
+      - name: Validate and stage the PyPI distributions
+        if: contains(fromJSON(env.TARGETS), 'pypi')
+        env:
+          PYTHON_BIN: {% raw %}${{ steps.setup-pypi-python.outputs.python-path }}{% endraw %}
+          PACKAGES: {{ pypi_packages | tojson | tojson }}
+          VERSION: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ pypi_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+        run: |
+          "$PYTHON_BIN" -m venv "$RUNNER_TEMP/pypi-tools"
+          "$RUNNER_TEMP/pypi-tools/bin/python" -m pip install --quiet packaging twine
+          "$RUNNER_TEMP/pypi-tools/bin/python" .github/actions/intentional-release/builds/pypi.py collect-and-validate \
+            "$VERSION" "$PACKAGES" false "$STAGED/pypi" "$RUNNER_TEMP"/pypi-builds/*
+{%- else %}
+      - name: Build, validate, and stage the PyPI distributions
+        if: contains(fromJSON(env.TARGETS), 'pypi')
+        env:
+          PYTHON_BIN: {% raw %}${{ steps.setup-pypi-python.outputs.python-path }}{% endraw %}
+          UNIT: {{ pypi_unit | tojson }}
+          PACKAGES: {{ pypi_packages | tojson | tojson }}
+          VERSION: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ pypi_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+        run: |
+          "$PYTHON_BIN" -m venv "$RUNNER_TEMP/pypi-tools"
+          "$RUNNER_TEMP/pypi-tools/bin/python" -m pip install --quiet build packaging twine
+          "$RUNNER_TEMP/pypi-tools/bin/python" .github/actions/intentional-release/builds/pypi.py build-default \
+            "$UNIT" "$PACKAGES" .intentional/release-model.json "$RUNNER_TEMP/pypi-build"
+          "$RUNNER_TEMP/pypi-tools/bin/python" .github/actions/intentional-release/builds/pypi.py collect-and-validate \
+            "$VERSION" "$PACKAGES" true "$STAGED/pypi" "$RUNNER_TEMP/pypi-build"
+{%- endif %}
+{%- endif %}
+{%- if 'nuget' in targets %}
+{%- if nuget_dotnet_version %}
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK for NuGet
+        if: contains(fromJSON(env.TARGETS), 'nuget')
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          dotnet-version: {{ nuget_dotnet_version | tojson }}
+      - name: Verify and activate configured .NET SDK
+        if: contains(fromJSON(env.TARGETS), 'nuget')
+        env:
+          NUGET_DOTNET_VERSION: {{ nuget_dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
+{%- else %}
+      - name: Set up .NET SDK from global.json for NuGet
+        if: contains(fromJSON(env.TARGETS), 'nuget') && hashFiles('global.json') != ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          global-json-file: global.json
+      - id: setup-nuget-dotnet
+        name: Set up .NET SDK for NuGet
+        if: contains(fromJSON(env.TARGETS), 'nuget') && hashFiles('global.json') == ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          dotnet-version: {{ dotnet_version | tojson }}
+      - name: Activate template .NET SDK for NuGet
+        if: contains(fromJSON(env.TARGETS), 'nuget') && hashFiles('global.json') == ''
+        env:
+          NUGET_DOTNET_VERSION: {{ dotnet_version | tojson }}{% raw %}
+          SETUP_DOTNET_VERSION: ${{ steps.setup-nuget-dotnet.outputs.dotnet-version }}{% endraw %}
+        run: python3 .github/actions/intentional-release/builds/nuget.py check-sdk "$NUGET_DOTNET_VERSION" "$PWD" "$RUNNER_TEMP/dotnet-sdk"
+{%- endif %}
+{%- if nuget_build_recipe %}
+      - name: Create the NuGet build output directory
+        if: contains(fromJSON(env.TARGETS), 'nuget')
+        run: mkdir -- "$RUNNER_TEMP/nuget-build"
+      - name: Pack the NuGet packages
+        if: contains(fromJSON(env.TARGETS), 'nuget')
+        uses: {{ nuget_build_recipe | tojson }}
+        with:
+          version: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ nuget_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          output-directory: ${{ runner.temp }}/nuget-build{% endraw %}
+{%- else %}
+      - name: Pack the NuGet packages
+        if: contains(fromJSON(env.TARGETS), 'nuget')
+        env:
+          UNIT: {{ nuget_unit | tojson }}
+          PACKAGES: {{ nuget_packages | tojson | tojson }}
+        run: |
+          python3 .github/actions/intentional-release/builds/nuget.py pack-default \
+            "$UNIT" "$PACKAGES" .intentional/release-model.json "$RUNNER_TEMP/nuget-build"
+{%- endif %}
+      - name: Validate and stage the NuGet packages
+        if: contains(fromJSON(env.TARGETS), 'nuget')
+        env:
+          PACKAGES: {{ nuget_packages | tojson | tojson }}
+          VERSION: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ nuget_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+        run: |
+          python3 .github/actions/intentional-release/builds/nuget.py validate-and-stage \
+            "$VERSION" "$PACKAGES" "$RUNNER_TEMP/nuget-build" "$STAGED/nuget"
 {%- endif %}
 {%- if 'ghcr' in targets %}
       - name: Download the staged container image descriptor

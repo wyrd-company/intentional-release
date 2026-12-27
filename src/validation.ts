@@ -59,6 +59,10 @@ export function parseJsonBody(
   }
 }
 
+function normalizePep503(name: string): string {
+  return name.toLowerCase().replace(/[-_.]+/g, "-");
+}
+
 function validatePlanCrossFields(
   release: string,
   plan: Plan,
@@ -102,6 +106,34 @@ function validatePlanCrossFields(
           unit.tag.slice(0, position) + unit.version.split(".")[0]
       ) {
         return `Target ${name} has an invalid GitHub Action major tag for ${unit.tag}.`;
+      }
+    }
+    if (target.kind === "pypi") {
+      const packages = target.consumer_path.packages as string[];
+      const seen = new Set<string>();
+      for (const pkg of packages) {
+        const normalized = normalizePep503(pkg);
+        if (seen.has(normalized)) {
+          return `Target ${name} lists duplicate PyPI packages after PEP 503 normalization.`;
+        }
+        seen.add(normalized);
+      }
+      if (workflows[`published:${name}`] !== "publish-pypi.yml") {
+        return `Publish step published:${name} must use publish-pypi.yml.`;
+      }
+    }
+    if (target.kind === "nuget") {
+      const packages = target.consumer_path.packages as string[];
+      const seen = new Set<string>();
+      for (const pkg of packages) {
+        const normalized = pkg.toLowerCase();
+        if (seen.has(normalized)) {
+          return `Target ${name} lists duplicate NuGet package IDs.`;
+        }
+        seen.add(normalized);
+      }
+      if (workflows[`published:${name}`] !== "publish-nuget.yml") {
+        return `Publish step published:${name} must use publish-nuget.yml.`;
       }
     }
     // The packages are files of the GitHub Release, submitted once it is public.
@@ -230,7 +262,12 @@ function normalizeConsumerPath(
   kind: Plan["targets"][string]["kind"],
   consumerPath: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (kind === "npm" || kind === "crates-io") {
+  if (
+    kind === "npm" ||
+    kind === "crates-io" ||
+    kind === "pypi" ||
+    kind === "nuget"
+  ) {
     return {
       registry: consumerPath.registry,
       packages: [...(consumerPath.packages as string[])],

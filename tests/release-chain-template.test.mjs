@@ -1790,13 +1790,13 @@ describe("Worker interview", () => {
   });
   test("reserves one workflow slot and file only when deploying", () => {
     const hooks = Array.from(
-      { length: 39 },
+      { length: 37 },
       (_, i) => `h${i} h${i}.yml intentional`,
     );
     applied({ ...worker, hooks: hooks.slice(1) });
     assert.match(
       JSON.stringify(render({ ...worker, hooks }).result),
-      /at most 38/,
+      /at most 36/,
     );
     hooks[0] = "other deploy-cloudflare-worker.yml intentional";
     assert.match(

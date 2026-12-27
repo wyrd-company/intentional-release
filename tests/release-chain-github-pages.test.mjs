@@ -207,7 +207,7 @@ describe("GitHub Pages and Cloudflare Static Assets deploy targets", () => {
     }
   }
 
-  test("reserves deploy-github-pages.yml against hook collisions and 38 hook cap", () => {
+  test("reserves deploy-github-pages.yml against hook collisions and 36 hook cap", () => {
     const base = {
       release_model: intentionalModel,
       targets: [],
@@ -226,12 +226,12 @@ describe("GitHub Pages and Cloudflare Static Assets deploy targets", () => {
       /workflow the template writes/,
     );
     const tooMany = Array.from(
-      { length: 39 },
+      { length: 37 },
       (_, i) => `h${i} h${i}.yml intentional`,
     );
     assert.match(
       JSON.stringify(render({ ...base, hooks: tooMany }).result),
-      /at most 38/,
+      /at most 36/,
     );
   });
 

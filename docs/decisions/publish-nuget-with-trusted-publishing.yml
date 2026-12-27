@@ -1,0 +1,39 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Publish NuGet packages with NuGet.org OIDC Trusted Publishing and content-entry verification
+relationships:
+  contextualizes:
+    - release-workflow-templates
+    - repository-trust
+    - publish-target
+description: >-
+  The `nuget` publish target publishes staged `.nupkg` packages and companion `.snupkg` symbol packages to NuGet.org. NuGet.org caps newly created static API keys at 30 days and provides OIDC Trusted Publishing via `NuGet/login`, which exchanges a single-use GitHub Actions OIDC token (`audience: https://www.nuget.org`) for a temporary `NUGET_API_KEY` valid for one hour, validates `job_workflow_ref` (the called local workflow file) and optional `environment`, enforces a 7-day temporary setup window that ends on the first successful token exchange, and requires the NuGet.org username of the policy creator. Additionally, NuGet.org repository-signs every ingested `.nupkg` by adding or countersigning `.signature.p7s` (altering the outer `.nupkg` file hash), discovers package and symbol upload endpoints from the V3 service index when passed to `dotnet nuget push --source`, and exposes only `.nupkg` availability through `v3-flatcontainer`.
+considered-options:
+  1: >-
+    Use NuGet.org OIDC Trusted Publishing (`NuGet/login`, SHA-pinned) exclusively with zero stored `NUGET_API_KEY` secret; keep `publish-nuget.yml` as a same-repository local reusable workflow (`publish-nuget.yml` in the NuGet.org Trusted Publishing policy); read the required policy-creator username from GitHub Actions variable `vars.NUGET_USER`; bind `publish` to `<approval_environment>` on `approval_path: github-environment`; pass the V3 service index (`consumer_path.registry`) to `--source` for both `.nupkg` (`--no-symbols --skip-duplicate`, verified afterwards by `served`) and `.snupkg` (without `--skip-duplicate`, retrying boundedly on HTTP 409 pending-validation conflicts until NuGet.org accepts the staged `.snupkg` with HTTP 201 or failing closed) pushes reusing the 1-hour `NUGET_API_KEY`; and verify `.nupkg` serving in `served` by running `dotnet nuget verify --all` and comparing every uncompressed ZIP archive entry path and SHA-256 excluding `.signature.p7s` against the staged `.nupkg` within a 15-minute indexing bound.
+  2: >-
+    Support both OIDC Trusted Publishing and a static `NUGET_API_KEY` secret in the interview, bake `nuget_user` directly into `publish-nuget.yml` as an interview answer, and verify `served` only by checking that `v3-flatcontainer/<id>/index.json` lists the release version.
+  3: >-
+    Authenticate solely with a stored `NUGET_API_KEY` secret and skip post-publish content verification because NuGet.org repository-signs `.nupkg` files.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Using OIDC Trusted Publishing exclusively matches the single-standard secretless model of `npm`, `crates-io`, and `pypi` and avoids NuGet.org's 30-day static API key rotation burden. Reading the policy-creator username from `vars.NUGET_USER` matches `vars.CLOUDFLARE_ACCOUNT_ID`, keeps personal maintainer usernames out of committed workflow templates, and lets a team rotate the NuGet.org policy creator and retry a failed release with `Re-run failed jobs` without committing a workflow change and burning a version tag. Passing `consumer_path.registry` (`https://api.nuget.org/v3/index.json`) to `--source` lets `dotnet nuget push` discover both `PackagePublish/2.0.0` and `SymbolPackagePublish/4.9.0` cleanly instead of silently skipping `.snupkg` uploads against a raw V2 symbol URL. Comparing every uncompressed ZIP entry excluding `.signature.p7s` against the staged `.nupkg` proves cryptographically that NuGet.org serves the exact assemblies, XML docs, and `.nuspec` that smoke tests verified, despite repository signing altering the outer archive hash. Extending the wait bound to 15 minutes reflects NuGet.org's documented 2–5 minute typical (and up to 15 minute normal) package validation and indexing pipeline.
+expected-outcomes:
+  positive:
+    - >-
+        External and internal .NET repositories publish to NuGet.org with zero long-lived secrets, zero 30-day API key expirations, and native GitHub environment OIDC scoping.
+    - >-
+        Rotating the NuGet.org Trusted Publishing policy creator updates `vars.NUGET_USER` in GitHub Settings without burning a release tag or re-applying the template.
+    - >-
+        Pre-publish checks and `served` verify `.nupkg` availability, signatures, and uncompressed ZIP content entries even though NuGet.org repository-signs `.nupkg` archives.
+    - >-
+        Companion `.snupkg` Portable PDB symbol packages are validated structurally before staging and pushed explicitly through the V3 service index without `--skip-duplicate`, retrying boundedly on HTTP 409 pending validation until HTTP 201 or failing closed so an unverified pending upload is never silently treated as success.
+  negative:
+    - >-
+        Adopters must set the `NUGET_USER` repository or environment variable to the policy creator's NuGet.org username (not an organization name or email) and complete the first successful token exchange within NuGet.org's 7-day temporary policy setup window.
+    - >-
+        `v3-flatcontainer` proves `.nupkg` availability only (not `symbols.nuget.org` symbol-server indexing); because NuGet.org returns HTTP 409 without comparing bytes while a prior `.snupkg` is pending validation and accepts a fresh re-validation upload once already available, retrying `publish` without `--skip-duplicate` waits up to five minutes for pending validation to clear (failing closed if HTTP 409 persists) and re-submits identical staged `.snupkg` files until HTTP 201 confirms acceptance.
+    - >-
+        Private or non-OIDC NuGet feeds (such as GitHub Packages NuGet or Azure Artifacts) are not served by this target until a separate API-key or feed-specific credential design is added.
+    - >-
+        Live verification on the `boblangley/community.nservicebus.transport.nats` pilot is required to confirm `job_workflow_ref` acceptance from `workflow_call`, `workflow_dispatch` allowance, live `.snupkg` upload and retry behavior, and ZIP entry invariance under NuGet.org repository signing (`nuget-trusted-publishing-accepts-local-reusable-workflow`, `nuget-repository-signing-preserves-package-entries`).

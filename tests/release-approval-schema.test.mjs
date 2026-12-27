@@ -7,6 +7,16 @@ import Ajv2020 from "ajv/dist/2020.js";
 const schema = JSON.parse(
   readFileSync(
     new URL(
+      "../docs/specifications/release-approval.schema.v3.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+
+const v2Schema = JSON.parse(
+  readFileSync(
+    new URL(
       "../docs/specifications/release-approval.schema.v2.json",
       import.meta.url,
     ),
@@ -183,6 +193,46 @@ test("a plan with a Linux packages target conforms with either repository", () =
     const plan = JSON.parse(JSON.stringify(linuxPlan(consumerPath)));
     assert.ok(validate(plan), ajv.errorsText(validate.errors));
   }
+});
+
+const pypiPlan = (consumerPath = {}) => {
+  const plan = clone(approvalRequest.plan);
+  plan.targets.pypi = {
+    kind: "pypi",
+    release_unit: "truename",
+    follows: [],
+    consumer_path: {
+      registry: "https://pypi.org",
+      packages: ["sample-sdk"],
+      ...consumerPath,
+    },
+  };
+  return plan;
+};
+
+const nugetPlan = (consumerPath = {}) => {
+  const plan = clone(approvalRequest.plan);
+  plan.targets.nuget = {
+    kind: "nuget",
+    release_unit: "truename",
+    follows: [],
+    consumer_path: {
+      registry: "https://api.nuget.org/v3/index.json",
+      packages: ["Community.NServiceBus.Transport.Nats"],
+      ...consumerPath,
+    },
+  };
+  return plan;
+};
+
+test("a plan with PyPI or NuGet targets conforms", () => {
+  const validate = validator("plan");
+  assert.ok(validate(pypiPlan()), ajv.errorsText(validate.errors));
+  assert.ok(
+    validate(pypiPlan({ registry: "https://test.pypi.org" })),
+    ajv.errorsText(validate.errors),
+  );
+  assert.ok(validate(nugetPlan()), ajv.errorsText(validate.errors));
 });
 
 for (const definition of ["plan", "plan-data"]) {
@@ -520,6 +570,69 @@ const invalid = [
     keyword: "required",
   },
   {
+    name: "plan with pypi target carrying arbitrary registry URL",
+    definition: "plan",
+    message: pypiPlan({ registry: "https://example.com" }),
+    path: "/targets/pypi/consumer_path/registry",
+    keyword: "enum",
+  },
+  {
+    name: "plan with pypi target carrying invalid PEP 508 distribution name",
+    definition: "plan",
+    message: pypiPlan({ packages: ["-invalid"] }),
+    path: "/targets/pypi/consumer_path/packages/0",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with pypi target carrying duplicate package names",
+    definition: "plan",
+    message: pypiPlan({ packages: ["sample-sdk", "sample-sdk"] }),
+    path: "/targets/pypi/consumer_path/packages",
+    keyword: "uniqueItems",
+  },
+  {
+    name: "plan with nuget target carrying arbitrary registry URL",
+    definition: "plan",
+    message: nugetPlan({ registry: "https://example.com/v3/index.json" }),
+    path: "/targets/nuget/consumer_path/registry",
+    keyword: "const",
+  },
+  {
+    name: "plan with nuget target carrying consecutive dots in package ID",
+    definition: "plan",
+    message: nugetPlan({ packages: ["Sample..Sdk"] }),
+    path: "/targets/nuget/consumer_path/packages/0",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with nuget target carrying trailing hyphen in package ID",
+    definition: "plan",
+    message: nugetPlan({ packages: ["Sample-"] }),
+    path: "/targets/nuget/consumer_path/packages/0",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with nuget target carrying leading dot in package ID",
+    definition: "plan",
+    message: nugetPlan({ packages: [".Sample"] }),
+    path: "/targets/nuget/consumer_path/packages/0",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with nuget target carrying overlong package ID",
+    definition: "plan",
+    message: nugetPlan({ packages: ["A".repeat(101)] }),
+    path: "/targets/nuget/consumer_path/packages/0",
+    keyword: "maxLength",
+  },
+  {
+    name: "plan with nuget target carrying duplicate package IDs",
+    definition: "plan",
+    message: nugetPlan({ packages: ["Sample.Sdk", "Sample.Sdk"] }),
+    path: "/targets/nuget/consumer_path/packages",
+    keyword: "uniqueItems",
+  },
+  {
     name: "abandon request with colon in tag",
     definition: "abandon-request",
     message: {
@@ -589,37 +702,56 @@ test("approval request accepts optional draft_release_url and release_notes", ()
   );
 });
 
-test("v1 schema remains immutable at release-approval/1 and rejects github-pages while v2 accepts all v1 and github-pages examples", () => {
+test("v1 and v2 schemas remain immutable and reject newer targets while v3 accepts all v1, v2, pypi, and nuget examples", () => {
   assert.equal(
     v1Schema.$id,
     "https://intentional.foo/schemas/release-approval/1",
   );
   assert.equal(
-    schema.$id,
+    v2Schema.$id,
     "https://intentional.foo/schemas/release-approval/2",
+  );
+  assert.equal(
+    schema.$id,
+    "https://intentional.foo/schemas/release-approval/3",
   );
   const v1Ajv = new Ajv2020({ allErrors: true, strictTypes: false });
   v1Ajv.addSchema(v1Schema);
+  const v2Ajv = new Ajv2020({ allErrors: true, strictTypes: false });
+  v2Ajv.addSchema(v2Schema);
   const v1PlanData = v1Ajv.getSchema(`${v1Schema.$id}#/$defs/plan-data`);
-  const v2PlanData = validator("plan-data");
+  const v2PlanData = v2Ajv.getSchema(`${v2Schema.$id}#/$defs/plan-data`);
+  const v3PlanData = validator("plan-data");
   for (const example of v1Schema.$defs["plan-data"].examples ?? []) {
     assert.equal(v1PlanData(example), true, "v1 accepts its own example");
-    assert.equal(
-      v2PlanData(example),
-      true,
-      "v2 stays backward-compatible with v1 example",
-    );
+    assert.equal(v2PlanData(example), true, "v2 accepts v1 example");
+    assert.equal(v3PlanData(example), true, "v3 accepts v1 example");
+  }
+  for (const example of v2Schema.$defs["plan-data"].examples ?? []) {
+    assert.equal(v2PlanData(example), true, "v2 accepts its own example");
+    assert.equal(v3PlanData(example), true, "v3 accepts v2 example");
   }
   const pagesPlan = examples("plan-data").find(
     (entry) => entry.deploy?.kind === "github-pages",
   );
-  assert.ok(pagesPlan, "v2 carries a github-pages plan-data example");
+  assert.ok(pagesPlan, "v3 carries a github-pages plan-data example");
   assert.equal(
     v1PlanData(pagesPlan),
     false,
     "immutable v1 rejects github-pages",
   );
   assert.equal(v2PlanData(pagesPlan), true, "v2 accepts github-pages");
+  assert.equal(v3PlanData(pagesPlan), true, "v3 accepts github-pages");
+
+  for (const kind of ["pypi", "nuget"]) {
+    const targetPlan = examples("plan-data").find(
+      (entry) => entry.targets?.[kind]?.kind === kind,
+    );
+    assert.ok(targetPlan, `v3 carries a ${kind} plan-data example`);
+    assert.equal(v1PlanData(targetPlan), false, `immutable v1 rejects ${kind}`);
+    assert.equal(v2PlanData(targetPlan), false, `immutable v2 rejects ${kind}`);
+    assert.equal(v3PlanData(targetPlan), true, `v3 accepts ${kind}`);
+  }
 });
 
 describe("release approval schema refuses", () => {

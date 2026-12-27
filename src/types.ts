@@ -13,6 +13,8 @@ export interface PlanTarget {
     | "github-release"
     | "npm"
     | "crates-io"
+    | "pypi"
+    | "nuget"
     | "homebrew"
     | "github-action-major-tag"
     | "ghcr"
