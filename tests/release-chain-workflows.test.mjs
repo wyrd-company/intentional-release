@@ -1849,7 +1849,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "3aeab2ba013fdd64139807375b50419bb46f335a296c1c7c48f0e66468b654ef",
+    "6e1d052f6d1e62f5801b92d04ee1bca024c3199b5ff35bf395e36c94ff3a5213",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1987,7 +1987,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "45b3ed58d0b67dfe8a325b043a4dc6b42fddb8071d71c48b3b9803236722fd03",
   "template/.github/actions/intentional-release/publish/{% if 'homebrew' in targets or 'github-action-major-tag' in targets or 'ghcr' in targets or 'devcontainer-feature' in targets %}newer-release.sh{% endif %}":
-    "25cd675724f582a0f31beff52cd3b17b7d64d022fb55cbc70b803c960db047ce",
+    "bbf28c24aa834e19df2603d975e4f6ff71e4c0396d4b523af43b60905f9a283f",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":

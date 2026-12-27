@@ -259,7 +259,7 @@ interview:
         type: text
         prompt: Which Rust toolchain version packages, smoke tests and publishes the crates? (empty to use the template version)
         description: >-
-          Use a Rust toolchain version such as 1.101.0 (Cargo 1.90.0 or later is required to package dependent workspace crates together). Leave this empty to follow the release-chain template's pinned Cargo version on template updates. When upgrading from an earlier dual-pin template where the Cargo version was hand-edited in place, migrate non-destructively without --force: first restore only the previously generated toolchain:, CARGO_VERSION:, and versioned Set up Cargo lines in build.yml, smoke.yml, and publish-crates-io.yml, then run toha apply --update with crates_io_cargo_version set to your custom pin, and verify no conflict markers remain.
+          Use a Rust toolchain version such as 1.101.0 (Cargo 1.90.0 or later is required to package dependent workspace crates together). Leave this empty to follow the release-chain template's pinned Cargo version on template updates. When upgrading from an earlier dual-pin template where the Cargo version was hand-edited in place, migrate non-destructively without --force: first restore only the previously generated toolchain:, CARGO_VERSION:, and versioned Set up Cargo lines in build.yml, smoke.yml, and publish-crates-io.yml and commit those restored lines (toha apply --update refuses uncommitted changes), then run toha apply --update with crates_io_cargo_version set to your custom pin, and verify no conflict markers remain.
         default: ""
         validate:
           regex: '^(?:[1-9][0-9]*\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?)?$'
