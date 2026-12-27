@@ -204,13 +204,13 @@ rules:
           - when: >-
               `publish-nuget.yml` runs in the release's run.
           - then: >-
-              `publish` exchanges a single-use OIDC token via `NuGet/login` for a 1-hour API key, pushes the `.nupkg` (`--no-symbols --skip-duplicate`) and `.snupkg` (`--skip-duplicate`) against the V3 service index `https://api.nuget.org/v3/index.json`, and `served` waits up to fifteen minutes for `v3-flatcontainer` to serve the `.nupkg`, verifies the repository signature with `dotnet nuget verify --all`, and confirms every uncompressed ZIP entry excluding `.signature.p7s` matches the staged `.nupkg`.
+              `publish` exchanges a single-use OIDC token via `NuGet/login` for a 1-hour API key, pushes the `.nupkg` (`--no-symbols --skip-duplicate`) and `.snupkg` (without `--skip-duplicate`) against the V3 service index `https://api.nuget.org/v3/index.json`, and `served` waits up to fifteen minutes for `v3-flatcontainer` to serve the `.nupkg`, verifies the repository signature with `dotnet nuget verify --all`, and confirms every uncompressed ZIP entry excluding `.signature.p7s` matches the staged `.nupkg`.
       nuget-retry-handles-pending-and-available-symbols:
         steps:
           - given: Attempt 1 pushed package A's `.nupkg` and `.snupkg` and failed before pushing package B in a multi-package NuGet release.
           - when: The maintainer re-runs failed jobs on the release's run.
           - then: >-
-              `publish` skips package A's `.nupkg` once `v3-flatcontainer` serves matching uncompressed entries, pushes package B's `.nupkg`, and re-submits staged `.snupkg` files via `--source https://api.nuget.org/v3/index.json --skip-duplicate` (absorbing HTTP 409 if validation is still pending or idempotently re-validating identical staged symbols if already available).
+              `publish` skips package A's `.nupkg` once `v3-flatcontainer` serves matching uncompressed entries, pushes package B's `.nupkg`, and re-submits staged `.snupkg` files via `--source https://api.nuget.org/v3/index.json` without `--skip-duplicate` (retrying boundedly on HTTP 409 if validation is still pending until NuGet.org accepts the staged `.snupkg` with HTTP 201, or failing closed if HTTP 409 persists past the retry bound).
       nuget-rejects-mismatched-existing-version-before-signin:
         steps:
           - given: NuGet.org `v3-flatcontainer` already lists the release's package version with different assembly bytes inside the `.nupkg`.
