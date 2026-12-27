@@ -1,0 +1,16 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - publish-pypi-through-pypa-trusted-publishing
+description: >-
+  PyPI and TestPyPI Trusted Publishing accept a GitHub Actions OIDC token minted inside an inline `publish-pypi` job of `release.yml` (or `promote.yml` on `approval_path: service`) dispatched via `workflow_dispatch` at `refs/tags/<release>` when the PyPI Trusted Publisher names that workflow file and optional `environment`; for public repositories (`attestations: true`), `pypa/gh-action-pypi-publish` signs PEP 740 Sigstore attestations whose Fulcio `BuildConfigURI` matches the Trusted Publisher workflow and Warehouse accepts them; for private repositories (`attestations: false`), `pypa/gh-action-pypi-publish` publishes via Trusted Publishing without invoking public Sigstore; and with `skip-existing: false`, Warehouse returns HTTP 200 on an identical file retry during the PEP 691 propagation window while returning HTTP 400 on differing bytes.
+end-descendant-type: spike
+evidence:
+  - >-
+      `pypi/warehouse` (`warehouse/oidc/models/github.py`, read 2026-12-27) matches `job_workflow_ref` against `{owner}/{repo}/.github/workflows/{workflow_filename}@{ref|sha}`, forbids only `pull_request_target` and `issue_comment` (allowing `workflow_dispatch`), and matches `environment` case-insensitively when configured; for an inline job in the dispatched workflow, `workflow_ref` and `job_workflow_ref` are identical, matching Fulcio's `BuildConfigURI` (`sigstore/fulcio/pkg/identity/github/principal.go#L212`) and `pypi-attestations` verification (`pypi/pypi-attestations/src/pypi_attestations/_impl.py#L483`). https://github.com/pypi/warehouse/blob/main/warehouse/oidc/models/github.py
+  - >-
+      `pypi/warehouse` (`warehouse/forklift/legacy.py#L1256`) returns HTTP 200 when an uploaded distribution has the same filename and identical SHA-256 digest as an existing file, and HTTP 400 `File already exists` when the filename exists with differing bytes; `warehouse/oidc/forms/github.py` rejects environment names containing control characters or `'`, `"`, `` ` ``, `,`, `;`, or `\`. https://github.com/pypi/warehouse/blob/main/warehouse/forklift/legacy.py
+  - >-
+      Not yet tested live: end-to-end inline `publish-pypi` OIDC token exchange and PEP 740 attestation verification from a tag-dispatched `workflow_dispatch` run on TestPyPI and PyPI (with and without `environment` required reviewers), private-repository publishing with `attestations: false`, and live HTTP 200 identical-file retry behavior during the PEP 691 propagation window. Must be verified during the Wave 3 PyPI testbed pilot before cutting `release-chain@0.7.0`.
