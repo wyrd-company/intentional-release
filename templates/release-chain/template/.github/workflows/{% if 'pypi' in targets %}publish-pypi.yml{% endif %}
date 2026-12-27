@@ -1,0 +1,143 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+# The release's run calls this to publish the Python packages to PyPI (or
+# TestPyPI), once every smoke test has passed and the targets pypi follows have
+# published. It succeeds only once the registry serves every staged file via
+# PEP 691 with the staged SHA-256 digest. To retry, re-run the failed jobs of
+# the release's run: publish omits files the index already serves identically,
+# and after a slow registry only served runs again.
+name: Publish PyPI
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: The release's version tag, at which the release's run runs.
+        required: true
+        type: string
+      staged:
+        description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
+        required: true
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # GitHub lists drafts only to a token with push access. This job reads
+  # the staged wheels and sdists, checks them against the build's digests,
+  # and only those verified bytes cross into the publisher.
+  download:
+    name: Download the staged files
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:{% raw %}
+      version: ${{ steps.files.outputs.version }}
+      pep440-version: ${{ steps.files.outputs.pep440-version }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - id: files
+        name: Download the PyPI distributions
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          TARGETS: ${{ steps.describe.outputs.targets }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          jq -e 'index("pypi") != null' <<<"$TARGETS" >/dev/null
+          settings="$(jq -ec '.targets.pypi | select(.kind == "pypi")' "$plan")"
+          unit="$(jq -er '.release_unit' <<<"$settings")"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+          packages="$(jq -ec '.consumer_path.packages' <<<"$settings")"
+          pep440="$(python3 .github/actions/intentional-release/builds/pypi.py pep440 "$version")"
+          mapfile -t files < <(jq -er '.targets.pypi.files[].name' <<<"$STAGED")
+          python3 .github/actions/intentional-release/builds/pypi.py verify-filenames "$version" "$packages" "${files[@]}"
+          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/pypi-files" "${files[@]}"
+          {
+            echo "version=$version"
+            echo "pep440-version=$pep440"
+          } >>"$GITHUB_OUTPUT"
+      - name: Check the distributions against the build's
+        env:{% raw %}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/pypi-files"
+      - name: Save the staged distributions
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-pypi-files
+          path: ${{ runner.temp }}/pypi-files/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+
+  publish:
+    name: Publish PyPI
+    needs: download
+{%- if approval and approval_path == 'github-environment' %}
+    environment: {{ effective_approval_environment | tojson }}
+{%- endif %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # PyPI exchanges the run's OIDC token for a short-lived publish token
+      # through Trusted Publishing (matching job_workflow_ref publish-pypi.yml).
+      id-token: write
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/intentional-release
+            .github/intentional
+      - name: Download the staged distributions
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: staged-pypi-files
+          path: ${{ runner.temp }}/pypi-files{% endraw %}
+      - id: check
+        name: Pre-check PyPI via PEP 691
+        env:{% raw %}
+          PEP440_VERSION: ${{ needs.download.outputs.pep440-version }}{% endraw %}
+        run: bash .github/actions/intentional-release/publish/pypi.sh check "$RUNNER_TEMP/pypi-files" "$RUNNER_TEMP/pypi-to-upload"
+      - name: Upload the staged distributions with Trusted Publishing
+        if: steps.check.outputs.has-uploads == 'true'
+        uses: pypa/gh-action-pypi-publish@{{ actions["pypi-publish"] }}
+        with:{% raw %}
+          packages-dir: ${{ runner.temp }}/pypi-to-upload
+          repository-url: ${{ steps.check.outputs.repository-url }}{% endraw %}
+          attestations: false
+          verify-metadata: true
+          skip-existing: false
+
+  served:
+    name: Wait for PyPI to serve the distributions
+    needs: [download, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/intentional-release
+            .github/intentional
+      - name: Check that PyPI serves every staged distribution
+        env:{% raw %}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+          # Every five seconds, within ten minutes for all distributions.
+          WAIT_SECONDS: 600
+          POLL_SECONDS: 5
+        run: bash .github/actions/intentional-release/publish/pypi.sh served

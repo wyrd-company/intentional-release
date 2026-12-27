@@ -1,5 +1,5 @@
 name: release-chain
-version: "0.6.0"
+version: "0.6.1"
 description: >-
   Intentional Release's chain of release workflows and plan for a repository that versions its releases with Intentional.
 
@@ -18,6 +18,7 @@ static:
   - .github/actions/*/*/*.sh
   # A script only some targets render, whose file name holds the condition.
   - ".github/actions/*/*/*.sh[{]% endif %[}]"
+  - ".github/actions/*/*/*.py[{]% endif %[}]"
   - .github/actions/*/cut/action.yml
   - .github/actions/intentional-release/describe/action.yml
   - .github/actions/intentional-release/stage/action.yml
@@ -46,6 +47,9 @@ data:
   npm_version: "11.21.3"
   pnpm_version: "12.30.1"
   verdaccio_version: "6.11.4"
+  # The default Python and .NET SDK versions for PyPI and NuGet targets.
+  python_version: "3.13"
+  dotnet_version: "10.0"
   # Build smoke runners that identify a native x86-64 Linux archive.
   linux_x64_smoke_runners: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, ubuntu-slim, linux-x64, linux-x86_64]
   # The actions the workflows use, pinned to a commit.
@@ -54,6 +58,10 @@ data:
     upload-artifact: "cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
     download-artifact: "9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
     setup-node: "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0"
+    setup-python: "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0"
+    pypi-publish: "7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3"
+    setup-dotnet: "0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0"
+    nuget-login: "8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0"
     crates-io-auth: "3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6"
     rust-toolchain: "df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-15"
     attest-build-provenance: "4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2"
@@ -81,6 +89,8 @@ data:
     - publish-github-release.yml
     - publish-crates-io.yml
     - publish-npm.yml
+    - publish-pypi.yml
+    - publish-nuget.yml
     - publish-homebrew.yml
     - publish-github-action-major-tag.yml
     - publish-ghcr.yml
@@ -106,11 +116,11 @@ interview:
     type: multiselect
     prompt: Where do people get what this repository releases?
     description: >-
-      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, homebrew for a formula in a Homebrew tap, github-action-major-tag for a floating major version tag of the Action at this repository's root, ghcr for a container image on GitHub Container Registry (ghcr.io), devcontainer-feature for a Dev Container Feature on ghcr.io, and linux-packages for packages on APT and RPM repositories and the AUR. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets. Every completed release has a published GitHub Release with its notes.
+      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, pypi for Python packages on PyPI (or TestPyPI), nuget for .NET packages on NuGet.org, homebrew for a formula in a Homebrew tap, github-action-major-tag for a floating major version tag of the Action at this repository's root, ghcr for a container image on GitHub Container Registry (ghcr.io), devcontainer-feature for a Dev Container Feature on ghcr.io, and linux-packages for packages on APT and RPM repositories and the AUR. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets. Every completed release has a published GitHub Release with its notes.
     # In chain order. A target can follow only targets before it: the GitHub
     # Release, which follows nothing, and for the GHCR targets npm too, so no
     # target follows itself.
-    options: [github-release, crates-io, npm, homebrew, github-action-major-tag, ghcr, devcontainer-feature, linux-packages]
+    options: [github-release, crates-io, npm, pypi, nuget, homebrew, github-action-major-tag, ghcr, devcontainer-feature, linux-packages]
     default: []
 
   - id: keep_staged_files
@@ -364,6 +374,218 @@ interview:
       - flow: stop
         label: The Release Model assigns an npm package you selected to more than one release unit. Give each selected package one release unit, then run intentional model and apply the template again.
         when: (npm_groups | map('length') | sum) != (npm_packages | length + 2 * (npm_groups | length))
+
+  - group: pypi
+    when: "'pypi' in targets"
+    nodes:
+      - id: pypi_unit
+        type: select
+        prompt: Which release unit's version do the Python packages on PyPI carry?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        required: true
+        when: release_units | length > 1
+      - id: pypi_packages
+        type: text
+        prompt: Name a Python distribution the release publishes to PyPI (empty to finish)
+        description: >-
+          PEP 508 distribution names. The default lists the python projections of the unit chosen above. Names that normalize to the same PEP 503 identifier are refused.
+        loop:
+          min: 0
+        default: >-
+          release_model.release_units[pypi_unit].projections | selectattr('adapter', 'eq', 'python') | selectattr('native_identity') | map(attribute='native_identity') | list
+        validate:
+          regex: '^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$'
+          max: 128
+      - flow: stop
+        label: No package is named for PyPI. Start the interview again and name each Python distribution the release publishes, or name them in the release model's python projections.
+        when: pypi_packages | length == 0
+      - id: pypi_normalized_packages_text
+        type: text
+        prompt: PyPI normalized packages
+        when: "false"
+        default: |-
+          {%- for pkg in pypi_packages -%}
+            {%- set ns = namespace(out="", prev_sep=false) -%}
+            {%- for ch in pkg | lower -%}
+              {%- if ch in ['-', '_', '.'] -%}
+                {%- if not ns.prev_sep -%}
+                  {%- set ns.out = ns.out ~ '-' -%}
+                  {%- set ns.prev_sep = true -%}
+                {%- endif -%}
+              {%- else -%}
+                {%- set ns.out = ns.out ~ ch -%}
+                {%- set ns.prev_sep = false -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{- ns.out ~ ('\n' if not loop.last else '') -}}
+          {%- endfor -%}
+      - id: pypi_normalized_packages
+        computed: pypi_normalized_packages_text | split('\n') | reject('eq', '') | list
+      - flow: stop
+        label: A PyPI package is named more than once after PEP 503 normalization. Start the interview again and name each package once.
+        when: pypi_normalized_packages | unique | list | length != pypi_packages | length
+      - id: pypi_registry
+        type: select
+        prompt: Which Python package registry does this repository publish to?
+        description: >-
+          Choose pypi for production releases on https://pypi.org, or testpypi for testbed repositories targeting https://test.pypi.org.
+        options: [pypi, testpypi]
+        default: pypi
+        required: true
+      - id: pypi_registry_url
+        computed: "'https://test.pypi.org' if pypi_registry == 'testpypi' else 'https://pypi.org'"
+      - id: pypi_python_version
+        type: text
+        prompt: Which Python version builds and smoke tests the packages? (empty to use the template version)
+        description: >-
+          Use a Python version such as 3.13 or 3.12.8. Leave this empty to follow the release-chain template's pinned Python version.
+        default: ""
+        validate:
+          regex: '^(?:[1-9][0-9]*\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?(?:-(?:alpha|beta|rc)\.[0-9]+|(?:a|b|rc)[0-9]+)?)?$'
+      - id: pypi_build_recipe
+        type: text
+        prompt: Which action builds the Python wheels and source distributions? (empty to use python -m build)
+        description: >-
+          A composite action as a local ./ path or owner/repository[/folder]@ref. build.yml runs it for each build leg with target, version, pep440-version, and output-directory. Leave this empty to run PEP 517 python -m build --sdist --wheel on ubuntu-latest for each package in the Release Model.
+        default: ""
+        validate:
+          regex: *action-reference
+      - id: pypi_builds
+        type: text
+        when: pypi_build_recipe
+        prompt: Name a PyPI build leg as <name> <build-runner> [smoke-runner] [smoke-pythons=<v1,v2,...>] (empty to finish)
+        description: >-
+          For example linux-x64 ubuntu-latest smoke-pythons=3.12,3.13 or linux-arm64 ubuntu-latest ubuntu-24.04-arm. When smoke-pythons= is omitted, the leg smokes with pypi_python_version or the template's pinned Python version.
+        loop:
+          min: 0
+        default:
+          - default ubuntu-latest
+        validate:
+          regex: '^[A-Za-z0-9][A-Za-z0-9._-]* [A-Za-z0-9][A-Za-z0-9._-]*(?: [A-Za-z0-9][A-Za-z0-9._-]*)?(?: smoke-pythons=[1-9][0-9]*\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?(?:-(?:alpha|beta|rc)\.[0-9]+|(?:a|b|rc)[0-9]+)?(?:,[1-9][0-9]*\.(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))?(?:-(?:alpha|beta|rc)\.[0-9]+|(?:a|b|rc)[0-9]+)?)*)?$'
+          max: 256
+      - flow: stop
+        label: Name at least one PyPI build leg when pypi_build_recipe is set.
+        when: pypi_build_recipe and pypi_builds | length == 0
+      - flow: stop
+        label: A PyPI build leg is named more than once. Start the interview again and name each build leg once.
+        when: pypi_build_recipe and pypi_builds | map('split', ' ') | map('first') | unique | list | length != pypi_builds | length
+      - id: pypi_smoke_legs_text
+        type: text
+        prompt: PyPI smoke legs
+        when: "false"
+        default: |-
+          {%- set default_py = pypi_python_version if pypi_python_version else python_version -%}
+          {%- set seen = namespace(pairs=[]) -%}
+          {%- if pypi_build_recipe -%}
+            {%- for leg in pypi_builds -%}
+              {%- set parts = leg | split(' ') | list -%}
+              {%- set py_tokens = parts | select('startingwith', 'smoke-pythons=') | list -%}
+              {%- set non_py = parts | reject('startingwith', 'smoke-pythons=') | list -%}
+              {%- set runner = non_py[2] if non_py | length >= 3 else non_py[1] -%}
+              {%- set pys = (py_tokens[0][14:] | split(',')) if py_tokens else [default_py] -%}
+              {%- for py in pys -%}
+                {%- set pair = runner ~ ' ' ~ py -%}
+                {%- if pair not in seen.pairs -%}
+                  {%- set seen.pairs = seen.pairs + [pair] -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endfor -%}
+          {%- else -%}
+            {%- set seen.pairs = ['ubuntu-latest ' ~ default_py] -%}
+          {%- endif -%}
+          {{- seen.pairs | join('\n') -}}
+      - id: pypi_smoke_legs
+        computed: pypi_smoke_legs_text | split('\n') | reject('eq', '') | list
+      - id: pypi_smoke_recipe
+        type: text
+        prompt: Which action runs additional smoke tests inside the isolated virtual environment? (empty for none)
+        description: >-
+          An optional composite action as a local ./ path or owner/repository[/folder]@ref. smoke.yml calls it after pip install and pip check with version, pep440-version, venv-directory, and files-directory.
+        default: ""
+        validate:
+          regex: *action-reference
+      - id: pypi_from_release
+        type: confirm
+        prompt: Do the Python packages download files from the GitHub Release when they build or install?
+        description: >-
+          If they do, smoke.yml sets INTENTIONAL_RELEASE_FILES to the staged GitHub Release directory and the packages are published only once the GitHub Release is public.
+        default: false
+        when: "'github-release' in targets"
+      - id: pypi_target
+        computed: >-
+          {"name": "pypi", "kind": "pypi", "release_unit": pypi_unit, "follows": ["github-release"] if pypi_from_release and 'github-release' in targets else [], "consumer_path": {"registry": pypi_registry_url, "packages": pypi_packages}}
+
+  - group: nuget
+    when: "'nuget' in targets"
+    nodes:
+      - id: nuget_unit
+        type: select
+        prompt: Which release unit's version do the .NET packages on NuGet.org carry?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        required: true
+        when: release_units | length > 1
+      - id: nuget_packages
+        type: text
+        prompt: Name a NuGet package ID the release publishes to NuGet.org, in dependency order (empty to finish)
+        description: >-
+          List a package before any other package that depends on it. The default lists the msbuild projections of the unit chosen above. Names that differ only in ASCII case are refused.
+        loop:
+          min: 0
+        default: >-
+          release_model.release_units[nuget_unit].projections | selectattr('adapter', 'eq', 'msbuild') | selectattr('native_identity') | map(attribute='native_identity') | list
+        validate:
+          regex: '^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*$'
+          max: 100
+      - flow: stop
+        label: No package is named for NuGet. Start the interview again and name each NuGet package ID the release publishes, or name them in the release model's msbuild projections.
+        when: nuget_packages | length == 0
+      - flow: stop
+        label: A NuGet package ID is named more than once (case-insensitively). Start the interview again and name each package ID once.
+        when: nuget_packages | map('lower') | unique | list | length != nuget_packages | length
+      - id: nuget_build_recipe
+        type: text
+        prompt: Which action packs the NuGet packages? (empty to use dotnet pack)
+        description: >-
+          A composite action as a local ./ path or owner/repository[/folder]@ref. build.yml invokes it with version and output-directory. Leave this empty to run dotnet pack --configuration Release -p:ContinuousIntegrationBuild=true on each projected .csproj.
+        default: ""
+        validate:
+          regex: *action-reference
+      - id: nuget_dotnet_version
+        type: text
+        prompt: Which .NET SDK version packs, smoke tests and publishes the NuGet packages? (empty to follow global.json or the template version)
+        description: >-
+          Use a .NET SDK version selector such as 10.0.x or 8.0.x. Leave this empty to read global.json when present or fall back to the template's pinned .NET SDK version. Setting a selector that conflicts with a committed global.json fails setup before build or smoke.
+        default: ""
+        validate:
+          regex: '^(?:[1-9][0-9]*\.(?:0|[1-9][0-9]*|x)(?:\.(?:0|[1-9][0-9]*|x|[0-9]+xx))?(?:-(?:preview|rc|alpha|beta)\.[0-9]+(?:\.[0-9]+)*)?)?$'
+      - id: nuget_smoke_tfm
+        type: text
+        prompt: Which TargetFramework should the NuGet smoke consumer project target? (empty to infer automatically)
+        description: >-
+          For example net8.0 or net10.0. Leave this empty to infer the highest compatible modern TargetFramework from the staged packages and installed .NET SDK.
+        default: ""
+        validate:
+          regex: '^(?:net[1-9][0-9]*\.[0-9]+(?:-[a-z0-9.]+)?|netcoreapp[1-9][0-9]*\.[0-9]+|netstandard[1-9][0-9]*\.[0-9]+)?$'
+      - id: nuget_smoke_recipe
+        type: text
+        prompt: Which action runs additional smoke tests on the staged NuGet packages? (empty for none)
+        description: >-
+          An optional composite action as a local ./ path or owner/repository[/folder]@ref. smoke.yml calls it after isolated restore and build with version and files-directory.
+        default: ""
+        validate:
+          regex: *action-reference
+      - id: nuget_from_release
+        type: confirm
+        prompt: Do the NuGet packages download files from the GitHub Release when they build or install?
+        description: >-
+          If they do, smoke.yml sets INTENTIONAL_RELEASE_FILES to the staged GitHub Release directory and the packages are published only once the GitHub Release is public.
+        default: false
+        when: "'github-release' in targets"
+      - id: nuget_target
+        computed: >-
+          {"name": "nuget", "kind": "nuget", "release_unit": nuget_unit, "follows": ["github-release"] if nuget_from_release and 'github-release' in targets else [], "consumer_path": {"registry": "https://api.nuget.org/v3/index.json", "packages": nuget_packages}}
 
   - group: homebrew
     when: "'homebrew' in targets"
@@ -756,10 +978,10 @@ interview:
   # The plan's publish targets, in chain order.
   - id: plan_target_settings
     computed: >-
-      {"github-release": github_release_target, "crates-io": crates_io_target, "homebrew": homebrew_target, "github-action-major-tag": github_action_target, "ghcr": ghcr_target, "devcontainer-feature": devcontainer_feature_target, "linux-packages": linux_packages_target}
+      {"github-release": github_release_target, "crates-io": crates_io_target, "pypi": pypi_target, "nuget": nuget_target, "homebrew": homebrew_target, "github-action-major-tag": github_action_target, "ghcr": ghcr_target, "devcontainer-feature": devcontainer_feature_target, "linux-packages": linux_packages_target}
   - id: plan_targets
     computed: >-
-      (['github-release', 'crates-io'] | select('in', targets) | list) + (npm_target_names if 'npm' in targets else []) + (['homebrew', 'github-action-major-tag', 'ghcr', 'devcontainer-feature', 'linux-packages'] | select('in', targets) | list)
+      (['github-release', 'crates-io'] | select('in', targets) | list) + (npm_target_names if 'npm' in targets else []) + (['pypi', 'nuget', 'homebrew', 'github-action-major-tag', 'ghcr', 'devcontainer-feature', 'linux-packages'] | select('in', targets) | list)
 
   # Whether build.yml packs the npm packages before the builds of the targets
   # that follow npm, and hands those builds the tarballs.
@@ -953,11 +1175,11 @@ interview:
       regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
   - flow: stop
-    label: The release chain allows at most 38 release hooks with a deploy target. The deploy workflow uses one of GitHub's 50 reusable workflow slots.
-    when: has_deploy and hooks | length > 38
+    label: The release chain allows at most 36 release hooks with a deploy target. The deploy workflow uses one of GitHub's 50 reusable workflow slots.
+    when: has_deploy and hooks | length > 36
   - flow: stop
-    label: The release chain allows at most 39 release hooks without a deploy target. Build, smoke, eight publishers and announcement reserve eleven of GitHub's 50 reusable workflow slots.
-    when: hooks | length > 39
+    label: The release chain allows at most 37 release hooks without a deploy target. Build, smoke, ten publishers and announcement reserve thirteen of GitHub's 50 reusable workflow slots.
+    when: hooks | length > 37
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
   - id: hook_workflows
@@ -1083,6 +1305,10 @@ interview:
     label: crates.io trusted publishing refuses environment names containing ', ", `, ,, ; or \. Start the interview again and choose an environment name without those characters.
     when: >-
       approval and approval_path == 'github-environment' and not has_deploy and 'crates-io' in targets and ("'" in approval_environment or '"' in approval_environment or '`' in approval_environment or ',' in approval_environment or ';' in approval_environment or '\\' in approval_environment)
+  - flow: stop
+    label: PyPI trusted publishing refuses environment names containing ', ", `, ,, ; or \. Start the interview again and choose an environment name without those characters.
+    when: >-
+      approval and approval_path == 'github-environment' and not has_deploy and 'pypi' in targets and ("'" in approval_environment or '"' in approval_environment or '`' in approval_environment or ',' in approval_environment or ';' in approval_environment or '\\' in approval_environment)
 
 messages:
   after-apply: |-
@@ -1106,7 +1332,7 @@ messages:
     {%- if has_infra_gate %}
     - Coordinate every CI and attended local infrastructure apply for {{ infra_path }} with .github/actions/intentional-release/infra/begin-apply.sh, check-in-flight.sh, record-applied.sh (--mode=applied, --mode=zero-diff, --mode=release-lease, or --mode=mark-failed), and resume-stalled.sh <environment>.{% if infra_workflow %} After a release ends or is abandoned, end.sh and abandon.yml automatically dispatch {{ infra_workflow }} on the default branch when {{ infra_path }} differs from any environment's refs/intentional-release/infra/<environment>.{% endif %}
     {%- endif %}
-    - If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.{% if is_cloudflare_deploy %} Renovate must also ignore .github/intentional/wrangler/ so the template can update Wrangler and its parsers together.{% endif %}{% if 'linux-packages' in targets %} Renovate must also leave .github/actions/intentional-release/linux-packages/ alone, so the package tests keep running on the current Arch Linux, Debian and Fedora.{% endif %}{% if is_cloudflare_deploy or 'linux-packages' in targets %} Extending .github/intentional/renovate does this automatically.{% endif %}
+    - If you use Renovate, extend .github/intentional/renovate, as https://intentional.foo/docs/release/adopt/#renovate describes, so Renovate leaves alone what the template updates.{% if 'npm' in targets or is_cloudflare_deploy %} It keeps Renovate off the Node.js version in the generated workflows.{% endif %}{% if is_cloudflare_deploy %} It makes Renovate ignore .github/intentional/wrangler/, so the template can update Wrangler and its parsers together.{% endif %}{% if 'linux-packages' in targets %} It keeps Renovate off .github/actions/intentional-release/linux-packages/, so the package tests keep running on the current Arch Linux, Debian and Fedora.{% endif %}
     {%- if 'github-release' in targets %}
     - Add the action {{ github_release_recipe }}, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. build.yml runs it for each of {{ github_release_builds | map('split', ' ') | map('first') | join(', ') }}.
     {%- if github_release_rehearse %}
@@ -1150,7 +1376,7 @@ messages:
     - Have {{ devcontainer_feature_build_recipe }} and {{ devcontainer_feature_smoke_recipe }} take the input npm-directory, the folder with this release's packed npm tarballs and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity. Pin the packages by those digests in the Feature. In the smoke test, install them from that folder, for example through a local registry, because npm does not have them yet. The folder holds only packages of the units this release carries. Use npm for the rest. npm-directory is empty when the release carries no npm packages.
     {%- endif %}
     {%- endif %}
-    - .github/actions/intentional/action.yml records the Intentional CLI this chain runs, {{ intentional.version }} at first. This template runs releases in the compatibility line {{ intentional.line }} from {{ intentional.minimum }}; when the file records an older release or another line, move it to such a release in the same pull request as this template, as https://intentional.foo/docs/release/adopt/#the-intentional-cli describes. To let Renovate move it within the line, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. Dependabot is not supported yet; with Dependabot, move the recorded release by hand, as that page describes.
+    - .github/actions/intentional/action.yml records the Intentional CLI this chain runs, {{ intentional.version }} at first. This template runs releases in the compatibility line {{ intentional.line }} from {{ intentional.minimum }}; when the file records an older release or another line, move it to such a release in the same pull request as this template, as https://intentional.foo/docs/release/adopt/#the-intentional-cli describes. To let Renovate move it within the line, add "local>OWNER/REPO//.github/intentional/renovate", with this repository's owner and name, to extends in your Renovate configuration. Dependabot is not supported; with Dependabot, move the recorded release by hand, as that page describes.
     - If your organization or repository allows only selected actions, allow {{ intentional.repository }}@*, whose Action at the recorded commit installs Intentional in every workflow of this chain. An entry for one commit would block each new pin your dependency bot proposes.
     {%- if requires_pull_requests %}
     - In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request. In an organization, the organization's setting of the same name, under its settings, Actions, General, must allow it first: while the organization turns it off, the repository cannot turn it on, and version.yml cannot open the release pull request.
@@ -1159,7 +1385,7 @@ messages:
     - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
     {%- endif %}
     {%- if approval and approval_path == 'github-environment' %}
-    - Before merging or enabling release workflows, create the GitHub environment {{ effective_approval_environment }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ effective_approval_environment }} is missing or lacks required reviewers.{% if 'npm' in targets or 'crates-io' in targets %} The registry publishing jobs also enter {{ effective_approval_environment }} so npm and crates.io can enforce the environment claim on the OIDC token; because GitHub enforces required reviewers per job, reviewers also approve those waiting publish jobs after the initial approval.{% endif %}
+    - Before merging or enabling release workflows, create the GitHub environment {{ effective_approval_environment }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ effective_approval_environment }} is missing or lacks required reviewers.{% if 'npm' in targets or 'crates-io' in targets or 'pypi' in targets or 'nuget' in targets %} The registry publishing jobs also enter {{ effective_approval_environment }} so the registries can enforce the environment claim on the OIDC token; because GitHub enforces required reviewers per job, reviewers also approve those waiting publish jobs after the initial approval.{% endif %}
     {%- endif %}
     {%- if approval and approval_path == 'service' %}
     - Install the Intentional Release GitHub App on this repository (its owner account ID must be in the approval service's configured allowlist). The App holds Actions write, Checks write and Metadata read, and dispatches promote.yml or abandon.yml from the Intentional Release check run on each tagged commit.
@@ -1190,6 +1416,32 @@ messages:
     - If you publish an npm launcher, list its platform packages at the exact release version in optionalDependencies. Set one os and one cpu in each platform package, and provide a smoke runner for each platform you want to test. The chain installs the launcher through a local registry with npm and pnpm.
     {%- if npm_from_release %}
     - Have each npm installer honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged files. smoke.yml sets it before installing the packed package. Resolve a relative path from the directory where npm was invoked (npm exposes it as INIT_CWD), not the package directory. When it is unset, the installer uses its normal download path.
+    {%- endif %}
+    {%- endif %}
+    {%- if 'pypi' in targets %}
+    - On {{ 'TestPyPI (https://test.pypi.org)' if pypi_registry == 'testpypi' else 'PyPI (https://pypi.org)' }}, add a Trusted Publisher for this repository with workflow filename publish-pypi.yml{% if approval and approval_path == 'github-environment' %} and environment {{ effective_approval_environment }}{% else %} (leave the environment blank){% endif %} to each package: {{ pypi_packages | join(', ') }}. PyPI and pypa/gh-action-pypi-publish document reusable-workflow Trusted Publishing as unsupported; Intentional Release relies on Warehouse's job_workflow_ref check with attestations disabled and treats live acceptance as a pilot assumption. Keep any previous PyPI publishing workflow available for rollback, prevent it from uploading the pilot version, and confirm that Upload the staged distributions with Trusted Publishing ran and succeeded before retiring the old workflow. For a single brand-new project, register a Pending Trusted Publisher; for multiple brand-new projects in one target, either publish them sequentially first or pre-create the additional projects before attaching Project Trusted Publishers.
+    {%- if pypi_build_recipe %}
+    - Provide {{ pypi_build_recipe }} with inputs target, version, pep440-version, and output-directory. build.yml runs it for each configured leg in pypi_builds and validates the emitted wheels and sdists with twine check --strict.
+    {%- endif %}
+    {%- if pypi_smoke_recipe %}
+    - Provide {{ pypi_smoke_recipe }} with inputs version, pep440-version, venv-directory, and files-directory to run additional smoke checks inside the isolated virtual environment.
+    {%- endif %}
+    {%- if pypi_from_release %}
+    - Have your Python build or smoke checks honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged GitHub Release files, during smoke testing.
+    {%- endif %}
+    {%- endif %}
+    {%- if 'nuget' in targets %}
+    - On NuGet.org, add a Trusted Publishing policy for this repository with workflow filename publish-nuget.yml{% if approval and approval_path == 'github-environment' %} and environment {{ effective_approval_environment }}{% else %} (leave the environment blank){% endif %}, selecting the package owner and the required push scopes and package IDs for: {{ nuget_packages | join(', ') }}. NuGet.org verifies job_workflow_ref, so the workflow filename is publish-nuget.yml on every approval path (not release.yml or promote.yml). Complete the first successful token exchange within 7 days so NuGet.org permanently enables the policy (if unused for 7 days, renew it on NuGet.org and re-run failed jobs).
+    - Set the GitHub Actions variable NUGET_USER{% if approval and approval_path == 'github-environment' %} on the {{ effective_approval_environment }} environment (or repository){% else %} on the repository{% endif %} to the NuGet.org profile username of the policy creator (not an organization name or email).
+    - For .NET projects shipping symbol packages, keep <IncludeSymbols>true</IncludeSymbols> and <SymbolPackageFormat>snupkg</SymbolPackageFormat> in the project file, and commit global.json (or set nuget_dotnet_version) to pin the .NET SDK.
+    {%- if nuget_build_recipe %}
+    - Provide {{ nuget_build_recipe }} with inputs version and output-directory to pack the declared NuGet packages.
+    {%- endif %}
+    {%- if nuget_smoke_recipe %}
+    - Provide {{ nuget_smoke_recipe }} with inputs version and files-directory to run additional smoke checks after isolated restore and build.
+    {%- endif %}
+    {%- if nuget_from_release %}
+    - Have your .NET smoke checks honour INTENTIONAL_RELEASE_FILES, the directory holding this release's staged GitHub Release files, during smoke testing.
     {%- endif %}
     {%- endif %}
     {%- if 'homebrew' in targets %}
