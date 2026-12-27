@@ -22,7 +22,7 @@
       "matchPackageNames": ["actions/node-versions"],
       "matchFileNames": [
 {%- for workflow in node_workflows %}
-        {{ (".github/workflows/" ~ workflow) | tojson }}{% if not loop.last %},{% endif %}
+        {{ ("/^\\.github/workflows/" ~ workflow | replace(".", "\\.") ~ "$/") | tojson }}{% if not loop.last %},{% endif %}
 {%- endfor %}
       ],
       "enabled": false

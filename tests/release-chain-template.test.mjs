@@ -1668,7 +1668,27 @@ describe("Worker interview", () => {
       if (!expected.length) continue;
       const { description, matchFileNames, ...rule } = rules[0];
       assert.ok(description, name);
-      assert.deepEqual([...matchFileNames].sort(), settingNode, name);
+      // Renovate matches a glob whatever its case. A regular expression keeps
+      // the rule off a Build.yml beside the generated build.yml.
+      const patterns = matchFileNames.map((pattern) => {
+        assert.match(pattern, /^\/\^.*\$\/$/, name);
+        return new RegExp(pattern.slice(1, -1));
+      });
+      const matched = (paths) =>
+        paths.filter((path) => patterns.some((each) => each.test(path))).sort();
+      assert.deepEqual(matched(filesIn(run.target)), settingNode, name);
+      assert.equal(patterns.length, settingNode.length, name);
+      assert.deepEqual(
+        matched([
+          `${folder}Build.yml`,
+          `${folder}build-yml`,
+          `${folder}my-build.yml`,
+          `${folder}build.yml.bak`,
+          `docs/${folder}build.yml`,
+        ]),
+        [],
+        name,
+      );
       assert.deepEqual(
         rule,
         {
