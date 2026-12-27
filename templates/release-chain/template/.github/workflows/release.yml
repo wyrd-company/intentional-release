@@ -267,17 +267,23 @@ jobs:
                 throw new Error(`Could not parse staged JSON: ${error.message}`);
               }
             }
-            const MAX_REQUEST_BYTES = 60_000;
+            const MAX_REQUEST_BYTES = 65_536;
             const body = { release, plan, commit, staged };
             const draftReleaseUrl = (process.env.DRAFT_RELEASE_URL ?? "").trim();
-            if (draftReleaseUrl) {
+            if (
+              draftReleaseUrl &&
+              Buffer.byteLength(
+                JSON.stringify({ ...body, draft_release_url: draftReleaseUrl }),
+                "utf8",
+              ) <= MAX_REQUEST_BYTES
+            ) {
               body.draft_release_url = draftReleaseUrl;
             }
             const rawNotes = (process.env.RELEASE_NOTES ?? "").trim();
             if (rawNotes) {
               const baseBytes = Buffer.byteLength(JSON.stringify(body), "utf8");
-              const available = Math.min(16_384, MAX_REQUEST_BYTES - baseBytes - 64);
-              if (available > 64) {
+              const available = Math.min(16_384, MAX_REQUEST_BYTES - baseBytes - 20);
+              if (available > 0) {
                 let notes = rawNotes.slice(0, available);
                 while (
                   notes.length > 0 &&
@@ -288,8 +294,15 @@ jobs:
                 ) {
                   notes = notes.slice(0, Math.floor(notes.length * 0.8));
                 }
-                if (notes.trim()) {
-                  body.release_notes = notes.trim();
+                const trimmedNotes = notes.trim();
+                if (
+                  trimmedNotes &&
+                  Buffer.byteLength(
+                    JSON.stringify({ ...body, release_notes: trimmedNotes }),
+                    "utf8",
+                  ) <= MAX_REQUEST_BYTES
+                ) {
+                  body.release_notes = trimmedNotes;
                 }
               }
             }

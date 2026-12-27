@@ -1959,7 +1959,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
     "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
-    "ca4db75e62cb86819dd5470bc1a6d1faab0bd0ed050af70ea6edab1f47920cea",
+    "31582e65697780b1b037fe067bfb638c14bb1a9fd3671932b112627514851c22",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
     "767a1e3b8d67cc843c6bd75089734ee96e6c1875d8398e7c700722edc4efe143",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
