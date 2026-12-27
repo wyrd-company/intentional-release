@@ -1965,7 +1965,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/{% if 'npm' in targets %}npm-packages.mjs{% endif %}":
     "230ea5ef3bf42b88ad76c663a5103b73a055f767c52ac3b827b83eecf2dd8048",
   "template/.github/actions/intentional-release/{% if has_deploy and infra_gate %}infra{% endif %}/begin-apply.sh":
-    "7920dd5979cf18e89f98fb14ed5abe4c55beadde6651b523da4fefdb762c5256",
+    "6416fae55c50ea86a61c876bb4c7f044fdb5c93a50ea44efe4fe6944853bc648",
   "template/.github/actions/intentional-release/{% if has_deploy and infra_gate %}infra{% endif %}/check-applied.sh":
     "8fb9d01b792c4c673ee1ba9b694c813066958682e954ff95c80377e0e0ba59d0",
   "template/.github/actions/intentional-release/{% if has_deploy and infra_gate %}infra{% endif %}/check-in-flight.sh":

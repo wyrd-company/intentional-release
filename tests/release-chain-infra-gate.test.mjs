@@ -731,6 +731,7 @@ echo '{"html_url":"https://github.com/owner/repo/actions/runs/99"}'
       ),
     );
     const lease3 = parseOutputs(out)["lease-oid"];
+    assert.notEqual(lease3, lease2);
     writeFileSync(out, "");
     pass(
       run(

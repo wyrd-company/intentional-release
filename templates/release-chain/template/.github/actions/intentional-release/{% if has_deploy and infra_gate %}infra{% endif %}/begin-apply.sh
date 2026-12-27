@@ -90,9 +90,10 @@ if [[ -n "${GITHUB_REPOSITORY:-}" && -n "${GITHUB_RUN_ID:-}" ]]; then
 fi
 started_by="${GITHUB_ACTOR:-${USER:-operator}}"
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+lease_nonce="$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"
 
-body="$(printf 'commit: %s\ninfra_path: %s\ntree: %s\nrun_id: %s\nrun_url: %s\nstarted_at: %s\nstarted_by: %s\nstate: applying' \
-  "$commit" "$infra_path" "$tree" "$run_id" "$run_url" "$started_at" "$started_by")"
+body="$(printf 'commit: %s\ninfra_path: %s\ntree: %s\nrun_id: %s\nrun_url: %s\nstarted_at: %s\nstarted_by: %s\nnonce: %s\nstate: applying' \
+  "$commit" "$infra_path" "$tree" "$run_id" "$run_url" "$started_at" "$started_by" "$lease_nonce")"
 lease_oid="$(infra_create_record_commit "Begin infrastructure apply for $env_name at $commit" "$body")"
 
 if ! output="$(infra_git_remote push --force-with-lease="$lease_ref:$expected_lease" origin "$lease_oid:$lease_ref" 2>&1)"; then
