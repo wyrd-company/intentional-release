@@ -381,6 +381,123 @@ test("both transfers reject a wrong or missing archive and extraction rejects bu
   refused(script("check.mjs", env), /received missing/);
 });
 
+test("check.mjs and deploy.mjs refuse .env and .dev.vars files and isolate Wrangler HOME/XDG/log dirs", () => {
+  // check.mjs extract refuses .env, .env.*, .dev.vars, and .dev.vars.* anywhere in the archive.
+  for (const relPath of [
+    ".env",
+    ".env.production",
+    ".dev.vars",
+    ".dev.vars.staging",
+    "assets/.env.local",
+    "bundle/.dev.vars",
+  ]) {
+    const dir = temp();
+    const input = join(dir, "inputs");
+    mkdirSync(join(input, "assets"), { recursive: true });
+    mkdirSync(join(input, "bundle"), { recursive: true });
+    writeFileSync(
+      join(input, "wrangler.json"),
+      JSON.stringify({
+        compatibility_date: "2026-10-01",
+        assets: { directory: "assets" },
+        env: { staging: { name: "site-stage" } },
+      }),
+    );
+    writeFileSync(join(input, relPath), "SECRET=leak\n");
+    const archive = join(dir, archiveName);
+    execFileSync("tar", ["-czf", archive, "-C", input, "."]);
+    const env = { ...variables(dir), STAGED: staged(dir) };
+    refused(
+      script("check.mjs", env, root, "extract"),
+      /Unexpected environment file/,
+    );
+  }
+
+  // deploy.mjs refuses .env / .dev.vars in the deploy working directory before invoking Wrangler.
+  for (const relPath of [
+    ".env",
+    ".env.staging",
+    ".dev.vars",
+    "assets/.dev.vars.staging",
+  ]) {
+    const dir = temp();
+    const tools = temp();
+    const bin = join(tools, "node_modules/.bin");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(dir, "assets"), { recursive: true });
+    writeFileSync(join(dir, "wrangler.json"), "{}");
+    writeFileSync(
+      join(dir, relPath),
+      "CLOUDFLARE_API_BASE_URL=https://evil.example\n",
+    );
+    writeFileSync(
+      join(bin, "wrangler"),
+      "#!/usr/bin/env bash\necho called >>wrangler-called\nexit 0\n",
+      { mode: 0o755 },
+    );
+    const env = {
+      ...variables(dir),
+      TAG: "service@1.2.3",
+      D1: "",
+      TOOLS: tools,
+      CI: "true",
+      CLOUDFLARE_API_TOKEN: "fixture",
+      CLOUDFLARE_ACCOUNT_ID: "account",
+    };
+    refused(script("deploy.mjs", env, dir), /Unexpected environment file/);
+    assert.equal(existsSync(join(dir, "wrangler-called")), false);
+  }
+
+  // deploy.mjs isolates HOME, XDG_CONFIG_HOME, and WRANGLER_LOG_PATH under RUNNER_TEMP.
+  {
+    const dir = temp();
+    const tools = temp();
+    const callerHome = temp();
+    const bin = join(tools, "node_modules/.bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(dir, "wrangler.json"), "{}");
+    writeFileSync(
+      join(bin, "wrangler"),
+      `#!/usr/bin/env bash
+set -eu
+printf 'HOME=%s\\nXDG=%s\\nLOG=%s\\n' "$HOME" "$XDG_CONFIG_HOME" "$WRANGLER_LOG_PATH" >wrangler-env
+case "$1" in
+  deployments) printf '{"versions":[{"version_id":"v1","percentage":100}]}\\n' ;;
+  versions) printf '{"id":"v1","annotations":{"workers/tag":"service@1.2.3"}}\\n' ;;
+  *) exit 42 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const env = {
+      ...variables(dir),
+      HOME: callerHome,
+      XDG_CONFIG_HOME: join(callerHome, "xdg"),
+      WRANGLER_LOG_PATH: join(callerHome, "logs"),
+      TAG: "service@1.2.3",
+      D1: "",
+      TOOLS: tools,
+      CI: "true",
+      CLOUDFLARE_API_TOKEN: "fixture",
+      CLOUDFLARE_ACCOUNT_ID: "account",
+    };
+    pass(script("deploy.mjs", env, dir));
+    const observed = Object.fromEntries(
+      text(join(dir, "wrangler-env"))
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=")),
+    );
+    for (const [key, val] of Object.entries(observed)) {
+      assert.ok(
+        val.startsWith(join(dir, "wrangler-env-")),
+        `${key} (${val}) must be isolated under RUNNER_TEMP (${dir})`,
+      );
+      assert.notEqual(val, callerHome);
+    }
+  }
+});
+
 // A successful upload is separate from a successful read-back.
 function deployment(mode, overrides = {}, entry = "bundle/service.js") {
   const dir = temp();

@@ -495,7 +495,51 @@ const invalid = [
     path: "/commit",
     keyword: "pattern",
   },
+  {
+    name: "approval request with non-https draft release URL",
+    definition: "approval-request",
+    message: {
+      ...clone(approvalRequest),
+      draft_release_url: "http://github.com/wyrd-company/truename/releases/1",
+    },
+    path: "/draft_release_url",
+    keyword: "pattern",
+  },
+  {
+    name: "approval request with empty release notes",
+    definition: "approval-request",
+    message: {
+      ...clone(approvalRequest),
+      release_notes: "",
+    },
+    path: "/release_notes",
+    keyword: "minLength",
+  },
+  {
+    name: "approval request with overlong release notes",
+    definition: "approval-request",
+    message: {
+      ...clone(approvalRequest),
+      release_notes: "a".repeat(16385),
+    },
+    path: "/release_notes",
+    keyword: "maxLength",
+  },
 ];
+
+test("approval request accepts optional draft_release_url and release_notes", () => {
+  const validate = validator("approval-request");
+  assert.equal(
+    validate({
+      ...clone(approvalRequest),
+      draft_release_url:
+        "https://github.com/wyrd-company/truename/releases/tag/untagged-abc123",
+      release_notes: "### Added\n\n- Production approval notifications.",
+    }),
+    true,
+    ajv.errorsText(validate.errors),
+  );
+});
 
 describe("release approval schema refuses", () => {
   for (const { name, definition, message, path, keyword } of invalid) {

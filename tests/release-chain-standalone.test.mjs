@@ -492,6 +492,8 @@ jobs:
     assert.deepEqual(Object.keys(build.on.workflow_call.outputs), [
       "commit",
       "staged",
+      "draft-url",
+      "release-notes",
     ]);
     assert.equal(
       build.on.workflow_call.outputs.staged.value,
@@ -571,10 +573,8 @@ jobs:
   });
 
   test("selects the smoke files from the targets of the release being tested", () => {
-    // The GitHub Release and the formula carry different release units, and
-    // the formula downloads from the GitHub Release.
     const rendered = renderStandalone(["github-release", "homebrew"], {
-      homebrew_unit: "intentional-docs",
+      homebrew_unit: "intentional",
       homebrew_from_release: true,
     });
     const smoke = workflowOf(rendered, "smoke.yml");
@@ -604,12 +604,10 @@ jobs:
           .map((line) => line.split("=")),
       );
     };
-    // A release of the formula's unit alone stages the formula, and the
-    // formula installs archives an earlier release published.
     assert.deepEqual(selected(["homebrew"]), {
       target: "homebrew",
       kind: "homebrew",
-      version: "0.4.0",
+      version: "1.2.0",
       files: '["intentional.rb"]',
       archives: "false",
     });
@@ -666,8 +664,9 @@ describe("the standalone Homebrew publisher", () => {
     ok("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: tap });
     mkdirSync(join(work, "homebrew-formula"));
     writeFileSync(join(work, "homebrew-formula", "app.rb"), formula);
+    const rendered = renderStandalone(offered);
     const script = workflowOf(
-      renderStandalone(offered),
+      rendered,
       "publish-homebrew.yml",
     ).jobs.publish.steps.find(
       (step) => step.name === "Commit and push the staged formula",
@@ -678,6 +677,7 @@ describe("the standalone Homebrew publisher", () => {
         env: {
           FORMULA: "Formula/app.rb",
           GITHUB_REPOSITORY: "example/app",
+          GITHUB_WORKSPACE: rendered.target,
           RELEASE: "app@1.0.0",
           RUNNER_TEMP: work,
           TAP_RETRY_SECONDS: "0",
@@ -968,6 +968,12 @@ describe("the check of the draft against the build's files", () => {
       [
         "#!/usr/bin/env bash",
         'last="${*: -1}"',
+        'if [[ "$*" == *"--method DELETE"* && "$last" == */releases/assets/* ]]; then',
+        '  id="${last##*/}"',
+        '  jq --argjson id "$id" "map(select(.id != \\$id))" "$GH_FOLDER/assets.json" >"$GH_FOLDER/assets.json.new"',
+        '  mv "$GH_FOLDER/assets.json.new" "$GH_FOLDER/assets.json"',
+        "  exit 0",
+        "fi",
         'case "$last" in',
         '  */releases\\?per_page=100) cat "$GH_FOLDER/releases.json" ;;',
         '  */assets\\?per_page=100) cat "$GH_FOLDER/assets.json" ;;',
@@ -1052,6 +1058,84 @@ describe("the check of the draft against the build's files", () => {
     );
     assert.equal(two.status, 1);
     assert.match(two.stdout, /exactly one draft/);
+  });
+
+  test("deletes internal GHCR and Dev Container Feature descriptors before publishing and refuses unexpected ones", () => {
+    const ghcrDesc =
+      '{"image":"ghcr.io/example/app","candidate_tag":"candidate-abc","digest":"sha256:00"}';
+    const featureDesc =
+      '{"feature":"ghcr.io/example/feat","collection":"ghcr.io/example","candidate_tag":"candidate-abc","digest":"sha256:11","collection_digest":"sha256:22"}';
+    const folder = ghFolder(draft, {
+      ...built,
+      "intentional-release-ghcr-image.json": ghcrDesc,
+      "intentional-release-devcontainer-feature.json": featureDesc,
+    });
+    const staged = {
+      targets: {
+        "github-release": {
+          files: Object.entries(built).map(([name, text]) => ({
+            name,
+            sha256: sha256(text),
+          })),
+        },
+        ghcr: {
+          files: [
+            {
+              name: "intentional-release-ghcr-image.json",
+              sha256: sha256(ghcrDesc),
+            },
+          ],
+        },
+        "devcontainer-feature": {
+          files: [
+            {
+              name: "intentional-release-devcontainer-feature.json",
+              sha256: sha256(featureDesc),
+            },
+          ],
+        },
+      },
+    };
+    const runCheck = (dir, stagedData) =>
+      run("bash", [script("staged/check-draft.sh"), "app@1.0.0"], {
+        env: {
+          GH_FOLDER: dir,
+          PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+          GITHUB_REPOSITORY: "example/app",
+          STAGED: JSON.stringify(stagedData),
+        },
+      });
+
+    const first = runCheck(folder, staged);
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.deepEqual(
+      JSON.parse(readFileSync(join(folder, "assets.json"), "utf8")).map(
+        ({ name }) => name,
+      ),
+      ["app.tar.gz", "SHA256SUMS"],
+    );
+
+    // A retry after internal descriptors are already deleted still passes.
+    const retry = runCheck(folder, staged);
+    assert.equal(retry.status, 0, retry.stdout + retry.stderr);
+
+    // An unexpected file staged under ghcr is not deleted and fails the exact check.
+    const badFolder = ghFolder(draft, {
+      ...built,
+      "unexpected-descriptor.json": "bad",
+    });
+    const bad = runCheck(badFolder, {
+      targets: {
+        ...staged.targets,
+        ghcr: {
+          files: [
+            { name: "unexpected-descriptor.json", sha256: sha256("bad") },
+          ],
+        },
+      },
+    });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stdout, /holds unexpected-descriptor\.json/);
   });
 });
 
@@ -1236,6 +1320,48 @@ describe("publishing a GitHub Release without the github-release target", () => 
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.deepEqual(release.read().edit, edit(true));
+  });
+
+  test("deletes internal GHCR and Dev Container Feature descriptors even when KEEP_STAGED_FILES is true", () => {
+    const release = ghRelease({
+      isDraft: true,
+      assets: [
+        { name: "app-1.0.0.tgz" },
+        { name: "intentional-release-ghcr-image.json" },
+        { name: "intentional-release-devcontainer-feature.json" },
+        { name: "from-a-hook.txt" },
+      ],
+    });
+    const result = release.publish({
+      env: {
+        KEEP_STAGED_FILES: "true",
+        STAGED: JSON.stringify({
+          targets: {
+            npm: {
+              files: [{ name: "app-1.0.0.tgz", sha256: sha256("npm tarball") }],
+            },
+            ghcr: {
+              files: [
+                { name: "intentional-release-ghcr-image.json", sha256: "a" },
+              ],
+            },
+            "devcontainer-feature": {
+              files: [
+                {
+                  name: "intentional-release-devcontainer-feature.json",
+                  sha256: "b",
+                },
+              ],
+            },
+          },
+        }),
+      },
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(release.read().assets, [
+      { name: "app-1.0.0.tgz" },
+      { name: "from-a-hook.txt" },
+    ]);
   });
 
   test("leaves the draft when a deletion fails, and a re-run finishes and then has nothing to do", () => {

@@ -327,12 +327,14 @@ jobs:
       contents: read
     steps:
 {{ smoke_files("crates-io") }}
-      - uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
+      - id: rust-toolchain
+        name: Set up Cargo
+        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
         with:
-          toolchain: {{ cargo_version | tojson }}
+          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}
       - name: Build and test the packages from their extracted crates
-        env:
-          CARGO_VERSION: {{ cargo_version | tojson }}{% raw %}
+        env:{% raw %}
+          CARGO_VERSION: ${{ steps.rust-toolchain.outputs.name }}
           VERSION: ${{ needs.download.outputs.version }}{% endraw %}
         run: bash .github/actions/intentional-release/download/smoke-crates.sh
 {%- endif %}

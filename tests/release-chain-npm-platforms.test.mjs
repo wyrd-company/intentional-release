@@ -616,6 +616,42 @@ test("smoke test takes a package that asks for provenance, which only the publis
   );
 });
 
+test("check-npm.mjs refuses a packed tarball with an unexpected publishConfig.registry", () => {
+  const badStage = mkdtempSync(join(scratch, "bad-publish-config-"));
+  cpSync(prepared, badStage, { recursive: true });
+  editPackage(join(badStage, "npm"), "launcher", (manifest) => {
+    manifest.publishConfig = { registry: "https://evil.example/npm" };
+  });
+  const result = run("bash", ["-euo", "pipefail", "-c", packCheck.run], {
+    STAGED: badStage,
+    NPM_BUILDS_TARGET: packCheck.env.NPM_BUILDS_TARGET,
+  });
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stdout + result.stderr,
+    /publishConfig\.registry .* does not match https:\/\/registry\.npmjs\.org/,
+  );
+});
+
+test("check-npm.mjs refuses a packed tarball with publishConfig.tag", () => {
+  for (const tag of ["latest", "beta"]) {
+    const badStage = mkdtempSync(join(scratch, "bad-publish-tag-"));
+    cpSync(prepared, badStage, { recursive: true });
+    editPackage(join(badStage, "npm"), "launcher", (manifest) => {
+      manifest.publishConfig = { tag };
+    });
+    const result = run("bash", ["-euo", "pipefail", "-c", packCheck.run], {
+      STAGED: badStage,
+      NPM_BUILDS_TARGET: packCheck.env.NPM_BUILDS_TARGET,
+    });
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stdout + result.stderr,
+      /publishConfig\.tag .* is not allowed/,
+    );
+  }
+});
+
 const stagedManifest = () =>
   JSON.stringify({
     targets: Object.fromEntries(
@@ -634,6 +670,12 @@ const npmFixtureCall = (step, registry, more) =>
       npmConfig,
       `${registry.npm.replace(/^http:/, "")}/:_authToken=fixture\n`,
     );
+    const resolvedStepEnv = Object.fromEntries(
+      Object.entries(step.env ?? {}).map(([k, v]) => [
+        k,
+        typeof v === "string" ? v.replaceAll("${{ runner.temp }}", runner) : v,
+      ]),
+    );
     execFile(
       "bash",
       ["-euo", "pipefail", "-c", step.run],
@@ -641,10 +683,11 @@ const npmFixtureCall = (step, registry, more) =>
         cwd: repository,
         env: {
           ...env,
-          ...step.env,
+          ...resolvedStepEnv,
           TARGET: "npm",
           VERSION: version,
           STAGED: stagedManifest(),
+          NPM_CONFIG_USERCONFIG: npmConfig,
           npm_config_userconfig: npmConfig,
           WAIT_SECONDS: "12",
           POLL_SECONDS: "1",

@@ -12,7 +12,7 @@ The terms an agent most often gets wrong here. Every term only Intentional Relea
 - [Step](docs/terms/step.yml): one unit of a release's work that one workflow performs. A [release hook](docs/terms/release-hook.yml) is a step that runs a workflow of the repository's own.
 - [Gate](docs/terms/gate.yml): a condition a release waits on before its next steps start, such as passing smoke tests or receiving human approval.
 - [Release check](docs/terms/release-check.yml): the `Intentional Release` GitHub check run on a tagged commit, used on the service-approval path for Approve production, Retry and Abandon actions.
-- [Release authority](docs/terms/release-authority.yml): an optional GitHub App an owner sets up outside the interview to push version commits and tags in place of `GITHUB_TOKEN`. It is not the [Intentional Release GitHub App](docs/terms/intentional-github-app.yml), which connects a repository on the service-approval path to the approval service.
+- [Release authority](docs/terms/release-authority.yml): a dedicated GitHub App identity for pushing version commits and tags in place of `GITHUB_TOKEN`, distinct from the [Intentional Release GitHub App](docs/terms/intentional-github-app.yml) (which connects a repository on the service-approval path to the approval service). The standalone chain uses `GITHUB_TOKEN`.
 
 ## Orient
 

@@ -66,6 +66,8 @@ export interface ApprovalRequest {
   plan: Plan;
   commit: string;
   staged: StagedFiles;
+  draft_release_url?: string;
+  release_notes?: string;
 }
 
 export interface AbandonRequest {
@@ -107,6 +109,8 @@ export type ApprovalState = "waiting" | "approved" | "abandoned";
 export type DispatchState =
   "none" | "pending" | "sending" | "dispatched" | "failed" | "unconfirmed";
 
+export type NotificationState = "none" | "pending" | "sent" | "failed";
+
 export type ButtonAction = "approve" | "abandon" | "retry";
 
 export interface Actor {
@@ -123,6 +127,8 @@ export interface ApprovalRecord {
   planJson: string;
   stagedJson: string;
   buildRunId: number;
+  draftReleaseUrl?: string | null;
+  releaseNotes?: string | null;
   state: ApprovalState;
   dispatchState: DispatchState;
   dispatchAttempts: number;
@@ -136,6 +142,8 @@ export interface ApprovalRecord {
   decidedAt: string | null;
   checkRunId: number | null;
   checkRunDirty: boolean;
+  notificationState?: NotificationState;
+  notifiedAt?: string | null;
 }
 
 export interface ApprovalServiceEnv {
@@ -144,6 +152,7 @@ export interface ApprovalServiceEnv {
   GITHUB_APP_PRIVATE_KEY: Secret;
   GITHUB_WEBHOOK_SECRET: Secret;
   ALLOWED_GITHUB_ACCOUNT_IDS?: string;
+  APPROVAL_NOTIFICATION_WEBHOOK_URL?: Secret;
   REPOSITORY_REGISTRATIONS: DurableObjectNamespace<RepositoryRegistrations>;
   REPOSITORY_APPROVALS: DurableObjectNamespace<RepositoryApprovals>;
 }

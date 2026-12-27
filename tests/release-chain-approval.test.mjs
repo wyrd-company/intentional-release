@@ -18,7 +18,9 @@ import {
   filesIn,
   intentionalAnswers,
   intentionalModel,
+  render,
   scratch,
+  setupList,
 } from "./fixtures/release-chain/render.mjs";
 
 // Tests both opt-in approval paths (`github-environment` and `service`) in the
@@ -196,6 +198,144 @@ describe("github-environment approval path rendering", () => {
     });
     assert.equal(abandon.jobs.abandon.steps.length, 2);
   });
+
+  test("binds publish-npm.yml and publish-crates-io.yml OIDC jobs to the approval environment and documents it in setup", () => {
+    const checkRegistryEnvironments = (overrides, expectedEnv) => {
+      const run = renderApproval({
+        targets: ["github-release", "npm", "crates-io"],
+        crates_io_unit: "intentional",
+        crates_io_packages: ["intentional-core", "intentional-cli"],
+        npm_unit: "intentional",
+        npm_packages: ["@wyrd-company/intentional"],
+        ...overrides,
+      });
+      const npm = workflowOf(run, "publish-npm.yml");
+      const crates = workflowOf(run, "publish-crates-io.yml");
+      assert.equal(npm.jobs.publish.environment, expectedEnv);
+      assert.equal(npm.jobs.download.environment, undefined);
+      assert.equal(npm.jobs.served.environment, undefined);
+      assert.equal(crates.jobs.publish.environment, expectedEnv);
+      assert.equal(crates.jobs.served.environment, undefined);
+
+      const setup = setupList(run.result);
+      const envLine = setup.find((line) =>
+        line.startsWith("- Before merging or enabling release workflows,"),
+      );
+      const cratesLine = setup.find((line) =>
+        line.startsWith("- On crates.io,"),
+      );
+      const npmLine = setup.find((line) => line.startsWith("- On npmjs.com,"));
+      assert.ok(cratesLine);
+      assert.ok(npmLine);
+      if (expectedEnv) {
+        assert.ok(envLine);
+        assert.match(
+          envLine,
+          new RegExp(
+            `The registry publishing jobs also enter ${expectedEnv} .* reviewers also approve those waiting publish jobs after the initial approval\\.`,
+          ),
+        );
+        assert.match(
+          cratesLine,
+          new RegExp(
+            `the workflow release\\.yml with the environment ${expectedEnv} to each crate:`,
+          ),
+        );
+        assert.match(
+          cratesLine,
+          /If a trusted publisher for this repository and release\.yml already exists without that environment, delete or replace it so unscoped runs cannot publish\./,
+        );
+        assert.match(
+          npmLine,
+          new RegExp(
+            `the workflow release\\.yml with the environment ${expectedEnv} to each package,`,
+          ),
+        );
+        assert.match(
+          npmLine,
+          /If a trusted publisher for this repository and release\.yml already exists without that environment, delete it and create the scoped one in its place so unscoped runs cannot publish\./,
+        );
+      } else {
+        assert.equal(cratesLine.includes("with the environment"), false);
+        assert.equal(cratesLine.includes("already exists without"), false);
+        assert.equal(npmLine.includes("with the environment"), false);
+        assert.equal(npmLine.includes("already exists without"), false);
+      }
+      actionlint(run.target);
+    };
+
+    checkRegistryEnvironments(
+      {
+        approval: true,
+        approval_path: "github-environment",
+        approval_environment: "production",
+      },
+      "production",
+    );
+    checkRegistryEnvironments(
+      {
+        approval: true,
+        approval_path: "github-environment",
+        approval_environment: "release-prod",
+      },
+      "release-prod",
+    );
+    checkRegistryEnvironments(
+      {
+        approval: true,
+        approval_path: "github-environment",
+        cloudflare_worker: true,
+        cloudflare_worker_unit: "intentional",
+        cloudflare_worker_config: "wrangler.jsonc",
+        environments: "staging production",
+        cloudflare_worker_verify: "./.github/actions/verify-worker",
+      },
+      "production",
+    );
+    checkRegistryEnvironments(
+      {
+        approval: true,
+        approval_path: "service",
+      },
+      undefined,
+    );
+    checkRegistryEnvironments({ approval: false }, undefined);
+  });
+
+  test("rejects approval environment names with crates.io forbidden characters when crates-io is selected", () => {
+    const refused = render({
+      release_model: intentionalModel,
+      ...intentionalAnswers,
+      targets: ["github-release", "crates-io"],
+      crates_io_unit: "intentional",
+      crates_io_packages: ["intentional-core"],
+      approval: true,
+      approval_path: "github-environment",
+      approval_environment: "Release, production",
+    });
+    assert.equal(refused.result.status, "ended");
+    assert.equal(refused.result.kind, "stop");
+    assert.match(
+      refused.result.label,
+      /crates\.io trusted publishing refuses environment names/,
+    );
+
+    const allowedWithoutCrates = applied({
+      release_model: intentionalModel,
+      ...intentionalAnswers,
+      targets: ["github-release", "npm"],
+      npm_unit: "intentional",
+      npm_packages: ["@wyrd-company/intentional"],
+      approval: true,
+      approval_path: "github-environment",
+      approval_environment: "Release, production",
+    });
+    assert.equal(
+      workflowOf(allowedWithoutCrates, "publish-npm.yml").jobs.publish
+        .environment,
+      "Release, production",
+    );
+  });
 });
 
 describe("service approval path rendering", () => {
@@ -262,6 +402,8 @@ describe("service approval path rendering", () => {
       PLAN: `\${{ inputs.plan }}`,
       COMMIT: `\${{ needs.build.outputs.commit }}`,
       STAGED: `\${{ needs.build.outputs.staged }}`,
+      DRAFT_RELEASE_URL: `\${{ needs.build.outputs.draft-url }}`,
+      RELEASE_NOTES: `\${{ needs.build.outputs.release-notes }}`,
     });
 
     // No publish secrets or destination workflows live in release.yml.
@@ -1211,6 +1353,101 @@ describe("service approval request and best-effort abandon scripts", async () =>
       staged: sampleStaged,
     });
     assert.match(res.summary, /Requested production approval for 0\.7\.0/);
+  });
+
+  test("request-approval forwards draft_release_url and bounded release_notes when provided", async () => {
+    harness.reset();
+    const draftUrl =
+      "https://github.com/wyrd-company/intentional/releases/tag/untagged-abc123";
+    const res = await runRequest({
+      DRAFT_RELEASE_URL: draftUrl,
+      RELEASE_NOTES: "### Added\n\n- Release notes in approval check.\n",
+    });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const [, approvalReq] = harness.requests;
+    assertSchema("approval-request", approvalReq.body);
+    assert.equal(approvalReq.body.draft_release_url, draftUrl);
+    assert.equal(
+      approvalReq.body.release_notes,
+      "### Added\n\n- Release notes in approval check.",
+    );
+
+    // Oversized release notes are truncated to keep POST /v1/approvals under 64 KiB.
+    harness.reset();
+    const huge = await runRequest({
+      DRAFT_RELEASE_URL: draftUrl,
+      RELEASE_NOTES: "x".repeat(80_000),
+    });
+    assert.equal(huge.status, 0, huge.stdout + huge.stderr);
+    const [, hugeReq] = harness.requests;
+    assertSchema("approval-request", hugeReq.body);
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(hugeReq.body), "utf8") <= 65_536,
+    );
+    assert.ok(hugeReq.body.release_notes.length <= 16_384);
+
+    // When the legacy { release, plan, commit, staged } body is already near
+    // 65,536 bytes, draft_release_url and release_notes are omitted rather than
+    // pushing the request over the service's 64 KiB cap.
+    harness.reset();
+    const nearCapFiles = [];
+    for (let index = 0; index < 600; index += 1) {
+      const next = {
+        name: `pkg-${String(index).padStart(4, "0")}-${"a".repeat(22)}.tar.gz`,
+        sha256: "b".repeat(64),
+      };
+      const candidate = JSON.stringify({
+        release: "0.7.0",
+        plan: samplePlan,
+        commit: sampleCommit,
+        staged: {
+          targets: { "github-release": { files: [...nearCapFiles, next] } },
+        },
+      });
+      if (Buffer.byteLength(candidate, "utf8") > 65_526) break;
+      nearCapFiles.push(next);
+    }
+    const currentLen = Buffer.byteLength(
+      JSON.stringify({
+        release: "0.7.0",
+        plan: samplePlan,
+        commit: sampleCommit,
+        staged: { targets: { "github-release": { files: nearCapFiles } } },
+      }),
+      "utf8",
+    );
+    const pad = 65_526 - currentLen;
+    if (pad > 0) {
+      nearCapFiles[nearCapFiles.length - 1].name =
+        `${"p".repeat(pad)}-${nearCapFiles[nearCapFiles.length - 1].name.slice(1)}`;
+    }
+    const nearCapStaged = {
+      targets: { "github-release": { files: nearCapFiles } },
+    };
+    const baseLen = Buffer.byteLength(
+      JSON.stringify({
+        release: "0.7.0",
+        plan: samplePlan,
+        commit: sampleCommit,
+        staged: nearCapStaged,
+      }),
+      "utf8",
+    );
+    assert.equal(baseLen, 65_526);
+    const nearCap = await runRequest({
+      STAGED: JSON.stringify(nearCapStaged),
+      DRAFT_RELEASE_URL: draftUrl,
+      RELEASE_NOTES: "### Added\n\n- Notes that do not fit.",
+    });
+    assert.equal(nearCap.status, 0, nearCap.stdout + nearCap.stderr);
+    const [, nearCapReq] = harness.requests;
+    assertSchema("approval-request", nearCapReq.body);
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(nearCapReq.body), "utf8") <= 65_536,
+    );
+    assert.equal(nearCapReq.body.draft_release_url, undefined);
+    assert.equal(nearCapReq.body.release_notes, undefined);
+    assert.deepEqual(nearCapReq.body.staged, nearCapStaged);
   });
 
   test("request-approval retries transient 429, 5xx and network errors and succeeds once accepted", async () => {

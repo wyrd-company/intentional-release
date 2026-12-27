@@ -7,4 +7,4 @@ description: >-
 end-descendant-type: spike
 evidence:
   - Wrangler 4.176.0 accepted `service@0.3.0` and `0.1.0` and placed both unchanged in dry-run multipart upload annotations.
-  - Deployments status and versions view returned the expected tag via a loopback API fixture for both environment names. Acceptance and persistence by the live Cloudflare API remain unverified.
+  - Live Cloudflare verification on 2026-12-22 with Wrangler 4.176.0 (https://github.com/wyrd-company/intentional-release/issues/173#issuecomment-7972072541) deployed `service@0.3.0` (version `e46a4c11-11d6-4a62-bf56-5a4c01855c5f`) and bare SemVer `0.1.0` (version `baf0cc04-a300-4b71-8a21-bbfe27efe096`) to disposable Worker `ir-wrangler-spike-staging`, and confirmed both `annotations["workers/tag"]` values through `wrangler deployments status --env staging --json`, `wrangler versions view`, and live `version_metadata` responses before full teardown.

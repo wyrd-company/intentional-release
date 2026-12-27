@@ -359,8 +359,11 @@ esac
       /version: \$\{\{ fromJSON\(steps\.describe\.outputs\.versions\)\['intentional'\] \}\}/,
     );
     assert.match(release, /CRATES: "intentional-core intentional-cli"/);
-    assert.match(release, /CARGO_VERSION: "1\.90\.0"/);
-    assert.match(release, /toolchain: "1\.90\.0"/);
+    assert.match(
+      release,
+      /CARGO_VERSION: \$\{\{ steps\.rust-toolchain\.outputs\.name \}\}/,
+    );
+    assert.match(release, /toolchain: "1\.101\.0"/);
     assert.match(
       release,
       /cargo "\+\$CARGO_VERSION" package --locked --no-verify/,
@@ -681,6 +684,407 @@ esac
         .INTENTIONAL_MINIMUM,
       "0.6.5",
     );
+  });
+
+  test("hold the Cargo version once per crates.io job, detect mismatches, and keep user bumps across updates", () => {
+    const checkCargoSync = (workflowDoc) => {
+      for (const [jobName, job] of Object.entries(workflowDoc.jobs ?? {})) {
+        const steps = job.steps ?? [];
+        const toolchainStep = steps.find((step) =>
+          step.uses?.startsWith("dtolnay/rust-toolchain@"),
+        );
+        if (!toolchainStep) continue;
+        assert.ok(
+          toolchainStep.id,
+          `${jobName}: rust-toolchain step must declare an id`,
+        );
+        const expectedExpr = `\${{ steps.${toolchainStep.id}.outputs.name }}`;
+        const cargoSteps = steps.filter(
+          (step) => step.env && "CARGO_VERSION" in step.env,
+        );
+        assert.ok(
+          cargoSteps.length > 0,
+          `${jobName}: installs rust-toolchain but no step sets CARGO_VERSION`,
+        );
+        for (const step of cargoSteps) {
+          if (step.env.CARGO_VERSION === expectedExpr) continue;
+          assert.equal(
+            step.env.CARGO_VERSION,
+            toolchainStep.with?.toolchain,
+            `${jobName}/${step.name}: CARGO_VERSION (${step.env.CARGO_VERSION}) differs from installed toolchain (${toolchainStep.with?.toolchain})`,
+          );
+        }
+      }
+    };
+
+    const rendered = renderIntentional();
+    const cratesWorkflows = [
+      ".github/workflows/build.yml",
+      ".github/workflows/smoke.yml",
+      ".github/workflows/publish-crates-io.yml",
+    ];
+    for (const file of cratesWorkflows) {
+      const parsed = readYaml(join(rendered.target, file), ".");
+      checkCargoSync(parsed);
+      const raw = readFileSync(join(rendered.target, file), "utf8");
+      const matches = [...raw.matchAll(/1\.101\.0/g)];
+      assert.equal(
+        matches.length,
+        1,
+        `${file} should mention the Cargo version exactly once`,
+      );
+      // Mutating a step's CARGO_VERSION to disagree with toolchain: must fail.
+      const broken = structuredClone(parsed);
+      const job = Object.values(broken.jobs).find((j) =>
+        j.steps?.some((s) => s.env && "CARGO_VERSION" in s.env),
+      );
+      job.steps.find(
+        (s) => s.env && "CARGO_VERSION" in s.env,
+      ).env.CARGO_VERSION = "1.90.0";
+      assert.throws(
+        () => checkCargoSync(broken),
+        /differs from installed toolchain/,
+      );
+    }
+
+    // 1. An unmodified adopter advances cleanly when the template bumps data.cargo_version.
+    {
+      const copy = templateWithData(".");
+      ok("git", ["init", "--quiet", copy]);
+      ok("git", ["-C", copy, "add", "-A"]);
+      ok("git", ["-C", copy, "commit", "-qm", "template"]);
+      const source = `file://${copy}`;
+      const adopted = renderIntentional(intentionalAnswers, {
+        templateCopy: source,
+      });
+      ok("git", ["-C", adopted.target, "add", "-A"]);
+      ok("git", ["-C", adopted.target, "commit", "-qm", "adopt"]);
+      ok("yq", [
+        "-i",
+        '.data.cargo_version = "1.102.0"',
+        join(copy, "template.yml"),
+      ]);
+      ok("git", ["-C", copy, "commit", "-qam", "bump template cargo pin"]);
+      const updated = render(
+        { release_model: intentionalModel, ...intentionalAnswers },
+        {
+          target: adopted.target,
+          templateCopy: source,
+          root: adopted.root,
+          update: true,
+        },
+      );
+      assert.equal(updated.exit, 0, JSON.stringify(updated.result));
+      assert.deepEqual(updated.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(join(adopted.target, file), "utf8");
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(
+          content,
+          /toolchain: "1\.102\.0"/,
+          `${file} advanced to template pin`,
+        );
+        checkCargoSync(readYaml(join(adopted.target, file), "."));
+      }
+    }
+
+    // 2. An adopter that sets crates_io_cargo_version keeps its pin when the template bumps data.cargo_version.
+    {
+      const copy = templateWithData(".");
+      ok("git", ["init", "--quiet", copy]);
+      ok("git", ["-C", copy, "add", "-A"]);
+      ok("git", ["-C", copy, "commit", "-qm", "template"]);
+      const source = `file://${copy}`;
+      const customAnswers = {
+        ...intentionalAnswers,
+        crates_io_cargo_version: "1.100.0",
+      };
+      const adopted = renderIntentional(customAnswers, {
+        templateCopy: source,
+      });
+      ok("git", ["-C", adopted.target, "add", "-A"]);
+      ok("git", ["-C", adopted.target, "commit", "-qm", "adopt"]);
+      ok("yq", [
+        "-i",
+        '.data.cargo_version = "1.102.0"',
+        join(copy, "template.yml"),
+      ]);
+      ok("git", ["-C", copy, "commit", "-qam", "bump template cargo pin"]);
+      const updated = render(
+        { release_model: intentionalModel, ...customAnswers },
+        {
+          target: adopted.target,
+          templateCopy: source,
+          root: adopted.root,
+          update: true,
+        },
+      );
+      assert.equal(updated.exit, 0, JSON.stringify(updated.result));
+      assert.deepEqual(updated.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(join(adopted.target, file), "utf8");
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(
+          content,
+          /toolchain: "1\.100\.0"/,
+          `${file} kept crates_io_cargo_version override`,
+        );
+        checkCargoSync(readYaml(join(adopted.target, file), "."));
+      }
+    }
+
+    // 3. A direct Renovate bump to toolchain: survives an unrelated `toha apply --update` with no conflicts.
+    {
+      const copy = templateWithData(".");
+      ok("git", ["init", "--quiet", copy]);
+      ok("git", ["-C", copy, "add", "-A"]);
+      ok("git", ["-C", copy, "commit", "-qm", "template"]);
+      const source = `file://${copy}`;
+      const adopted = renderIntentional(intentionalAnswers, {
+        templateCopy: source,
+      });
+      ok("git", ["-C", adopted.target, "add", "-A"]);
+      ok("git", ["-C", adopted.target, "commit", "-qm", "adopt"]);
+      for (const file of cratesWorkflows) {
+        const full = join(adopted.target, file);
+        const bumped = readFileSync(full, "utf8").replace(
+          /toolchain: "[^"]+"/,
+          'toolchain: "1.102.0"',
+        );
+        assert.match(bumped, /toolchain: "1\.102\.0"/);
+        writeFileSync(full, bumped);
+      }
+      ok("git", ["-C", adopted.target, "commit", "-qam", "renovate bump"]);
+      const buildTemplate = join(copy, "template/.github/workflows/build.yml");
+      writeFileSync(
+        buildTemplate,
+        `# template maintenance note\n${readFileSync(buildTemplate, "utf8")}`,
+      );
+      ok("git", ["-C", copy, "commit", "-qam", "unrelated template update"]);
+      const updated = render(
+        { release_model: intentionalModel, ...intentionalAnswers },
+        {
+          target: adopted.target,
+          templateCopy: source,
+          root: adopted.root,
+          update: true,
+        },
+      );
+      assert.equal(updated.exit, 0, JSON.stringify(updated.result));
+      assert.deepEqual(updated.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(join(adopted.target, file), "utf8");
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(
+          content,
+          /toolchain: "1\.102\.0"/,
+          `${file} preserved Renovate toolchain bump`,
+        );
+        checkCargoSync(readYaml(join(adopted.target, file), "."));
+      }
+    }
+
+    // 4. Upgrading from the previous unmarked dual-pin template (398c939 shape): unmodified adopters
+    //    advance cleanly, and legacy hand-edited overrides migrate non-destructively without --force
+    //    by restoring only the previous generated Cargo pin lines before `toha apply --update` with
+    //    `crates_io_cargo_version`, preserving unrelated committed workflow edits and future updates.
+    {
+      const copy = templateWithData('.data.cargo_version = "1.90.0"');
+      for (const [rel, oldBlock, newBlock] of [
+        [
+          "template/.github/workflows/build.yml",
+          `      - id: rust-toolchain\n        name: Set up Cargo\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}\n      - name: Package the crates\n        # The pinned Cargo packages them, as publish-crates-io.yml does, so\n        # the crate crates.io records can match the staged one.\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        env:{% raw %}\n          CARGO_VERSION: \${{ steps.rust-toolchain.outputs.name }}{% endraw %}`,
+          `      - name: Set up Cargo {{ cargo_version }}\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ cargo_version | tojson }}\n      - name: Package the crates\n        # The pinned Cargo packages them, as publish-crates-io.yml does, so\n        # the crate crates.io records can match the staged one.\n        if: contains(fromJSON(env.TARGETS), 'crates-io')\n        env:\n          CARGO_VERSION: {{ cargo_version | tojson }}`,
+        ],
+        [
+          "template/.github/workflows/{% if targets %}smoke.yml{% endif %}",
+          `      - id: rust-toolchain\n        name: Set up Cargo\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}\n      - name: Build and test the packages from their extracted crates\n        env:{% raw %}\n          CARGO_VERSION: \${{ steps.rust-toolchain.outputs.name }}`,
+          `      - uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ cargo_version | tojson }}\n      - name: Build and test the packages from their extracted crates\n        env:\n          CARGO_VERSION: {{ cargo_version | tojson }}{% raw %}`,
+        ],
+        [
+          "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}",
+          `      - id: rust-toolchain\n        name: Set up Cargo\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}\n      - id: check\n        name: Check the crates against crates.io and the staged crates\n        env:{% raw %}\n          STAGED: \${{ inputs.staged }}\n          VERSIONS: \${{ steps.describe.outputs.versions }}\n          CARGO_VERSION: \${{ steps.rust-toolchain.outputs.name }}{% endraw %}`,
+          `      - name: Set up Cargo {{ cargo_version }}\n        uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}\n        with:\n          toolchain: {{ cargo_version | tojson }}\n      - id: check\n        name: Check the crates against crates.io and the staged crates\n        env:{% raw %}\n          STAGED: \${{ inputs.staged }}\n          VERSIONS: \${{ steps.describe.outputs.versions }}{% endraw %}\n          CARGO_VERSION: {{ cargo_version | tojson }}`,
+        ],
+      ]) {
+        const full = join(copy, rel);
+        const before = readFileSync(full, "utf8");
+        assert.ok(before.includes(oldBlock), `matched block in ${rel}`);
+        writeFileSync(full, before.replace(oldBlock, newBlock));
+      }
+      const pubFull = join(
+        copy,
+        "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}",
+      );
+      writeFileSync(
+        pubFull,
+        readFileSync(pubFull, "utf8").replace(
+          "CARGO_VERSION: ${{ steps.rust-toolchain.outputs.name }}{% endraw %}",
+          "{% endraw %}CARGO_VERSION: {{ cargo_version | tojson }}",
+        ),
+      );
+      ok("git", ["init", "--quiet", copy]);
+      ok("git", ["-C", copy, "add", "-A"]);
+      ok("git", ["-C", copy, "commit", "-qm", "legacy unmarked 1.90.0"]);
+      const source = `file://${copy}`;
+
+      const cleanAdopter = renderIntentional(intentionalAnswers, {
+        templateCopy: source,
+      });
+      ok("git", ["-C", cleanAdopter.target, "add", "-A"]);
+      ok("git", ["-C", cleanAdopter.target, "commit", "-qm", "adopt legacy"]);
+
+      const overrideAdopter = renderIntentional(intentionalAnswers, {
+        templateCopy: source,
+      });
+      ok("git", ["-C", overrideAdopter.target, "add", "-A"]);
+      ok("git", [
+        "-C",
+        overrideAdopter.target,
+        "commit",
+        "-qm",
+        "adopt legacy",
+      ]);
+      const unrelatedEdit = "# repository-specific build workflow note\n";
+      for (const file of cratesWorkflows) {
+        const full = join(overrideAdopter.target, file);
+        let edited = readFileSync(full, "utf8").replaceAll("1.90.0", "1.100.0");
+        if (file === ".github/workflows/build.yml") {
+          edited = `${unrelatedEdit}${edited}`;
+        }
+        writeFileSync(full, edited);
+      }
+      ok("git", [
+        "-C",
+        overrideAdopter.target,
+        "commit",
+        "-qam",
+        "legacy manual 1.100.0 override and unrelated build.yml edit",
+      ]);
+
+      // Advance template to current HEAD.
+      for (const entry of readdirSync(copy)) {
+        if (entry === ".git") continue;
+        ok("rm", ["-rf", join(copy, entry)]);
+      }
+      cpSync(template, copy, { recursive: true });
+      ok("git", ["-C", copy, "add", "-A"]);
+      ok("git", ["-C", copy, "commit", "-qm", "upgrade to current template"]);
+
+      // Unmodified legacy adopter upgrades cleanly to 1.101.0 with zero conflicts.
+      const cleanUpgraded = render(
+        { release_model: intentionalModel, ...intentionalAnswers },
+        {
+          target: cleanAdopter.target,
+          templateCopy: source,
+          root: cleanAdopter.root,
+          update: true,
+        },
+      );
+      assert.equal(cleanUpgraded.exit, 0, JSON.stringify(cleanUpgraded.result));
+      assert.deepEqual(cleanUpgraded.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(join(cleanAdopter.target, file), "utf8");
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(content, /toolchain: "1\.101\.0"/);
+        checkCargoSync(readYaml(join(cleanAdopter.target, file), "."));
+      }
+
+      // Legacy manual override adopter migrates non-destructively: restore only the previously
+      // generated Cargo pin lines, commit, then run `toha apply --update` with
+      // `crates_io_cargo_version: "1.100.0"` (without --force).
+      for (const file of cratesWorkflows) {
+        const full = join(overrideAdopter.target, file);
+        const restored = readFileSync(full, "utf8")
+          .replaceAll('toolchain: "1.100.0"', 'toolchain: "1.90.0"')
+          .replaceAll('CARGO_VERSION: "1.100.0"', 'CARGO_VERSION: "1.90.0"')
+          .replaceAll("Set up Cargo 1.100.0", "Set up Cargo 1.90.0");
+        writeFileSync(full, restored);
+      }
+      ok("git", [
+        "-C",
+        overrideAdopter.target,
+        "commit",
+        "-qam",
+        "restore generated Cargo pin lines before template update",
+      ]);
+      const migrated = render(
+        {
+          release_model: intentionalModel,
+          ...intentionalAnswers,
+          crates_io_cargo_version: "1.100.0",
+        },
+        {
+          target: overrideAdopter.target,
+          templateCopy: source,
+          root: overrideAdopter.root,
+          update: true,
+        },
+      );
+      assert.equal(migrated.exit, 0, JSON.stringify(migrated.result));
+      assert.deepEqual(migrated.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(
+          join(overrideAdopter.target, file),
+          "utf8",
+        );
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(content, /toolchain: "1\.100\.0"/);
+        if (file === ".github/workflows/build.yml") {
+          assert.ok(
+            content.startsWith(unrelatedEdit),
+            "unrelated committed build.yml edit must survive non-destructive migration",
+          );
+        }
+        checkCargoSync(readYaml(join(overrideAdopter.target, file), "."));
+      }
+      // Once migrated to crates_io_cargo_version, subsequent template pin bumps apply with zero conflicts
+      // while preserving both the custom Cargo pin and the unrelated workflow edit.
+      ok("git", ["-C", overrideAdopter.target, "add", "-A"]);
+      ok("git", [
+        "-C",
+        overrideAdopter.target,
+        "commit",
+        "-qm",
+        "migrated override",
+      ]);
+      ok("yq", [
+        "-i",
+        '.data.cargo_version = "1.102.0"',
+        join(copy, "template.yml"),
+      ]);
+      ok("git", ["-C", copy, "commit", "-qam", "bump template to 1.102.0"]);
+      const subsequent = render(
+        {
+          release_model: intentionalModel,
+          ...intentionalAnswers,
+          crates_io_cargo_version: "1.100.0",
+        },
+        {
+          target: overrideAdopter.target,
+          templateCopy: source,
+          root: overrideAdopter.root,
+          update: true,
+        },
+      );
+      assert.equal(subsequent.exit, 0, JSON.stringify(subsequent.result));
+      assert.deepEqual(subsequent.result.merge?.conflicted ?? [], []);
+      for (const file of cratesWorkflows) {
+        const content = readFileSync(
+          join(overrideAdopter.target, file),
+          "utf8",
+        );
+        assert.doesNotMatch(content, /<<<<<<<|=======|>>>>>>>/);
+        assert.match(content, /toolchain: "1\.100\.0"/);
+        if (file === ".github/workflows/build.yml") {
+          assert.ok(
+            content.startsWith(unrelatedEdit),
+            "unrelated committed build.yml edit must survive later template pin bumps",
+          );
+        }
+        checkCargoSync(readYaml(join(overrideAdopter.target, file), "."));
+      }
+    }
   });
 
   // The recorded action as the template writes it, whose uses: line the
@@ -1437,15 +1841,15 @@ const mintsToken = (workflow, job) => {
 // CLI changes none of them.
 const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/{% if 'npm' in targets %}check-npm.mjs{% endif %}":
-    "5f460fbe3c18c35f0f9c33dcca545217c0b884b0b3fd05e81826beb2018f1646",
+    "fd803bfa0670eba9f15b6be1178096eaef27269cde88f5ef224e3aa285fe79a9",
   "template/.github/actions/intentional-release/{% if 'npm' in targets %}npm-packages.mjs{% endif %}":
-    "e80d15d0a658b87e3b786d1b1cf5be7849f18a872803b6899f3dcad4e7c8e2e0",
+    "230ea5ef3bf42b88ad76c663a5103b73a055f767c52ac3b827b83eecf2dd8048",
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.mjs{% endif %}":
     "efbba198d7a18fc545030cee905c0bb557bcd4b4bd001a8e98f68bb42d9e1dbe",
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "9f7778528af7c43358737b2dd32c1d0d73c8795dff96d1c23225bde226c104cb",
+    "6af66f2778f9854f05a3c1ca46ac87290b4710d7eb9b13e0e22956a8d7a83a6e",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1455,17 +1859,17 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/version.sh":
     "017a1e06305cf60eed54331d68894650daab0db661b6d4b302804ee79f5f567c",
   "template/.github/actions/intentional-release/builds/{% if 'ghcr' in targets %}stage-image.sh{% endif %}":
-    "330aec45fef8b7d14ec45e07a6609c7d2d595700bc7c6cd655d0d2e1937e7d55",
+    "ed79c084e24d1c9c2d926570c23beda3ce71a48ddbe8ffbcd8316d1a3073bb0a",
   "template/.github/actions/intentional-release/builds/{% if npm_handoff %}npm-directory.sh{% endif %}":
     "f752e9f86dbceec00af515694a1bfa41d0189d0d525abd61ac2118b7b0598a1f",
   "template/.github/actions/intentional-release/builds/{% if npm_package_listing %}npm-packages.jq{% endif %}":
     "f62083bc020795e205bdf47c1a5174ebc7738e33aa5c2992f0b4773d97348c56",
   "template/.github/actions/intentional-release/builds/{% if 'devcontainer-feature' in targets %}stage-devcontainer-feature.sh{% endif %}":
-    "a46eb03c62e29a084716c86b91aeb06a1d9029d47949d607498744200e3e0f3e",
+    "5fd0360f0455650c6089557acbb28d625a387dd16aef261283c4ce844a426fb2",
   "template/.github/actions/intentional-release/describe/action.yml":
     "650b707b6df58849b1db3b6854da703a2da1b1feca4a6a2e4edb22b4fa3074ff",
   "template/.github/actions/intentional-release/describe/describe.sh":
-    "3768380191243563d521e944df255dfaad5f338c9a7841a2f78336a875ed6629",
+    "779e77bcccbd2b3b162cfc71266b93320e1f0d181d95409e4343ce0d270c541e",
   "template/.github/actions/intentional-release/download/smoke-homebrew.sh":
     "cb513b4a035cb4bc0242276b96f3ecca87038c3f3a72c4cf4592990c5f6c1470",
   "template/.github/actions/intentional-release/install/action.yml":
@@ -1475,7 +1879,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/download.sh":
     "d1997e4e0e5d45c66bb3f7168af73eeb4b2323008287b4af2025fbbfc3663501",
   "template/.github/actions/intentional-release/release-targets.jq":
-    "2b9c88a6335c1841973f37b25900fde7bae89cd831c0e4f3fbfa8734c4319af7",
+    "12575bbbdebcc306b2661054b028dc678d68812a8bdf13f32f4a2e12fd6f83d1",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}arch.Dockerfile{% endif %}":
     "1c7bbe60f97f11e77115a73c3f8f3c3d500b77e2c510d9300aa8469ad29ab770",
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}aur.sh{% endif %}":
@@ -1503,9 +1907,9 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/linux-packages/{% if 'linux-packages' in targets %}wait.sh{% endif %}":
     "572bb04da5175cf4e72f72071fb10cdd77b5695d1e689218eb2a862dfecc8994",
   "template/.github/actions/intentional-release/stage/action.yml":
-    "468216983dbc8c686756646f3a7f5ff16c0fb5b7537378954dd753082274701f",
+    "9d0f052489b52ec79953b047dcef1328651d2a2ff1a2c3492dd4016b10c8e955",
   "template/.github/actions/intentional-release/stage/index.mjs":
-    "e941b158cebe59d6936fee16816405ada38775faa7ce5af912043407ad6d85e0",
+    "336a2e4cdec0efda6424f6147fc07439a66b9a967d25d92a71d0da36fc913c35",
   "template/.github/actions/intentional/action.yml":
     "32a32a0623c677cad0be981af7fa760dd0610b9de74c226879ee62a3f3a59368",
   "template/.github/actions/intentional-release/cut/action.yml":
@@ -1533,11 +1937,11 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/service.mjs":
     "69039f3b534a59d10c079f6a07bed70a90a0a499ce60ab2dc34fba6ff7bdd37e",
   "template/.github/actions/intentional-release/staged/check-draft.sh":
-    "897bb20864ed415dfe95fa25bae32579c83a4829068327ede74c4f06d4604c32",
+    "ec618159e34b2c7c601116f4909c1b85ce2f95f21aa73044c330ad53a2c02afb",
   "template/.github/actions/intentional-release/staged/check-files.sh":
     "7456e379febc0b3f9c540880c454b4db3c7e73a79d9360233c45114b647bf9d1",
   "template/.github/actions/intentional-release/staged/publish-notes.sh":
-    "0167e5c546ea41c3918332da4b10c98d4a6e52d0ceb9746e393248ef5fedf1c5",
+    "92a0753877dc23043e91e1ed6095315462049738c9847992983df4fe988eec3f",
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/intentional/plan.json":
@@ -1545,17 +1949,17 @@ const reviewedTemplate = {
   "template/.github/intentional/renovate.json":
     "15561039a4cfa113bbb78332dc2a0e9fb1b92d060dc8dcc703c0043173d82203",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "c9ef6f64fd59ecc6f7f0ac7ebafc795df04ad14b891ccf6bc7e7f212ab19df31",
+    "180f6bdb064db4041e486bf0d98b8affba376966c041071f72ee04196f1b37c3",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
   "template/.github/workflows/version.yml":
     "23966ff47e4454e7cd6a3bd6427f4780005903e76dab3c480903a7fb85e88511",
   "template/.github/workflows/build.yml":
-    "e90b00db5ada2cb06b8606986c4d9fd55321ef190e861386b9eff5569327b0e0",
+    "4dc0e9356234ec70673d950c09bc676f49c358f282b71de9f6a86699660e9f32",
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
     "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
   "template/.github/workflows/release.yml":
-    "6811aee42184111fa9551c0b548494d2108a0354ecc40d190ddb3ae064bc529c",
+    "31582e65697780b1b037fe067bfb638c14bb1a9fd3671932b112627514851c22",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
     "767a1e3b8d67cc843c6bd75089734ee96e6c1875d8398e7c700722edc4efe143",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
@@ -1563,17 +1967,17 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "97a8f33a2246e6cdd446335826cb5056ca40d28961d8702d06d1f0195e973aba",
   "template/.github/workflows/{% if targets %}smoke.yml{% endif %}":
-    "f7e9dba0e8db733818646dcbd0658050c5509bd7fddd2ee1ff893efd17c9fc1e",
+    "9973c522f6562f2e8101ae76e31428675cad0332fdc4415763c30a7ad816da3a",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
-    "aedaa0d3bcc1b487747f5c23b505102724dce990d4e68802648a82aa6866740a",
+    "b8dac45f7578829517643f8112b57623dce832960861bcbd05891af57005457b",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
-    "2c13c3ca9061c02c610823e5df79042f3bcde3344ab45be70e55c02889ecfbf7",
+    "fb5e94d339faa086a8d0dadb12daac3c161b0c4191cff2a5f970b504638f7b86",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
-    "9e1d669e49eee2c93a589370d4dddabf155b9c4ff7353e062e94b21d3ea1e0c4",
+    "79bec6ee8b3c23b56feb43ac6ab220a4e2b5ce41ce8970565ee02aa3baf0d65b",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "2b7322e980ee477637b01f3958b4df957c6cd2f236fba47bea401114f052c2d9",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "a0838240132587d3302417a6a0bffacc4196a98c751a1e0021460ae27adccf9d",
+    "9395dffba7a04e1fee2158fc193a52ebd4352273e9913ce51d0bdf3a12d2eebe",
   "template/.github/workflows/{% if 'linux-packages' in targets %}publish-linux-packages.yml{% endif %}":
     "be412ac1722e7ff47826eab5b47371b331db95a0a5a2c5c5b0d771cd01540805",
   "template/.github/actions/intentional-release/download/{% if 'crates-io' in targets %}smoke-crates.sh{% endif %}":
@@ -1581,29 +1985,31 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'npm' in targets %}smoke-npm.sh{% endif %}":
     "1d54d920612d9d709853eaf9d117636ad39f62e5e7d2ffdacd52287ceffb77d7",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
-    "a0ec6f19bfe9c602086253c5f3b54b8c5d0110332bcf17c40c00069501ebdbea",
+    "45b3ed58d0b67dfe8a325b043a4dc6b42fddb8071d71c48b3b9803236722fd03",
+  "template/.github/actions/intentional-release/publish/{% if 'homebrew' in targets or 'github-action-major-tag' in targets or 'ghcr' in targets or 'devcontainer-feature' in targets %}newer-release.sh{% endif %}":
+    "bbf28c24aa834e19df2603d975e4f6ff71e4c0396d4b523af43b60905f9a283f",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
     "04c61626171ebc26d6cc3e803d19eeee283c1e6230dd8601cd09f5f9b18c65cb",
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets %}npm.sh{% endif %}":
-    "aad3c82147acda8f952a612bcd6881f5b0e3987b49982b5ca65a5224014e7cdb",
+    "17222a7f116d40fb5fe4fc4fafe5c88a67280cfe818e53402c3a5d66348c7d77",
   "template/.github/actions/intentional-release/publish/{% if 'ghcr' in targets %}ghcr.sh{% endif %}":
-    "463eb34a1ae227debca20f9fac904e2d36b2c284a83b1a1f086c6b9a6a309aef",
+    "d794fe0bbe90a564f4aabe142b8e3206f4cfa2b28376a87b8c78fcb2d31f1f14",
   "template/.github/actions/intentional-release/publish/{% if 'devcontainer-feature' in targets %}devcontainer-feature.sh{% endif %}":
-    "296f5a692af3d017102a2d88bd2d7cfadf069afdcda170823dc93259c04dc231",
+    "cfff7c43d00009b24e63c54a06932e27dbf9603c6949c3e2c7e3fa9b8c097d5f",
   "template/.github/actions/intentional-release/publish/{% if 'npm' in targets or 'crates-io' in targets %}registry-wait.sh{% endif %}":
     "d64fed0336784115c0f41ee7163030049212f44a9f9cfd6dc8bdd6b6b17e8df3",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
-    "89a1c1fc58efd76b75da33739e4409d60657e41c1be3f598d65a388949b5623e",
+    "7a4a6d3f9e17b8a62ecf7c2289cde21b595191ecc70e83c79b82cda444fa83c5",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "afa02607ac993e49a44662f93ed2f8eb53b24e441f6e90a4efc6c853740250c7",
+    "236823bf304bd3e993f312320a0b19172c57a1cf3d75cc0cae66f27317d30c5d",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/build.mjs":
-    "24ee6b7228249c3b660eeef6aa1025557e1b1225334f9b3f0201be4b848bf48c",
+    "b0e7cef25446e13706bdc01ca0041708e4c16a45b838752cbb0d6c701da009b0",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/check.mjs":
-    "06cf19a77d282b883bf5e3df14abfcec501d2ebeb3b643f2cb8223841844a559",
+    "cb40d79cbd362927fd46e8b4516905e1958affa3ccc0a8146e677d4d71334754",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/deploy.mjs":
-    "f5b4620d44c66af90e246765ffa74baadc3d36990501414ecc897ddc4c5ca017",
+    "e92640f00f2e206f99d7e107dc07c10872238e1e54f73f5758f3f735a205a162",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/install.sh":
     "71db14bfabd2c2618bff4f942444b77a99cbbdaa4039f01dd39ae0f6122e0b9d",
   "template/.github/intentional/{% if cloudflare_worker %}wrangler{% endif %}/package-lock.json":
@@ -2509,6 +2915,100 @@ exec "$INTENTIONAL_BIN" "$@"
   const description = repo.describeRelease(cut.outputs.release);
   assert.equal(description.status, 0, description.stderr);
   assert.deepEqual(JSON.parse(description.outputs.targets), []);
+});
+
+test("omits the floating major tag on 0.y.z releases and includes it from 1.0.0 onward", () => {
+  const repo = repository({
+    targets: [actionTarget],
+    githubActionUnit: "app-docs",
+    hooks: [`page publish-docs.yml app-docs follows=${actionTarget}`],
+    workflows: { "publish-docs.yml": callable },
+  });
+
+  // 0.1.0 -> 0.1.1 carries no major stability guarantee, so no floating major tag.
+  repo.change("app-docs", "patch", "Update docs before 1.0.");
+  const preOne = repo.cut("direct");
+  assert.equal(preOne.status, 0, preOne.stdout + preOne.stderr);
+  assert.equal(preOne.outputs.release, "app-docs@0.1.1");
+  const preOnePlan = releasePlan(preOne.outputs);
+  assert.deepEqual(preOnePlan.targets, {});
+  assert.deepEqual(Object.keys(preOnePlan.workflows), [
+    "built",
+    "ran:page",
+    "announced",
+  ]);
+  assert.deepEqual(preOnePlan.hooks, {
+    page: { release_unit: "app-docs", follows: [] },
+  });
+  const preOneDescription = repo.describeRelease(preOne.outputs.release);
+  assert.equal(preOneDescription.status, 0, preOneDescription.stderr);
+  assert.deepEqual(JSON.parse(preOneDescription.outputs.targets), []);
+
+  // A >=1.0.0 release establishes a major stability guarantee and moves the floating major tag.
+  const stableRepo = repository({
+    targets: [actionTarget],
+    githubActionUnit: "app",
+    hooks: [`page publish-docs.yml app follows=${actionTarget}`],
+    workflows: { "publish-docs.yml": callable },
+  });
+  stableRepo.change("app", "patch", "Release stable action.");
+  const oneX = stableRepo.cut("direct");
+  assert.equal(oneX.status, 0, oneX.stdout + oneX.stderr);
+  assert.equal(oneX.outputs.release, "1.0.1");
+  const oneXPlan = releasePlan(oneX.outputs);
+  assert.deepEqual(oneXPlan.targets, {
+    [actionTarget]: {
+      kind: actionTarget,
+      release_unit: "app",
+      follows: [],
+      consumer_path: { tag: "1" },
+    },
+  });
+  assert.equal(oneXPlan.workflows[`smoked:${actionTarget}`], "smoke.yml");
+  assert.equal(
+    oneXPlan.workflows[`published:${actionTarget}`],
+    "publish-github-action-major-tag.yml",
+  );
+  assert.deepEqual(oneXPlan.hooks, {
+    page: { release_unit: "app", follows: [actionTarget] },
+  });
+  const oneXDescription = stableRepo.describeRelease(oneX.outputs.release);
+  assert.equal(oneXDescription.status, 0, oneXDescription.stderr);
+  assert.deepEqual(JSON.parse(oneXDescription.outputs.targets), [actionTarget]);
+
+  // Verify release-targets.jq directly across 0.y.z, prerelease, and >=1.0.0 boundaries.
+  const checkout = repo.checkout();
+  const selectMajorTag = (version, tag) => {
+    const result = run(
+      "jq",
+      [
+        "-L",
+        join(checkout, ".github/actions/intentional-release"),
+        "--arg",
+        "version",
+        version,
+        "--arg",
+        "tag",
+        tag,
+        'include "release-targets"; release_targets([{id: "app-docs", version: $version, tag: $tag}])["github-action-major-tag"].consumer_path.tag // null',
+        join(checkout, ".github/intentional/plan.json"),
+      ],
+      { cwd: checkout },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(selectMajorTag("0.0.1", "0.0.1"), null);
+  assert.equal(selectMajorTag("0.5.2", "v0.5.2"), null);
+  assert.equal(selectMajorTag("0.5.2+build.1", "app-docs@0.5.2+build.1"), null);
+  assert.equal(selectMajorTag("1.0.0-beta.1", "v1.0.0-beta.1"), null);
+  assert.equal(selectMajorTag("1.0.0", "1.0.0"), "1");
+  assert.equal(selectMajorTag("1.0.0", "v1.0.0"), "v1");
+  assert.equal(
+    selectMajorTag("1.0.0+build.1", "app-docs@1.0.0+build.1"),
+    "app-docs@1",
+  );
+  assert.equal(selectMajorTag("2.3.1", "v2.3.1"), "v2");
 });
 
 test("a GitHub workflow permission refusal identifies the after-apply edit on both cut routes", () => {
@@ -5023,6 +5523,14 @@ describe("build.yml's packages", () => {
       ({ name }) => name === "Install and test the staged npm tarballs",
     );
     assert.equal(
+      smoke.jobs.download.outputs.target,
+      `\${{ steps.select.outputs.target }}`,
+    );
+    assert.equal(
+      smoke.jobs.download.outputs.kind,
+      `\${{ steps.select.outputs.kind }}`,
+    );
+    assert.equal(
       smoke.jobs.download.outputs["npm-dependencies"],
       `\${{ steps.select.outputs.npm-dependencies }}`,
     );
@@ -5031,6 +5539,25 @@ describe("build.yml's packages", () => {
       `\${{ needs.download.outputs.npm-dependencies }}`,
     );
     assert.equal(smokeStep.env.TARGET, `\${{ needs.download.outputs.target }}`);
+    const publishNpm = readYamlFile(
+      join(cwd, ".github/workflows/publish-npm.yml"),
+    );
+    const publishDownloadFiles = publishNpm.jobs.download.steps.find(
+      ({ id }) => id === "files",
+    );
+    assert.equal(publishDownloadFiles.env.TARGET, `\${{ inputs.target }}`);
+    assert.equal(
+      publishNpm.jobs.download.steps.find(({ uses }) =>
+        uses?.startsWith("actions/upload-artifact@"),
+      ).with.name,
+      `staged-\${{ inputs.target }}-tarballs`,
+    );
+    assert.equal(
+      publishNpm.jobs.publish.steps.find(({ uses }) =>
+        uses?.startsWith("actions/download-artifact@"),
+      ).with.name,
+      `staged-\${{ inputs.target }}-tarballs`,
+    );
     const installed = ok("bash", ["-euo", "pipefail", "-c", smokeStep.run], {
       cwd,
       env: {
@@ -5087,6 +5614,9 @@ describe("build.yml's packages", () => {
           )
           .join(" || "),
       );
+      const create = pack.steps.filter(({ name }) =>
+        name?.startsWith("Create the npm recipe output directory"),
+      );
       const recipe = pack.steps.filter(
         ({ uses }) => uses === "example-org/builds/npm@v1",
       );
@@ -5095,6 +5625,10 @@ describe("build.yml's packages", () => {
       );
       for (const [index, unit] of units.entries()) {
         const version = `\${{ fromJSON(needs.describe.outputs.versions)['${unit}'] }}`;
+        const condition = `contains(fromJSON(needs.describe.outputs.targets), '${npmTargets[index]}')`;
+        assert.equal(create[index].if, condition);
+        assert.equal(recipe[index].if, condition);
+        assert.equal(collect[index].if, condition);
         assert.equal(recipe[index].with["release-unit"], unit);
         assert.equal(recipe[index].with.version, version);
         assert.equal(collect[index].env.VERSION, version);
@@ -5126,6 +5660,14 @@ describe("build.yml's packages", () => {
       if (caller === "release") {
         const listing = pack.steps.find(
           ({ name }) => name === "List the packed packages with their digests",
+        );
+        assert.equal(
+          listing.env.TARGETS,
+          `\${{ needs.describe.outputs.targets }}`,
+        );
+        assert.equal(
+          listing.env.VERSIONS,
+          `\${{ needs.describe.outputs.versions }}`,
         );
         const versions = { intentional: "1.2.3", "intentional-docs": "2.3.4" };
         const files = [
@@ -5262,7 +5804,7 @@ describe("the release's description in release.yml", () => {
     );
   });
 
-  test("uses the GitHub Release target's tag and notes when dispatch uses another tag", async (t) => {
+  test("uses the GitHub Release target's tag and includes all carried units' notes when dispatch uses another tag", async (t) => {
     const repo = repository({ githubReleaseUnit: "app-docs" });
     repo.change("app", "patch", "Fix the app.");
     repo.change("app-docs", "minor", "Document the fix.");
@@ -5339,8 +5881,10 @@ describe("the release's description in release.yml", () => {
     assert.equal(drafts.length, 1);
     const [draft] = drafts;
     assert.equal(draft.tag_name, tag);
+    assert.match(draft.body, /^## app 1\.0\.1$/m);
+    assert.match(draft.body, /^- Fix the app\.$/m);
+    assert.match(draft.body, /^## app-docs 0\.1\.1$/m);
     assert.match(draft.body, /^- Document the fix\.$/m);
-    assert.doesNotMatch(draft.body, /Fix the app/);
 
     const announceWorkflow = JSON.parse(
       ok("yq", ["-o=json", ".", ".github/workflows/announce.yml"], {

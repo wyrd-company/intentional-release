@@ -235,6 +235,7 @@ describe("Dev Container Feature publish target", () => {
         "subject-name": `\${{ steps.devcontainer-feature-subject.outputs.${name} }}`,
         "subject-digest": `\${{ steps.devcontainer-feature-subject.outputs.${digest} }}`,
         "push-to-registry": true,
+        "create-storage-record": false,
       })),
     );
     const login = stepNamed(
@@ -770,6 +771,33 @@ test("a release shaped like Kiroshi's pins the image and Feature to the npm tarb
   assert.equal(alone["npm-files"], "[]");
 
   // The publisher tags what was staged.
+  const originRepo = mkdtempSync(join(scratch, "kiroshi-origin-"));
+  const gitEnv = {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  mkdirSync(join(run.target, ".intentional"), { recursive: true });
+  writeFileSync(
+    join(run.target, ".intentional/release-model.json"),
+    JSON.stringify(intentionalModel),
+  );
+  assert.equal(
+    spawnSync("git", ["init", "--quiet", "--bare", originRepo], {
+      env: { ...process.env, ...gitEnv },
+    }).status,
+    0,
+  );
+  assert.equal(
+    spawnSync("git", ["remote", "add", "origin", originRepo], {
+      cwd: run.target,
+      env: { ...process.env, ...gitEnv },
+    }).status,
+    0,
+  );
   cpSync(
     join(files, "devcontainer-feature"),
     join(work, "devcontainer-feature"),
@@ -913,6 +941,7 @@ describe("the Dev Container Feature scripts", () => {
     version = "1.2.3",
     floating = true,
     tags = {},
+    remoteTags = [],
     transientFailures = {},
     descriptor = {},
     wait = "5",
@@ -939,13 +968,50 @@ describe("the Dev Container Feature scripts", () => {
         ...descriptor,
       }),
     );
+    const repo = join(work, "repo");
+    const bare = join(work, "origin.git");
+    const gitEnv = {
+      ...docker.env,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+    const git = (args, cwd) => {
+      const out = spawnSync("git", args, {
+        cwd,
+        env: gitEnv,
+        encoding: "utf8",
+      });
+      assert.equal(out.status, 0, out.stdout + out.stderr);
+    };
+    git(["init", "--quiet", "--bare", "--initial-branch=main", bare], work);
+    git(["clone", "--quiet", bare, repo], work);
+    mkdirSync(join(repo, ".intentional"), { recursive: true });
+    writeFileSync(
+      join(repo, ".intentional/release-model.json"),
+      JSON.stringify(intentionalModel),
+    );
+    mkdirSync(join(repo, ".github/intentional"), { recursive: true });
+    writeFileSync(
+      join(repo, ".github/intentional/plan.json"),
+      readFileSync(join(run.target, ".github/intentional/plan.json"), "utf8"),
+    );
+    git(["add", "-A"], repo);
+    git(["commit", "--quiet", "-m", "seed"], repo);
+    for (const tag of remoteTags) {
+      git(["tag", "-a", tag, "-m", tag], repo);
+    }
+    git(["push", "--quiet", "origin", "main", "--tags"], repo);
     const result = spawnSync(
       "bash",
       [script(run, "publish/devcontainer-feature.sh"), path],
       {
-        cwd: run.target,
+        cwd: repo,
         env: {
-          ...docker.env,
+          ...gitEnv,
           VERSION: version,
           FLOATING_TAGS: String(floating),
           WAIT_SECONDS: wait,
@@ -1061,5 +1127,155 @@ describe("the Dev Container Feature scripts", () => {
     }
     const recovered = publish({ transientFailures: unavailable(1) });
     assert.equal(recovered.status, 0, recovered.log);
+  });
+
+  test("devcontainer-feature.sh skips floating tags when a newer release is published on GHCR and recovers after abandoned tags", () => {
+    const guarded = publish({
+      version: "1.2.3",
+      floating: true,
+      remoteTags: ["1.2.3", "1.3.0"],
+      tags: {
+        [`${feature}:1.2.3`]: current,
+        [`${feature}:1.3.0`]: older,
+        [`${feature}:1`]: older,
+        [`${feature}:latest`]: older,
+        [`${collection}:latest`]: older,
+      },
+    });
+    assert.equal(guarded.status, 0, guarded.log);
+    assert.deepEqual(guarded.created, [`${feature}:1.2`]);
+    assert.equal(guarded.tags[`${feature}:1`], "other");
+    assert.equal(guarded.tags[`${feature}:latest`], "other");
+    assert.equal(guarded.tags[`${collection}:latest`], "other");
+
+    // When 1.3.0 was tagged and abandoned before publishing to GHCR (absent in
+    // GHCR tags), re-running 1.2.3 recovers all floating tags including collection:latest.
+    const recovered = publish({
+      version: "1.2.3",
+      floating: true,
+      remoteTags: ["1.2.3", "1.3.0"],
+      tags: {
+        [`${feature}:1.1.0`]: older,
+        [`${feature}:1`]: older,
+        [`${feature}:latest`]: older,
+        [`${collection}:latest`]: older,
+      },
+    });
+    assert.equal(recovered.status, 0, recovered.log);
+    assert.deepEqual(recovered.created, [
+      `${feature}:1.2.3`,
+      `${feature}:1.2`,
+      `${feature}:1`,
+      `${feature}:latest`,
+      `${collection}:latest`,
+    ]);
+    assert.equal(recovered.tags[`${feature}:1`], "feature");
+    assert.equal(recovered.tags[`${feature}:latest`], "feature");
+    assert.equal(recovered.tags[`${collection}:latest`], "collection");
+  });
+
+  test("publish-devcontainer-feature.yml resolves the candidate descriptor from GHCR and checks it against STAGED", () => {
+    const publishJobs = jobsOf(run, "publish-devcontainer-feature.yml");
+    assert.deepEqual(publishJobs.download.permissions, {
+      contents: "read",
+      packages: "read",
+    });
+    const filesStep = publishJobs.download.steps.find(
+      (step) => step.id === "files",
+    );
+    assert.match(filesStep.run, /stage-devcontainer-feature\.sh --resolve/);
+
+    const stageScript = script(run, "builds/stage-devcontainer-feature.sh");
+    const checkScript = script(run, "staged/check-files.sh");
+    const work = mkdtempSync(join(scratch, "feature-resolve-"));
+    const stagedDir = join(work, "staged");
+    const resolvedDir = join(work, "resolved");
+    const digestFile = join(work, "feature.digest");
+    const collectionDigestFile = join(work, "collection.digest");
+    writeFileSync(digestFile, `${digestOf(current)}\n`);
+    writeFileSync(collectionDigestFile, `${digestOf(metadata)}\n`);
+
+    const docker = fakeDockerEnv(work, {
+      [`${feature}:candidate-abc123`]: current,
+      [`${collection}:candidate-abc123`]: metadata,
+    });
+    const staged = spawnSync(
+      "bash",
+      [
+        stageScript,
+        feature,
+        collection,
+        "candidate-abc123",
+        digestFile,
+        collectionDigestFile,
+        stagedDir,
+      ],
+      { env: docker.env, encoding: "utf8" },
+    );
+    assert.equal(staged.status, 0, staged.stdout + staged.stderr);
+
+    const resolved = spawnSync(
+      "bash",
+      [
+        stageScript,
+        "--resolve",
+        feature,
+        collection,
+        "candidate-abc123",
+        resolvedDir,
+      ],
+      { env: docker.env, encoding: "utf8" },
+    );
+    assert.equal(resolved.status, 0, resolved.stdout + resolved.stderr);
+
+    const stagedBytes = readFileSync(join(stagedDir, descriptorName), "utf8");
+    const resolvedBytes = readFileSync(
+      join(resolvedDir, descriptorName),
+      "utf8",
+    );
+    assert.equal(resolvedBytes, stagedBytes);
+
+    const stagedJson = JSON.stringify({
+      targets: {
+        "devcontainer-feature": {
+          files: [{ name: descriptorName, sha256: sha256(stagedBytes) }],
+        },
+      },
+    });
+    const check = spawnSync("bash", [checkScript, resolvedDir], {
+      env: { ...process.env, STAGED: stagedJson },
+      encoding: "utf8",
+    });
+    assert.equal(check.status, 0, check.stdout + check.stderr);
+
+    // If the candidate tag on GHCR changed after staging, check-files.sh refuses it.
+    const tamperedDir = join(work, "tampered");
+    const tamperedDocker = fakeDockerEnv(join(work, "tampered-docker"), {
+      [`${feature}:candidate-abc123`]: older,
+      [`${collection}:candidate-abc123`]: metadata,
+    });
+    const tamperedResolve = spawnSync(
+      "bash",
+      [
+        stageScript,
+        "--resolve",
+        feature,
+        collection,
+        "candidate-abc123",
+        tamperedDir,
+      ],
+      { env: tamperedDocker.env, encoding: "utf8" },
+    );
+    assert.equal(
+      tamperedResolve.status,
+      0,
+      tamperedResolve.stdout + tamperedResolve.stderr,
+    );
+    const tamperedCheck = spawnSync("bash", [checkScript, tamperedDir], {
+      env: { ...process.env, STAGED: stagedJson },
+      encoding: "utf8",
+    });
+    assert.equal(tamperedCheck.status, 1);
+    assert.match(tamperedCheck.stdout, /has the digest .* not /);
   });
 });

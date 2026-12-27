@@ -28,6 +28,9 @@ defaults:
 jobs:
   publish:
     name: Publish crates.io
+{%- if approval and approval_path == 'github-environment' %}
+    environment: {{ ('production' if cloudflare_worker else approval_environment) | tojson }}
+{%- endif %}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -52,16 +55,17 @@ jobs:
       # job stops before signing in if the checkout has one.
       - name: Refuse a Cargo config in the checkout
         run: bash .github/actions/intentional-release/publish/cargo-config.sh
-      - name: Set up Cargo {{ cargo_version }}
+      - id: rust-toolchain
+        name: Set up Cargo
         uses: dtolnay/rust-toolchain@{{ actions["rust-toolchain"] }}
         with:
-          toolchain: {{ cargo_version | tojson }}
+          toolchain: {{ (crates_io_cargo_version if crates_io_cargo_version else cargo_version) | tojson }}
       - id: check
         name: Check the crates against crates.io and the staged crates
         env:{% raw %}
           STAGED: ${{ inputs.staged }}
-          VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
-          CARGO_VERSION: {{ cargo_version | tojson }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}
+          CARGO_VERSION: ${{ steps.rust-toolchain.outputs.name }}{% endraw %}
         run: bash .github/actions/intentional-release/publish/crates.sh check
       - name: Sign in to crates.io with trusted publishing
         if: steps.check.outputs.unlisted != ''
@@ -73,8 +77,8 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
           STAGED: ${{ inputs.staged }}
           VERSION: ${{ steps.check.outputs.version }}
-          UNLISTED: ${{ steps.check.outputs.unlisted }}{% endraw %}
-          CARGO_VERSION: {{ cargo_version | tojson }}
+          UNLISTED: ${{ steps.check.outputs.unlisted }}
+          CARGO_VERSION: ${{ steps.rust-toolchain.outputs.name }}{% endraw %}
           # Every five seconds, within ten minutes for all the crates.
           WAIT_SECONDS: 600
           POLL_SECONDS: 5
