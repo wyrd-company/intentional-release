@@ -98,10 +98,12 @@ async function startUpstreamMock() {
   const state = {
     dispatches: [],
     checkRuns: [],
+    notifications: [],
     nextCheckRunId: 5001,
     nextDispatchRunId: 9001,
     dispatchResponder: null,
     checkRunResponder: null,
+    notificationResponder: null,
     permission: "write",
   };
 
@@ -195,6 +197,19 @@ async function startUpstreamMock() {
       return;
     }
 
+    if (req.method === "POST" && path === "/notify") {
+      state.notifications.push(jsonBody);
+      if (state.notificationResponder) {
+        const custom = await state.notificationResponder(jsonBody);
+        if (custom) {
+          sendJson(custom.status, custom.body, custom.headers);
+          return;
+        }
+      }
+      sendJson(204, {});
+      return;
+    }
+
     sendJson(404, { message: `Unhandled mock route: ${req.method} ${path}` });
   });
 
@@ -207,7 +222,11 @@ async function startUpstreamMock() {
   };
 }
 
-async function startWorker(upstreamBaseUrl, allowedAccounts = String(ownerId)) {
+async function startWorker(
+  upstreamBaseUrl,
+  allowedAccounts = String(ownerId),
+  extraSecrets = {},
+) {
   const { env, ...shared } = structuredClone(wranglerConfig);
   const config = { ...shared, ...env.production };
   delete config.secrets_store_secrets;
@@ -239,6 +258,7 @@ async function startWorker(upstreamBaseUrl, allowedAccounts = String(ownerId)) {
         secrets: {
           GITHUB_APP_PRIVATE_KEY: appKey,
           GITHUB_WEBHOOK_SECRET: webhookSecret,
+          ...extraSecrets,
         },
       },
     ],
@@ -1423,6 +1443,171 @@ test("installation registration, allowlist enforcement, repository removals, and
       204,
     );
     assert.equal((await readReg(firstId)).installationId, 42);
+  } catch (error) {
+    harness.debug();
+    throw error;
+  } finally {
+    await harness.close();
+    await upstream.close();
+  }
+});
+
+test("waiting approval exposes release notes in check run and sends one webhook notification without duplicating on replay", async () => {
+  const upstream = await startUpstreamMock();
+  const harness = await startWorker(upstream.baseUrl, String(ownerId), {
+    APPROVAL_NOTIFICATION_WEBHOOK_URL: "https://notify.example.test/notify",
+  });
+
+  try {
+    const worker = harness.getWorker("intentional-release");
+    const env = await worker.getEnv();
+    const approvals = env.REPOSITORY_APPROVALS.getByName(String(repositoryId));
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", installed),
+        )
+      ).status,
+      204,
+    );
+
+    const draftReleaseUrl = `https://github.com/${fullName}/releases/tag/untagged-feedface`;
+    const releaseNotes = "### Added\n\n- Approver notifications on pause.";
+    const requestPayload = {
+      ...approvalBase,
+      draft_release_url: draftReleaseUrl,
+      release_notes: releaseNotes,
+    };
+    const token = await signOidc();
+    const res = await worker.fetch("/v1/approvals", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(requestPayload),
+    });
+    assert.equal(res.status, 202);
+
+    await until(
+      () =>
+        upstream.state.checkRuns.length === 1 &&
+        upstream.state.notifications.length === 1,
+      "waiting check run and approval notification",
+    );
+
+    const checkRun = upstream.state.checkRuns[0];
+    assert.equal(checkRun.conclusion, "action_required");
+    assert.match(checkRun.output.summary, /draft release/);
+    assert.match(checkRun.output.text, /### Release notes/);
+    assert.match(checkRun.output.text, /Approver notifications on pause\./);
+    assert.ok(checkRun.output.text.includes(draftReleaseUrl));
+
+    const notification = upstream.state.notifications[0];
+    assert.equal(notification.event, "approval.waiting");
+    assert.equal(notification.repository, fullName);
+    assert.equal(notification.release, approvalBase.release);
+    assert.equal(
+      notification.check_run_url,
+      `https://github.com/${fullName}/runs/5001`,
+    );
+    assert.equal(notification.draft_release_url, draftReleaseUrl);
+    assert.match(notification.release_notes_summary, /Approver notifications/);
+    assert.equal(notification.content, notification.text);
+
+    // Replaying POST /v1/approvals does not send a second notification.
+    const replay = await worker.fetch("/v1/approvals", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(requestPayload),
+    });
+    assert.equal(replay.status, 202);
+    await approvals.triggerAlarmNow();
+    assert.equal(upstream.state.notifications.length, 1);
+    const record = await approvals.getApproval(approvalBase.release);
+    assert.equal(record.notificationState, "sent");
+    assert.ok(record.notifiedAt);
+  } catch (error) {
+    harness.debug();
+    throw error;
+  } finally {
+    await harness.close();
+    await upstream.close();
+  }
+});
+
+test("transient webhook failure retries without blocking approval and cancels if approved before retry", async () => {
+  const upstream = await startUpstreamMock();
+  upstream.state.notificationResponder = () => ({
+    status: 503,
+    body: { message: "unavailable" },
+    headers: { "retry-after": "60" },
+  });
+  const harness = await startWorker(upstream.baseUrl, String(ownerId), {
+    APPROVAL_NOTIFICATION_WEBHOOK_URL: "https://notify.example.test/notify",
+  });
+
+  try {
+    const worker = harness.getWorker("intentional-release");
+    const env = await worker.getEnv();
+    const approvals = env.REPOSITORY_APPROVALS.getByName(String(repositoryId));
+    assert.equal(
+      (
+        await worker.fetch(
+          "/webhooks/github",
+          webhookInit("installation", installed),
+        )
+      ).status,
+      204,
+    );
+
+    const token = await signOidc();
+    const res = await worker.fetch("/v1/approvals", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(approvalBase),
+    });
+    assert.equal(res.status, 202);
+
+    await until(
+      () =>
+        upstream.state.checkRuns.length === 1 &&
+        upstream.state.notifications.length === 1,
+      "check run creation and first failed notification attempt",
+    );
+
+    const waitingRecord = await approvals.getApproval(approvalBase.release);
+    assert.equal(waitingRecord.notificationState, "pending");
+    assert.equal(waitingRecord.notifiedAt, null);
+
+    // Approving cancels the pending notification and dispatches promotion normally.
+    const approvePayload = {
+      ...approvePressed,
+      check_run: { ...approvePressed.check_run, id: 5001 },
+    };
+    const pressRes = await worker.fetch(
+      "/webhooks/github",
+      webhookInit("check_run", approvePayload),
+    );
+    assert.equal(pressRes.status, 202);
+
+    await until(
+      () =>
+        upstream.state.dispatches.length === 1 &&
+        upstream.state.checkRuns.length === 2,
+      "promotion dispatch and success check run",
+    );
+    const approvedRecord = await approvals.getApproval(approvalBase.release);
+    assert.equal(approvedRecord.state, "approved");
+    assert.equal(approvedRecord.notificationState, "none");
+    assert.equal(upstream.state.notifications.length, 1);
   } catch (error) {
     harness.debug();
     throw error;

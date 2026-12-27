@@ -3,6 +3,11 @@ import { isAccountAllowed } from "./allowlist.ts";
 import { DependencyFailure, logDependencyFailure } from "./failures.ts";
 import { createGitHubApp, GitHubRateLimit } from "./github/app.ts";
 import { buildCheckRunPayload } from "./github/release-check.ts";
+import { readOptionalSecret } from "./github/secrets.ts";
+import {
+  buildApprovalWaitingNotification,
+  sendApprovalNotification,
+} from "./notifications.ts";
 import type {
   AbandonDispatchInputs,
   Actor,
@@ -11,25 +16,32 @@ import type {
   ApprovalState,
   ButtonAction,
   DispatchState,
+  NotificationState,
   PromoteDispatchInputs,
 } from "./types.ts";
 
 const DISPATCH_TIMEOUT_MS = 10_000;
 const CHECK_RUN_TIMEOUT_MS = 10_000;
+const NOTIFICATION_TIMEOUT_MS = 10_000;
 const MAX_DISPATCH_ATTEMPTS = 5;
+const MAX_NOTIFICATION_ATTEMPTS = 3;
 const INITIAL_BACKOFF_MS = 15_000;
 const MAX_DISPATCH_BACKOFF_MS = 5 * 60_000;
 const MAX_CHECK_RUN_BACKOFF_MS = 15 * 60_000;
+const MAX_NOTIFICATION_BACKOFF_MS = 5 * 60_000;
 
 interface ApprovalRow extends Record<string, SqlStorageValue> {
   release: string;
   repository_id: number;
   repository_owner_id: number;
+  repository_full_name: string | null;
   sha: string;
   commit_sha: string;
   plan_json: string;
   staged_json: string;
   build_run_id: number;
+  draft_release_url: string | null;
+  release_notes: string | null;
   state: ApprovalState;
   dispatch_state: DispatchState;
   dispatch_attempts: number;
@@ -45,17 +57,24 @@ interface ApprovalRow extends Record<string, SqlStorageValue> {
   check_run_dirty: number;
   check_run_attempts: number;
   check_run_next_attempt_at: number | null;
+  notification_state: NotificationState;
+  notification_attempts: number;
+  notification_next_attempt_at: number | null;
+  notified_at: string | null;
 }
 
 export interface RequestApprovalInput {
   release: string;
   repositoryId: number;
   repositoryOwnerId: number;
+  repositoryFullName?: string;
   sha: string;
   commitSha: string;
   planJson: string;
   stagedJson: string;
   buildRunId: number;
+  draftReleaseUrl?: string;
+  releaseNotes?: string;
 }
 
 export interface AbandonWorkflowInput {
@@ -91,6 +110,8 @@ function toRecord(row: ApprovalRow): ApprovalRecord {
     planJson: row.plan_json,
     stagedJson: row.staged_json,
     buildRunId: row.build_run_id,
+    draftReleaseUrl: row.draft_release_url,
+    releaseNotes: row.release_notes,
     state: row.state,
     dispatchState: row.dispatch_state,
     dispatchAttempts: row.dispatch_attempts,
@@ -104,6 +125,8 @@ function toRecord(row: ApprovalRow): ApprovalRecord {
     decidedAt: row.decided_at,
     checkRunId: row.check_run_id,
     checkRunDirty: row.check_run_dirty === 1,
+    notificationState: row.notification_state,
+    notifiedAt: row.notified_at,
   };
 }
 
@@ -167,11 +190,14 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         release TEXT PRIMARY KEY,
         repository_id INTEGER NOT NULL,
         repository_owner_id INTEGER NOT NULL,
+        repository_full_name TEXT,
         sha TEXT NOT NULL,
         commit_sha TEXT NOT NULL,
         plan_json TEXT NOT NULL,
         staged_json TEXT NOT NULL,
         build_run_id INTEGER NOT NULL,
+        draft_release_url TEXT,
+        release_notes TEXT,
         state TEXT NOT NULL,
         dispatch_state TEXT NOT NULL,
         dispatch_attempts INTEGER NOT NULL DEFAULT 0,
@@ -186,7 +212,11 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         check_run_id INTEGER,
         check_run_dirty INTEGER NOT NULL DEFAULT 1,
         check_run_attempts INTEGER NOT NULL DEFAULT 0,
-        check_run_next_attempt_at INTEGER
+        check_run_next_attempt_at INTEGER,
+        notification_state TEXT NOT NULL DEFAULT 'none',
+        notification_attempts INTEGER NOT NULL DEFAULT 0,
+        notification_next_attempt_at INTEGER,
+        notified_at TEXT
       );
       CREATE INDEX IF NOT EXISTS approvals_by_sha ON approvals(sha);
       CREATE TABLE IF NOT EXISTS check_runs (
@@ -198,6 +228,29 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         at TEXT NOT NULL
       );
     `);
+
+    const existingColumns = new Set(
+      this.sql
+        .exec<{ name: string }>("PRAGMA table_info(approvals)")
+        .toArray()
+        .map((column) => column.name),
+    );
+    const migrations: [string, string][] = [
+      ["repository_full_name", "TEXT"],
+      ["draft_release_url", "TEXT"],
+      ["release_notes", "TEXT"],
+      ["notification_state", "TEXT NOT NULL DEFAULT 'none'"],
+      ["notification_attempts", "INTEGER NOT NULL DEFAULT 0"],
+      ["notification_next_attempt_at", "INTEGER"],
+      ["notified_at", "TEXT"],
+    ];
+    for (const [column, definition] of migrations) {
+      if (!existingColumns.has(column)) {
+        this.sql.exec(
+          `ALTER TABLE approvals ADD COLUMN ${column} ${definition}`,
+        );
+      }
+    }
   }
 
   #serially<T>(work: () => Promise<T>): Promise<T> {
@@ -217,7 +270,14 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
            SELECT COALESCE(check_run_next_attempt_at, ?) AS next_at
              FROM approvals
              WHERE check_run_dirty = 1 AND dispatch_state != 'sending'
+           UNION ALL
+           SELECT COALESCE(notification_next_attempt_at, ?) AS next_at
+             FROM approvals
+             WHERE state = 'waiting'
+               AND check_run_id IS NOT NULL
+               AND notification_state = 'pending'
          )`,
+        now,
         now,
         now,
       )
@@ -257,30 +317,41 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
 
           this.sql.exec(
             `INSERT INTO approvals (
-               release, repository_id, repository_owner_id, sha, commit_sha,
-               plan_json, staged_json, build_run_id, state, dispatch_state,
+               release, repository_id, repository_owner_id, repository_full_name,
+               sha, commit_sha, plan_json, staged_json, build_run_id,
+               draft_release_url, release_notes,
+               state, dispatch_state,
                dispatch_attempts, next_attempt_at, dispatch_error,
                dispatch_run_id, dispatch_run_url, requested_at,
                decided_by_login, decided_by_id, decided_at,
                check_run_id, check_run_dirty, check_run_attempts,
-               check_run_next_attempt_at
+               check_run_next_attempt_at,
+               notification_state, notification_attempts,
+               notification_next_attempt_at, notified_at
              ) VALUES (
+               ?, ?, ?, ?,
                ?, ?, ?, ?, ?,
-               ?, ?, ?, 'waiting', 'none',
+               ?, ?,
+               'waiting', 'none',
                0, NULL, NULL,
                NULL, NULL, ?,
                NULL, NULL, NULL,
                NULL, 1, 0,
-               NULL
+               NULL,
+               'none', 0,
+               NULL, NULL
              )`,
             input.release,
             input.repositoryId,
             input.repositoryOwnerId,
+            input.repositoryFullName ?? null,
             input.sha,
             input.commitSha,
             input.planJson,
             input.stagedJson,
             input.buildRunId,
+            input.draftReleaseUrl ?? null,
+            input.releaseNotes ?? null,
             nowIso,
           );
           shouldSchedule = true;
@@ -334,7 +405,12 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
                decided_at = ?,
                check_run_dirty = 1,
                check_run_attempts = 0,
-               check_run_next_attempt_at = NULL
+               check_run_next_attempt_at = NULL,
+               notification_state = CASE
+                 WHEN notification_state = 'pending' THEN 'none'
+                 ELSE notification_state
+               END,
+               notification_next_attempt_at = NULL
            WHERE release = ?`,
           input.actor,
           nowIso,
@@ -431,7 +507,12 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
                    decided_at = ?,
                    check_run_dirty = 1,
                    check_run_attempts = 0,
-                   check_run_next_attempt_at = NULL
+                   check_run_next_attempt_at = NULL,
+                   notification_state = CASE
+                     WHEN notification_state = 'pending' THEN 'none'
+                     ELSE notification_state
+                   END,
+                   notification_next_attempt_at = NULL
                WHERE release = ?`,
               now,
               input.actor.login,
@@ -454,7 +535,12 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
                    decided_at = ?,
                    check_run_dirty = 1,
                    check_run_attempts = 0,
-                   check_run_next_attempt_at = NULL
+                   check_run_next_attempt_at = NULL,
+                   notification_state = CASE
+                     WHEN notification_state = 'pending' THEN 'none'
+                     ELSE notification_state
+                   END,
+                   notification_next_attempt_at = NULL
                WHERE release = ?`,
               now,
               input.actor.login,
@@ -748,9 +834,16 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
              SET check_run_id = ?,
                  check_run_dirty = 0,
                  check_run_attempts = 0,
-                 check_run_next_attempt_at = NULL
+                 check_run_next_attempt_at = NULL,
+                 repository_full_name = ?,
+                 notification_state = CASE
+                   WHEN state = 'waiting' AND notification_state = 'none' AND notified_at IS NULL
+                   THEN 'pending'
+                   ELSE notification_state
+                 END
              WHERE release = ?`,
             result.checkRunId,
+            result.fullName,
             row.release,
           );
         });
@@ -785,6 +878,119 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         row.release,
       );
     }
+  }
+
+  async #sendNotification(row: ApprovalRow): Promise<void> {
+    let webhookUrl: string | undefined;
+    try {
+      webhookUrl = await readOptionalSecret(
+        this.env.APPROVAL_NOTIFICATION_WEBHOOK_URL,
+      );
+    } catch (error) {
+      logDependencyFailure(
+        "Approval notification configuration failed",
+        "notification secret",
+        error,
+      );
+      this.sql.exec(
+        `UPDATE approvals
+         SET notification_state = 'failed',
+             notification_next_attempt_at = NULL
+         WHERE release = ?`,
+        row.release,
+      );
+      return;
+    }
+
+    if (!webhookUrl) {
+      this.sql.exec(
+        `UPDATE approvals
+         SET notification_state = 'none',
+             notification_next_attempt_at = NULL
+         WHERE release = ?`,
+        row.release,
+      );
+      return;
+    }
+
+    if (!row.check_run_id || !row.repository_full_name) {
+      this.sql.exec(
+        `UPDATE approvals
+         SET notification_state = 'failed',
+             notification_next_attempt_at = NULL
+         WHERE release = ?`,
+        row.release,
+      );
+      return;
+    }
+
+    const payload = buildApprovalWaitingNotification({
+      fullName: row.repository_full_name,
+      release: row.release,
+      commitSha: row.commit_sha,
+      checkRunId: row.check_run_id,
+      buildRunId: row.build_run_id,
+      draftReleaseUrl: row.draft_release_url,
+      releaseNotes: row.release_notes,
+    });
+    const result = await sendApprovalNotification(
+      webhookUrl,
+      payload,
+      AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
+    );
+    const attempts = row.notification_attempts + 1;
+
+    if (result.outcome === "sent") {
+      this.sql.exec(
+        `UPDATE approvals
+         SET notification_state = 'sent',
+             notification_attempts = ?,
+             notification_next_attempt_at = NULL,
+             notified_at = ?
+         WHERE release = ?`,
+        attempts,
+        new Date().toISOString(),
+        row.release,
+      );
+      return;
+    }
+
+    logDependencyFailure(
+      "Approval notification delivery failed",
+      "approval notification",
+      new DependencyFailure(result.error),
+    );
+
+    if (result.outcome === "refused" || attempts >= MAX_NOTIFICATION_ATTEMPTS) {
+      this.sql.exec(
+        `UPDATE approvals
+         SET notification_state = 'failed',
+             notification_attempts = ?,
+             notification_next_attempt_at = NULL
+         WHERE release = ?`,
+        attempts,
+        row.release,
+      );
+      return;
+    }
+
+    const delay = backoffDelay(
+      attempts,
+      MAX_NOTIFICATION_BACKOFF_MS,
+      result.retryAfterSeconds !== undefined
+        ? new GitHubRateLimit(result.retryAfterSeconds, true)
+        : undefined,
+    );
+    this.sql.exec(
+      `UPDATE approvals
+       SET notification_state = 'pending',
+           notification_attempts = ?,
+           notification_next_attempt_at = ?
+       WHERE release = ? AND state = 'waiting'`,
+      attempts,
+      Date.now() + delay,
+      row.release,
+    );
   }
 
   async alarm(): Promise<void> {
@@ -834,7 +1040,24 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         await this.#syncCheckRun(row);
       }
 
-      // 4. Arm the next alarm once for the earliest remaining due work.
+      // 4. Send approval-wait notifications for waiting releases whose check
+      // run is live and whose notification is due.
+      const dueNotifications = this.sql
+        .exec<ApprovalRow>(
+          `SELECT * FROM approvals
+           WHERE state = 'waiting'
+             AND check_run_id IS NOT NULL
+             AND notification_state = 'pending'
+             AND (notification_next_attempt_at IS NULL OR notification_next_attempt_at <= ?)
+           ORDER BY requested_at ASC`,
+          Date.now(),
+        )
+        .toArray();
+      for (const row of dueNotifications) {
+        await this.#sendNotification(row);
+      }
+
+      // 5. Arm the next alarm once for the earliest remaining due work.
       await this.#scheduleNextAlarm(Date.now());
     });
   }

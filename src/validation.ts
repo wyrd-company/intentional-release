@@ -320,6 +320,30 @@ export interface ValidatedApprovalRequest {
   commit: string;
   planJson: string;
   stagedJson: string;
+  draftReleaseUrl?: string;
+  releaseNotes?: string;
+}
+
+export function isRepositoryReleaseUrl(fullName: string, url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname !== "github.com" ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return false;
+  }
+  const expectedPrefix = `/${fullName.split("/").map(encodeURIComponent).join("/")}/releases/`;
+  return (
+    parsed.pathname.startsWith(expectedPrefix) &&
+    parsed.pathname.length > expectedPrefix.length
+  );
 }
 
 export function validateApprovalRequest(
@@ -380,6 +404,12 @@ export function validateApprovalRequest(
       commit: approval.commit,
       planJson,
       stagedJson,
+      ...(approval.draft_release_url !== undefined
+        ? { draftReleaseUrl: approval.draft_release_url }
+        : {}),
+      ...(approval.release_notes !== undefined
+        ? { releaseNotes: approval.release_notes }
+        : {}),
     },
   };
 }

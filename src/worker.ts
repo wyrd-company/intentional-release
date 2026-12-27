@@ -6,6 +6,7 @@ import type { Registration } from "./registrations.ts";
 import { readLimitedBody } from "./request-body.ts";
 import type { ApprovalServiceEnv, RefusalError } from "./types.ts";
 import {
+  isRepositoryReleaseUrl,
   MAX_ABANDON_REQUEST_BYTES,
   MAX_APPROVAL_REQUEST_BYTES,
   parseJsonBody,
@@ -71,7 +72,14 @@ export function createWorker(
     if (!validated.ok) {
       return refuse("invalid-message", validated.detail);
     }
-    const { release, commit, planJson, stagedJson } = validated.value;
+    const {
+      release,
+      commit,
+      planJson,
+      stagedJson,
+      draftReleaseUrl,
+      releaseNotes,
+    } = validated.value;
 
     waitingOn("repository metadata");
     const repository = await createGitHubApp(env, fetchGitHub).getRepository(
@@ -81,6 +89,15 @@ export function createWorker(
       return refuse(
         "unregistered-repository",
         "The repository registration no longer matches GitHub.",
+      );
+    }
+    if (
+      draftReleaseUrl !== undefined &&
+      !isRepositoryReleaseUrl(repository.fullName, draftReleaseUrl)
+    ) {
+      return refuse(
+        "invalid-message",
+        "Draft release URL must point to a GitHub release in this repository.",
       );
     }
     const expectedRef = `refs/tags/${release}`;
@@ -105,11 +122,14 @@ export function createWorker(
       release,
       repositoryId,
       repositoryOwnerId,
+      repositoryFullName: repository.fullName,
       sha: provenance.sha,
       commitSha: commit,
       planJson,
       stagedJson,
       buildRunId,
+      ...(draftReleaseUrl !== undefined ? { draftReleaseUrl } : {}),
+      ...(releaseNotes !== undefined ? { releaseNotes } : {}),
     });
     if (result.outcome === "conflict") {
       return refuse(

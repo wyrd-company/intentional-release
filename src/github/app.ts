@@ -31,7 +31,7 @@ export type DispatchOutcome =
   | { outcome: "unconfirmed"; error: string };
 
 export type CheckRunOutcome =
-  | { outcome: "created"; checkRunId: number }
+  | { outcome: "created"; checkRunId: number; fullName: string }
   | { outcome: "unregistered" }
   | { outcome: "refused"; error: string };
 
@@ -444,7 +444,11 @@ export function createGitHubApp(
         if (!positiveInteger(check?.id)) {
           throw new DependencyFailure("GitHub returned no release check ID");
         }
-        return { outcome: "created", checkRunId: check.id };
+        return {
+          outcome: "created",
+          checkRunId: check.id,
+          fullName: repository.fullName,
+        };
       }
       if (
         response.status >= 400 &&

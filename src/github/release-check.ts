@@ -1,7 +1,9 @@
 import type { ApprovalRecord, Plan, StagedFiles } from "../types.ts";
+import { isRepositoryReleaseUrl } from "../validation.ts";
 
 export const RELEASE_CHECK_NAME = "Intentional Release";
 const MAX_CHECK_TEXT_CHARS = 65_000;
+const MAX_RELEASE_NOTES_CHARS = 12_000;
 
 export interface CheckRunAction {
   identifier: "approve" | "abandon" | "retry";
@@ -82,6 +84,21 @@ function formatStagedFilesSection(stagedJson: string): string[] {
   return lines;
 }
 
+function formatReleaseNotesSection(notes: string): string[] {
+  const trimmed = notes.trim();
+  if (!trimmed) return [];
+  const bounded =
+    trimmed.length <= MAX_RELEASE_NOTES_CHARS
+      ? trimmed
+      : `${trimmed.slice(0, MAX_RELEASE_NOTES_CHARS).trimEnd()}\n\n... (truncated; open the draft release for the full notes)`;
+  const longestBackticks = Math.max(
+    2,
+    ...(bounded.match(/`+/g) ?? []).map((run) => run.length),
+  );
+  const fence = "`".repeat(longestBackticks + 1);
+  return ["### Release notes", `${fence}markdown`, bounded, fence];
+}
+
 function truncateText(text: string): string {
   if (text.length <= MAX_CHECK_TEXT_CHARS) return text;
   return `${text.slice(0, MAX_CHECK_TEXT_CHARS)}\n\n(Output truncated to fit GitHub's check run size limit.)`;
@@ -102,10 +119,19 @@ export function buildCheckRunPayload(
     ? markdown(approval.dispatchError)
     : "Unknown error";
 
+  const safeDraftUrl =
+    approval.draftReleaseUrl &&
+    isRepositoryReleaseUrl(fullName, approval.draftReleaseUrl)
+      ? approval.draftReleaseUrl
+      : undefined;
+
   const baseDetails = [
     "### Build",
     `- Commit: \`${approval.commitSha}\``,
     `- Phase 1 build run: [Workflow run ${approval.buildRunId}](${buildRunUrl})`,
+    safeDraftUrl
+      ? `- Release notes: [Draft GitHub Release](${safeDraftUrl})`
+      : `- Releases: [GitHub Releases](${repoUrl}/releases)`,
   ];
 
   if (approval.state === "waiting") {
@@ -132,6 +158,16 @@ export function buildCheckRunPayload(
         `- Pending environment: ${production}`,
       ];
     }
+    const releaseNotesSection = approval.releaseNotes
+      ? formatReleaseNotesSection(approval.releaseNotes)
+      : [];
+    const reviewItems = safeDraftUrl
+      ? releaseNotesSection.length > 0
+        ? `[build run ${approval.buildRunId}](${buildRunUrl}), the [draft release](${safeDraftUrl}), and the release notes and staged files below`
+        : `[build run ${approval.buildRunId}](${buildRunUrl}), the [draft release](${safeDraftUrl}), and the staged files below`
+      : releaseNotesSection.length > 0
+        ? `[build run ${approval.buildRunId}](${buildRunUrl}), the release notes, and the staged files below`
+        : `[build run ${approval.buildRunId}](${buildRunUrl}), [GitHub Releases](${repoUrl}/releases), and the staged files below`;
     return {
       name: RELEASE_CHECK_NAME,
       head_sha: approval.sha,
@@ -139,11 +175,14 @@ export function buildCheckRunPayload(
       conclusion: "action_required",
       output: {
         title: "Waiting for production approval",
-        summary: `Release ${release} ${readiness} and is waiting for approval before production. Review [build run ${approval.buildRunId}](${buildRunUrl}) and the staged files below, then press **Approve production** or **Abandon**.`,
+        summary: `Release ${release} ${readiness} and is waiting for approval before production. Review ${reviewItems}, then press **Approve production** or **Abandon**.`,
         text: truncateText(
           [
             ...baseDetails,
             ...deploymentDetails,
+            ...(releaseNotesSection.length > 0
+              ? ["", ...releaseNotesSection]
+              : []),
             "",
             ...formatStagedFilesSection(approval.stagedJson),
           ].join("\n"),
