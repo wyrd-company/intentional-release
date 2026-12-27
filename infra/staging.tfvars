@@ -1,0 +1,5 @@
+environment            = "staging"
+worker_service_name    = "intentional-release-staging"
+custom_domain_hostname = "staging.release.intentional.foo"
+cloudflare_zone_name   = "intentional.foo"
+secrets_store_id       = "1002d15e68ed44b3aecd652c42d99752"
