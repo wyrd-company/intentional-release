@@ -111,9 +111,9 @@ validation-criteria: |-
   The v3 schema (`https://intentional.foo/schemas/release-approval/3` in `docs/specifications/release-approval.schema.v3.json`, leaving published `release-approval/1` and `release-approval/2` byte-for-byte immutable) adds `"pypi"` and `"nuget"` to `target-base.properties.kind.enum` with dedicated per-kind `consumer_path` rules rather than sharing the unconstrained `npm`/`crates-io` registry string rule:
 
   - **JSON Schema (`docs/specifications/release-approval.schema.v3.json`):** enforces per-kind `consumer_path.registry` allowlists and per-kind package name syntax: for `pypi`, `consumer_path.registry` is `enum: ["https://pypi.org", "https://test.pypi.org"]` and `consumer_path.packages` holds unique non-empty PEP 508 distribution names matching `^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$` (max 128 characters); for `nuget`, `consumer_path.registry` is `const: "https://api.nuget.org/v3/index.json"` and `consumer_path.packages` holds unique non-empty NuGet package IDs matching `^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*$` (max 100 characters, matching NuGetGallery's `PackageIdValidator` and refusing leading, trailing, or consecutive `.` or `-` separators such as `Sample..Sdk`, `Sample-`, and `.Sample`). Arbitrary URLs such as `https://example.com` are refused by the schema itself.
-  - **Cross-field validator (`src/validation.ts` in the approval service, matching the template interview):** enforces normalized package uniqueness (which JSON Schema `uniqueItems` cannot express) and workflow filename binding, returning `400` `invalid-message` on violation: for `pypi`, PEP 503 normalized package names (`lower()`, collapsing runs of `[-_.]` to `-`) must be unique across `consumer_path.packages` (refusing e.g. `["Sample-SDK", "sample_sdk"]`) and `workflows["published:<name>"]` must be `"release.yml"` or `"promote.yml"` (inline publish in the dispatched workflow); for `nuget`, ASCII case-insensitive package IDs must be unique across `consumer_path.packages` (refusing e.g. `["Foo.Bar", "foo.bar"]`) and `workflows["published:<name>"]` must be `"publish-nuget.yml"`.
+  - **Cross-field validator (`src/validation.ts` in the approval service, matching the template interview):** enforces normalized package uniqueness (which JSON Schema `uniqueItems` cannot express) and workflow filename binding, returning `400` `invalid-message` on violation: for `pypi`, PEP 503 normalized package names (`lower()`, collapsing runs of `[-_.]` to `-`) must be unique across `consumer_path.packages` (refusing e.g. `["Sample-SDK", "sample_sdk"]`) and `workflows["published:<name>"]` must be `"publish-pypi.yml"`; for `nuget`, ASCII case-insensitive package IDs must be unique across `consumer_path.packages` (refusing e.g. `["Foo.Bar", "foo.bar"]`) and `workflows["published:<name>"]` must be `"publish-nuget.yml"`.
 
-  The following v3 approval request publishes a Python package to PyPI on the service approval path (where `publish-pypi` runs inline inside `promote.yml`):
+  The following v3 approval request publishes a Python package to PyPI:
 
   ```json
   {
@@ -137,7 +137,7 @@ validation-criteria: |-
       "workflows": {
         "built": "build.yml",
         "smoked:pypi": "smoke.yml",
-        "published:pypi": "promote.yml"
+        "published:pypi": "publish-pypi.yml"
       }
     },
     "staged": {

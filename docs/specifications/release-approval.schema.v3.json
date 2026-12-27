@@ -347,7 +347,7 @@
             "workflows": {
               "built": "build.yml",
               "smoked:pypi": "smoke.yml",
-              "published:pypi": "promote.yml"
+              "published:pypi": "publish-pypi.yml"
             }
           },
           "staged": {
@@ -751,7 +751,7 @@
           "workflows": {
             "built": "build.yml",
             "smoked:pypi": "smoke.yml",
-            "published:pypi": "release.yml"
+            "published:pypi": "publish-pypi.yml"
           }
         },
         {
@@ -1021,7 +1021,7 @@
           "workflows": {
             "built": "build.yml",
             "smoked:pypi": "smoke.yml",
-            "published:pypi": "release.yml"
+            "published:pypi": "publish-pypi.yml"
           }
         },
         {
