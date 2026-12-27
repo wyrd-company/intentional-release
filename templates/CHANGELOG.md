@@ -2,6 +2,18 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.5.11
+
+### Features
+
+- Expose the draft GitHub Release link and release notes in the Intentional Release approval check run, pass them from release.yml on the service approval path, and send an optional approval-wait webhook notification when a release pauses for production approval.
+
+### Fixes
+
+- Guard Homebrew formulas, GitHub Action major tags, GHCR tags, and Dev Container Feature tags against rollback when re-running older releases; disable artifact-metadata storage records on GHCR attestations; derive Cargo toolchain versions from the installed toolchain output and upgrade the shared Cargo pin to 1.101.0; align Homebrew unit validation and rehearsal guidance; and harden npm publishing and Cloudflare Wrangler workflows against ambient configuration and secret files.
+- Skip moving floating major tags for github-action-major-tag on 0.y.z releases and reject 0.y.z github-action-major-tag plans in the approval service, matching ghcr and devcontainer-feature.
+- Exclude internal GHCR and Dev Container Feature descriptors from public GitHub Releases, include all carried release units' notes, and bind npm and crates.io OIDC publishing jobs to the configured GitHub approval environment.
+
 ## 0.5.10
 
 ### Fixes

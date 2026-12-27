@@ -2,6 +2,16 @@
 
 This changelog covers the Intentional Release service, the Cloudflare Workers in `src/` that run at release.intentional.foo. The release chain template has its own, in [`templates/CHANGELOG.md`](templates/CHANGELOG.md).
 
+## 0.3.2
+
+### Features
+
+- Expose the draft GitHub Release link and release notes in the Intentional Release approval check run, pass them from release.yml on the service approval path, and send an optional approval-wait webhook notification when a release pauses for production approval.
+
+### Fixes
+
+- Skip moving floating major tags for github-action-major-tag on 0.y.z releases and reject 0.y.z github-action-major-tag plans in the approval service, matching ghcr and devcontainer-feature.
+
 ## 0.3.1
 
 ### Features
