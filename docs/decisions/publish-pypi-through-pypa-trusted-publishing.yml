@@ -1,0 +1,35 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Publish Python packages with PyPA Trusted Publishing and local smoke tests
+relationships:
+  contextualizes:
+    - release-workflow-templates
+    - repository-trust
+    - publish-target
+description: >-
+  The `pypi` publish target publishes staged Python wheels and source distributions to PyPI (or TestPyPI for testbed repositories) without long-lived API tokens. Unlike npm and crates.io, PyPI's GitHub Actions OIDC verifier (`pypi/warehouse/warehouse/oidc/models/github.py`) validates the `job_workflow_ref` claim (the called reusable workflow file) rather than `workflow_ref` (the calling workflow), and PyPI supports PEP 740 Sigstore digital attestations alongside immutable filenames. The chain also needs credential-free pre-publish smoke testing without relying on TestPyPI as a stand-in registry.
+considered-options:
+  1: >-
+    Keep `publish-pypi.yml` as a same-repository local reusable workflow (`uses: ./.github/workflows/publish-pypi.yml`), run a template-owned PEP 691 JSON Simple API pre-check to skip already-served matching digests and fail fast on mismatched digests or yanked files before signing in, invoke SHA-pinned `pypa/gh-action-pypi-publish` with `attestations: true` and `skip-existing: true` to exchange OIDC tokens and emit PEP 740 Sigstore attestations, verify served bytes in `served` via PEP 691, smoke test staged wheels and sdists locally in isolated virtual environments with zero credentials, and expose a `pypi_registry` choice (`pypi` or `testpypi`) for testbed repositories.
+  2: >-
+    Inline the PyPI publish job directly into `release.yml` and `promote.yml` rather than calling `publish-pypi.yml`, and use `uv publish` with a separate `pypi-attestations` signing step instead of `pypa/gh-action-pypi-publish`.
+  3: >-
+    Upload every release candidate to TestPyPI during `smoke.yml` before publishing to PyPI, and hardcode `https://pypi.org` as the sole registry URL.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Keeping `publish-pypi.yml` as a local reusable workflow preserves the chain's one-step-per-workflow structure across `release.yml` and `promote.yml` without duplicating publish logic, and because `.github/workflows/publish-pypi.yml` lives inside the adopter's own repository at the tagged ref, its `job_workflow_ref` matches PyPI's `{owner}/{repo}/.github/workflows/publish-pypi.yml@{ref|sha}` check identically on every approval path (without renaming the Trusted Publisher when switching between `release.yml` and `promote.yml`). Pairing a PEP 691 pre-check with SHA-pinned `pypa/gh-action-pypi-publish` gives PyPA-maintained OIDC exchange, `twine check` metadata validation, and PEP 740 Sigstore provenance badges in one container action while preventing `skip-existing: true` from masking a pre-existing digest mismatch. Smoke testing wheels and sdists in clean local virtual environments requires zero credentials and avoids TestPyPI namespace squatting and availability risks, while the optional `pypi_registry: testpypi` interview choice lets testbed repositories exercise live OIDC publishing end-to-end without polluting production PyPI.
+expected-outcomes:
+  positive:
+    - >-
+      Python releases publish without stored PyPI API tokens and automatically carry PEP 740 digital provenance attestations on PyPI and TestPyPI.
+    - >-
+      Trusted Publisher configuration on PyPI names `publish-pypi.yml` on every approval path, and binds to the approval environment on `approval_path: github-environment` to enforce the OIDC `environment` claim.
+    - >-
+      Local virtual environment smoke tests validate both wheel installation and sdist PEP 517 source builds offline from TestPyPI with zero credentials.
+    - >-
+      Pre-upload PEP 691 digest checks plus `skip-existing: true` make retries idempotent across propagation windows while failing fast before sign-in on mismatched or yanked files.
+  negative:
+    - >-
+      `pypi` Trusted Publisher setup differs from `npm` and `crates-io` because PyPI matches `job_workflow_ref` (`publish-pypi.yml`) instead of `workflow_ref` (`release.yml` or `promote.yml`); setup documentation must highlight this distinction explicitly.
+    - >-
+      Live TestPyPI/PyPI verification is required during the pilot to confirm `job_workflow_ref` acceptance from a tag-dispatched local `workflow_call` and `skip-existing: true` behavior alongside `attestations: true` (`pypi-trusted-publishing-accepts-local-reusable-workflow`).

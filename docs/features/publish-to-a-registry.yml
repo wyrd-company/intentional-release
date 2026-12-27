@@ -19,10 +19,10 @@ world-schema:
   registry: object
 background:
   description: >-
-    `repository`: A GitHub repository on the standalone chain whose publish targets are a GitHub Release, a Homebrew tap, a GitHub Action's major tag, crates.io and npm, as the Intentional CLI's are. `release`: One version of the repository's release units, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release. `registry`: npm or crates.io, which accepts a published version and serves it to installers a few seconds to minutes later.
+    `repository`: A GitHub repository on the standalone chain whose publish targets include a GitHub Release, a Homebrew tap, a GitHub Action's major tag, crates.io, npm, PyPI or NuGet.org. `release`: One version of the repository's release units, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release. `registry`: npm, crates.io, PyPI (or TestPyPI) or NuGet.org, each of which accepts a published version and serves it to installers a few seconds to minutes later.
   steps:
     - given: >-
-        The repository has adopted the release workflows, and each registry's trusted publisher names the repository and its `release.yml`.
+        The repository has adopted the release workflows, npm and crates.io trusted publishers name `release.yml`, and PyPI and NuGet.org trusted publishers name `publish-pypi.yml` and `publish-nuget.yml`.
 rules:
   - rule: One run reaches every target
     description: >-
@@ -162,9 +162,9 @@ rules:
           - when: The publish job's wait ends.
           - then: The job fails and the launcher is not published.
           - and: When the maintainer re-runs the run's failed jobs, the packages npm has are left as they are, and the launcher is published once the last platform package is served.
-  - rule: Trusted publishing names the release workflow
+  - rule: Trusted publishing names the workflow the registry verifies
     description: >-
-      Each registry trusts the release's run through the workflow `release.yml`, which calls the publish workflow. A registry that trusts another workflow refuses the run before anything is published, and the release is retried once the trusted publisher names `release.yml`.
+      npm and crates.io verify the calling workflow (`workflow_ref`: `release.yml`, or `promote.yml` on the service approval path), whereas PyPI and NuGet.org verify the called local reusable workflow (`job_workflow_ref`: `publish-pypi.yml` and `publish-nuget.yml` on every approval path). A registry whose trusted publisher names another workflow or misses a required environment refuses the run before anything is published, and the release is retried once the trusted publisher matches.
     scenarios:
       trusted-publisher-names-another-workflow:
         steps:
@@ -174,7 +174,34 @@ rules:
           - and: Once the maintainer adds `release.yml` as a trusted publisher, re-running the run's failed jobs publishes the version.
       trusted-publisher-expired:
         steps:
-          - given: The npm package's trusted publisher naming `release.yml` was created more than two days before any publish used it.
-          - when: The npm job asks npm for a publish token.
-          - then: npm refuses, because the configuration has expired, and the job fails before it publishes.
-          - and: Once the maintainer deletes the expired configuration and creates a new one, re-running the run's failed jobs within two days publishes the version.
+          - given: The npm package's trusted publisher naming `release.yml` was created more than two days before any publish used it, or the NuGet.org policy naming `publish-nuget.yml` was created more than seven days before its first use.
+          - when: The publish job asks the registry for a publish token.
+          - then: The registry refuses, because the configuration has expired, and the job fails before it publishes.
+          - and: Once the maintainer renews or recreates the configuration, re-running the run's failed jobs publishes the version.
+      pypi-publishes-with-attestations-and-verifies-simple-api:
+        steps:
+          - given: A Python repository has configured a PyPI Trusted Publisher naming `publish-pypi.yml`, and its wheel and source distribution passed isolated clean-venv smoke tests.
+          - when: >-
+              `publish-pypi.yml` runs in the release's run.
+          - then: >-
+              `publish` verifies via the PEP 691 JSON Simple API that no conflicting or yanked file exists, uploads the staged wheel and sdist through `pypa/gh-action-pypi-publish` with PEP 740 Sigstore attestations, and `served` confirms every staged file is listed unyanked and serves matching SHA-256 bytes.
+      pypi-retry-rejects-mismatched-file-and-absorbs-propagation-duplicate:
+        steps:
+          - given: Attempt 1 uploaded the staged wheel to PyPI and failed before uploading the sdist while PEP 691 did not list the wheel yet.
+          - when: The maintainer re-runs failed jobs on the release's run.
+          - then: >-
+              `publish` skips any file PEP 691 already lists with the staged SHA-256, fails before signing in if any listed file has a different SHA-256 or is yanked, uploads the remaining files with `skip-existing: true`, and `served` verifies every staged file's SHA-256 once listed.
+      nuget-publishes-with-trusted-publishing-and-verifies-signed-entries:
+        steps:
+          - given: A .NET repository has configured a NuGet.org Trusted Publishing policy naming `publish-nuget.yml` and set `vars.NUGET_USER` to the policy creator's NuGet.org username, and its staged `.nupkg` and `.snupkg` passed clean local-feed restore and build smoke tests.
+          - when: >-
+              `publish-nuget.yml` runs in the release's run.
+          - then: >-
+              `publish` exchanges its OIDC token via `NuGet/login` for a 1-hour API key, pushes the `.nupkg` (`--no-symbols --skip-duplicate`) and `.snupkg` (`--skip-duplicate`), and `served` waits up to fifteen minutes for `v3-flatcontainer`, verifies the repository signature with `dotnet nuget verify --all`, and confirms every uncompressed ZIP entry excluding `.signature.p7s` matches the staged `.nupkg`.
+      nuget-rejects-mismatched-existing-version-before-signin:
+        steps:
+          - given: NuGet.org `v3-flatcontainer` already lists the release's package version with different assembly bytes inside the `.nupkg`.
+          - when: >-
+              `publish-nuget.yml`'s `publish` job runs.
+          - then: >-
+              `publish` detects the uncompressed ZIP entry mismatch before calling `NuGet/login` and fails without pushing, so the maintainer unlists the bad version if appropriate, abandons the release, and fixes forward with a newer version.

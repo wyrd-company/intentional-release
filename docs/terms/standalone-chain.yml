@@ -5,4 +5,4 @@ relationships:
     - repository-trust
 title: Standalone chain
 description: >-
-  The release chain the template renders into every repository, carrying each release with one release in flight at a time, waiting inside the run for npm and crates.io to serve what it published, and using the Intentional Release service only when a private repository opts into service approval.
+  The release chain the template renders into every repository, carrying each release with one release in flight at a time, waiting inside the run for npm, crates.io, PyPI and NuGet.org to serve what it published, and using the Intentional Release service only when a private repository opts into service approval.

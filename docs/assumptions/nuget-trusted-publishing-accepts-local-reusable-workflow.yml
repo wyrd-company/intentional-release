@@ -1,0 +1,16 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - publish-nuget-with-trusted-publishing
+description: >-
+  NuGet.org Trusted Publishing via `NuGet/login` accepts a GitHub Actions OIDC token (`audience: https://www.nuget.org`) minted inside a same-repository local reusable workflow (`uses: ./.github/workflows/publish-nuget.yml`) invoked by `release.yml` or `promote.yml` dispatched via `workflow_dispatch` at `refs/tags/<release>` when the NuGet.org Trusted Publishing policy names `publish-nuget.yml` (matching `job_workflow_ref`) and optional `environment`; the resulting 1-hour temporary API key authorizes pushing both `.nupkg` and companion `.snupkg` symbol packages with `dotnet nuget push --skip-duplicate`, and re-pushing an already-accepted `.nupkg` or `.snupkg` during NuGet.org's validation window succeeds cleanly with `--skip-duplicate`.
+end-descendant-type: spike
+evidence:
+  - >-
+    `NuGet/NuGetGallery` (`src/NuGetGallery.Services/Authentication/Federated/GitHubTokenPolicyValidator.cs`, read 2026-12-27) validates `job_workflow_ref` against `{RepositoryOwner}/{Repository}/.github/workflows/{WorkflowFile}@*`, validates optional `environment` case-insensitively, checks `event_name` against `BannedGitHubActionsEvents`, enforces a 7-day `ValidateByDate` temporary window (`GitHubCriteria.ValidationExpirationDays = 7`) until first successful use permanently binds `RepositoryOwnerId` and `RepositoryId`, and authorizes the policy owner's packages. https://github.com/NuGet/NuGetGallery/blob/main/src/NuGetGallery.Services/Authentication/Federated/GitHubTokenPolicyValidator.cs
+  - >-
+    `NuGet/login` (`action.yml` and `src/index.ts`, read 2026-12-27) requests a GitHub OIDC token for audience `https://www.nuget.org`, posts `{ username, tokenType: "ApiKey" }` to `https://www.nuget.org/api/v2/token` using the policy creator's NuGet.org username, and outputs the short-lived `NUGET_API_KEY`. https://github.com/NuGet/login/blob/main/src/index.ts
+  - >-
+    Not yet tested live: NuGet.org OIDC token exchange from a tag-dispatched local reusable workflow (`release.yml` -> `./.github/workflows/publish-nuget.yml`) on `workflow_dispatch` (confirming `workflow_dispatch` is not in live `BannedGitHubActionsEvents`), optional GitHub `environment` binding on NuGet.org, and `dotnet nuget push --skip-duplicate` behavior when retrying `.nupkg` (`--no-symbols`) and `.snupkg` against `PackagePublish/2.0.0` and `SymbolPackagePublish/4.9.0` during NuGet.org's validation window. Must be verified during the Wave 3 pilot on `boblangley/community.nservicebus.transport.nats` before cutting `release-chain@0.7.0`.

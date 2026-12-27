@@ -1,0 +1,16 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - publish-pypi-through-pypa-trusted-publishing
+description: >-
+  PyPI and TestPyPI Trusted Publishing accept a GitHub Actions OIDC token minted inside a same-repository local reusable workflow (`uses: ./.github/workflows/publish-pypi.yml`) invoked by `release.yml` or `promote.yml` dispatched at `refs/tags/<release>` when the PyPI Trusted Publisher names `publish-pypi.yml` (matching the `job_workflow_ref` claim `{owner}/{repo}/.github/workflows/publish-pypi.yml@{ref|sha}`) and optional `environment`; `pypa/gh-action-pypi-publish` emits PEP 740 Sigstore attestations from that job and succeeds cleanly when `skip-existing: true` and `attestations: true` re-run against an already-uploaded file during a propagation-window retry.
+end-descendant-type: spike
+evidence:
+  - >-
+    `pypi/warehouse` (`warehouse/oidc/models/github.py`, read 2026-12-27) looks up GitHub Trusted Publishers using the workflow filename extracted from `signed_claims["job_workflow_ref"]`, verifies `job_workflow_ref` equals `{owner}/{repo}/.github/workflows/{workflow_filename}@{ref}` or `@{sha}`, forbids only `pull_request_target` and `issue_comment` in `_FORBIDDEN_TRIGGERS` (allowing `workflow_dispatch`), and matches `environment` case-insensitively when configured on the publisher. https://github.com/pypi/warehouse/blob/main/warehouse/oidc/models/github.py
+  - >-
+    `pypi/warehouse` (`warehouse/oidc/forms/github.py`, read 2026-12-27) rejects environment names containing control characters or `'`, `"`, `` ` ``, `,`, `;`, or `\`, matching crates.io's environment character restriction. https://github.com/pypi/warehouse/blob/main/warehouse/oidc/forms/github.py
+  - >-
+    Not yet tested live: end-to-end OIDC token exchange and PEP 740 attestation upload from a tag-dispatched `workflow_call` (`release.yml` -> `./.github/workflows/publish-pypi.yml`) against TestPyPI and PyPI, both with and without `environment` required reviewers, and retry behavior when `pypa/gh-action-pypi-publish` runs with `skip-existing: true` and `attestations: true` on an already-uploaded distribution file. Must be verified during the Wave 3 PyPI testbed pilot before cutting `release-chain@0.7.0`.

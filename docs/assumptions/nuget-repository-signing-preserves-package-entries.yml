@@ -1,0 +1,17 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - publish-nuget-with-trusted-publishing
+description: >-
+  NuGet.org repository-signs every ingested `.nupkg` by adding or countersigning `.signature.p7s` while preserving every other ZIP entry path and its uncompressed byte contents identically, so comparing every uncompressed ZIP entry excluding `.signature.p7s` between the staged `.nupkg` and the `.nupkg` downloaded from `PackageBaseAddress/3.0.0` (`v3-flatcontainer`) succeeds cleanly; and NuGet.org's validation, repository-signing, and flat-container indexing complete within the 15-minute `served` polling bound under normal operations.
+end-descendant-type: spike
+evidence:
+  - >-
+    NuGet.org's package signing specification documents that repository signing appends `.signature.p7s` (or adds a repository countersignature to an existing author `.signature.p7s`) at the root of the `.nupkg` ZIP archive while covering the hash of the original package contents; `dotnet nuget verify --all` verifies the signature and content integrity.
+  - >-
+    NuGet V3 `PackageBaseAddress/3.0.0` exposes version listings at `<base>/<id-lower>/index.json` and signed archives at `<base>/<id-lower>/<version-lower>/<id-lower>.<version-lower>.nupkg`, with documented normal validation and indexing times of 2–5 minutes (normally under 15 minutes).
+  - >-
+    Direct inspection on 2026-12-27 of the live signed package `https://api.nuget.org/v3-flatcontainer/community.nservicebus.transport.nats/2.0.1/community.nservicebus.transport.nats.2.0.1.nupkg` showed `.signature.p7s` appended as the final ZIP entry while `[Content_Types].xml` contained no `.p7s` entry and listed only the package's original extensions (`rels`, `psmdcp`, `dll`, `md`, `nuspec`, `xml`).
+  - >-
+    Not yet tested live: comparing every uncompressed ZIP entry excluding `.signature.p7s` between a `dotnet pack -p:ContinuousIntegrationBuild=true` staged `.nupkg` and the live NuGet.org repository-signed `.nupkg` downloaded from `v3-flatcontainer`, confirming `dotnet nuget verify --all` succeeds on `ubuntu-latest`, and measuring live NuGet.org indexing latency on the `boblangley/community.nservicebus.transport.nats` pilot before cutting `release-chain@0.7.0`.
