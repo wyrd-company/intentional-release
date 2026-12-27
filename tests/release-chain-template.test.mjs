@@ -282,14 +282,19 @@ describe("release chain template", () => {
     const current = readFileSync(manifest, "utf8");
     writeFileSync(
       manifest,
-      current.replace(
-        "      - id: npm_from_release",
-        `      - id: npm_stand_in
+      current
+        .replace(
+          "      - id: npm_from_release",
+          `      - id: npm_stand_in
         type: confirm
         prompt: Smoke test through a stand-in registry?
         default: false
       - id: npm_from_release`,
-      ),
+        )
+        .replace(
+          "    default: \"{{ 'cloudflare-worker' if toha_previous.exists and 'cloudflare_worker' in toha_previous.answers and toha_previous.answers.cloudflare_worker == true else 'none' }}\"",
+          "    default: none",
+        ),
     );
     execFileSync("yq", ["-i", "del(.version)", manifest], { encoding: "utf8" });
     git(copy, "init", "--quiet");
@@ -1580,7 +1585,7 @@ describe("Worker interview", () => {
   const worker = withModel({
     targets: [],
     announce: false,
-    cloudflare_worker: true,
+    deploy_target: "cloudflare-worker",
     cloudflare_worker_unit: "intentional-docs",
     cloudflare_worker_verify: "./verify",
   });

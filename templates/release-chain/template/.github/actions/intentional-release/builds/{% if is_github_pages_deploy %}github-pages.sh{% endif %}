@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Packages and safely extracts a static site archive (github-pages.tar.gz)
+# containing only regular files and directories, refusing empty outputs,
+# symlinks, hard links, device nodes, FIFOs, and path traversal.
+#
+# Usage:
+#   github-pages.sh pack <source-directory> <archive-path>
+#   github-pages.sh extract <archive-path> <destination-directory>
+set -euo pipefail
+
+mode="${1:-}"
+case "$mode" in
+  pack)
+    if [[ $# -ne 3 ]]; then
+      echo "::error::Usage: github-pages.sh pack <source-directory> <archive-path>"
+      exit 2
+    fi
+    source_dir="$2"
+    archive="$3"
+    if [[ ! -d "$source_dir" ]]; then
+      echo "::error::GitHub Pages build output directory $source_dir does not exist."
+      exit 1
+    fi
+    # Reject anything other than regular files and directories (including
+    # symlinks, FIFOs, sockets, and device nodes).
+    bad_entries="$(find "$source_dir" -mindepth 1 \( ! -type f ! -type d \) -print)"
+    if [[ -n "$bad_entries" ]]; then
+      echo "::error::GitHub Pages build output must contain only regular files and directories. Found unsupported entries:"
+      printf '%s\n' "$bad_entries" >&2
+      exit 1
+    fi
+    file_count="$(find "$source_dir" -type f | wc -l | tr -d '[:space:]')"
+    if [[ "$file_count" -eq 0 ]]; then
+      echo "::error::GitHub Pages build output directory $source_dir contains no files."
+      exit 1
+    fi
+    mkdir -p "$(dirname "$archive")"
+    tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+      -cf - -C "$source_dir" . | gzip -n >"$archive"
+    echo "Packaged $file_count file(s) from $source_dir into $archive."
+    ;;
+
+  extract)
+    if [[ $# -ne 3 ]]; then
+      echo "::error::Usage: github-pages.sh extract <archive-path> <destination-directory>"
+      exit 2
+    fi
+    archive="$2"
+    destination="$3"
+    if [[ ! -f "$archive" ]]; then
+      echo "::error::GitHub Pages archive $archive does not exist."
+      exit 1
+    fi
+    if [[ -e "$destination" ]]; then
+      echo "::error::Extraction destination $destination already exists."
+      exit 1
+    fi
+    # Inspect every archive member before extracting: allow only regular files
+    # ('-') and directories ('d'), with safe relative paths and no '..' segments.
+    python3 - "$archive" <<'PY'
+import posixpath
+import sys
+import tarfile
+
+archive_path = sys.argv[1]
+file_count = 0
+with tarfile.open(archive_path, "r:gz") as tar:
+    for member in tar.getmembers():
+        if member.issym() or member.islnk():
+            sys.exit(f"::error::GitHub Pages archive contains a link entry: {member.name}")
+        if not (member.isreg() or member.isdir()):
+            sys.exit(f"::error::GitHub Pages archive contains an unsupported entry type ({member.type!r}): {member.name}")
+        name = member.name
+        if name.startswith("/") or "\\" in name:
+            sys.exit(f"::error::GitHub Pages archive contains an unsafe path: {name}")
+        parts = name.split("/")
+        if ".." in parts:
+            sys.exit(f"::error::GitHub Pages archive contains a parent traversal path: {name}")
+        normalized = posixpath.normpath(name)
+        if normalized.startswith("../") or normalized == "..":
+            sys.exit(f"::error::GitHub Pages archive escapes extraction root: {name}")
+        if member.isreg():
+            file_count += 1
+if file_count == 0:
+    sys.exit("::error::GitHub Pages archive contains no regular files.")
+PY
+    mkdir -p "$destination"
+    tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$destination"
+    # Post-extraction defense-in-depth verification.
+    bad_entries="$(find "$destination" -mindepth 1 \( ! -type f ! -type d \) -print)"
+    if [[ -n "$bad_entries" ]]; then
+      echo "::error::Extracted GitHub Pages archive contains unsupported entries:"
+      printf '%s\n' "$bad_entries" >&2
+      exit 1
+    fi
+    extracted_files="$(find "$destination" -type f | wc -l | tr -d '[:space:]')"
+    if [[ "$extracted_files" -eq 0 ]]; then
+      echo "::error::Extracted GitHub Pages directory $destination contains no files."
+      exit 1
+    fi
+    echo "Extracted $extracted_files file(s) from $archive into $destination."
+    ;;
+
+  *)
+    echo "::error::Unknown mode '${mode}'. Use pack or extract."
+    exit 2
+    ;;
+esac

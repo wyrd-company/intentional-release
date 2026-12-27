@@ -57,6 +57,8 @@ data:
     crates-io-auth: "3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6"
     rust-toolchain: "df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-15"
     attest-build-provenance: "4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2"
+    upload-pages-artifact: "184611a949513b20f61dfa428290541c8711cfdf # v5.0.1"
+    deploy-pages: "368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1"
   # The yq that version.yml reads workflow files with when it checks the
   # release hooks before it tags, with the SHA-256 digest of each of its
   # Linux binaries.
@@ -115,7 +117,7 @@ interview:
     type: confirm
     prompt: Keep build-staged files on the published GitHub Release?
     description: >-
-      For releases without a github-release publish target, answer Yes to keep the files the build staged, including on releases published by a hook. The chain always removes Cloudflare Worker deployment bundles. By default it also removes the other staged files. Attachments added separately under other names stay either way.
+      For releases without a github-release publish target, answer Yes to keep the files the build staged, including on releases published by a hook. The chain always removes deployment bundles (Cloudflare Worker and GitHub Pages archives). By default it also removes the other staged files. Attachments added separately under other names stay either way.
     default: false
 
   # Each target's group ends with a computed node that holds the target's
@@ -767,15 +769,22 @@ interview:
   - id: npm_package_listing
     computed: npm_handoff or ('npm' in targets and npm_groups | length > 1)
 
-  - id: cloudflare_worker
-    type: confirm
-    prompt: Deploy a Cloudflare Worker?
+  - id: deploy_target
+    type: select
+    prompt: Where does this repository deploy an application or static site?
     description: >-
-      Answer Yes for a Worker and for a static site, such as one Astro builds, which Cloudflare serves as a Worker that has only files.
-    default: false
+      Choose none for publish-only repositories, cloudflare-worker for a Cloudflare module Worker, cloudflare-static-assets for a static site hosted on Cloudflare Workers Static Assets, or github-pages for a static site hosted on GitHub Pages.
+    options: [none, cloudflare-worker, cloudflare-static-assets, github-pages]
+    default: "{{ 'cloudflare-worker' if toha_previous.exists and 'cloudflare_worker' in toha_previous.answers and toha_previous.answers.cloudflare_worker == true else 'none' }}"
+  - id: is_cloudflare_deploy
+    computed: deploy_target in ['cloudflare-worker', 'cloudflare-static-assets']
+  - id: is_github_pages_deploy
+    computed: deploy_target == 'github-pages'
+  - id: has_deploy
+    computed: deploy_target != 'none'
 
   - group: worker
-    when: cloudflare_worker
+    when: is_cloudflare_deploy
     nodes:
       - id: cloudflare_worker_unit
         type: select
@@ -825,14 +834,94 @@ interview:
         type: text
         prompt: Which D1 bindings need migrations before upload, separated by spaces in migration order? (empty for none)
         default: ""
+        when: deploy_target == 'cloudflare-worker'
         validate:
           regex: '^(?:[A-Za-z_][A-Za-z_0-9]*(?: [A-Za-z_][A-Za-z_0-9]*)*)?$'
       - flow: stop
         label: Name each D1 binding only once.
-        when: cloudflare_worker_d1 and cloudflare_worker_d1 | split(' ') | unique(case_sensitive=true) | list | length != cloudflare_worker_d1 | split(' ') | list | length
+        when: deploy_target == 'cloudflare-worker' and cloudflare_worker_d1 and cloudflare_worker_d1 | split(' ') | unique(case_sensitive=true) | list | length != cloudflare_worker_d1 | split(' ') | list | length
+
+  - group: github_pages
+    when: is_github_pages_deploy
+    nodes:
+      - id: github_pages_unit
+        type: select
+        prompt: Which release unit deploys to GitHub Pages?
+        options: release_units
+        default: "{{ release_units[0] }}"
+        required: true
+        when: release_units | length > 1
+      - id: github_pages_build
+        type: text
+        prompt: Which action builds the static site for GitHub Pages?
+        description: >-
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository[/folder]@ref. build.yml runs it on an uncredentialed runner with inputs tag (the deploy unit's primary tag) and output-directory (an empty directory into which the action writes the built site files).
+        default: ./.github/actions/build-site
+        required: true
+        validate:
+          regex: *action-reference
+      - id: github_pages_smoke
+        type: text
+        prompt: Which action smoke tests the staged GitHub Pages archive locally before deployment? (empty for none)
+        description: >-
+          An optional composite action run on an uncredentialed runner before approval and deployment. It receives tag and site-directory (the verified extracted static site).
+        default: ""
+        validate:
+          regex: *action-reference
+      - id: github_pages_verify
+        type: text
+        prompt: Which action verifies the live GitHub Pages site after deployment? (empty for built-in HTTP 2xx check alone)
+        description: >-
+          An optional composite action run after the template's built-in HTTP 2xx check on page-url. It receives tag and page-url.
+        default: ""
+        validate:
+          regex: *action-reference
 
   - id: destinations
-    computed: environments | split(' ') | list if cloudflare_worker else []
+    computed: environments | split(' ') | list if is_cloudflare_deploy else (['github-pages'] if is_github_pages_deploy else [])
+  - id: deploy_kind
+    computed: "'cloudflare-worker' if is_cloudflare_deploy else ('github-pages' if is_github_pages_deploy else '')"
+  - id: deploy_unit
+    computed: "cloudflare_worker_unit if is_cloudflare_deploy else (github_pages_unit if is_github_pages_deploy else '')"
+  - id: production_environment
+    computed: "'production' if is_cloudflare_deploy else ('github-pages' if is_github_pages_deploy else '')"
+  - id: has_smoke
+    computed: "(targets | length > 0) or (is_github_pages_deploy and (github_pages_smoke | default('', true) != ''))"
+
+  - group: infrastructure_gate
+    when: has_deploy
+    nodes:
+      - id: infra_gate
+        type: confirm
+        prompt: Gate deployments on infrastructure changes in a directory such as infra/?
+        description: >-
+          When enabled, each environment's deployment stalls in a credential-free infra-gate-<environment> job until refs/intentional-release/infra/<environment> matches the release commit's infrastructure tree and no apply lease is active.
+        default: false
+      - id: infra_path
+        type: text
+        prompt: Which directory holds the deployment infrastructure configuration, relative to the repository root?
+        description: >-
+          The repository-relative directory whose Git tree SHA is compared per environment, such as infra.
+        default: infra
+        required: true
+        when: infra_gate
+        validate:
+          regex: '^(?:[^/\\\x00-\x1f]+/)*[^/\\\x00-\x1f]+$'
+      - flow: stop
+        label: Use a repository-relative infrastructure path without leading/trailing slashes, dot or parent components, or a drive letter.
+        when: >-
+          infra_gate and ('.' in infra_path | split('/') or '..' in infra_path | split('/') or ':' in infra_path | split('/') | first)
+      - id: infra_workflow
+        type: text
+        prompt: Which workflow file under .github/workflows/ applies infrastructure changes? (empty for none)
+        description: >-
+          Optional workflow filename such as terraform.yml. When set, end.sh and abandon.yml dispatch it on the default branch after clearing intentional-release/in-flight whenever the default branch's infrastructure tree differs from any environment's applied ref.
+        default: ""
+        when: infra_gate
+        validate:
+          regex: '^(?:[A-Za-z0-9._-]+\.ya?ml)?$'
+  - id: has_infra_gate
+    computed: "has_deploy and (infra_gate | default(false))"
 
   - id: announce
     type: confirm
@@ -864,10 +953,10 @@ interview:
       regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
   - flow: stop
-    label: The release chain allows at most 38 release hooks with a Worker. The deploy workflow uses one of GitHub's 50 reusable workflow slots.
-    when: cloudflare_worker and hooks | length > 38
+    label: The release chain allows at most 38 release hooks with a deploy target. The deploy workflow uses one of GitHub's 50 reusable workflow slots.
+    when: has_deploy and hooks | length > 38
   - flow: stop
-    label: The release chain allows at most 39 release hooks without a Worker. Build, smoke, eight publishers and announcement reserve eleven of GitHub's 50 reusable workflow slots.
+    label: The release chain allows at most 39 release hooks without a deploy target. Build, smoke, eight publishers and announcement reserve eleven of GitHub's 50 reusable workflow slots.
     when: hooks | length > 39
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
@@ -920,8 +1009,12 @@ interview:
     when: "'github-release' in targets and github_release_rehearse and ((default_branch | default('')) == 'HEAD' or (default_branch | default('')) is startingwith('-'))"
   - flow: stop
     label: A release hook names a workflow the template writes. Start the interview again and name the repository's own workflow.
-    # Reserve rehearsal and Worker workflow names only when rendered.
-    when: hook_workflows | select('in', chain_workflows + (['deploy-cloudflare-worker.yml'] if cloudflare_worker else []) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else [])) | list | length > 0
+    # Reserve rehearsal and deploy workflow names only when rendered.
+    when: hook_workflows | select('in', chain_workflows + (['deploy-cloudflare-worker.yml'] if is_cloudflare_deploy else []) + (['deploy-github-pages.yml'] if is_github_pages_deploy else []) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else [])) | list | length > 0
+  - flow: stop
+    label: The infrastructure workflow collides with a workflow the template writes. Start the interview again and name the repository's own infrastructure workflow.
+    when: >-
+      has_infra_gate and (infra_workflow | default('', true)) in (chain_workflows + (['deploy-cloudflare-worker.yml'] if is_cloudflare_deploy else []) + (['deploy-github-pages.yml'] if is_github_pages_deploy else []) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else []))
 
   - id: ci_workflow
     type: text
@@ -980,30 +1073,40 @@ interview:
       The GitHub environment with required reviewers that release.yml's approve job targets. Create this environment with required reviewers and administrator bypass disabled before enabling releases; version.yml and release.yml refuse to tag or proceed if it is missing or has no required reviewers.
     default: production
     required: true
-    when: approval and approval_path == 'github-environment' and not cloudflare_worker
+    when: approval and approval_path == 'github-environment' and not has_deploy
     validate:
       regex: '^[^\x00-\x20\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}](?:[^\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}]*[^\x00-\x20\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}])?$'
       max: 255
+  - id: effective_approval_environment
+    computed: "production_environment if has_deploy else (approval_environment | default('production', true))"
   - flow: stop
     label: crates.io trusted publishing refuses environment names containing ', ", `, ,, ; or \. Start the interview again and choose an environment name without those characters.
     when: >-
-      approval and approval_path == 'github-environment' and not cloudflare_worker and 'crates-io' in targets and ("'" in approval_environment or '"' in approval_environment or '`' in approval_environment or ',' in approval_environment or ';' in approval_environment or '\\' in approval_environment)
+      approval and approval_path == 'github-environment' and not has_deploy and 'crates-io' in targets and ("'" in approval_environment or '"' in approval_environment or '`' in approval_environment or ',' in approval_environment or ';' in approval_environment or '\\' in approval_environment)
 
 messages:
   after-apply: |-
     Commit the rendered files. Then set up, once:
 
     - Retire any previous release and publication workflows and their unused scripts so they do not run alongside this chain. Migrate workflows that still need to run as release hooks, as the release hooks guide at https://intentional.foo/docs/release/hooks/ describes.
-    {%- if cloudflare_worker %}
+    {%- if is_cloudflare_deploy %}
     - Retire competing deployment workflows. Configure {{ cloudflare_worker_config }} to deploy a module Worker, or a static site that sets assets.directory and no main, for {{ cloudflare_worker_unit }} with a distinct explicit Worker name in each named environment, in order: {{ environments }}. Provision resources separately, including Terraform if used. Wrangler can manage routes and custom domains. Bind runtime secrets from Cloudflare Secrets Store.
     - Provide build prerequisites{% if cloudflare_worker_build %} with {{ cloudflare_worker_build }} (inputs environment and tag){% endif %}. Add {{ cloudflare_worker_verify }} to check each live endpoint with inputs environment, tag and version-id. Retain run artifacts for retries.
-    {%- if cloudflare_worker_d1 %}
+    {%- if deploy_target == 'cloudflare-worker' and cloudflare_worker_d1 | default('', true) %}
     - Configure D1 bindings {{ cloudflare_worker_d1 }} in every environment with database IDs and migration directories (default migrations). Migrations run in this order before upload and must work with the previous Worker.
     {%- endif %}
     - Create a GitHub environment for each of {{ environments }} on a plan supporting environment secrets. Allow all release dispatch tags, including other units' tags. Set environment secret CLOUDFLARE_API_TOKEN and variable CLOUDFLARE_ACCOUNT_ID in each. Scope tokens to the destination account for Worker deployment and version reads, Workers Scripts Write and any D1, route and custom domain edits. Grant Account › Secrets Store › Edit when the Worker binds Secrets Store secrets.
     - Leave pre-production environments without required reviewers.{% if not approval or approval_path == 'service' %} Leave production without required reviewers too.{% endif %}
     {%- endif %}
-    - If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.{% if cloudflare_worker %} Renovate must also ignore .github/intentional/wrangler/ so the template can update Wrangler and its parsers together.{% endif %}{% if 'linux-packages' in targets %} Renovate must also leave .github/actions/intentional-release/linux-packages/ alone, so the package tests keep running on the current Arch Linux, Debian and Fedora.{% endif %}{% if cloudflare_worker or 'linux-packages' in targets %} Extending .github/intentional/renovate does this automatically.{% endif %}
+    {%- if is_github_pages_deploy %}
+    - Retire competing deployment workflows (including runtime vars.DEPLOY_TARGET switches). Enable GitHub Pages under Settings, Pages with Source set to GitHub Actions for {{ github_pages_unit }}.
+    - Add {{ github_pages_build }} to build the static site with inputs tag and output-directory.{% if github_pages_smoke %} Add {{ github_pages_smoke }} to smoke test the extracted archive locally with inputs tag and site-directory.{% endif %}{% if github_pages_verify %} Add {{ github_pages_verify }} to check the live site with inputs tag and page-url after the built-in HTTP 2xx check.{% endif %} Retain run artifacts for retries.
+    - Update the github-pages environment's deployment branch and tag policy under Settings, Environments to allow all release dispatch tags (including other units' tags).{% if not approval or approval_path == 'service' %} Leave github-pages without required reviewers.{% endif %}
+    {%- endif %}
+    {%- if has_infra_gate %}
+    - Coordinate every CI and attended local infrastructure apply for {{ infra_path }} with .github/actions/intentional-release/infra/begin-apply.sh, check-in-flight.sh, record-applied.sh (--mode=applied, --mode=zero-diff, --mode=release-lease, or --mode=mark-failed), and resume-stalled.sh <environment>.{% if infra_workflow %} After a release ends or is abandoned, end.sh and abandon.yml automatically dispatch {{ infra_workflow }} on the default branch when {{ infra_path }} differs from any environment's refs/intentional-release/infra/<environment>.{% endif %}
+    {%- endif %}
+    - If you use Renovate, add the generated workflow exclusion rule in the README so it does not change the template-owned Node pin.{% if is_cloudflare_deploy %} Renovate must also ignore .github/intentional/wrangler/ so the template can update Wrangler and its parsers together.{% endif %}{% if 'linux-packages' in targets %} Renovate must also leave .github/actions/intentional-release/linux-packages/ alone, so the package tests keep running on the current Arch Linux, Debian and Fedora.{% endif %}{% if is_cloudflare_deploy or 'linux-packages' in targets %} Extending .github/intentional/renovate does this automatically.{% endif %}
     {%- if 'github-release' in targets %}
     - Add the action {{ github_release_recipe }}, which builds the GitHub Release's files for one build: given the inputs target and output-directory, it writes the files of the build named by target to output-directory. build.yml runs it for each of {{ github_release_builds | map('split', ' ') | map('first') | join(', ') }}.
     {%- if github_release_rehearse %}
@@ -1056,7 +1159,7 @@ messages:
     - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
     {%- endif %}
     {%- if approval and approval_path == 'github-environment' %}
-    - Before merging or enabling release workflows, create the GitHub environment {{ ('production' if cloudflare_worker else approval_environment) }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ ('production' if cloudflare_worker else approval_environment) }} is missing or lacks required reviewers.{% if 'npm' in targets or 'crates-io' in targets %} The registry publishing jobs also enter {{ ('production' if cloudflare_worker else approval_environment) }} so npm and crates.io can enforce the environment claim on the OIDC token; because GitHub enforces required reviewers per job, reviewers also approve those waiting publish jobs after the initial approval.{% endif %}
+    - Before merging or enabling release workflows, create the GitHub environment {{ effective_approval_environment }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ effective_approval_environment }} is missing or lacks required reviewers.{% if 'npm' in targets or 'crates-io' in targets %} The registry publishing jobs also enter {{ effective_approval_environment }} so npm and crates.io can enforce the environment claim on the OIDC token; because GitHub enforces required reviewers per job, reviewers also approve those waiting publish jobs after the initial approval.{% endif %}
     {%- endif %}
     {%- if approval and approval_path == 'service' %}
     - Install the Intentional Release GitHub App on this repository (its owner account ID must be in the approval service's configured allowlist). The App holds Actions write, Checks write and Metadata read, and dispatches promote.yml or abandon.yml from the Intentional Release check run on each tagged commit.
@@ -1067,7 +1170,7 @@ messages:
     {%- endif %}
     - Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.
     {%- if 'crates-io' in targets %}
-    - On crates.io, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }}{% if approval and approval_path == 'github-environment' %} with the environment {{ ('production' if cloudflare_worker else approval_environment) }}{% endif %} to each crate: {{ crates_io_packages | join(', ') }}.{% if approval and approval_path == 'github-environment' %} If a trusted publisher for this repository and release.yml already exists without that environment, delete or replace it so unscoped runs cannot publish.{% endif %} crates.io trusts the workflow that calls publish-crates-io.yml.
+    - On crates.io, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }}{% if approval and approval_path == 'github-environment' %} with the environment {{ effective_approval_environment }}{% endif %} to each crate: {{ crates_io_packages | join(', ') }}.{% if approval and approval_path == 'github-environment' %} If a trusted publisher for this repository and release.yml already exists without that environment, delete or replace it so unscoped runs cannot publish.{% endif %} crates.io trusts the workflow that calls publish-crates-io.yml.
     {%- if requires_pull_requests %}
     - Require the Cargo config check in the default branch's rules. It runs the crates.io publisher's guard on pull requests.
     {%- else %}
@@ -1077,7 +1180,7 @@ messages:
     {%- endif %}
     {%- if 'npm' in targets %}
     - For each brand-new npm package, complete the one-time first-publish bootstrap before adding its Trusted Publisher. See https://intentional.foo/docs/release/adopt/#first-publish-bootstrap-for-npm.
-    - On npmjs.com, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }}{% if approval and approval_path == 'github-environment' %} with the environment {{ ('production' if cloudflare_worker else approval_environment) }}{% endif %} to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}.{% if approval and approval_path == 'github-environment' %} If a trusted publisher for this repository and release.yml already exists without that environment, delete it and create the scoped one in its place so unscoped runs cannot publish.{% endif %} npm trusts the workflow that calls publish-npm.yml. Add it shortly before this package's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
+    - On npmjs.com, add a trusted publisher for this repository and the workflow {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }}{% if approval and approval_path == 'github-environment' %} with the environment {{ effective_approval_environment }}{% endif %} to each package, and let it publish with npm publish: {{ npm_packages | join(', ') }}.{% if approval and approval_path == 'github-environment' %} If a trusted publisher for this repository and release.yml already exists without that environment, delete it and create the scoped one in its place so unscoped runs cannot publish.{% endif %} npm trusts the workflow that calls publish-npm.yml. Add it shortly before this package's first release: npm expires a trusted publisher that no publish has used within two days of its creation. If it expires first, delete it and create it again, then re-run the failed jobs of the release's run within two days.
     {%- if npm_build_recipe %}
     - Set up {{ npm_build_recipe }} with the version and output-directory inputs. The chain calls the action for each npm release unit in the release. When packages of more than one unit are selected, have the action take release-unit and build the packages of that unit. Have it write one npm pack tarball for each selected package of that unit directly into output-directory. For example, @scope/package at 1.2.3 writes scope-package-1.2.3.tgz. The release chain stages, smoke tests and publishes those files.
     {%- endif %}

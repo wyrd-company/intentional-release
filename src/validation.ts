@@ -160,20 +160,40 @@ function validatePlanCrossFields(
     if (Object.hasOwn(targets, deploy.kind)) {
       return `Publish target ${deploy.kind} shares the deploy target key.`;
     }
-    if (environments.at(-1) !== "production") {
-      return "Production must be the last deployment environment.";
-    }
-    for (const environment of environments) {
-      const step = `deployed:${environment}`;
-      if (workflows[step] !== "deploy-cloudflare-worker.yml") {
-        return `Deployment step ${step} must use deploy-cloudflare-worker.yml.`;
+    let expectedArchives: Set<string>;
+    if (deploy.kind === "github-pages") {
+      if (environments.length !== 1 || environments[0] !== "github-pages") {
+        return "GitHub Pages must deploy to the github-pages environment alone.";
       }
-      steps.add(step);
+      if (workflows["deployed:github-pages"] !== "deploy-github-pages.yml") {
+        return "Deployment step deployed:github-pages must use deploy-github-pages.yml.";
+      }
+      steps.add("deployed:github-pages");
+      if (Object.hasOwn(workflows, "smoked:github-pages")) {
+        if (workflows["smoked:github-pages"] !== "smoke.yml") {
+          return "Smoke step smoked:github-pages must use smoke.yml.";
+        }
+        steps.add("smoked:github-pages");
+      }
+      expectedArchives = new Set(["github-pages.tar.gz"]);
+    } else {
+      if (environments.at(-1) !== "production") {
+        return "Production must be the last deployment environment.";
+      }
+      for (const environment of environments) {
+        const step = `deployed:${environment}`;
+        if (workflows[step] !== "deploy-cloudflare-worker.yml") {
+          return `Deployment step ${step} must use deploy-cloudflare-worker.yml.`;
+        }
+        steps.add(step);
+      }
+      expectedArchives = new Set(
+        environments.map(
+          (environment) => `${deploy.kind}-${environment}.tar.gz`,
+        ),
+      );
     }
 
-    const expectedArchives = new Set(
-      environments.map((environment) => `${deploy.kind}-${environment}.tar.gz`),
-    );
     for (const { name } of staged.targets[deploy.kind]?.files ?? []) {
       if (!expectedArchives.delete(name)) {
         return `Unexpected or duplicate staged deploy archive ${name}.`;

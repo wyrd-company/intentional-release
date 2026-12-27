@@ -43,7 +43,7 @@ Run `task check` and `intentional check` before pushing. Together they run the s
 | `task build` | Bundles the staging and production Workers into `dist/` using Wrangler's dry run. |
 | `task typecheck` | Generates the Cloudflare runtime types and checks the TypeScript. |
 | `task lint` | Checks source, Markdown and YAML. |
-| `task test` | Exercises the approval service and both Durable Objects against a simulated GitHub API and validates the [approval schema](docs/specifications/release-approval.schema.v1.json). Renders the [release chain template](templates/release-chain/template.yml) with Toha, validates the plan data it writes and checks its workflows with actionlint. Runs the template's actions against a fake Intentional Release and GitHub API, its cut against Git repositories with Intentional, and its npm and crates.io publishers with npm and the pinned Cargo against a fixture registry in `tests/fixtures/release-chain/registry.mjs`. |
+| `task test` | Exercises the approval service and both Durable Objects against a simulated GitHub API and validates the [approval schema](docs/specifications/release-approval.schema.v2.json). Renders the [release chain template](templates/release-chain/template.yml) with Toha, validates the plan data it writes and checks its workflows with actionlint. Runs the template's actions against a fake Intentional Release and GitHub API, its cut against Git repositories with Intentional, and its npm and crates.io publishers with npm and the pinned Cargo against a fixture registry in `tests/fixtures/release-chain/registry.mjs`. |
 | `task dev` | Runs the approval service locally with the staging configuration. |
 
 ## Versions and changelogs

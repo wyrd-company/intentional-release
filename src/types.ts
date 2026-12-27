@@ -38,7 +38,7 @@ export interface PlanHook {
 }
 
 export interface PlanDeployTarget {
-  kind: "cloudflare-worker";
+  kind: "cloudflare-worker" | "github-pages";
   release_unit: string;
 }
 

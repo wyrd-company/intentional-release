@@ -60,7 +60,7 @@ jobs:
         if: steps.claim.outputs.claimed == 'true'
         env:{% raw %}
           GH_TOKEN: ${{ github.token }}{% endraw %}
-          APPROVAL_ENVIRONMENT: {{ ('production' if cloudflare_worker else approval_environment) | tojson }}
+          APPROVAL_ENVIRONMENT: {{ effective_approval_environment | tojson }}
         run: bash .github/actions/intentional-release/release/check-environment.sh "$APPROVAL_ENVIRONMENT"
 {%- endif %}
 
@@ -112,14 +112,52 @@ jobs:
       staged: ${{ needs.build.outputs.staged }}{% endraw %}
 {%- endfor %}
 {%- set service = approval and approval_path == 'service' %}
-{%- set previous = namespace(job="") %}
-{%- for destination in destinations if not service or destination != "production" %}
+{%- if is_github_pages_deploy and github_pages_smoke %}
+{%- set jobs.smoke = jobs.smoke + ["smoke-github-pages"] %}
 
-  deploy-{{ destination }}:
+  smoke-github-pages:
+    needs: [claim, build]
+    if: >-{% raw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).deploy.kind == 'github-pages'{% endraw %}
+    permissions:
+      contents: write # GitHub lists draft releases only to callers with push access.
+    uses: ./.github/workflows/smoke.yml
+    with:{% raw %}
+      release: ${{ inputs.release }}
+      step: "smoked:github-pages"
+      staged: ${{ needs.build.outputs.staged }}{% endraw %}
+{%- endif %}
+{%- set previous = namespace(job="") %}
+{%- if is_cloudflare_deploy %}
+{%- for destination in destinations if not service or destination != "production" %}
+{%- if has_infra_gate %}
+
+  infra-gate-{{ destination }}:
+    name: Check {{ destination }} infrastructure
     needs: [{{ (["claim", "build"] + ([previous.job] if previous.job else jobs.smoke)) | join(", ") }}]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       fromJSON(inputs.plan).deploy.kind == 'cloudflare-worker'{% if previous.job %} && needs.{{ previous.job }}.result == 'success'{% endif %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check applied infrastructure for {{ destination }}
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: bash .github/actions/intentional-release/infra/check-applied.sh {{ destination | tojson }} {{ infra_path | tojson }}
+{%- endif %}
+
+  deploy-{{ destination }}:
+    needs: [{{ (["claim", "build"] + (["infra-gate-" ~ destination] if has_infra_gate else ([previous.job] if previous.job else jobs.smoke))) | join(", ") }}]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).deploy.kind == 'cloudflare-worker'{% if has_infra_gate %} && needs.infra-gate-{{ destination }}.result == 'success'{% elif previous.job %} && needs.{{ previous.job }}.result == 'success'{% endif %}
     permissions:
       contents: write
     uses: ./.github/workflows/deploy-cloudflare-worker.yml
@@ -132,6 +170,44 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}{% endraw %}
 {%- set previous.job = "deploy-" ~ destination %}
 {%- endfor %}
+{%- elif is_github_pages_deploy and not service %}
+{%- if has_infra_gate %}
+
+  infra-gate-github-pages:
+    name: Check github-pages infrastructure
+    needs: [{{ (["claim", "build"] + jobs.smoke) | join(", ") }}]
+    if: >-{% raw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).deploy.kind == 'github-pages'{% endraw %}{% if github_pages_smoke %} && needs.smoke-github-pages.result == 'success'{% endif %}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check applied infrastructure for github-pages
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: bash .github/actions/intentional-release/infra/check-applied.sh "github-pages" {{ infra_path | tojson }}
+{%- endif %}
+
+  deploy-github-pages:
+    needs: [{{ (["claim", "build"] + (["infra-gate-github-pages"] if has_infra_gate else jobs.smoke)) | join(", ") }}]
+    if: >-{% raw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).deploy.kind == 'github-pages'{% endraw %}{% if has_infra_gate %} && needs.infra-gate-github-pages.result == 'success'{% elif github_pages_smoke %} && needs.smoke-github-pages.result == 'success'{% endif %}
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/deploy-github-pages.yml
+    with:{% raw %}
+      tag: ${{ fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).deploy.release_unit] }}
+      draft-tag: ${{ fromJSON(inputs.plan).targets['github-release'] && fromJSON(needs.claim.outputs.tags)[fromJSON(inputs.plan).targets['github-release'].release_unit] || inputs.release }}
+      staged: ${{ needs.build.outputs.staged }}{% endraw %}
+{%- endif %}
 {%- if service %}
 
   request-approval:
@@ -139,8 +215,10 @@ jobs:
     needs: [{{ (["claim", "build"] + jobs.smoke + ([previous.job] if previous.job else [])) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}
-{%- if cloudflare_worker %} &&
+{%- if is_cloudflare_deploy %} &&
       (!fromJSON(inputs.plan).deploy || needs.{{ previous.job }}.result == 'success')
+{%- elif is_github_pages_deploy and github_pages_smoke %} &&
+      (!fromJSON(inputs.plan).deploy || needs.smoke-github-pages.result == 'success')
 {%- endif %}
     runs-on: ubuntu-latest
     permissions:
@@ -251,7 +329,7 @@ jobs:
             } catch (error) {
               throw new Error(`Could not parse plan JSON: ${error.message}`);
             }
-            const needsStaged = {% endraw %}{% if cloudflare_worker %}plan.deploy || {% endif %}{% raw %}Object.values(plan?.targets ?? {}).some(
+            const needsStaged = {% endraw %}{% if has_deploy %}plan.deploy || {% endif %}{% raw %}Object.values(plan?.targets ?? {}).some(
               (target) => target?.kind !== "github-action-major-tag",
             );
             let staged;
@@ -366,12 +444,13 @@ jobs:
 {%- else %}
 {%- set gate = ["approve"] if (approval and approval_path == 'github-environment') else [] %}
 {%- set ready = "" %}
-{%- if cloudflare_worker %}
-{%- set gate = gate + ["deploy-production"] %}
+{%- if has_deploy %}
+{%- set prod_deploy_job = "deploy-production" if is_cloudflare_deploy else "deploy-github-pages" %}
+{%- set gate = gate + [prod_deploy_job] %}
 {%- if approval %}
-{%- set ready = " && ((fromJSON(inputs.plan).deploy && needs.deploy-production.result == 'success') || (!fromJSON(inputs.plan).deploy && needs.approve.result == 'success'))" %}
+{%- set ready = " && ((fromJSON(inputs.plan).deploy && needs." ~ prod_deploy_job ~ ".result == 'success') || (!fromJSON(inputs.plan).deploy && needs.approve.result == 'success'))" %}
 {%- else %}
-{%- set ready = " && (!fromJSON(inputs.plan).deploy || needs.deploy-production.result == 'success')" %}
+{%- set ready = " && (!fromJSON(inputs.plan).deploy || needs." ~ prod_deploy_job ~ ".result == 'success')" %}
 {%- endif %}
 {%- endif %}
 {%- if approval and approval_path == 'github-environment' %}
@@ -380,8 +459,8 @@ jobs:
     name: Approve production
     needs: [{{ (["claim", "build"] + jobs.smoke) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{% if cloudflare_worker %} && !fromJSON(inputs.plan).deploy{% endif %}
-    environment: {{ ('production' if cloudflare_worker else approval_environment) | tojson }}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{% if has_deploy %} && !fromJSON(inputs.plan).deploy{% endif %}
+    environment: {{ effective_approval_environment | tojson }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -545,5 +624,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.release }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}{% endraw %}
+{%- if has_infra_gate and infra_workflow %}
+          INFRA_PATH: {{ infra_path | tojson }}
+          INFRA_WORKFLOW: {{ infra_workflow | tojson }}
+          INFRA_ENVIRONMENTS: {{ destinations | join(" ") | tojson }}
+{%- endif %}
         run: bash .github/actions/intentional-release/release/end.sh "$RELEASE" "$DEFAULT_BRANCH"
 {%- endif %}

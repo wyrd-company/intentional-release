@@ -164,3 +164,9 @@ vite.config.ts.timestamp-*
 # Linter caches
 .rumdl_cache/
 .ryl_cache/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan

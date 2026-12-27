@@ -56,7 +56,7 @@ jobs:
     name: Download the staged files
     runs-on: ubuntu-latest
     permissions:
-{%- if targets | reject('eq', 'github-action-major-tag') | list %}
+{%- if (targets | reject('eq', 'github-action-major-tag') | list) or (is_github_pages_deploy and github_pages_smoke) %}
       contents: write # GitHub lists draft releases only to callers with push access.
 {%- else %}
       contents: read # An Action that installs nothing from the GitHub Release reads no draft.
@@ -79,6 +79,9 @@ jobs:
       targets: ${{ steps.describe.outputs.targets }}
       versions: ${{ steps.describe.outputs.versions }}{% endraw %}
 {%- endif %}
+{%- if is_github_pages_deploy and github_pages_smoke %}{% raw %}
+      pages-tag: ${{ steps.select.outputs.pages-tag }}{% endraw %}
+{%- endif %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -94,8 +97,28 @@ jobs:
           STEP: ${{ inputs.step }}
           TARGETS: ${{ steps.describe.outputs.targets }}
           VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
+{%- if is_github_pages_deploy and github_pages_smoke %}{% raw %}
+          UNITS: ${{ steps.describe.outputs.units }}{% endraw %}
+{%- endif %}
         run: |
           target="${STEP#smoked:}"
+{%- if is_github_pages_deploy and github_pages_smoke %}
+          if [[ "$STEP" == "smoked:github-pages" ]]; then
+            unit="$(jq -er 'select(.deploy.kind == "github-pages") | .deploy.release_unit' .github/intentional/plan.json)"
+            pages_tag="$(jq -er --arg unit "$unit" '.[] | select(.id == $unit) | .tag' <<<"$UNITS")"
+            version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+            {
+              echo "target=github-pages"
+              echo "kind=github-pages"
+              echo "version=$version"
+              echo "pages-tag=$pages_tag"
+              echo 'files=["github-pages.tar.gz"]'
+              echo "archives=false"
+            } >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+{%- endif %}
+{%- if targets %}
           if [[ "$STEP" != smoked:* ]] || ! jq -e --arg target "$target" 'index($target) != null' <<<"$TARGETS" >/dev/null; then
             echo "::error::No smoke test for $STEP in this release."
             exit 1
@@ -204,6 +227,10 @@ jobs:
             echo "files=$files"
             echo "archives=$archives"
           } >>"$GITHUB_OUTPUT"
+{%- else %}
+          echo "::error::No smoke test for $STEP in this release (target=$target)."
+          exit 1
+{%- endif %}
 {%- if 'linux-packages' in targets %}
       - id: linux
         name: Read the Linux packages plan
@@ -238,6 +265,25 @@ jobs:
           compression-level: 0
           # A re-run of this job downloads and uploads the files again.
           overwrite: true
+{%- if is_github_pages_deploy and github_pages_smoke %}
+
+  smoke-github-pages:
+    name: Smoke test the staged GitHub Pages archive
+    needs: download
+    if: needs.download.outputs.target == 'github-pages'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+{{ smoke_files("github-pages") }}
+      - name: Extract the verified GitHub Pages archive
+        run: bash .github/actions/intentional-release/builds/github-pages.sh extract "$RUNNER_TEMP/staged/github-pages.tar.gz" "$RUNNER_TEMP/site"
+      - name: Smoke test the GitHub Pages site
+        uses: {{ github_pages_smoke | tojson }}
+        with:{% raw %}
+          tag: ${{ needs.download.outputs.pages-tag }}
+          site-directory: ${{ runner.temp }}/site{% endraw %}
+{%- endif %}
 {%- if 'linux-packages' in targets %}
 
   linux-install:{% raw %}

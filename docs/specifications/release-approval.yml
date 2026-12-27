@@ -18,7 +18,7 @@ relationships:
 description: >-
   Defines the HTTP messages between a repository's release workflows and the Intentional Release approval service, the standalone plan data a repository renders and passes through its release workflows, and the dispatch inputs the service sends to `promote.yml` and `abandon.yml`.
 
-  `docs/specifications/release-approval.schema.v1.json` is the machine-readable definition in JSON Schema Draft 2020-12, with one entry under `$defs` for each contract type: `approval-request`, `abandon-request`, `promote-dispatch-inputs`, `abandon-dispatch-inputs`, `refusal`, `plan-data`, `plan`, `staged-files` and `workflow-provenance`, plus the primitive types they share. Each contract type carries examples. The identity `https://intentional.foo/schemas/release-approval/1` names the contract and is not fetched.
+  `docs/specifications/release-approval.schema.v2.json` is the machine-readable definition in JSON Schema Draft 2020-12, with one entry under `$defs` for each contract type: `approval-request`, `abandon-request`, `promote-dispatch-inputs`, `abandon-dispatch-inputs`, `refusal`, `plan-data`, `plan`, `staged-files` and `workflow-provenance`, plus the primitive types they share. Each contract type carries examples. The identity `https://intentional.foo/schemas/release-approval/2` names the contract and is not fetched. `docs/specifications/release-approval.schema.v1.json` (`https://intentional.foo/schemas/release-approval/1`) is preserved unchanged for the published v1 contract (publish-only and `cloudflare-worker` plans).
 
   Workflows send UTF-8 JSON with `Content-Type: application/json` to `https://release.intentional.foo`, authenticated by a GitHub Actions OIDC bearer token requested with `https://release.intentional.foo` as its audience. `POST /v1/approvals` takes an `approval-request` of at most 64 KiB from `.github/workflows/release.yml@refs/tags/<release>` and returns `202` once the waiting approval is persisted. Replaying an identical request for the same release tag, commit SHA, plan and staged files returns `202` without resetting an existing decision; sending a conflicting commit, plan or staged files for a release tag the service already holds returns `409` `approval-conflict`. `POST /v1/approvals/abandon` takes an `abandon-request` (`release` and resolved release `commit` SHA) of at most 4 KiB from `.github/workflows/abandon.yml@refs/heads/<default_branch>`, matches an existing approval by `release` or by `sha = commit` so abandoning a multi-unit release by any of its version tags clears the waiting approval, and returns `202` once the approval is marked abandoned or when no approval exists for that release.
 
@@ -27,7 +27,7 @@ description: >-
   When an authorized user approves a release, the service sends a GitHub `workflow_dispatch` for `promote.yml` at the release's version tag with `promote-dispatch-inputs` (`release`, `plan`, `commit` and `staged`, each a string). When an authorized user abandons a release from its check run, the service sends a `workflow_dispatch` for `abandon.yml` on the repository's default branch with `abandon-dispatch-inputs` (`release`).
 format: json-schema
 validation-criteria: |-
-  A conforming payload validates against its entry in `docs/specifications/release-approval.schema.v1.json` as JSON interpreted by JSON Schema Draft 2020-12. `task test` validates every example against its definition, verifies that the `tag` pattern matches `git check-ref-format`, and verifies that every invalid case in `tests/release-approval-schema.test.mjs` is refused at the expected path and keyword.
+  A conforming payload validates against its entry in `docs/specifications/release-approval.schema.v2.json` as JSON interpreted by JSON Schema Draft 2020-12. `task test` validates every example against its definition, verifies that the `tag` pattern matches `git check-ref-format`, verifies that `docs/specifications/release-approval.schema.v1.json` remains intact at `https://intentional.foo/schemas/release-approval/1`, and verifies that every invalid case in `tests/release-approval-schema.test.mjs` is refused at the expected path and keyword.
 
   Member names use snake_case. Objects admit unrecognized members and readers ignore them, except `promote-dispatch-inputs` and `abandon-dispatch-inputs`, which forbid extra members because GitHub rejects undeclared `workflow_dispatch` inputs. Optional members are omitted, never `null`. Release unit, publish target and release hook names use `[a-z0-9][a-z0-9._-]*`. Versions are Semantic Versioning 2.0.0 without a `v` prefix. Tags follow Git's ref-format rules up to 255 characters and hold no `:`. Commit SHAs are 40 lowercase hexadecimal characters and SHA-256 digests are 64 lowercase hexadecimal characters.
 
@@ -66,7 +66,7 @@ validation-criteria: |-
   }
   ```
 
-  The following v1 approval request deploys a `github-pages` static site with an optional pre-deploy static smoke test (`smoked:github-pages` is omitted from `workflows` when `github_pages_smoke` is not configured).
+  The following v2 approval request deploys a `github-pages` static site with an optional pre-deploy static smoke test (`smoked:github-pages` is omitted from `workflows` when `github_pages_smoke` is not configured).
 
   ```json
   {
@@ -97,7 +97,7 @@ validation-criteria: |-
   }
   ```
 
-  The v1 schema defines these additions under `$defs` in both `plan-data` and `plan` (updated in `docs/specifications/release-approval.schema.v1.json` and the approval service validator in a backward-compatible service release before `release-chain` emits `github-pages` plans):
+  The v2 schema defines these additions under `$defs` in both `plan-data` and `plan` (published under `https://intentional.foo/schemas/release-approval/2` in `docs/specifications/release-approval.schema.v2.json` and the approval service validator in a backward-compatible service release before `release-chain` emits `github-pages` plans, leaving published `release-approval/1` immutable):
 
   - Optional `deploy` references `deploy-target`, an object requiring `kind` (`enum: ["cloudflare-worker", "github-pages"]`) and `release_unit` (reference to `name`). The publish target kinds, consumer paths and `follows` graph stay separate.
   - Optional `environments` is an array of unique strings referencing `deployment-environment` (pattern `^[a-z][a-z0-9-]{0,62}$`). When `deploy.kind` is `cloudflare-worker`, require `environments` with at least two entries ending with `production`. When `deploy.kind` is `github-pages`, require `environments` to equal `["github-pages"]`. Without `deploy`, only an empty array is valid when supplied. Absent and empty are equivalent without deployment. The static renderer writes the empty array in that case.
