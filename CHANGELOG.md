@@ -2,6 +2,12 @@
 
 This changelog covers the Intentional Release service, the Cloudflare Workers in `src/` that run at release.intentional.foo. The release chain template has its own, in [`templates/CHANGELOG.md`](templates/CHANGELOG.md).
 
+## 0.3.4
+
+### Features
+
+- Validate release-approval/3 plans with PyPI and NuGet publish targets, PEP 503 and case-insensitive NuGet package uniqueness, and publish-pypi.yml and publish-nuget.yml workflow bindings while remaining backward-compatible with v1 and v2.
+
 ## 0.3.3
 
 ### Features

@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.7.0
+
+### Breaking
+
+- Add PyPI and NuGet publish targets with local reusable Trusted Publishing workflows (publish-pypi.yml and publish-nuget.yml), isolated local smoke tests, and a 13-slot reserved reusable-workflow budget (37 hooks without a deploy target, 36 with one).
+
 ## 0.6.1
 
 ### Fixes
