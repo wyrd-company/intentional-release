@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# The NuGet publisher helper of the release's run on the standalone chain, as
+# publish-nuget.yml runs it.
+#
+# nuget.sh check <staged-dir> <plan-dir>
+#   Discovers PackageBaseAddress/3.0.0 from consumer_path.registry and checks
+#   every declared package in order before signing in. If a version is already
+#   listed on v3-flatcontainer, downloads the served .nupkg and compares all
+#   uncompressed ZIP entries excluding .signature.p7s against the staged .nupkg:
+#   identical skips re-pushing that .nupkg; any difference fails closed.
+#   Writes nupkgs.txt and snupkgs.txt into <plan-dir> and has-pushes to
+#   $GITHUB_OUTPUT.
+#
+# nuget.sh publish <staged-dir> <plan-dir>
+#   Pushes planned .nupkg files (--no-symbols --skip-duplicate) and .snupkg
+#   files (without --skip-duplicate, retrying HTTP 409 pending-validation
+#   conflicts boundedly up to SNUPKG_WAIT_SECONDS every SNUPKG_POLL_SECONDS)
+#   against consumer_path.registry (V3 service index).
+#
+# nuget.sh served <staged-dir>
+#   Polls v3-flatcontainer within WAIT_SECONDS every POLL_SECONDS until every
+#   declared package lists the version and downloads cleanly, runs
+#   `dotnet nuget verify --all`, and compares every uncompressed ZIP entry
+#   excluding .signature.p7s against the staged .nupkg.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+source "$here/registry-wait.sh"
+
+command="${1:?check, publish or served is required}"
+: "${VERSION:?the version of the NuGet packages is required}"
+plan="$(jq -ec '.targets.nuget | select(.kind == "nuget") | .consumer_path' .github/intentional/plan.json)"
+registry="$(jq -er '.registry' <<<"$plan")"
+mapfile -t packages < <(jq -er '.packages[]' <<<"$plan")
+dotnet_bin="${DOTNET_BIN:-dotnet}"
+nuget_helper="$here/../builds/nuget.py"
+
+norm_version="$(python3 "$nuget_helper" normalize-version "$VERSION")"
+version_lower="${norm_version,,}"
+
+find_staged_file() {
+  local dir="$1" package="$2" ext="$3"
+  local expected_lower="${package,,}.${version_lower}.${ext}"
+  local f base
+  shopt -s nullglob
+  for f in "$dir"/*."$ext"; do
+    base="$(basename -- "$f")"
+    if [[ "${base,,}" == "$expected_lower" ]]; then
+      echo "$f"
+      return 0
+    fi
+  done
+  return 1
+}
+
+extract_flat_container() {
+  jq -er '
+    [.resources[]?
+     | select(
+         (."@type" | type == "string" and . == "PackageBaseAddress/3.0.0")
+         or (."@type" | type == "array" and index("PackageBaseAddress/3.0.0") != null)
+       )
+     | ."@id"] | first // empty | rtrimstr("/")
+  ' "$1"
+}
+
+discover_flat_container_once() {
+  local index_doc="$1" status base
+  read_once status "$registry" "$index_doc" --location --retry 3 --max-time 60
+  if [[ "$status" != 200 ]]; then
+    echo "::error::NuGet V3 service index $registry $(answered "$status"). Re-run the failed jobs of the release's run."
+    exit 1
+  fi
+  if ! base="$(extract_flat_container "$index_doc")" || [[ -z "$base" ]]; then
+    echo "::error::NuGet V3 service index $registry did not advertise PackageBaseAddress/3.0.0."
+    exit 1
+  fi
+  echo "$base"
+}
+
+check() {
+  local staged_dir="${1:?the folder of staged NuGet files is required}"
+  local plan_dir="${2:?the push plan directory is required}"
+
+  rm -rf -- "$plan_dir"
+  mkdir -p -- "$plan_dir"
+  : >"$plan_dir/nupkgs.txt"
+  : >"$plan_dir/snupkgs.txt"
+
+  local work flat_container
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "${work:-}"' RETURN
+  flat_container="$(discover_flat_container_once "$work/service-index.json")"
+
+  local pkg id_lower staged_nupkg staged_snupkg status idx_doc dl_nupkg dl_status pushes=0
+  for pkg in "${packages[@]}"; do
+    id_lower="${pkg,,}"
+    if ! staged_nupkg="$(find_staged_file "$staged_dir" "$pkg" nupkg)"; then
+      echo "::error::Missing staged .nupkg for declared NuGet package $pkg at version $norm_version."
+      exit 1
+    fi
+
+    idx_doc="$work/$id_lower-index.json"
+    read_once status "$flat_container/$id_lower/index.json" "$idx_doc" --location --retry 3 --max-time 60
+    case "$status" in
+      200)
+        if jq -e --arg v "$version_lower" '(.versions // []) | map(ascii_downcase) | index($v) != null' "$idx_doc" >/dev/null; then
+          dl_nupkg="$work/$id_lower-$version_lower.nupkg"
+          read_once dl_status "$flat_container/$id_lower/$version_lower/$id_lower.$version_lower.nupkg" "$dl_nupkg" --location --retry 3 --max-time 60
+          if [[ "$dl_status" != 200 ]]; then
+            echo "::error::NuGet lists $pkg $norm_version, but downloading $id_lower.$version_lower.nupkg $(answered "$dl_status"). Re-run the failed jobs of the release's run."
+            exit 1
+          fi
+          python3 "$nuget_helper" compare-entries "$staged_nupkg" "$dl_nupkg"
+          echo "$pkg $norm_version is already served on NuGet with matching package entries, so the .nupkg is not pushed again."
+        else
+          echo "$staged_nupkg" >>"$plan_dir/nupkgs.txt"
+          pushes=$((pushes + 1))
+        fi
+        ;;
+      404)
+        echo "$staged_nupkg" >>"$plan_dir/nupkgs.txt"
+        pushes=$((pushes + 1))
+        ;;
+      *)
+        echo "::error::NuGet flat-container index for $pkg $(answered "$status"), so the job cannot tell whether $pkg $norm_version is published. Re-run the failed jobs of the release's run."
+        exit 1
+        ;;
+    esac
+
+    if staged_snupkg="$(find_staged_file "$staged_dir" "$pkg" snupkg)"; then
+      echo "$staged_snupkg" >>"$plan_dir/snupkgs.txt"
+      pushes=$((pushes + 1))
+    fi
+  done
+
+  local has_pushes=false
+  if ((pushes > 0)); then
+    has_pushes=true
+  fi
+  echo "Planned $pushes NuGet push(es) for version $norm_version."
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "has-pushes=$has_pushes" >>"$GITHUB_OUTPUT"
+  fi
+}
+
+push_snupkg_with_retry() {
+  local snupkg="$1"
+  local snupkg_wait="${SNUPKG_WAIT_SECONDS:-300}"
+  local snupkg_poll="${SNUPKG_POLL_SECONDS:-15}"
+  local started elapsed out_file rc
+  started="$(date +%s)"
+  out_file="$(mktemp)"
+  trap 'rm -f -- "${out_file:-}"' RETURN
+
+  while :; do
+    rc=0
+    "$dotnet_bin" nuget push "$snupkg" --api-key "$NUGET_API_KEY" --source "$registry" >"$out_file" 2>&1 || rc=$?
+    cat "$out_file"
+    if ((rc == 0)); then
+      echo "NuGet accepted symbol package $(basename -- "$snupkg")."
+      return 0
+    fi
+    if grep -Eiq '(^|[^0-9])409([^0-9]|$)|conflict' "$out_file"; then
+      elapsed=$(($(date +%s) - started))
+      if ((elapsed + snupkg_poll <= snupkg_wait)); then
+        echo "NuGet returned HTTP 409 Conflict for $(basename -- "$snupkg") (likely pending symbol validation); retrying in ${snupkg_poll}s (${elapsed}s/${snupkg_wait}s elapsed)."
+        sleep "$snupkg_poll"
+        continue
+      fi
+      echo "::error::NuGet symbol push for $(basename -- "$snupkg") (version $norm_version) remained in HTTP 409 Conflict (pending symbol validation) after ${snupkg_wait} seconds. Inspect NuGet.org and re-run failed jobs once validation clears."
+      return 1
+    fi
+    echo "::error::dotnet nuget push failed for symbol package $(basename -- "$snupkg")."
+    return 1
+  done
+}
+
+publish() {
+  local _staged_dir="${1:?the folder of staged NuGet files is required}"
+  local plan_dir="${2:?the push plan directory is required}"
+  : "${NUGET_API_KEY:?NUGET_API_KEY from NuGet/login is required}"
+
+  local file
+  while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    echo "Pushing $(basename -- "$file") to $registry..."
+    "$dotnet_bin" nuget push "$file" \
+      --api-key "$NUGET_API_KEY" \
+      --source "$registry" \
+      --no-symbols \
+      --skip-duplicate
+  done <"$plan_dir/nupkgs.txt"
+
+  while IFS= read -r file; do
+    [[ -n "$file" ]] || continue
+    echo "Pushing symbol package $(basename -- "$file") to $registry..."
+    push_snupkg_with_retry "$file"
+  done <"$plan_dir/snupkgs.txt"
+}
+
+served() {
+  local staged_dir="${1:?the folder of staged NuGet files is required}"
+  : "${STAGED:?the staged files, as build.yml outputs them, are required}"
+
+  local work index_doc flat_container status
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "${work:-}"' RETURN
+  index_doc="$work/service-index.json"
+
+  while :; do
+    fetch status "$registry" "$index_doc"
+    if [[ "$status" == 200 ]]; then
+      if flat_container="$(extract_flat_container "$index_doc")" && [[ -n "$flat_container" ]]; then
+        break
+      fi
+    fi
+    echo "Waiting for NuGet V3 service index $registry ($(answered "$status"))."
+    if ! pause; then
+      echo "::error::NuGet V3 service index $registry did not advertise PackageBaseAddress/3.0.0 within $WAIT_SECONDS seconds ($(answered "$status")). Re-run the failed jobs of the release's run to wait again."
+      exit 1
+    fi
+  done
+
+  local pkg id_lower staged_nupkg staged_name pkg_index_url pkg_nupkg_url idx_doc dl_nupkg listed dl_status path last
+  idx_doc="$work/pkg-index.json"
+  dl_nupkg="$work/served.nupkg"
+
+  for pkg in "${packages[@]}"; do
+    id_lower="${pkg,,}"
+    if ! staged_nupkg="$(find_staged_file "$staged_dir" "$pkg" nupkg)"; then
+      echo "::error::Missing staged .nupkg for declared NuGet package $pkg at version $norm_version."
+      exit 1
+    fi
+    staged_name="$(basename -- "$staged_nupkg")"
+    if ! jq -e --arg name "$staged_name" '.targets.nuget.files[]? | select(.name == $name)' <<<"$STAGED" >/dev/null; then
+      echo "::error::The build staged no $staged_name under targets.nuget."
+      exit 1
+    fi
+
+    pkg_index_url="$flat_container/$id_lower/index.json"
+    pkg_nupkg_url="$flat_container/$id_lower/$version_lower/$id_lower.$version_lower.nupkg"
+
+    while :; do
+      fetch status "$pkg_index_url" "$idx_doc"
+      listed=false
+      dl_status=""
+      if [[ "$status" == 200 ]] &&
+        jq -e --arg v "$version_lower" '(.versions // []) | map(ascii_downcase) | index($v) != null' "$idx_doc" >/dev/null; then
+        listed=true
+        fetch dl_status "$pkg_nupkg_url" "$dl_nupkg"
+      fi
+      if [[ "$dl_status" == 200 ]]; then
+        break
+      fi
+      if [[ "$listed" == true ]]; then
+        path="$pkg_nupkg_url"
+        last="$(answered "$dl_status")"
+        echo "NuGet lists $pkg $norm_version, and $path $last."
+      else
+        path="$pkg_index_url"
+        last="$(answered "$status")"
+        echo "NuGet does not list $pkg $norm_version yet: $path $last."
+      fi
+      if ! pause; then
+        echo "::error::NuGet did not serve $pkg $norm_version within $WAIT_SECONDS seconds of the first read: $path $last. Re-run the failed jobs of the release's run to wait again."
+        exit 1
+      fi
+    done
+
+    if ! "$dotnet_bin" nuget verify --all "$dl_nupkg"; then
+      echo "::error::dotnet nuget verify --all failed for served package $pkg $norm_version from $pkg_nupkg_url."
+      exit 1
+    fi
+    python3 "$nuget_helper" compare-entries "$staged_nupkg" "$dl_nupkg"
+    echo "NuGet serves $pkg $norm_version with verified signature and matching entries, $(waited) seconds after the first read."
+  done
+}
+
+case "$command" in
+  check) check "${2:-}" "${3:-}" ;;
+  publish) publish "${2:-}" "${3:-}" ;;
+  served) served "${2:-}" ;;
+  *)
+    echo "::error::Unknown command $command."
+    exit 1
+    ;;
+esac

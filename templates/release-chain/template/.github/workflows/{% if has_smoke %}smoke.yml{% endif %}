@@ -66,6 +66,11 @@ jobs:
       kind: ${{ steps.select.outputs.kind }}{% endraw %}
 {%- if 'npm' in targets and npm_groups | length > 1 %}{% raw %}
       npm-dependencies: ${{ steps.select.outputs.npm-dependencies }}{% endraw %}
+{%- endif %}
+{%- if 'pypi' in targets %}{% raw %}
+      has-sdists: ${{ steps.select.outputs.has-sdists }}
+      has-wheels: ${{ steps.select.outputs.has-wheels }}
+      pep440-version: ${{ steps.select.outputs.pep440-version }}{% endraw %}
 {%- endif %}{% raw %}
       version: ${{ steps.select.outputs.version }}
       archives: ${{ steps.select.outputs.archives }}
@@ -97,6 +102,9 @@ jobs:
           STEP: ${{ inputs.step }}
           TARGETS: ${{ steps.describe.outputs.targets }}
           VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
+{%- if 'pypi' in targets or 'nuget' in targets %}{% raw %}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+{%- endif %}
 {%- if is_github_pages_deploy and github_pages_smoke %}{% raw %}
           UNITS: ${{ steps.describe.outputs.units }}{% endraw %}
 {%- endif %}
@@ -160,6 +168,34 @@ jobs:
               # The packages install the GitHub Release's archives: this
               # release's staged ones when it carries the GitHub Release, and
               # otherwise those an earlier release published.
+              if jq -e 'index("github-release") != null' <<<"$TARGETS" >/dev/null; then
+                archives=true
+              fi
+{%- endif %}
+              ;;
+{%- endif %}
+{%- if 'pypi' in targets %}
+            pypi)
+              files="$(jq -ec '.targets.pypi.files | map(.name)' <<<"$STAGED")"
+              pep440="$(python3 .github/actions/intentional-release/builds/pypi.py pep440 "$version")"
+              has_sdists="$(jq -r 'any(.[]; endswith(".tar.gz"))' <<<"$files")"
+              has_wheels="$(jq -r 'any(.[]; endswith(".whl"))' <<<"$files")"
+              {
+                echo "pep440-version=$pep440"
+                echo "has-sdists=$has_sdists"
+                echo "has-wheels=$has_wheels"
+              } >>"$GITHUB_OUTPUT"
+{%- if 'github-release' in targets and pypi_from_release %}
+              if jq -e 'index("github-release") != null' <<<"$TARGETS" >/dev/null; then
+                archives=true
+              fi
+{%- endif %}
+              ;;
+{%- endif %}
+{%- if 'nuget' in targets %}
+            nuget)
+              files="$(jq -ec '.targets.nuget.files | map(.name)' <<<"$STAGED")"
+{%- if 'github-release' in targets and nuget_from_release %}
               if jq -e 'index("github-release") != null' <<<"$TARGETS" >/dev/null; then
                 archives=true
               fi
@@ -472,6 +508,187 @@ jobs:
           NPM_DEPENDENCIES: ${{ needs.download.outputs.npm-dependencies }}{% endraw %}
 {%- endif %}
         run: node .github/actions/intentional-release/download/smoke-npm.mjs coverage "$RUNNER_TEMP/staged" "$TARGET" "$VERSION" "$RUNNER_TEMP/npm-tested"
+{%- endif %}
+{%- if 'pypi' in targets %}
+
+  pypi-sdist:
+    name: Test staged PyPI source distributions
+    needs: download
+    if: needs.download.outputs.target == 'pypi' && needs.download.outputs.has-sdists == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+{{ smoke_files("pypi") }}
+      - id: setup-python
+        uses: actions/setup-python@{{ actions["setup-python"] }}
+        with:
+          python-version: {{ (pypi_python_version if pypi_python_version else python_version) | tojson }}
+      - name: Build and install staged source distributions in isolated virtual environments
+        env:{% raw %}
+          PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}
+          PEP440_VERSION: ${{ needs.download.outputs.pep440-version }}{% endraw %}
+{%- if 'github-release' in targets and pypi_from_release %}{% raw %}
+          INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
+{%- endif %}
+        run: |
+          "$PYTHON_BIN" -m venv "$RUNNER_TEMP/pypi-smoke-tools"
+          "$RUNNER_TEMP/pypi-smoke-tools/bin/python" -m pip install --quiet packaging
+          "$RUNNER_TEMP/pypi-smoke-tools/bin/python" .github/actions/intentional-release/download/smoke-pypi.py sdist \
+            "$RUNNER_TEMP/staged" "$PEP440_VERSION" "$RUNNER_TEMP/pypi-sdist-venvs"{% if pypi_smoke_recipe %} --recipe-venv "$RUNNER_TEMP/pypi-smoke-venv"{% endif %}
+{%- if pypi_smoke_recipe %}
+      - name: Run PyPI sdist smoke recipe
+        uses: {{ pypi_smoke_recipe | tojson }}
+{%- if 'github-release' in targets and pypi_from_release %}
+        env:{% raw %}
+          INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
+{%- endif %}
+        with:{% raw %}
+          version: ${{ needs.download.outputs.version }}
+          pep440-version: ${{ needs.download.outputs.pep440-version }}
+          venv-directory: ${{ runner.temp }}/pypi-smoke-venv
+          files-directory: ${{ runner.temp }}/staged{% endraw %}
+{%- endif %}
+
+  pypi-wheel:
+    name: Test staged PyPI wheels{% raw %} (${{ matrix.runner }}, Python ${{ matrix.python }}){% endraw %}
+    needs: download
+    if: needs.download.outputs.target == 'pypi' && needs.download.outputs.has-wheels == 'true'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+{%- for pair in pypi_smoke_legs %}
+          - runner: {{ (pair | split(" "))[0] | tojson }}
+            python: {{ (pair | split(" "))[1] | tojson }}
+{%- endfor %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:
+{{ smoke_files("pypi") }}
+      - id: setup-python
+        uses: actions/setup-python@{{ actions["setup-python"] }}
+        with:{% raw %}
+          python-version: ${{ matrix.python }}{% endraw %}
+      - name: Install and test compatible staged wheels in isolated virtual environments
+        shell: bash
+        env:{% raw %}
+          PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}
+          PEP440_VERSION: ${{ needs.download.outputs.pep440-version }}
+          JOB_INDEX: ${{ strategy.job-index }}{% endraw %}
+{%- if 'github-release' in targets and pypi_from_release %}{% raw %}
+          INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
+{%- endif %}
+        run: |
+          "$PYTHON_BIN" -m venv "$RUNNER_TEMP/pypi-smoke-tools"
+          if [[ -x "$RUNNER_TEMP/pypi-smoke-tools/Scripts/python.exe" ]]; then
+            tools_py="$RUNNER_TEMP/pypi-smoke-tools/Scripts/python.exe"
+          else
+            tools_py="$RUNNER_TEMP/pypi-smoke-tools/bin/python"
+          fi
+          "$tools_py" -m pip install --quiet packaging
+          "$tools_py" .github/actions/intentional-release/download/smoke-pypi.py wheel \
+            "$RUNNER_TEMP/staged" "$PEP440_VERSION" "$RUNNER_TEMP/pypi-wheel-venvs" \
+            "$RUNNER_TEMP/pypi-tested/leg-${JOB_INDEX}.json"{% if pypi_smoke_recipe %} --recipe-venv "$RUNNER_TEMP/pypi-smoke-venv"{% endif %}
+{%- if pypi_smoke_recipe %}
+      - name: Run PyPI wheel smoke recipe
+        uses: {{ pypi_smoke_recipe | tojson }}
+{%- if 'github-release' in targets and pypi_from_release %}
+        env:{% raw %}
+          INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
+{%- endif %}
+        with:{% raw %}
+          version: ${{ needs.download.outputs.version }}
+          pep440-version: ${{ needs.download.outputs.pep440-version }}
+          venv-directory: ${{ runner.temp }}/pypi-smoke-venv
+          files-directory: ${{ runner.temp }}/staged{% endraw %}
+{%- endif %}
+      - name: Save tested PyPI wheel coverage
+        if: '!cancelled()'
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: pypi-tested-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/pypi-tested/*.json
+          if-no-files-found: ignore
+          overwrite: true{% endraw %}
+
+  pypi-coverage:
+    name: Check PyPI wheel coverage
+    needs: [download, pypi-wheel]
+    if: "!cancelled() && needs.download.outputs.target == 'pypi' && needs.download.outputs.has-wheels == 'true' && needs.pypi-wheel.result == 'success'"
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+{{ smoke_files("pypi") }}
+      - id: setup-python
+        uses: actions/setup-python@{{ actions["setup-python"] }}
+        with:
+          python-version: {{ (pypi_python_version if pypi_python_version else python_version) | tojson }}
+      - name: Gather tested PyPI wheel coverage
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          pattern: pypi-tested-*
+          path: ${{ runner.temp }}/pypi-tested
+          merge-multiple: true{% endraw %}
+      - name: Verify staged wheel smoke coverage
+        env:{% raw %}
+          PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}{% endraw %}
+        run: |
+          "$PYTHON_BIN" -m venv "$RUNNER_TEMP/pypi-smoke-tools"
+          "$RUNNER_TEMP/pypi-smoke-tools/bin/python" -m pip install --quiet packaging
+          "$RUNNER_TEMP/pypi-smoke-tools/bin/python" .github/actions/intentional-release/download/smoke-pypi.py coverage \
+            "$RUNNER_TEMP/staged" "$RUNNER_TEMP/pypi-tested"
+{%- endif %}
+{%- if 'nuget' in targets %}
+
+  nuget:
+    name: Test staged NuGet packages
+    needs: download
+    if: needs.download.outputs.target == 'nuget'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+{{ smoke_files("nuget") }}
+{%- if nuget_dotnet_version %}
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          dotnet-version: {{ nuget_dotnet_version | tojson }}
+{%- else %}
+      - name: Set up .NET SDK from global.json
+        if: hashFiles('global.json') != ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+      - name: Set up .NET SDK
+        if: hashFiles('global.json') == ''
+        uses: actions/setup-dotnet@{{ actions["setup-dotnet"] }}
+        with:
+          dotnet-version: {{ dotnet_version | tojson }}
+{%- endif %}
+      - name: Restore and build isolated consumer against staged NuGet packages
+        env:{% raw %}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          PACKAGES: {{ nuget_packages | tojson | tojson }}
+          SMOKE_TFM: {{ nuget_smoke_tfm | default("", true) | tojson }}
+{%- if 'github-release' in targets and nuget_from_release %}{% raw %}
+          INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
+{%- endif %}
+        run: |
+          python3 .github/actions/intentional-release/download/smoke-nuget.py smoke \
+            "$RUNNER_TEMP/staged" "$VERSION" "$PACKAGES" "$PWD" "$RUNNER_TEMP" "$SMOKE_TFM"
+{%- if nuget_smoke_recipe %}
+      - name: Run NuGet smoke recipe
+        uses: {{ nuget_smoke_recipe | tojson }}
+{%- if 'github-release' in targets and nuget_from_release %}
+        env:{% raw %}
+          INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
+{%- endif %}
+        with:{% raw %}
+          version: ${{ needs.download.outputs.version }}
+          files-directory: ${{ runner.temp }}/staged{% endraw %}
+{%- endif %}
 {%- endif %}
 {%- if 'homebrew' in targets %}
 

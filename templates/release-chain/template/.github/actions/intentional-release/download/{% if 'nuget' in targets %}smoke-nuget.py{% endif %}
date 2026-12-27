@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""NuGet isolated local smoke test helpers: TFM inference, nuget.config generation, and .snupkg checks."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+NUGET_ORG_URL = "https://api.nuget.org/v3/index.json"
+PORTABLE_PDB_MAGIC = b"BSJB"
+
+
+def fail(message: str) -> None:
+    print(f"::error::{message}")
+    sys.exit(1)
+
+
+def normalize_tfm(raw: str) -> str:
+    value = raw.strip()
+    lower = value.lower()
+    if not lower or lower == "any":
+        return "any"
+    if lower.startswith(".netstandard"):
+        return "netstandard" + lower[len(".netstandard") :]
+    if lower.startswith(".netcoreapp"):
+        ver = lower[len(".netcoreapp") :]
+        match = re.fullmatch(r"([1-9][0-9]*)\.([0-9]+)", ver)
+        if match and int(match.group(1)) >= 5:
+            return f"net{match.group(1)}.{match.group(2)}"
+        return f"netcoreapp{ver}"
+    if lower.startswith(".netframework"):
+        ver = lower[len(".netframework") :].replace(".", "")
+        return f"net{ver}"
+    return lower
+
+
+def extract_package_tfms(nupkg: Path) -> set[str]:
+    tfms: set[str] = set()
+    with zipfile.ZipFile(nupkg, "r") as zf:
+        for name in zf.namelist():
+            parts = name.split("/")
+            if len(parts) >= 3 and parts[0].lower() in ("lib", "ref") and parts[1]:
+                tfm = normalize_tfm(parts[1])
+                if tfm != "any":
+                    tfms.add(tfm)
+        nuspecs = [
+            name
+            for name in zf.namelist()
+            if name.lower().endswith(".nuspec") and "/" not in name and "\\" not in name
+        ]
+        if len(nuspecs) == 1:
+            root = ET.fromstring(zf.read(nuspecs[0]))
+            for elem in root.iter():
+                if elem.tag.split("}", 1)[-1] == "group":
+                    raw_tfm = elem.attrib.get("targetFramework", "")
+                    tfm = normalize_tfm(raw_tfm)
+                    if tfm != "any":
+                        tfms.add(tfm)
+    return tfms
+
+
+def tfm_supports_net_major(tfm: str, net_major: int) -> bool:
+    if tfm == "any":
+        return True
+    if re.fullmatch(r"netstandard[1-9][0-9]*\.[0-9]+", tfm):
+        return True
+    if re.fullmatch(r"netcoreapp[1-9][0-9]*\.[0-9]+", tfm):
+        return True
+    # Modern netX.Y without OS suffix (e.g. net8.0, net10.0) or with -linux
+    match = re.fullmatch(r"net([1-9][0-9]*)\.([0-9]+)(?:-([a-z0-9.]+))?", tfm)
+    if match:
+        major = int(match.group(1))
+        os_suffix = match.group(3)
+        if os_suffix and not os_suffix.startswith("linux"):
+            return False
+        return major <= net_major
+    return False
+
+
+def select_tfm(staged_dir: Path, sdk_version: str, explicit_tfm: str = "") -> str:
+    if explicit_tfm.strip():
+        return explicit_tfm.strip()
+    match = re.match(r"^([1-9][0-9]*)\.", sdk_version.strip())
+    if not match:
+        fail(f"Could not parse .NET SDK major version from {sdk_version!r}.")
+    sdk_major = int(match.group(1))
+
+    nupkgs = sorted(staged_dir.glob("*.nupkg"))
+    if not nupkgs:
+        fail(f"No staged .nupkg files found in {staged_dir}.")
+
+    pkg_tfms: dict[str, set[str]] = {}
+    for nupkg in nupkgs:
+        pkg_tfms[nupkg.name] = extract_package_tfms(nupkg)
+
+    # Check net<SDK_MAJOR>.0 first, then downward to net6.0.
+    for candidate_major in range(sdk_major, 5, -1):
+        compatible = True
+        for tfms in pkg_tfms.values():
+            if not tfms:
+                continue
+            if not any(tfm_supports_net_major(t, candidate_major) for t in tfms):
+                compatible = False
+                break
+        if compatible:
+            return f"net{candidate_major}.0"
+
+    details = "; ".join(
+        f"{name}: [{', '.join(sorted(tfms)) or 'any'}]" for name, tfms in pkg_tfms.items()
+    )
+    fail(
+        f"No .NET TargetFramework supported by installed SDK {sdk_version} (major {sdk_major}) "
+        f"is compatible with all staged NuGet packages ({details}). "
+        "Set nuget_dotnet_version or nuget_smoke_tfm in the template interview."
+    )
+    raise AssertionError("unreachable")
+
+
+def find_repo_nuget_config(repo_root: Path) -> Path | None:
+    if not repo_root.is_dir():
+        return None
+    for candidate in sorted(repo_root.iterdir()):
+        if candidate.is_file() and candidate.name.lower() == "nuget.config":
+            return candidate
+    return None
+
+
+def write_isolated_nuget_config(
+    staged_dir: Path, packages: list[str], repo_root: Path, out_path: Path
+) -> None:
+    staged_lower = {pkg.lower() for pkg in packages}
+    extra_sources: list[tuple[str, str]] = []
+    repo_mappings: dict[str, list[str]] = {}
+    repo_has_mapping = False
+
+    repo_cfg = find_repo_nuget_config(repo_root)
+    if repo_cfg is not None:
+        tree = ET.parse(repo_cfg)
+        root = tree.getroot()
+        key_aliases: dict[str, str] = {}
+        pkg_sources = root.find("packageSources")
+        if pkg_sources is not None:
+            for elem in pkg_sources:
+                tag = elem.tag.lower()
+                if tag == "clear":
+                    extra_sources.clear()
+                elif tag == "remove":
+                    rem_key = elem.attrib.get("key", "")
+                    extra_sources = [(k, v) for k, v in extra_sources if k.lower() != rem_key.lower()]
+                elif tag == "add":
+                    key = elem.attrib.get("key", "").strip()
+                    value = elem.attrib.get("value", "").strip()
+                    if not key or not value:
+                        continue
+                    if value.rstrip("/").lower() == NUGET_ORG_URL.rstrip("/").lower():
+                        key_aliases[key.lower()] = "nuget.org"
+                        continue
+                    if not value.lower().startswith("https://"):
+                        fail(
+                            f"Repository {repo_cfg.name} declares non-HTTPS NuGet source "
+                            f"{key!r} ({value!r}), which is refused during isolated smoke testing."
+                        )
+                    if key.lower() in ("local-staged", "nuget.org"):
+                        fail(
+                            f"Repository {repo_cfg.name} declares reserved source key {key!r} "
+                            f"pointing to {value!r}."
+                        )
+                    extra_sources.append((key, value))
+                    key_aliases[key.lower()] = key
+
+        mapping = root.find("packageSourceMapping")
+        if mapping is not None:
+            repo_has_mapping = True
+            for elem in mapping:
+                if elem.tag.lower() == "clear":
+                    repo_mappings.clear()
+                elif elem.tag.lower() == "packagesource":
+                    raw_key = elem.attrib.get("key", "").strip()
+                    mapped_key = key_aliases.get(raw_key.lower())
+                    if not mapped_key:
+                        continue
+                    patterns = repo_mappings.setdefault(mapped_key, [])
+                    for pkg_elem in elem:
+                        if pkg_elem.tag.lower() == "package":
+                            pat = pkg_elem.attrib.get("pattern", "").strip()
+                            if pat and pat.lower() not in staged_lower and pat not in patterns:
+                                patterns.append(pat)
+
+    config = ET.Element("configuration")
+    sources_el = ET.SubElement(config, "packageSources")
+    ET.SubElement(sources_el, "clear")
+    ET.SubElement(sources_el, "add", key="local-staged", value=str(staged_dir.resolve()))
+    ET.SubElement(sources_el, "add", key="nuget.org", value=NUGET_ORG_URL)
+    for key, value in extra_sources:
+        ET.SubElement(sources_el, "add", key=key, value=value)
+
+    mapping_el = ET.SubElement(config, "packageSourceMapping")
+    ET.SubElement(mapping_el, "clear")
+
+    local_el = ET.SubElement(mapping_el, "packageSource", key="local-staged")
+    for pkg in packages:
+        ET.SubElement(local_el, "package", pattern=pkg)
+
+    nuget_patterns = list(repo_mappings.get("nuget.org", []))
+    if "*" not in nuget_patterns:
+        nuget_patterns.append("*")
+    nuget_el = ET.SubElement(mapping_el, "packageSource", key="nuget.org")
+    for pat in nuget_patterns:
+        ET.SubElement(nuget_el, "package", pattern=pat)
+
+    for key, _value in extra_sources:
+        patterns = list(repo_mappings.get(key, []))
+        if not repo_has_mapping and "*" not in patterns:
+            patterns.append("*")
+        if patterns:
+            src_map = ET.SubElement(mapping_el, "packageSource", key=key)
+            for pat in patterns:
+                ET.SubElement(src_map, "package", pattern=pat)
+
+    ET.indent(config, space="  ")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(config, encoding="unicode") + "\n",
+        encoding="utf-8",
+    )
+
+
+def verify_snupkgs(staged_dir: Path) -> None:
+    for snupkg in sorted(staged_dir.glob("*.snupkg")):
+        nupkg = snupkg.with_suffix(".nupkg")
+        if not nupkg.is_file():
+            fail(f"Staged symbol package {snupkg.name} has no matching {nupkg.name}.")
+        with zipfile.ZipFile(nupkg, "r") as nzf:
+            nupkg_entries = {name.lower() for name in nzf.namelist()}
+        with zipfile.ZipFile(snupkg, "r") as szf:
+            pdbs = [name for name in szf.namelist() if name.lower().endswith(".pdb")]
+            if not pdbs:
+                fail(f"Staged symbol package {snupkg.name} contains no .pdb files.")
+            for pdb in pdbs:
+                header = szf.read(pdb)[:4]
+                if header != PORTABLE_PDB_MAGIC:
+                    fail(
+                        f"Staged symbol package {snupkg.name} entry {pdb} is not a Portable PDB "
+                        f"(expected BSJB, got {header!r})."
+                    )
+                stem = pdb[:-4].lower()
+                if f"{stem}.dll" not in nupkg_entries and f"{stem}.exe" not in nupkg_entries:
+                    fail(
+                        f"Symbol package {snupkg.name} entry {pdb} has no matching assembly "
+                        f"({pdb[:-4]}.dll or .exe) in {nupkg.name}."
+                    )
+        print(f"Verified symbol package {snupkg.name} entries match {nupkg.name} assemblies.")
+
+
+def cmd_smoke(args: list[str]) -> None:
+    if len(args) < 5 or len(args) > 6:
+        fail("Usage: smoke-nuget.py smoke <staged-dir> <version> <packages-json> <repo-root> <work-dir> [explicit-tfm]")
+    staged_dir = Path(args[0])
+    version = args[1]
+    packages = json.loads(args[2])
+    repo_root = Path(args[3])
+    work_dir = Path(args[4])
+    explicit_tfm = args[5] if len(args) == 6 else ""
+
+    dotnet = os.environ.get("DOTNET_BIN", "dotnet")
+    sdk_res = subprocess.run([dotnet, "--version"], capture_output=True, text=True, check=True)
+    sdk_version = sdk_res.stdout.strip()
+
+    tfm = select_tfm(staged_dir, sdk_version, explicit_tfm)
+    print(f"Selected NuGet smoke TargetFramework: {tfm} (SDK {sdk_version})")
+
+    consumer_dir = work_dir / "nuget-smoke-consumer"
+    cache_dir = work_dir / "nuget-cache"
+    consumer_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    config_path = consumer_dir / "nuget.config"
+    write_isolated_nuget_config(staged_dir, packages, repo_root, config_path)
+
+    refs = "\n".join(
+        f'    <PackageReference Include="{pkg}" Version="[{version}]" />' for pkg in packages
+    )
+    csproj_path = consumer_dir / "SmokeConsumer.csproj"
+    csproj_path.write_text(
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+        "  <PropertyGroup>\n"
+        f"    <TargetFramework>{tfm}</TargetFramework>\n"
+        "  </PropertyGroup>\n"
+        "  <ItemGroup>\n"
+        f"{refs}\n"
+        "  </ItemGroup>\n"
+        "</Project>\n",
+        encoding="utf-8",
+    )
+    (consumer_dir / "Class1.cs").write_text(
+        "namespace SmokeConsumer;\npublic sealed class Placeholder {}\n",
+        encoding="utf-8",
+    )
+
+    subprocess.run(
+        [
+            dotnet,
+            "restore",
+            str(csproj_path),
+            "--configfile",
+            str(config_path),
+            "--packages",
+            str(cache_dir),
+            "--no-cache",
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            dotnet,
+            "build",
+            str(csproj_path),
+            "--no-restore",
+            "--configuration",
+            "Release",
+        ],
+        check=True,
+    )
+    verify_snupkgs(staged_dir)
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        fail("Usage: smoke-nuget.py <select-tfm|write-config|verify-snupkg|smoke> ...")
+    cmd, *args = sys.argv[1:]
+    if cmd == "select-tfm":
+        if len(args) not in (2, 3):
+            fail("Usage: smoke-nuget.py select-tfm <staged-dir> <sdk-version> [explicit-tfm]")
+        print(select_tfm(Path(args[0]), args[1], args[2] if len(args) == 3 else ""))
+    elif cmd == "write-config":
+        if len(args) != 4:
+            fail("Usage: smoke-nuget.py write-config <staged-dir> <packages-json> <repo-root> <out-config>")
+        write_isolated_nuget_config(Path(args[0]), json.loads(args[1]), Path(args[2]), Path(args[3]))
+    elif cmd == "verify-snupkg":
+        if len(args) != 1:
+            fail("Usage: smoke-nuget.py verify-snupkg <staged-dir>")
+        verify_snupkgs(Path(args[0]))
+    elif cmd == "smoke":
+        cmd_smoke(args)
+    else:
+        fail(f"Unknown command: {cmd}")
+
+
+if __name__ == "__main__":
+    main()

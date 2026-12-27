@@ -166,7 +166,7 @@ jobs:
 {%- else %}
       contents: write
 {%- endif %}
-{%- if kind in ["npm", "crates-io"] %}
+{%- if kind in ["npm", "crates-io", "pypi", "nuget"] %}
       id-token: write # the registry trusts the run's OIDC token through trusted publishing
 {%- endif %}
 {%- if kind == "ghcr" %}

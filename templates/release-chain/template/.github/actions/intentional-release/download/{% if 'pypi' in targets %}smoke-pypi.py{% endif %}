@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""PyPI isolated local venv smoke test and wheel coverage helpers."""
+
+from __future__ import annotations
+
+import email.parser
+import json
+import os
+import re
+import subprocess
+import sys
+import venv
+import zipfile
+from pathlib import Path
+
+from packaging.specifiers import SpecifierSet
+from packaging.tags import sys_tags
+from packaging.utils import parse_sdist_filename, parse_wheel_filename
+from packaging.version import Version
+
+
+def fail(message: str) -> None:
+    print(f"::error::{message}")
+    sys.exit(1)
+
+
+def normalize_pep503(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def venv_python(venv_dir: Path) -> Path:
+    if os.name == "nt":
+        return venv_dir / "Scripts" / "python.exe"
+    return venv_dir / "bin" / "python"
+
+
+def create_venv(venv_dir: Path) -> Path:
+    venv.EnvBuilder(with_pip=True, clear=True).create(venv_dir)
+    return venv_python(venv_dir)
+
+
+def run_checked(cmd: list[str], env: dict[str, str] | None = None) -> None:
+    result = subprocess.run(cmd, env=env)
+    if result.returncode != 0:
+        fail(f"Command failed (exit {result.returncode}): {' '.join(cmd)}")
+
+
+def verify_installed(py: Path, package_name: str, expected_version: str) -> None:
+    check_code = (
+        "import importlib.metadata, sys\n"
+        "from packaging.version import Version\n"
+        "pkg, expected = sys.argv[1], sys.argv[2]\n"
+        "installed = importlib.metadata.version(pkg)\n"
+        "if Version(installed) != Version(expected):\n"
+        "    raise SystemExit(f'Expected {pkg}=={expected}, got {installed}')\n"
+        "print(f'Verified {pkg}=={installed}')\n"
+    )
+    # Run with packaging from current environment on PYTHONPATH if venv doesn't carry it.
+    env = os.environ.copy()
+    packaging_root = str(Path(Version.__module__ and sys.modules["packaging"].__file__).resolve().parent.parent)
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{packaging_root}{os.pathsep}{existing_pp}" if existing_pp else packaging_root
+    run_checked([str(py), "-c", check_code, package_name, expected_version], env=env)
+    run_checked([str(py), "-m", "pip", "check"])
+
+
+def wheel_requires_python(wheel_path: Path) -> str | None:
+    with zipfile.ZipFile(wheel_path, "r") as zf:
+        metadata_files = [
+            name
+            for name in zf.namelist()
+            if name.endswith(".dist-info/METADATA") and name.count("/") == 1
+        ]
+        if len(metadata_files) != 1:
+            fail(f"Wheel {wheel_path.name} must contain exactly one *.dist-info/METADATA.")
+        raw = zf.read(metadata_files[0]).decode("utf-8")
+    msg = email.parser.Parser().parsestr(raw)
+    value = msg.get("Requires-Python")
+    return value.strip() if value and value.strip() else None
+
+
+def interpreter_numeric_version() -> Version:
+    """Return numeric major.minor.micro matching pip's Requires-Python check."""
+    return Version(
+        f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    )
+
+
+def wheel_is_compatible(
+    wheel_path: Path, supported_tags: set, interp_version: Version
+) -> bool:
+    _name, _ver, _build, tags = parse_wheel_filename(wheel_path.name)
+    if not (set(tags) & supported_tags):
+        return False
+    req_py = wheel_requires_python(wheel_path)
+    if req_py:
+        spec = SpecifierSet(req_py)
+        if not spec.contains(interp_version, prereleases=True):
+            return False
+    return True
+
+
+def cmd_sdist(args: list[str]) -> None:
+    if len(args) < 3:
+        fail("Usage: smoke-pypi.py sdist <staged-dir> <pep440-version> <work-dir> [--recipe-venv <dir>]")
+    staged_dir = Path(args[0])
+    pep440 = args[1]
+    work_dir = Path(args[2])
+    recipe_venv = Path(args[4]) if len(args) >= 5 and args[3] == "--recipe-venv" else None
+
+    sdists = sorted(staged_dir.glob("*.tar.gz"))
+    if not sdists:
+        fail(f"No staged .tar.gz source distributions found in {staged_dir}.")
+
+    extra_pip_args = os.environ.get("PYPI_SMOKE_PIP_ARGS", "").split()
+    for index, sdist in enumerate(sdists):
+        pkg_name, _ver = parse_sdist_filename(sdist.name)
+        norm = normalize_pep503(str(pkg_name))
+        venv_dir = recipe_venv if (recipe_venv is not None and len(sdists) == 1) else (work_dir / f"sdist-{index}")
+        py = create_venv(venv_dir)
+        run_checked(
+            [
+                str(py),
+                "-m",
+                "pip",
+                "install",
+                "--no-binary",
+                norm,
+                "--find-links",
+                str(staged_dir),
+                *extra_pip_args,
+                str(sdist),
+            ]
+        )
+        verify_installed(py, norm, pep440)
+
+    if recipe_venv is not None and len(sdists) > 1:
+        py = create_venv(recipe_venv)
+        no_binary = ",".join(normalize_pep503(str(parse_sdist_filename(s.name)[0])) for s in sdists)
+        run_checked(
+            [
+                str(py),
+                "-m",
+                "pip",
+                "install",
+                "--no-binary",
+                no_binary,
+                "--find-links",
+                str(staged_dir),
+                *extra_pip_args,
+                *[str(s) for s in sdists],
+            ]
+        )
+        run_checked([str(py), "-m", "pip", "check"])
+
+
+def cmd_wheel(args: list[str]) -> None:
+    if len(args) < 4:
+        fail("Usage: smoke-pypi.py wheel <staged-dir> <pep440-version> <work-dir> <report-file> [--recipe-venv <dir>]")
+    staged_dir = Path(args[0])
+    pep440 = args[1]
+    work_dir = Path(args[2])
+    report_file = Path(args[3])
+    recipe_venv = Path(args[5]) if len(args) >= 6 and args[4] == "--recipe-venv" else None
+
+    wheels = sorted(staged_dir.glob("*.whl"))
+    if not wheels:
+        fail(f"No staged .whl wheels found in {staged_dir}.")
+
+    tags_list = list(sys_tags())
+    supported_tags = set(tags_list)
+    supported_platforms = sorted({t.platform for t in tags_list})
+    interp_version = interpreter_numeric_version()
+
+    compatible = [
+        whl for whl in wheels if wheel_is_compatible(whl, supported_tags, interp_version)
+    ]
+    if not compatible:
+        fail(
+            f"No staged wheels matched this smoke leg (Python {interp_version}, "
+            f"platforms sample: {', '.join(supported_platforms[:5])}). "
+            f"Staged wheels: {', '.join(w.name for w in wheels)}."
+        )
+
+    extra_pip_args = os.environ.get("PYPI_SMOKE_PIP_ARGS", "").split()
+    tested: list[str] = []
+    for index, wheel in enumerate(compatible):
+        pkg_name, _ver, _build, _tags = parse_wheel_filename(wheel.name)
+        norm = normalize_pep503(str(pkg_name))
+        venv_dir = recipe_venv if (recipe_venv is not None and len(compatible) == 1) else (work_dir / f"wheel-{index}")
+        py = create_venv(venv_dir)
+        run_checked(
+            [
+                str(py),
+                "-m",
+                "pip",
+                "install",
+                "--find-links",
+                str(staged_dir),
+                *extra_pip_args,
+                str(wheel),
+            ]
+        )
+        verify_installed(py, norm, pep440)
+        tested.append(wheel.name)
+
+    if recipe_venv is not None and len(compatible) > 1:
+        py = create_venv(recipe_venv)
+        run_checked(
+            [
+                str(py),
+                "-m",
+                "pip",
+                "install",
+                "--find-links",
+                str(staged_dir),
+                *extra_pip_args,
+                *[str(w) for w in compatible],
+            ]
+        )
+        run_checked([str(py), "-m", "pip", "check"])
+
+    report_file.parent.mkdir(parents=True, exist_ok=True)
+    report_file.write_text(
+        json.dumps({"tested": tested, "platforms": supported_platforms}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def cmd_coverage(args: list[str]) -> None:
+    if len(args) != 2:
+        fail("Usage: smoke-pypi.py coverage <staged-dir> <reports-dir>")
+    staged_dir = Path(args[0])
+    reports_dir = Path(args[1])
+
+    wheels = sorted(staged_dir.glob("*.whl"))
+    tested: set[str] = set()
+    runner_platforms: set[str] = set()
+    if reports_dir.is_dir():
+        for report in sorted(reports_dir.glob("*.json")):
+            data = json.loads(report.read_text(encoding="utf-8"))
+            tested.update(data.get("tested", []))
+            runner_platforms.update(data.get("platforms", []))
+
+    untested_fail: list[str] = []
+    untested_warn: list[str] = []
+    for wheel in wheels:
+        if wheel.name in tested:
+            continue
+        _name, _ver, _build, tags = parse_wheel_filename(wheel.name)
+        wheel_platforms = {t.platform for t in tags}
+        if wheel_platforms & runner_platforms:
+            untested_fail.append(wheel.name)
+        else:
+            untested_warn.append(wheel.name)
+
+    for name in untested_warn:
+        print(
+            f"::warning::Staged wheel {name} was not smoke tested because no configured "
+            "smoke runner supports its platform tags."
+        )
+    if untested_fail:
+        for name in untested_fail:
+            print(
+                f"::error::Staged wheel {name} matches a configured smoke runner's platform tags "
+                "but was not tested by any Python leg. Add a compatible Python version to smoke-pythons=."
+            )
+        sys.exit(1)
+    print(f"PyPI wheel coverage verified: {len(tested)}/{len(wheels)} wheel(s) tested.")
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        fail("Usage: smoke-pypi.py <sdist|wheel|coverage> ...")
+    cmd, *args = sys.argv[1:]
+    if cmd == "sdist":
+        cmd_sdist(args)
+    elif cmd == "wheel":
+        cmd_wheel(args)
+    elif cmd == "coverage":
+        cmd_coverage(args)
+    else:
+        fail(f"Unknown command: {cmd}")
+
+
+if __name__ == "__main__":
+    main()
