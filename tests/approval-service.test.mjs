@@ -37,7 +37,7 @@ import {
 const schema = JSON.parse(
   readFileSync(
     new URL(
-      "../docs/specifications/release-approval.schema.v1.json",
+      "../docs/specifications/release-approval.schema.v2.json",
       import.meta.url,
     ),
     "utf8",
@@ -697,6 +697,109 @@ describe("POST /v1/approvals and POST /v1/approvals/abandon", () => {
         const refusal = await assertRefusal(response, 400, "invalid-message");
         assert.match(refusal.detail, detail);
         assert.deepEqual(h.approvalRequests, []);
+      });
+    }
+  });
+
+  test("accepts github-pages approval plans with or without smoke and refuses mismatches", async (t) => {
+    const pagesExample = schema.$defs["approval-request"].examples.find(
+      ({ plan }) => plan.deploy?.kind === "github-pages",
+    );
+    assert.ok(pagesExample);
+    const ref = `refs/tags/${pagesExample.release}`;
+    const token = await signOidc({
+      ref,
+      workflow_ref: `${metadata.full_name}/.github/workflows/release.yml@${ref}`,
+      sha: pagesExample.commit,
+    });
+
+    for (const includeSmoke of [true, false]) {
+      const body = structuredClone(pagesExample);
+      if (!includeSmoke) {
+        delete body.plan.workflows["smoked:github-pages"];
+      }
+      const h = createHarness();
+      const response = await h.postApproval(token, body);
+      assert.equal(response.status, 202);
+      assert.equal(h.approvalRequests.length, 1);
+      const savedPlan = JSON.parse(h.approvalRequests[0].planJson);
+      assert.deepEqual(savedPlan.deploy, {
+        kind: "github-pages",
+        release_unit: "docs-site",
+      });
+      assert.deepEqual(savedPlan.environments, ["github-pages"]);
+      assert.equal("smoked:github-pages" in savedPlan.workflows, includeSmoke);
+      const check = buildCheckRunPayload(metadata.full_name, {
+        release: body.release,
+        repositoryId: metadata.id,
+        repositoryOwnerId: metadata.owner.id,
+        sha: body.commit,
+        commitSha: body.commit,
+        planJson: h.approvalRequests[0].planJson,
+        stagedJson: h.approvalRequests[0].stagedJson,
+        buildRunId: 42,
+        state: "waiting",
+        dispatchState: "none",
+        dispatchAttempts: 0,
+        nextAttemptAt: null,
+        dispatchError: null,
+        dispatchRunId: null,
+        dispatchRunUrl: null,
+        requestedAt: "2026-12-27T00:00:00Z",
+        decidedByLogin: null,
+        decidedById: null,
+        decidedAt: null,
+        checkRunId: null,
+        checkRunDirty: true,
+      });
+      assert.match(check.output.text, /### GitHub Pages deployment/);
+      assert.match(check.output.text, /github&#45;pages/);
+      assert.match(
+        check.output.summary,
+        includeSmoke ? /passed smoke testing/ : /completed build and staging/,
+      );
+    }
+
+    const badCases = [
+      [
+        "wrong deploy workflow",
+        /deployed:github-pages must use deploy-github-pages.yml/,
+        ({ plan }) => {
+          plan.workflows["deployed:github-pages"] =
+            "deploy-cloudflare-worker.yml";
+        },
+      ],
+      [
+        "wrong smoke workflow",
+        /smoked:github-pages must use smoke.yml/,
+        ({ plan }) => {
+          plan.workflows["smoked:github-pages"] = "custom-smoke.yml";
+        },
+      ],
+      [
+        "missing github-pages archive",
+        /Missing staged deploy archives: github-pages\.tar\.gz/,
+        ({ staged }) => {
+          staged.targets["github-pages"].files = [];
+        },
+      ],
+      [
+        "unexpected deploy archive name",
+        /Unexpected or duplicate staged deploy archive/,
+        ({ staged }) => {
+          staged.targets["github-pages"].files[0].name =
+            "cloudflare-worker-production.tar.gz";
+        },
+      ],
+    ];
+    for (const [name, detail, mutate] of badCases) {
+      await t.test(name, async () => {
+        const body = structuredClone(pagesExample);
+        mutate(body);
+        const h = createHarness();
+        const response = await h.postApproval(token, body);
+        const refusal = await assertRefusal(response, 400, "invalid-message");
+        assert.match(refusal.detail, detail);
       });
     }
   });

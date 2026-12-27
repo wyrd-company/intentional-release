@@ -37,6 +37,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.release }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}{% endraw %}
+{%- if has_infra_gate and infra_workflow %}
+          INFRA_PATH: {{ infra_path | tojson }}
+          INFRA_WORKFLOW: {{ infra_workflow | tojson }}
+          INFRA_ENVIRONMENTS: {{ destinations | join(" ") | tojson }}
+{%- endif %}
         run: bash .github/actions/intentional-release/release/end.sh "$RELEASE" "$DEFAULT_BRANCH" abandon
 {%- if approval and approval_path == 'service' %}
       - name: Notify approval service of abandonment

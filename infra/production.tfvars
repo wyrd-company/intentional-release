@@ -1,0 +1,5 @@
+environment            = "production"
+worker_service_name    = "intentional-release"
+custom_domain_hostname = "release.intentional.foo"
+cloudflare_zone_name   = "intentional.foo"
+secrets_store_id       = "1002d15e68ed44b3aecd652c42d99752"

@@ -43,15 +43,18 @@
 {%- endfor %}
   },
 {%- endif %}
-{%- if cloudflare_worker %}
-  "deploy": {"kind": "cloudflare-worker", "release_unit": {{ cloudflare_worker_unit | tojson }}},
+{%- if has_deploy %}
+  "deploy": {"kind": {{ deploy_kind | tojson }}, "release_unit": {{ deploy_unit | tojson }}},
 {%- endif %}
   "environments": {{ destinations | tojson }},
   "workflows": {
     "built": "build.yml"
 {%- for destination in destinations %},
-    "deployed:{{ destination }}": "deploy-cloudflare-worker.yml"
+    "deployed:{{ destination }}": {{ ('deploy-cloudflare-worker.yml' if is_cloudflare_deploy else 'deploy-github-pages.yml') | tojson }}
 {%- endfor %}
+{%- if is_github_pages_deploy and github_pages_smoke %},
+    "smoked:github-pages": "smoke.yml"
+{%- endif %}
 {%- for name in plan_targets %},
     {{ ("smoked:" ~ name) | tojson }}: "smoke.yml"
 {%- endfor %}

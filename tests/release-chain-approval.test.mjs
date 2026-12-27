@@ -32,7 +32,7 @@ import {
 const approvalSchema = JSON.parse(
   readFileSync(
     new URL(
-      "../docs/specifications/release-approval.schema.v1.json",
+      "../docs/specifications/release-approval.schema.v2.json",
       import.meta.url,
     ),
     "utf8",
@@ -284,7 +284,7 @@ describe("github-environment approval path rendering", () => {
       {
         approval: true,
         approval_path: "github-environment",
-        cloudflare_worker: true,
+        deploy_target: "cloudflare-worker",
         cloudflare_worker_unit: "intentional",
         cloudflare_worker_config: "wrangler.jsonc",
         environments: "staging production",
@@ -1720,7 +1720,7 @@ describe("partial multi-unit release skipping smoke jobs", () => {
     // Run request-approval with a docs-only plan when build's Stage job was
     // skipped (so GitHub Actions supplies STAGED="") and verify the wire
     // payload defaults staged to { targets: {} } and validates against
-    // release-approval.schema.v1.json, while a plan with a staging target
+    // release-approval.schema.v2.json, while a plan with a staging target
     // still fails if STAGED is empty.
     const harness = await createMockApprovalHarness();
     try {
@@ -1874,7 +1874,7 @@ describe("ordered Worker deployment", () => {
       const rendered = renderApproval({
         approval: !!path,
         ...(path ? { approval_path: path } : {}),
-        cloudflare_worker: true,
+        deploy_target: "cloudflare-worker",
         cloudflare_worker_unit: "intentional-docs",
         cloudflare_worker_verify: "./verify",
         environments: "qa staging production",
@@ -1999,7 +1999,7 @@ describe("ordered Worker deployment", () => {
       announce: false,
       approval: true,
       approval_path: "service",
-      cloudflare_worker: true,
+      deploy_target: "cloudflare-worker",
       cloudflare_worker_unit: "intentional-docs",
       cloudflare_worker_verify: "./verify",
     });

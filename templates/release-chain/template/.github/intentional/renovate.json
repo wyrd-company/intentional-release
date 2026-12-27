@@ -13,7 +13,7 @@
       "minimumReleaseAge": "1 day",
       "labels": ["intentional-cli"]
     }
-{%- if cloudflare_worker %},
+{%- if is_cloudflare_deploy %},
     {
       "description": "The release-chain template owns Wrangler, its parsers and their npm lock.",
       "matchFileNames": [".github/intentional/wrangler/**"],
