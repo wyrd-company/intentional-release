@@ -17,6 +17,10 @@ relationships:
     - deployment-environment
     - standalone-chain
     - in-flight-mark
+    - sign-windows-binaries-with-azure-trusted-signing
+    - select-runners-by-trust-tier
+    - trace-releases-with-deterministic-w3c-context
+    - keep-beholder-and-sccache-outside-release-chain
   assumes:
     - workflow-dispatch-needs-only-actions-write
     - github-oidc-token-carries-numeric-ids
@@ -37,6 +41,9 @@ relationships:
     - github-pages-deploys-from-a-release-tag
     - rerun-failed-jobs-resumes-stalled-infra-gate
     - custom-refs-persist-across-releases
+    - azure-trusted-signing-signs-archives-via-oidc
+    - blacksmith-runners-execute-chain-jobs-cleanly
+    - otlp-http-exports-from-worker-and-actions
   mitigates:
     - forged-webhook-reaches-the-service
     - button-pressed-without-write-access
@@ -56,7 +63,7 @@ design-challenges:
   separate-dispatch-from-contents: >-
     A `workflow_dispatch` requires only Actions write, whereas `repository_dispatch` requires Contents write. The Intentional Release GitHub App holds Actions write, Checks write and Metadata read, and no Contents permission, so a compromise of the approval service can neither read nor push repository code or tags.
   isolate-oidc-tokens: >-
-    Jobs that run repository code (builds, smoke tests, hooks, live verifiers) never hold an OIDC token for the approval service, for registries, or for GitHub Pages deployment. Only template-owned jobs hold `id-token: write`: `build.yml`'s `Stage` job (public GitHub build provenance), `deploy-github-pages.yml`'s `deploy` job (GitHub Pages deployment inside `environment: github-pages`), `publish-npm.yml`, `publish-crates-io.yml`, `publish-pypi.yml` and `publish-nuget.yml`'s `publish` jobs for registry trusted publishing, and on the service-approval path `release.yml`'s `request-approval` job and `abandon.yml` (approval service calls).
+    Jobs that run repository code (builds, smoke tests, hooks, live verifiers) never hold an OIDC token for the approval service, for registries, for Azure Trusted Signing, or for GitHub Pages deployment. Only template-owned jobs hold `id-token: write`: `build.yml`'s `sign-windows` job (optional Azure Trusted Signing OIDC with `contents: read` alone and zero repository build code), `build.yml`'s `Stage` job (public GitHub build provenance), `deploy-github-pages.yml`'s `deploy` job (GitHub Pages deployment inside `environment: github-pages`), `publish-npm.yml`, `publish-crates-io.yml`, `publish-pypi.yml` and `publish-nuget.yml`'s `publish` jobs for registry trusted publishing, and on the service-approval path `release.yml`'s `request-approval` job and `abandon.yml` (approval service calls).
   github-decides-who-acts: >-
     The service keeps no user list and signs no one in. On the standalone chain and GitHub environment reviewers path, GitHub enforces write access for re-runs and `abandon.yml` and enforces environment required reviewers for `approve`. On the service-approval path, the service checks collaborator permission with GitHub at every check-run button press and accepts only `write` (which includes `maintain`) or `admin`.
   scope-of-what-the-service-secures: >-
@@ -131,3 +138,11 @@ proposed-design:
     Workflows push repository refs with `GITHUB_TOKEN`, granting `contents: write` only to the jobs that push: `version.yml`'s `cut` job (version commit, release tags, cut record, in-flight mark, `intentional-release/next`, candidate marker), `version.yml`'s `start` job (cut record deletion), `release.yml`'s `claim` job (`refs/intentional-release/claim/<sha>`), `promote.yml`'s `claim` job (`refs/intentional-release/promote/<sha>`), the GitHub Action floating major-tag publish job (moving the major tag), and `end` / `abandon.yml` (deleting the in-flight mark, claim ref and promote ref).
 
     GitHub allows `GITHUB_TOKEN` to create or move a tag onto a commit only while some existing branch tip holds the same `.github/workflows/` tree (`github-token-tags-need-a-matching-branch-tip`). The in-flight mark `intentional-release/in-flight` stays a branch pointing at the tagged commit for the entire release—including while waiting for approval on either path and while `promote.yml` runs—so the floating major tag can move after approval even if `.github/workflows/` changed on the default branch meanwhile. On the release pull request route, `intentional-release/candidate` provides the matching branch tip for the initial tagging push. The cut record, claim ref, promote ref, and per-environment infrastructure applied refs (`refs/intentional-release/infra/<environment>`) are custom refs under `refs/intentional-release/` pointing to parentless empty-tree commits, outside branch protection rules and rulesets.
+  windows-signing-credentials: >-
+    Optional Windows binary signing (`windows_signing: azure-trusted-signing`) uses zero static code-signing certificates and zero GitHub Actions secrets. `build.yml`'s template-owned `sign-windows` job holds `contents: read` and `id-token: write` alone, sparse-checks out only `.github/actions/intentional-release`, runs zero repository build code, and authenticates to Microsoft Entra ID via OIDC (`azure/login`) using non-secret `vars.AZURE_SIGNING_CLIENT_ID`, `vars.AZURE_SIGNING_TENANT_ID`, and `vars.AZURE_SIGNING_SUBSCRIPTION_ID` (optionally scoped to a non-reviewer GitHub environment `windows_signing_environment`). The Entra ID identity holds exclusively the `Trusted Signing Certificate Profile Signer` RBAC role on the single target Azure Trusted Signing certificate profile, and its Federated Identity Credential restricts subject/workflow claims to `.github/workflows/build.yml` on release tags (`refs/tags/*`). `build` matrix jobs, `smoke.yml` verification jobs, and `rehearse.yml` never receive `id-token: write` or Azure signing credentials.
+  runner-trust-boundaries: >-
+    Third-party runners such as Blacksmith operate under GitHub Actions' self-hosted runner protocol and emit `"runner_environment": "self-hosted"` in OIDC tokens. By default, `linux_runner` routes only uncredentialed compute jobs (`build.yml` build/prepare/packaging jobs, `smoke.yml`, and `rehearse.yml`) onto custom runners, while `control_plane_runner` stays `ubuntu-latest` so `contents: write` control-plane jobs, `actions/attest-build-provenance`, registry OIDC trusted publishing, `sign-windows`, and production publish/deploy secrets remain on GitHub-hosted runners. Overriding `control_plane_runner` is an explicit owner opt-in accepting third-party ephemeral VM isolation and `runner_environment: self-hosted` OIDC claims.
+  telemetry-credentials: >-
+    OpenTelemetry export credentials are strictly isolated from repository code and never logged or emitted into spans. In `release-chain`, `secrets.OTEL_EXPORTER_OTLP_HEADERS` is passed exclusively to the template-owned `emit-trace` job (`actions: read` alone, sparse-checkout of `.github/actions/intentional-release`, zero repository build/smoke/hook code) and never enters `build.yml`, `smoke.yml`, `rehearse.yml`, or release hooks. In `release.intentional.foo`, `OTEL_EXPORTER_OTLP_HEADERS` is bound through Cloudflare Secrets Store (rotated with Elegua) and `OTEL_EXPORTER_OTLP_ENDPOINT` is a non-secret HTTPS variable. Neither the Worker nor `emit-trace` records OIDC JWTs, GitHub App tokens, private keys, webhook secrets, or `release_notes` content in span attributes or events.
+  build-cache-isolation: >-
+    Shared build caches such as S3-backed `sccache` (delivered through `wyrd-company/.github`'s `wyrd-release` sidecar) are strictly partitioned by trust boundary: untrusted pull-request builds (`ci.yml`, `rehearse.yml`) never write to any cache bucket or key prefix read by tagged release builds (`build.yml`). Tagged release builds run clean and uncached by default; any repository opting into release-build caching via a generic `github_release_build_secrets` pass-through must provision a dedicated release-only bucket/prefix writable solely by tagged release runs, and those secrets are passed exclusively to `build.yml`'s `build` job (never `rehearse.yml`, `sign-windows`, `Stage`, `publish-*`, or `deploy-*`).

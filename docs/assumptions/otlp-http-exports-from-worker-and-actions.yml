@@ -1,0 +1,17 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - release-orchestration
+    - repository-trust
+    - trace-releases-with-deterministic-w3c-context
+description: >-
+  The `no_nodejs_compat` Cloudflare Worker (`release.intentional.foo`) exports OTLP/HTTP JSON (`Content-Type: application/json`, `/v1/traces`) spans reliably inside `ctx.waitUntil(...)` with a 3-second deadline without delaying HTTP responses or Durable Object alarms, preserves W3C `traceparent` correlation across SQLite Durable Object waits and alarms, and `release-chain`'s template-owned `emit-trace` job reconstructs complete run/job/step span trees from `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs` under the matching deterministic W3C `trace_id` and exports them cleanly to an OTLP/HTTP collector without leaking secrets or failing releases when the collector is unreachable.
+end-descendant-type: spike
+evidence:
+  - >-
+    Cloudflare Workers (`no_nodejs_compat`) supports Web Crypto (`crypto.subtle.digest("SHA-256", ...)`), `fetch` with `AbortSignal.timeout(...)`, and `ctx.waitUntil(...)` for non-blocking background HTTP exports after returning responses.
+  - >-
+    GitHub's `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs` endpoint (accessible with `actions: read`) returns every job and step in a workflow run with ISO-8601 `started_at`, `completed_at`, `status`, and `conclusion` fields.
+  - >-
+    Not yet tested live: end-to-end OTLP/HTTP JSON ingestion from both the staging `release.intentional.foo` Worker and a live `release.yml` -> `promote.yml` run into an OTLP collector verifying a single unified trace across Phase 1, approval wait, webhook, alarm dispatch, and Phase 2, plus fail-open behavior under an unreachable collector endpoint, before cutting `release-chain@0.10.0` and the companion `service` release.

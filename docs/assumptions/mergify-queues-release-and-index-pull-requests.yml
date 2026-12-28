@@ -1,0 +1,15 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - integrate-mergify-through-github-primitives
+description: >-
+  On a repository using Mergify with `requires_pull_requests: true` and `release_contents_check: true`, excluding `head=intentional-release/next` from Mergify's automatic branch-update rules and enforcing `batch_size: 1` for release pull requests lets Mergify queue and merge `intentional-release/next` cleanly without racing `version.yml`, `release-contents.yml` detects an untagged release version commit on same-repository `mergify/merge-queue/` temporary pull requests and fails closed if a preceding pull request added a pending intent or changed `.github/workflows/`, and PR-based Homebrew tap and Scoop bucket updates with `merge_mode: none` and configured labels trigger Mergify queueing without warnings or races against GitHub native auto-merge.
+end-descendant-type: spike
+evidence:
+  - >-
+    Mergify's merge queue creates temporary draft pull requests on same-repository branches prefixed `mergify/merge-queue/` to run speculative required checks before fast-forwarding or merging to the default branch.
+  - >-
+    `cut.sh`'s `version_commit()` detects a landed version commit on the first-parent history regardless of squash, rebase, or merge-commit strategy.
+  - >-
+    Not yet tested live: queuing `intentional-release/next` through a live Mergify merge queue (both clean merge and speculative rejection when an earlier PR carries an intent or workflow edit), confirming `version.yml` tags the landed commit afterwards, and exercising PR-based Homebrew/Scoop updates with `merge_mode: none` and Mergify labels on a pilot repository before cutting `release-chain@0.10.0`.

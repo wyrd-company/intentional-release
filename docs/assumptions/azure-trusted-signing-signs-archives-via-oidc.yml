@@ -1,0 +1,16 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - sign-windows-binaries-with-azure-trusted-signing
+description: >-
+  On `windows-latest`, `build.yml`'s template-owned `sign-windows` job (`contents: read`, `id-token: write`, zero static secrets) authenticates to Microsoft Entra ID via OIDC (`azure/login`) using a Federated Identity Credential bound to `build.yml` on `refs/tags/*` (or optional non-reviewer `windows-signing` environment), signs both standalone PE/installer files and inner executables extracted from `.zip` archives using SHA-pinned `azure/trusted-signing-action` with RFC 3161 timestamping (`http://timestamp.acs.microsoft.com`), deterministically repacks `.zip` archives without invalidating Authenticode signatures, and passes `Get-AuthenticodeSignature` (`Status == Valid` with timestamp) and `signtool verify /pa` on a clean `smoke.yml` Windows runner.
+end-descendant-type: spike
+evidence:
+  - >-
+    Microsoft Azure Trusted Signing (`azure/trusted-signing-action`) supports `DefaultAzureCredential` / GitHub Actions OIDC via `azure/login` with the `Trusted Signing Certificate Profile Signer` RBAC role and signs Windows binaries with short-lived certificates and RFC 3161 timestamps from `http://timestamp.acs.microsoft.com`.
+  - >-
+    `sign-windows` runs strictly after `build` and before `collect-archives`/`Prepare` so `SHA256SUMS`, `scoop`, `winget`, and `chocolatey` all hash the signed bytes.
+  - >-
+    Not yet tested live: Entra ID Federated Identity Credential matching `build.yml` called from `release.yml` at `refs/tags/*`, end-to-end `azure/trusted-signing-action` invocation on `windows-latest`, `.zip` extract/sign/repack preserving valid Authenticode signatures and deterministic archive layout, and `smoke.yml` verification (`Get-AuthenticodeSignature` + `signtool verify /pa`) on a Windows CLI release pilot before cutting `release-chain@0.10.0`.

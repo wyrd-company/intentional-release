@@ -1,0 +1,16 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - select-runners-by-trust-tier
+description: >-
+  Blacksmith Ubuntu runners (such as `blacksmith-4vcpu-ubuntu-2404`) execute `release-chain` Linux compute jobs (`build.yml` build/prepare/packaging jobs, `smoke.yml`, and `rehearse.yml`) cleanly with the preinstalled tools the chain expects (`bash`, `git`, `jq`, `python3`, `gh`, `docker`, `sha256sum`), support privileged systemd containers for `linux-packages` smoke tests, and—when an adopter explicitly sets `control_plane_runner` to a Blacksmith runner—work with GitHub Actions OIDC (`runner_environment: self-hosted`) for `release.intentional.foo`, registry Trusted Publishing, and `actions/attest-build-provenance`.
+end-descendant-type: spike
+evidence:
+  - >-
+    Blacksmith provides ephemeral single-use Linux microVMs running the standard GitHub Actions runner binary and Ubuntu-based images compatible with GitHub Actions workflows.
+  - >-
+    GitHub Actions issues OIDC tokens with `"runner_environment": "self-hosted"` for third-party runners registered via the self-hosted runner protocol, whereas GitHub-hosted runners emit `"runner_environment": "github-hosted"`.
+  - >-
+    Not yet tested live: running rendered `release-chain` build, prepare, and smoke jobs (including `linux-packages` privileged systemd containers and `smoke-npm`/`smoke-pypi`/`smoke-nuget`) on a live Blacksmith runner, and verifying `runner_environment: self-hosted` behavior with `release.intentional.foo`, `actions/attest-build-provenance`, and registry Trusted Publishers when `control_plane_runner` is overridden, before cutting `release-chain@0.10.0`.

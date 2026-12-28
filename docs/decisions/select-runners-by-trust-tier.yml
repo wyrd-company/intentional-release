@@ -1,0 +1,34 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Select release-chain Linux runners by trust tier with GitHub-hosted defaults
+relationships:
+  contextualizes:
+    - release-workflow-templates
+    - repository-trust
+description: >-
+  `release-chain` hardcodes `runs-on: ubuntu-latest` across orchestration, packaging, smoke-testing, deployment, and publish workflows, and matches Linux x86-64 smoke runners against a fixed list of GitHub-hosted runner names. Adopters using third-party GitHub Actions runners such as Blacksmith want faster, lower-cost Linux compute for build, packaging, and smoke jobs without duplicating workflow files, while preserving GitHub-hosted runners as the default and avoiding unintended exposure of OIDC tokens or production secrets to third-party runner infrastructure.
+considered-options:
+  1: >-
+    Parameterize Linux runner selection in the `release-chain` Toha interview through two trust-tiered answers that both default to `ubuntu-latest`: `linux_runner` for compute-heavy, uncredentialed jobs (`build.yml` build/prepare/packaging jobs, `smoke.yml` Linux test jobs, and `rehearse.yml` build/smoke jobs) and `control_plane_runner` for lightweight control-plane and credentialed jobs (`version.yml`, `release.yml`, `promote.yml`, `abandon.yml`, `build.yml`'s `Stage` job, `publish-*.yml`, `deploy-*.yml`, `announce.yml`, and `release-contents.yml`). Render the selected label directly into each job's `runs-on:` with zero duplicate workflow paths, validate custom runner labels against safe label syntax (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`), and recognize Blacksmith Ubuntu x86-64/arm64 labels alongside standard GitHub-hosted runner names in `linux_x64_smoke_runners` and OS-family detection.
+  2: >-
+    Add a single global `linux_runner` answer that replaces every `runs-on: ubuntu-latest` across all chain workflows, including OIDC-authenticated publish, attestation, and deployment jobs.
+  3: >-
+    Keep `runs-on: ubuntu-latest` hardcoded in `release-chain` and rely on adopters maintaining forked or hand-edited workflow files for Blacksmith runners.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Option 3 breaks Toha template updates and forces every adopter to maintain divergent workflow forks. Option 2 forces every adopter who wants Blacksmith's faster CPUs for builds and smoke tests to also route OIDC-authenticated publish jobs, `actions/attest-build-provenance`, and production deploy secrets through third-party runners whose GitHub Actions OIDC tokens emit `runner_environment: self-hosted` instead of `github-hosted`. Option 1 preserves standard GitHub-hosted runners (`ubuntu-latest`, `windows-latest`, `macos-latest`) as the zero-change default, routes compute-heavy uncredentialed jobs to Blacksmith (or any compatible Linux runner) via `linux_runner`, keeps lightweight credentialed/OIDC/control-plane jobs on `ubuntu-latest` by default (`control_plane_runner`), and still permits organizations that have vetted Blacksmith's ephemeral VM isolation and `runner_environment: self-hosted` OIDC behavior to opt into setting `control_plane_runner` explicitly.
+expected-outcomes:
+  positive:
+    - >-
+      Zero duplicate workflow paths: every rendered workflow remains identical in structure whether running on GitHub-hosted or Blacksmith runners.
+    - >-
+      Existing repositories keep `ubuntu-latest` by default with zero diff on template upgrade.
+    - >-
+      Production publish secrets, deploy tokens, and `github-hosted` OIDC attestation claims remain confined to GitHub-hosted runners unless the owner explicitly sets `control_plane_runner`.
+    - >-
+      Blacksmith runner labels work cleanly in `github_release_builds`, `pypi_builds`, and `linux_runner` without tripping `linux_x64_smoke_runners` classification.
+  negative:
+    - >-
+      `actionlint` warns on custom runner labels such as `blacksmith-4vcpu-ubuntu-2404` unless the repository declares them in `.github/actionlint.yml` (`self-hosted-runner.labels`), so `adoption-setup` must instruct adopters to list custom labels there.
+    - >-
+      Live verification on Blacksmith runners is required to confirm preinstalled CLI tools (`jq`, `python3`, `gh`, `docker`), privileged systemd container support for `linux-packages` smoke tests, and `runner_environment: self-hosted` OIDC compatibility (`blacksmith-runners-execute-chain-jobs-cleanly`).

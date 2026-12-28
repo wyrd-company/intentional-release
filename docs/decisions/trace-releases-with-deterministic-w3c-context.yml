@@ -1,0 +1,37 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Trace releases end-to-end with deterministic W3C trace IDs, HTTP traceparent headers, and isolated OTLP/HTTP export
+relationships:
+  contextualizes:
+    - release-workflow-templates
+    - release-orchestration
+    - repository-trust
+description: >-
+  Release runs span multiple GitHub Actions jobs (`release.yml`, `promote.yml`, `abandon.yml`) and, on the `service` approval path, asynchronous Cloudflare Worker requests, SQLite Durable Object alarms, and multi-hour or multi-day human approval waits. Instrumenting both sides with OpenTelemetry requires correlating workflow runs and approval-service activity in one trace without breaking `release-approval/4` (`promote-dispatch-inputs` has `additionalProperties: false`), without introducing Node.js compatibility into the `no_nodejs_compat` Cloudflare Worker, without leaking `OTEL_EXPORTER_OTLP_HEADERS` secrets to repository build, smoke, or hook code, and without letting a telemetry collector outage stall or fail a release.
+considered-options:
+  1: >-
+    Derive each release's canonical W3C 128-bit `trace_id` deterministically as the first 16 bytes (32 lowercase hex characters, setting the final byte to `01` if all-zero) of `SHA-256("intentional-release:trace:v1:" + repository_id + ":" + commit_sha + ":" + release_tag)`, keeping `release-approval/4` (`docs/specifications/release-approval.schema.v4.json`) byte-for-byte unchanged. Propagate W3C `traceparent` (and optional `tracestate`) from `release.yml`'s `request-approval` job and `abandon.yml` to `release.intentional.foo` via standard HTTP headers; persist `traceparent` on the SQLite `approvals` row in `RepositoryApprovals`; correlate asynchronous webhook (`check_run.requested_action`), Durable Object alarm (`github.create_check_run`, `github.workflow_dispatch`, `notification.send`), and synthetic `approval.wait` spans to the release's `trace_id` via OTel Span Links and parent context; and reconstruct the identical deterministic `trace_id` in `promote.yml` from `(github.repository_id, inputs.commit, inputs.release)`. Export spans from the Worker via a pure-Web-API OTLP/HTTP JSON (`application/json`, `/v1/traces`) exporter inside `ctx.waitUntil(...)` (fail-open, bounded timeout, zero `nodejs_compat`, configured by optional `OTEL_EXPORTER_OTLP_ENDPOINT` var and optional `OTEL_EXPORTER_OTLP_HEADERS` Secrets Store binding). On the workflow side (opt-in `otel_tracing: false` default), run a single template-owned `emit-trace` job (`actions: read` alone, zero repository code, `if: always()`, `continue-on-error: true`, not blocking `end`) at the end of `release.yml` and `promote.yml` that reads every job and step timestamp from `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs`, builds the complete run/job/step OTel span tree under the deterministic `trace_id`, and exports one batched OTLP/HTTP JSON payload using `vars.OTEL_EXPORTER_OTLP_ENDPOINT` and `secrets.OTEL_EXPORTER_OTLP_HEADERS`.
+  2: >-
+    Bump the approval contract to `release-approval/5` adding a 5th `traceparent` field to `promote-dispatch-inputs`, and wrap every individual step across all `release-chain` workflows in an OpenTelemetry CLI wrapper holding `OTEL_EXPORTER_OTLP_HEADERS`.
+  3: >-
+    Rely solely on Cloudflare Workers' built-in `observability.traces` without workflow instrumentation or Durable Object approval-wait correlation.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Option 2 leaks `OTEL_EXPORTER_OTLP_HEADERS` into jobs that execute repository build, smoke, and hook code (violating `repository-trust`), bloats every chain workflow with per-step telemetry wrappers, and forces a `release-approval/5` schema bump solely for observability metadata. Option 3 leaves GitHub Actions workflow latency, step failures, and multi-day approval waits invisible and uncorrelated. Option 1 keeps `release-approval/4` completely unchanged, preserves `no_nodejs_compat` in the Worker, confines `OTEL_EXPORTER_OTLP_HEADERS` strictly to one template-owned `emit-trace` job (`actions: read`, zero repository code) and the Worker's Cloudflare Secrets Store, captures every job and step (including hooks and custom recipes) automatically without wrapping them, correlates Phase 1 (`release.yml`), approval-service waits/webhooks/alarms, and Phase 2 (`promote.yml`) in one trace, and fails open so collector outages never block releases.
+expected-outcomes:
+  positive:
+    - >-
+      End-to-end traces connect `release.yml`, `release.intentional.foo` (request handling, approval wait duration, webhook handling, and Durable Object dispatch alarms), and `promote.yml` under one deterministic W3C `trace_id`.
+    - >-
+      `release-approval/4` (`docs/specifications/release-approval.schema.v4.json`) and `v1`–`v3` remain byte-for-byte unchanged, preserving full backward compatibility with deployed workflows.
+    - >-
+      `OTEL_EXPORTER_OTLP_HEADERS` never reaches repository build recipes, smoke recipes, or release hooks, and sensitive payloads (OIDC JWTs, GitHub tokens, webhook secrets, release notes) are never written to span attributes.
+    - >-
+      Telemetry is opt-in and fail-open on both the Worker (no-op when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset) and `release-chain` (`otel_tracing: false` default, `continue-on-error: true` on `emit-trace`).
+  negative:
+    - >-
+      Post-run reconstruction in `emit-trace` exports workflow spans after the run's jobs finish rather than streaming spans in real time while a long build is still executing.
+    - >-
+      `emit-trace` adds one lightweight Linux job at the end of `release.yml` and `promote.yml` when `otel_tracing` is enabled.
+    - >-
+      Live OTLP/HTTP JSON ingestion from both the `no_nodejs_compat` Cloudflare Worker (`ctx.waitUntil`) and GitHub Actions `emit-trace` against a real collector requires pilot verification (`otlp-http-exports-from-worker-and-actions`).
