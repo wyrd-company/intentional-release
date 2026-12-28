@@ -19,7 +19,7 @@ world-schema:
   registry: object
 background:
   description: >-
-    `repository`: A GitHub repository on the standalone chain whose publish targets include a GitHub Release, a Homebrew tap, a GitHub Action's major tag, crates.io, npm, PyPI or NuGet.org. `release`: One version of the repository's release units, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release. `registry`: npm, crates.io, PyPI (or TestPyPI) or NuGet.org, each of which accepts a published version and serves it to installers a few seconds to minutes later.
+    `repository`: A GitHub repository on the standalone chain whose publish targets include a GitHub Release, a Homebrew tap, a Scoop bucket, WinGet (`microsoft/winget-pkgs`), Chocolatey (`community.chocolatey.org`), a GitHub Action's major tag, crates.io, npm, PyPI or NuGet.org. `release`: One version of the repository's release units, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release. `registry`: npm, crates.io, PyPI (or TestPyPI) or NuGet.org, each of which accepts a published version and serves it to installers a few seconds to minutes later, or Chocolatey and WinGet, which accept submissions asynchronously into upstream moderation queues.
   steps:
     - given: >-
         The repository has adopted the release workflows, npm and crates.io trusted publishers name `release.yml`, PyPI trusted publishers name `publish-pypi.yml`, and NuGet.org trusted publishers name `publish-nuget.yml`.
@@ -211,3 +211,34 @@ rules:
               `publish-nuget.yml`'s `publish` job runs.
           - then: >-
               `publish` detects the uncompressed ZIP entry mismatch before calling `NuGet/login` and fails without pushing, so the maintainer unlists the bad version if appropriate, abandons the release, and fixes forward with a newer version.
+  - rule: Windows package managers are smoke tested on Windows before publishing and never stall on upstream moderation
+    description: >-
+      Scoop, WinGet and Chocolatey targets build and validate their manifests or packages once, install, exercise and uninstall them on clean Windows runners with zero credentials before the GitHub Release is public, omit prereleases, and complete after pushing to a Scoop bucket, opening an idempotent WinGet cross-fork pull request, or receiving `choco push` acceptance without holding `intentional-release/in-flight` across multi-day upstream moderation.
+    scenarios:
+      scoop-cache-seeded-smoke-and-bucket-push:
+        steps:
+          - given: A Windows CLI repository releases a stable version with `github-release` and `scoop` targets.
+          - when: >-
+              `build.yml` writes and validates the Scoop manifest against `SHA256SUMS`, `smoke.yml` runs on Windows, and `publish-scoop.yml` runs after `github-release` is public.
+          - then: >-
+              `smoke.yml` installs pinned Scoop, seeds `SCOOP_CACHE` via Scoop's `cache_path` with the staged Windows archive, installs the unmodified staged manifest offline, runs `scoop_smoke_command`, and cleanly uninstalls it.
+          - and: >-
+              `publish-scoop.yml` pushes the exact staged manifest blob to the Scoop bucket's default branch with race-safe rebase retries (or opens/updates its pull request when `scoop_pull_request` is `true`) and refuses to downgrade a strictly newer manifest version.
+      winget-loopback-smoke-and-idempotent-fork-pr:
+        steps:
+          - given: A Windows CLI repository releases a stable version with `github-release` and `winget` targets targeting `microsoft/winget-pkgs` (or `microsoft/winget-pkgs-submission-test`).
+          - when: >-
+              `smoke.yml` tests the staged multi-file YAML manifests on Windows and `publish-winget.yml` runs after `github-release` is public.
+          - then: >-
+              `smoke.yml` runs `winget validate` on the unmodified staged manifests, installs a smoke-only loopback-URL copy with `LocalManifestFiles` enabled verifying `InstallerSha256`, refreshes `PATH`, runs `winget_smoke_command`, and uninstalls cleanly.
+          - and: >-
+              `publish-winget.yml` verifies every public `InstallerUrl` returns HTTP 200, pushes the unmodified staged manifests to deterministic per-version branch `intentional-release/<PackageIdentifier>-<version>` on the publisher fork, opens the cross-fork pull request, and completes without waiting for upstream moderation; re-running `publish-winget.yml` reuses the existing open pull request without resetting checks, or fails fast if upstream already merged different bytes for that version.
+      chocolatey-local-feed-smoke-and-async-moderation-push:
+        steps:
+          - given: A Windows CLI repository releases a stable version with `github-release` and `chocolatey` targets producing an embedded-binary `.nupkg` with `tools/LICENSE.txt` and `tools/VERIFICATION.txt`.
+          - when: >-
+              `smoke.yml` tests the staged `.nupkg` on Windows and `publish-chocolatey.yml` runs after `github-release` is public.
+          - then: >-
+              `smoke.yml` installs the unmodified `.nupkg` offline from the staged local folder feed (`choco install --source <staged-dir>`), verifies `choco list --exact`, runs the package's smoke command, and uninstalls cleanly with `choco uninstall`.
+          - and: >-
+              `publish-chocolatey.yml` pre-checks `https://community.chocolatey.org/api/v2/`, skips already-approved matching packages, fails immediately if an approved version holds different bytes, pushes unapproved packages to `https://push.chocolatey.org/` via `choco push`, fails closed on an unresolved HTTP 409 conflict, and completes once accepted without stalling the release on human moderation.
