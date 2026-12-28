@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Publishes a Scoop manifest to a bucket that takes changes only through pull
+# requests. publish-scoop.yml runs it in its checkout of the bucket, on a
+# commit of the manifest on top of the default branch's tip.
+#
+# Usage: scoop-pull-request.sh <blob of the checked manifest>
+# Reads BUCKET, MANIFEST, RELEASE, VERSION, GITHUB_REPOSITORY and GH_TOKEN.
+set -euo pipefail
+
+checked="${1:?the blob of the checked manifest is required}"
+: "${BUCKET:?}" "${MANIFEST:?}" "${RELEASE:?}" "${GITHUB_REPOSITORY:?}"
+
+base="$(git symbolic-ref --short HEAD)"
+candidate_branch="intentional-release/${MANIFEST%.json}"
+if git check-ref-format --branch "$candidate_branch" >/dev/null 2>&1; then
+  branch="$candidate_branch"
+else
+  path_hash="$(printf '%s' "$MANIFEST" | sha256sum | cut -c1-16)"
+  branch="intentional-release/scoop-path-$path_hash"
+fi
+title="Publish $GITHUB_REPOSITORY $RELEASE"
+
+# The branch's pull request, never one from a fork's branch of the same name.
+open_pull_request() {
+  gh pr list --repo "$BUCKET" --head "$branch" --base "$base" --state open \
+    --json number,url,isCrossRepository \
+    --jq '[.[] | select(.isCrossRepository | not)] | first // empty'
+}
+
+if [[ "$(git rev-parse "HEAD:$MANIFEST")" != "$checked" ]]; then
+  echo "::error::The commit's $MANIFEST is not the manifest the smoke test tested."
+  exit 1
+fi
+
+tip="$(git ls-remote origin "refs/heads/$branch" | cut -f1)"
+if [[ -n "$tip" ]]; then
+  git fetch --quiet --depth 1 origin "$tip"
+  if git cat-file -e "$tip:$MANIFEST" 2>/dev/null; then
+    pr_manifest="$(mktemp)"
+    staged_manifest="$(mktemp)"
+    trap 'rm -f "$pr_manifest" "$staged_manifest"' EXIT
+    git show "$tip:$MANIFEST" >"$pr_manifest"
+    git show "HEAD:$MANIFEST" >"$staged_manifest"
+    newer_version="$(bash "$(dirname "${BASH_SOURCE[0]}")/newer-release.sh" scoop-newer "$pr_manifest" "$staged_manifest" "${VERSION:-}")"
+    rm -f "$pr_manifest" "$staged_manifest"
+    trap - EXIT
+    if [[ -n "$newer_version" ]]; then
+      message="Leaving bucket branch $branch ($MANIFEST) at version $newer_version: it is newer than the staged manifest for $RELEASE."
+      echo "::notice::$message"
+      printf '%s\n\n' "$message" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+      exit 0
+    fi
+  fi
+fi
+
+pull_request="$(open_pull_request)"
+if [[ -n "$tip" && -n "$pull_request" && "$(git rev-parse --quiet --verify "$tip:$MANIFEST" || true)" == "$checked" ]]; then
+  echo "The bucket's branch $branch already holds the staged manifest."
+else
+  if ! git push --force-with-lease="refs/heads/$branch:$tip" origin "HEAD:refs/heads/$branch"; then
+    echo "::error::$BUCKET refused the push to $branch. Read the push's output above. The owner of SCOOP_PUBLISH_TOKEN needs write access to the bucket's contents, and the bucket's branch rules must let them create and force-push that branch."
+    exit 1
+  fi
+  tip="$(git rev-parse HEAD)"
+fi
+
+body="$(mktemp)"
+trap 'rm -f "$body"' EXIT
+{
+  echo "Updates \`$MANIFEST\` for $GITHUB_REPOSITORY $RELEASE."
+  echo
+  echo "The release verified this manifest against SHA256SUMS and smoke tested it on Windows with \`scoop install --no-update-scoop\` before opening this pull request. A newer release replaces it."
+} >"$body"
+
+if [[ -z "$pull_request" ]]; then
+  url="$(gh pr create --repo "$BUCKET" --base "$base" --head "$branch" --title "$title" --body-file "$body")"
+  number="${url##*/}"
+else
+  url="$(jq -er .url <<<"$pull_request")"
+  number="$(jq -er .number <<<"$pull_request")"
+  gh api --silent --method PATCH "repos/$BUCKET/pulls/$number" --raw-field title="$title" --field body=@"$body"
+fi
+echo "The Scoop manifest pull request is $url."
+printf 'Scoop pull request: %s\n\n' "$url" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+settings="$(gh api "repos/$BUCKET")"
+if ! jq -e '.allow_auto_merge == true' <<<"$settings" >/dev/null; then
+  echo "::notice::$BUCKET does not allow auto-merge, so someone has to merge $url before the bucket serves the manifest."
+  exit 0
+fi
+method="$(jq -r 'if .allow_squash_merge then "--squash" elif .allow_merge_commit then "--merge" else "--rebase" end' <<<"$settings")"
+for ((attempt = 1; attempt <= 5; attempt++)); do
+  if gh pr merge "$number" --repo "$BUCKET" --auto "$method" --match-head-commit "$tip"; then
+    echo "GitHub merges $url once the bucket's requirements are met."
+    exit 0
+  fi
+  sleep "${BUCKET_RETRY_SECONDS:-5}"
+done
+echo "::warning::GitHub did not turn on auto-merge for $url. Someone has to merge it before the bucket serves the manifest."

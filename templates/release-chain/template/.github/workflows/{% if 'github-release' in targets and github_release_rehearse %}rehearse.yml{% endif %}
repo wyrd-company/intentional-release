@@ -14,6 +14,7 @@
 {%- endif %}
 {#- A formula of an npm package needs the tarballs only a release packs. #}
 {%- set homebrew = 'homebrew' in targets and not homebrew_installs_npm %}
+{%- set windows_pkg_rehearsal = 'scoop' in targets or 'winget' in targets or 'chocolatey' in targets %}
 {%- set archives = github_release_archives | default([], true) %}
 {%- set paths = github_release_rehearsal_paths | default([], true) %}
 {%- macro path_filter() %}
@@ -28,7 +29,7 @@
       - .github/workflows/rehearse.yml
       - .github/actions/intentional-release/**
       - .github/actions/intentional/**
-{%- for recipe in ([github_release_recipe, github_release_smoke_recipe] + ([homebrew_formula_recipe] if homebrew else [])) | unique | select("startingwith", "./") %}
+{%- for recipe in ([github_release_recipe, github_release_smoke_recipe] + ([homebrew_formula_recipe] if homebrew else []) + ([scoop_manifest_recipe] if 'scoop' in targets else []) + ([winget_manifest_recipe] if 'winget' in targets else []) + ([chocolatey_build_recipe] if 'chocolatey' in targets else [])) | unique | select("startingwith", "./") %}
       - {{ ((recipe[2:] | trim("/")) ~ "/**" if recipe != "./" else "action.y*ml") | tojson }}
 {%- endfor %}
 {%- endif %}
@@ -72,6 +73,11 @@ jobs:
 {%- if homebrew %}{% raw %}
       tag: ${{ steps.formula.outputs.tag }}
       formula-version: ${{ steps.formula.outputs.version }}{% endraw %}
+{%- elif windows_pkg_rehearsal %}{% raw %}
+      tag: ${{ steps.staging.outputs.tag }}{% endraw %}
+{%- endif %}
+{%- if windows_pkg_rehearsal %}{% raw %}
+      is-prerelease: ${{ steps.staging.outputs.is-prerelease }}{% endraw %}
 {%- endif %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
@@ -106,29 +112,42 @@ jobs:
 {%- endif %}
 {%- if homebrew %}
       - id: formula
-        name: Name the release the formula is written for
+        name: Name the staging tag and the formula's version
         env:
           UNIT: {{ github_release_unit | tojson }}
           FORMULA_UNIT: {{ homebrew_unit | tojson }}{% raw %}
           VERSION: ${{ steps.version.outputs.version }}{% endraw %}
         run: |
-          # The staging tag a release of this version would carry: the
-          # GitHub Release unit's primary tag template, filled in. The
-          # formula's URLs name it, and the smoke test checks them against it.
           template="$(jq -er --arg unit "$UNIT" '[.release_units[$unit].tags[] | select(.role == "primary")] | first | .template' .intentional/release-model.json)"
           tag="${template//\{id\}/$UNIT}"
           tag="${tag//\{version\}/$VERSION}"
-          # The formula installs the version of its own release unit.
           if [[ "$FORMULA_UNIT" == "$UNIT" ]]; then
             formula_version="$VERSION"
           else
             formula_version="$(bash .github/actions/intentional-release/builds/version.sh "$FORMULA_UNIT")"
           fi
-          {
-            echo "tag=$tag"
-            echo "version=$formula_version"
-          } >>"$GITHUB_OUTPUT"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "version=$formula_version" >>"$GITHUB_OUTPUT"
           echo "Rehearsing the formula for $tag, version $formula_version."
+{%- endif %}
+{%- if windows_pkg_rehearsal %}
+      - id: staging
+        name: Name the staging tag for Windows package rehearsal
+        env:
+          UNIT: {{ github_release_unit | tojson }}{% raw %}
+          VERSION: ${{ steps.version.outputs.version }}{% endraw %}
+        run: |
+{%- if not homebrew %}
+          template="$(jq -er --arg unit "$UNIT" '[.release_units[$unit].tags[] | select(.role == "primary")] | first | .template' .intentional/release-model.json)"
+          tag="${template//\{id\}/$UNIT}"
+          tag="${tag//\{version\}/$VERSION}"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+{%- endif %}
+          is_prerelease=false
+          if [[ "${VERSION%%+*}" == *-* ]]; then
+            is_prerelease=true
+          fi
+          echo "is-prerelease=$is_prerelease" >>"$GITHUB_OUTPUT"
 {%- endif %}
 
   build:{% raw %}
@@ -333,4 +352,233 @@ jobs:
           INTENTIONAL_RELEASE_FILES: ${{ runner.temp }}/staged/github-release{% endraw %}
         run: bash .github/actions/intentional-release/download/smoke-homebrew.sh
 {%- endif %}
+{%- endif %}
+{%- if 'scoop' in targets %}
+
+  scoop-manifest:
+    name: Write and validate the Scoop manifest
+    needs: [version, collect]
+    if: needs.version.outputs.is-prerelease != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-staged-files{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+      - name: Create the Scoop manifest directory
+        run: mkdir -p -- "$RUNNER_TEMP/rehearsal-scoop"
+      - name: Write the Scoop manifest
+        uses: {{ scoop_manifest_recipe | tojson }}
+        with:{% raw %}
+          release: ${{ needs.version.outputs.tag }}
+          version: ${{ needs.version.outputs.version }}
+          files-directory: ${{ runner.temp }}/staged/github-release
+          output: ${{ runner.temp }}/rehearsal-scoop/{% endraw %}{{ scoop_manifest | split("/") | last }}
+      - name: Validate the Scoop manifest against SHA256SUMS
+        env:{% raw %}
+          VERSION: ${{ needs.version.outputs.version }}
+          STAGING_TAG: ${{ needs.version.outputs.tag }}{% endraw %}
+        run: >-
+          python3 .github/actions/intentional-release/builds/scoop.py validate
+          "$RUNNER_TEMP/rehearsal-scoop/{{ scoop_manifest | split("/") | last }}" "$VERSION" "$STAGING_TAG"
+          "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RUNNER_TEMP/staged/github-release"
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:
+          name: rehearsal-scoop-manifest
+          path: {% raw %}${{ runner.temp }}/rehearsal-scoop/{% endraw %}{{ scoop_manifest | split("/") | last }}
+          if-no-files-found: error
+          retention-days: 3
+
+  scoop:
+    name: Test the Scoop manifest{% raw %} (${{ matrix.runner }}){% endraw %}
+    needs: [version, collect, scoop-manifest]
+    if: needs.version.outputs.is-prerelease != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+{%- for runner in github_release_smoke_runners if runner | lower | split("-") | first == "windows" %}
+          - {{ runner | tojson }}
+{%- endfor %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-staged-files{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-scoop-manifest{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+      - name: Install and test the Scoop manifest offline via SCOOP_CACHE
+        shell: pwsh
+        env:{% raw %}
+          SCOOP_MANIFEST_PATH: ${{ runner.temp }}/staged/{% endraw %}{{ scoop_manifest | split("/") | last }}{% raw %}
+          INTENTIONAL_RELEASE_FILES: ${{ runner.temp }}/staged/github-release
+          STAGING_TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}{% endraw %}
+          SCOOP_COMMIT: {{ scoop.commit | tojson }}
+          SCOOP_SMOKE_COMMAND: {{ scoop_smoke_command | tojson }}
+        run: "& .github/actions/intentional-release/download/smoke-scoop.ps1"
+{%- endif %}
+{%- if 'winget' in targets %}
+
+  winget-manifest:
+    name: Write and validate the WinGet manifests
+    needs: [version, collect]
+    if: needs.version.outputs.is-prerelease != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-staged-files{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+      - name: Create the WinGet manifest directory
+        run: mkdir -p -- "$RUNNER_TEMP/rehearsal-winget"
+      - name: Write the WinGet manifests
+        uses: {{ winget_manifest_recipe | tojson }}
+        with:{% raw %}
+          release: ${{ needs.version.outputs.tag }}
+          version: ${{ needs.version.outputs.version }}{% endraw %}
+          package-identifier: {{ winget_package_identifier | tojson }}{% raw %}
+          files-directory: ${{ runner.temp }}/staged/github-release
+          output-directory: ${{ runner.temp }}/rehearsal-winget{% endraw %}
+      - name: Validate the WinGet manifests against SHA256SUMS
+        env:{% raw %}
+          VERSION: ${{ needs.version.outputs.version }}
+          STAGING_TAG: ${{ needs.version.outputs.tag }}{% endraw %}
+          PACKAGE_ID: {{ winget_package_identifier | tojson }}
+        run: >-
+          python3 .github/actions/intentional-release/builds/winget.py validate
+          "$RUNNER_TEMP/rehearsal-winget" "$PACKAGE_ID" "$VERSION" "$STAGING_TAG"
+          "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RUNNER_TEMP/staged/github-release"
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:
+          name: rehearsal-winget-manifest
+          path: {% raw %}${{ runner.temp }}/rehearsal-winget/{% endraw %}
+          if-no-files-found: error
+          retention-days: 3
+
+  winget:
+    name: Test the WinGet manifests
+    needs: [version, collect, winget-manifest]
+    if: needs.version.outputs.is-prerelease != 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-staged-files{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-winget-manifest{% raw %}
+          path: ${{ runner.temp }}/winget-staged{% endraw %}
+      - name: Install yq {{ yq.version }}
+        shell: pwsh
+        env:
+          YQ_VERSION: {{ yq.version | tojson }}
+          YQ_SHA256_WINDOWS_X86_64: {{ yq.sha256["windows-x86_64"] | tojson }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "yq-$env:YQ_VERSION"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $yqExe = Join-Path $dir "yq.exe"
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/mikefarah/yq/releases/download/v$env:YQ_VERSION/yq_windows_amd64.exe" -OutFile $yqExe
+          $actual = (Get-FileHash -LiteralPath $yqExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:YQ_SHA256_WINDOWS_X86_64.ToLowerInvariant()) {
+            Write-Error "yq_windows_amd64.exe SHA-256 $actual does not match expected $env:YQ_SHA256_WINDOWS_X86_64."
+            exit 1
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
+          & $yqExe --version
+      - name: Validate and install the WinGet manifests via loopback
+        shell: pwsh
+        env:{% raw %}
+          WINGET_MANIFEST_DIR: ${{ runner.temp }}/winget-staged
+          INTENTIONAL_RELEASE_FILES: ${{ runner.temp }}/staged/github-release
+          STAGING_TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}{% endraw %}
+          WINGET_PACKAGE_ID: {{ winget_package_identifier | tojson }}
+          WINGET_SMOKE_COMMAND: {{ winget_smoke_command | tojson }}
+        run: "& .github/actions/intentional-release/download/smoke-winget.ps1"
+{%- endif %}
+{%- if 'chocolatey' in targets %}
+
+  chocolatey-pack:
+    name: Pack and validate the Chocolatey packages
+    needs: [version, collect]
+    if: needs.version.outputs.is-prerelease != 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-staged-files{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+      - name: Verify collected archives against SHA256SUMS
+        shell: bash
+        run: python .github/actions/intentional-release/builds/chocolatey.py verify-archives "$RUNNER_TEMP/staged/github-release"
+      - name: Create the Chocolatey rehearsal output directory
+        shell: bash
+        run: mkdir -p -- "$RUNNER_TEMP/rehearsal-chocolatey"
+      - name: Pack the Chocolatey packages
+        uses: {{ chocolatey_build_recipe | tojson }}
+        with:{% raw %}
+          release: ${{ needs.version.outputs.tag }}
+          version: ${{ needs.version.outputs.version }}
+          files-directory: ${{ runner.temp }}/staged/github-release
+          output-directory: ${{ runner.temp }}/rehearsal-chocolatey{% endraw %}
+      - name: Validate the embedded-binary Chocolatey packages
+        shell: bash
+        env:
+          PACKAGES: {{ chocolatey_package_names | tojson | tojson }}{% raw %}
+          VERSION: ${{ needs.version.outputs.version }}
+          STAGING_TAG: ${{ needs.version.outputs.tag }}{% endraw %}
+        run: >-
+          python .github/actions/intentional-release/builds/chocolatey.py validate
+          "$RUNNER_TEMP/rehearsal-chocolatey" "$VERSION" "$PACKAGES" "$STAGING_TAG"
+          "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RUNNER_TEMP/staged/github-release"
+          ".github/actions/intentional-release/windows-imports/index.mjs"
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:
+          name: rehearsal-chocolatey-packages
+          path: {% raw %}${{ runner.temp }}/rehearsal-chocolatey/{% endraw %}
+          if-no-files-found: error
+          retention-days: 3
+
+  chocolatey:
+    name: Test the Chocolatey packages offline
+    needs: [version, chocolatey-pack]
+    if: needs.version.outputs.is-prerelease != 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: rehearsal-chocolatey-packages{% raw %}
+          path: ${{ runner.temp }}/chocolatey-staged{% endraw %}
+      - name: Install and test the Chocolatey packages offline
+        shell: pwsh
+        env:{% raw %}
+          CHOCOLATEY_STAGED_DIR: ${{ runner.temp }}/chocolatey-staged
+          VERSION: ${{ needs.version.outputs.version }}{% endraw %}
+          CHOCOLATEY_UNIT: {{ github_release_unit | tojson }}
+          COMMANDS: {{ chocolatey_packages | tojson | tojson }}
+          SKIP_ODATA_PRECHECK: "true"
+        run: "& .github/actions/intentional-release/download/smoke-chocolatey.ps1"
 {%- endif %}

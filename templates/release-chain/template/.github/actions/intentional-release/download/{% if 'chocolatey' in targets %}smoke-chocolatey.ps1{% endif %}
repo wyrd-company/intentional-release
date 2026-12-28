@@ -1,0 +1,75 @@
+# Smoke tests staged Chocolatey .nupkg packages on Windows:
+# 1. Unless SKIP_ODATA_PRECHECK=true (rehearsal mode), runs the read-only
+#    OData v2 first-version moderation pre-check for each package.
+# 2. Installs each unmodified .nupkg completely offline from the local folder
+#    feed, refreshes PATH, verifies `choco list --exact`, runs its smoke
+#    command with PACKAGE and VERSION set, and verifies clean `choco uninstall`.
+$ErrorActionPreference = "Stop"
+
+$stagedDir = $env:CHOCOLATEY_STAGED_DIR
+$version = $env:VERSION
+$unit = $env:CHOCOLATEY_UNIT
+$commandsJson = $env:COMMANDS
+$skipOdata = $env:SKIP_ODATA_PRECHECK
+$helperPy = ".github/actions/intentional-release/publish/chocolatey.py"
+
+function Refresh-ProcessPath {
+    $machine = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+    $user = [System.Environment]::GetEnvironmentVariable("Path", "User")
+    $env:PATH = @($user, $machine) -join ";"
+}
+
+$entries = $commandsJson | ConvertFrom-Json
+if (-not $entries -or $entries.Count -eq 0) {
+    Write-Error "No Chocolatey packages/commands configured."
+    exit 1
+}
+
+foreach ($line in $entries) {
+    $parts = $line -split '\s+', 2
+    $pkgId = $parts[0]
+    $smokeCmd = $parts[1]
+
+    if ($skipOdata -ne "true") {
+        python $helperPy smoke-precheck $pkgId $version $unit
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+    }
+
+    Write-Host "Installing $pkgId $version offline from $stagedDir..."
+    choco install $pkgId --source $stagedDir --version $version --yes --no-progress --limit-output
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "choco install $pkgId $version failed with exit code $LASTEXITCODE."
+        exit $LASTEXITCODE
+    }
+
+    Refresh-ProcessPath
+    $listed = (choco list --exact $pkgId --limit-output | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $listed -ne "$pkgId|$version") {
+        Write-Error "choco list --exact $pkgId reported '$listed', expected '$pkgId|$version'."
+        exit 1
+    }
+
+    $env:PACKAGE = $pkgId
+    $env:VERSION = $version
+    Write-Host "Running Chocolatey smoke command for ${pkgId}: $smokeCmd"
+    & pwsh -NoProfile -Command $smokeCmd
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Chocolatey smoke command for $pkgId failed with exit code $LASTEXITCODE."
+        exit $LASTEXITCODE
+    }
+
+    choco uninstall $pkgId --yes --no-progress --limit-output
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "choco uninstall $pkgId failed with exit code $LASTEXITCODE."
+        exit $LASTEXITCODE
+    }
+
+    $afterUninstall = (choco list --exact $pkgId --limit-output | Out-String).Trim()
+    if ($afterUninstall) {
+        Write-Error "choco list --exact $pkgId still reported '$afterUninstall' after uninstall."
+        exit 1
+    }
+    Write-Host "Chocolatey smoke test passed and uninstalled $pkgId $version cleanly."
+}

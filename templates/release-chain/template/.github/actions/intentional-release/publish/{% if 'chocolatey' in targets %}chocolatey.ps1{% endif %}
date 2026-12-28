@@ -1,0 +1,85 @@
+# Publishes staged Chocolatey .nupkg packages to https://push.chocolatey.org/
+# with strict exact-version OData v2 precedence, fail-closed HTTP 409 handling,
+# and released-versus-actively-pending HTTP 403 diagnosis.
+$ErrorActionPreference = "Stop"
+
+$stagedDir = $env:CHOCOLATEY_STAGED_DIR
+$version = $env:VERSION
+$apiKey = $env:CHOCOLATEY_API_KEY
+$helperPy = ".github/actions/intentional-release/publish/chocolatey.py"
+$planPath = ".github/intentional/plan.json"
+$expectedRegistry = "https://community.chocolatey.org/api/v2/"
+$pushSource = "https://push.chocolatey.org/"
+
+if (-not $apiKey -or -not $apiKey.Trim()) {
+    Write-Error "The Actions secret CHOCOLATEY_API_KEY is not set. Save your Chocolatey Community Repository push API key as CHOCOLATEY_API_KEY, then re-run failed jobs."
+    exit 1
+}
+
+$plan = Get-Content -LiteralPath $planPath -Raw | ConvertFrom-Json
+$target = $plan.targets.chocolatey
+if (-not $target -or $target.kind -ne "chocolatey") {
+    Write-Error "Missing chocolatey target in $planPath."
+    exit 1
+}
+if ($target.consumer_path.registry -ne $expectedRegistry) {
+    Write-Error "Chocolatey consumer_path.registry '$($target.consumer_path.registry)' is not locked to '$expectedRegistry'."
+    exit 1
+}
+
+$unit = $target.release_unit
+foreach ($pkgId in $target.consumer_path.packages) {
+    $nupkgPath = Join-Path $stagedDir "$pkgId.$version.nupkg"
+    if (-not (Test-Path -LiteralPath $nupkgPath)) {
+        Write-Error "Staged Chocolatey package not found at $nupkgPath."
+        exit 1
+    }
+
+    $action = (python $helperPy check-version $pkgId $version $nupkgPath | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+
+    $statusUrl = "https://community.chocolatey.org/packages/$pkgId/$version"
+    if ($action -eq "skip") {
+        $msg = "Chocolatey package $pkgId $version is already present with verified matching staged bytes: $statusUrl"
+        Write-Host $msg
+        if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "$msg`n" }
+        continue
+    }
+
+    Write-Host "Pushing $nupkgPath to $pushSource..."
+    $pushOutput = (& choco push $nupkgPath --source $pushSource --api-key $apiKey --timeout 300 2>&1 | Out-String)
+    $pushExit = $LASTEXITCODE
+    Write-Host $pushOutput
+
+    if ($pushExit -eq 0) {
+        $msg = "Submitted Chocolatey package $pkgId $version to moderation: $statusUrl"
+        Write-Host $msg
+        if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "$msg`n" }
+        continue
+    }
+
+    if ($pushOutput -match '\b409\b|Conflict') {
+        $conflictAction = (python $helperPy check-version $pkgId $version $nupkgPath --on-conflict | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+        if ($conflictAction -eq "skip") {
+            $msg = "Chocolatey package $pkgId $version confirmed after HTTP 409 with matching staged bytes: $statusUrl"
+            Write-Host $msg
+            if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "$msg`n" }
+            continue
+        }
+        Write-Error "Unresolved HTTP 409 Conflict for $pkgId $version without matching staged-byte proof: $statusUrl"
+        exit 1
+    }
+
+    if ($pushOutput -match '\b403\b|Forbidden|Unauthorized') {
+        python $helperPy diagnose-403 $pkgId $version $unit
+        exit 1
+    }
+
+    Write-Error "choco push failed for $pkgId $version with exit code $pushExit ($statusUrl)."
+    exit $pushExit
+}

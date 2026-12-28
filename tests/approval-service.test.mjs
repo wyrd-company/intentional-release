@@ -37,7 +37,7 @@ import {
 const schema = JSON.parse(
   readFileSync(
     new URL(
-      "../docs/specifications/release-approval.schema.v3.json",
+      "../docs/specifications/release-approval.schema.v4.json",
       import.meta.url,
     ),
     "utf8",
@@ -1841,6 +1841,97 @@ describe("check run payloads and GitHub App JWT signing", () => {
       "https://example.com/v3/index.json";
     assert.equal(
       validateApprovalRequest(nugetBadRegistry, nugetBadRegistry.commit).ok,
+      false,
+    );
+  });
+
+  test("validates release-approval/4 Scoop, WinGet, and Chocolatey targets and rejects prereleases, missing github-release follows, duplicates, and wrong publish workflows", () => {
+    const scoopExample = schema.$defs["approval-request"].examples.find(
+      ({ plan }) => plan.targets?.scoop?.kind === "scoop",
+    );
+    const wingetExample = schema.$defs["approval-request"].examples.find(
+      ({ plan }) => plan.targets?.winget?.kind === "winget",
+    );
+    const chocoExample = schema.$defs["approval-request"].examples.find(
+      ({ plan }) => plan.targets?.chocolatey?.kind === "chocolatey",
+    );
+    assert.ok(scoopExample, "v4 schema carries a Scoop approval example");
+    assert.ok(wingetExample, "v4 schema carries a WinGet approval example");
+    assert.ok(chocoExample, "v4 schema carries a Chocolatey approval example");
+
+    const scoopOk = validateApprovalRequest(scoopExample, scoopExample.commit);
+    assert.equal(scoopOk.ok, true);
+    assert.deepEqual(
+      JSON.parse(scoopOk.value.planJson).targets.scoop.consumer_path,
+      {
+        path: "bucket/intentional.json",
+        repository: "wyrd-company/scoop-tools",
+      },
+    );
+
+    const wingetOk = validateApprovalRequest(
+      wingetExample,
+      wingetExample.commit,
+    );
+    assert.equal(wingetOk.ok, true);
+    assert.deepEqual(
+      JSON.parse(wingetOk.value.planJson).targets.winget.consumer_path,
+      {
+        package_identifier: "WyrdCompany.Intentional",
+        repository: "microsoft/winget-pkgs",
+      },
+    );
+
+    const chocoOk = validateApprovalRequest(chocoExample, chocoExample.commit);
+    assert.equal(chocoOk.ok, true);
+    assert.deepEqual(
+      JSON.parse(chocoOk.value.planJson).targets.chocolatey.consumer_path,
+      {
+        packages: ["intentional"],
+        registry: "https://community.chocolatey.org/api/v2/",
+      },
+    );
+
+    for (const [kind, example] of [
+      ["scoop", scoopExample],
+      ["winget", wingetExample],
+      ["chocolatey", chocoExample],
+    ]) {
+      const noFollow = structuredClone(example);
+      noFollow.plan.targets[kind].follows = [];
+      const noFollowRes = validateApprovalRequest(noFollow, noFollow.commit);
+      assert.equal(noFollowRes.ok, false);
+      assert.match(noFollowRes.detail, /follow the GitHub Release/);
+
+      const prerelease = structuredClone(example);
+      prerelease.release = "0.8.0-beta.1";
+      prerelease.plan.units[0].version = "0.8.0-beta.1";
+      prerelease.plan.units[0].tag = "0.8.0-beta.1";
+      const preRes = validateApprovalRequest(prerelease, prerelease.commit);
+      assert.equal(preRes.ok, false);
+      assert.match(preRes.detail, /cannot publish prerelease/);
+
+      const wrongWf = structuredClone(example);
+      wrongWf.plan.workflows[`published:${kind}`] = "publish-npm.yml";
+      const wfRes = validateApprovalRequest(wrongWf, wrongWf.commit);
+      assert.equal(wfRes.ok, false);
+      assert.match(wfRes.detail, new RegExp(`publish-${kind}\\.yml`));
+    }
+
+    const chocoDup = structuredClone(chocoExample);
+    chocoDup.plan.targets.chocolatey.consumer_path.packages = [
+      "Intentional",
+      "intentional",
+    ];
+    const chocoDupRes = validateApprovalRequest(chocoDup, chocoDup.commit);
+    assert.equal(chocoDupRes.ok, false);
+    assert.match(chocoDupRes.detail, /duplicate Chocolatey/);
+
+    const chocoBadReg = structuredClone(chocoExample);
+    chocoBadReg.plan.targets.chocolatey.consumer_path.registry =
+      "https://example.com/api/v2/";
+    assert.equal(
+      validateApprovalRequest(chocoBadReg, chocoBadReg.commit).ok,
       false,
     );
   });

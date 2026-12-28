@@ -5,7 +5,7 @@ import standaloneCode from "ajv/dist/standalone/index.js";
 const schema = JSON.parse(
   readFileSync(
     new URL(
-      "../docs/specifications/release-approval.schema.v3.json",
+      "../docs/specifications/release-approval.schema.v4.json",
       import.meta.url,
     ),
     "utf8",

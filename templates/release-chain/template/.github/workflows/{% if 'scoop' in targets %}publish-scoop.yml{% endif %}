@@ -1,0 +1,231 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+# The release's run calls this to publish the Scoop manifest, once every smoke
+# test has passed and the GitHub Release is public.
+{%- if scoop_pull_request %}
+# The bucket takes changes through pull requests, so the manifest goes to a
+# branch of its own and the publisher opens a pull request for it.
+{%- endif %}
+name: Publish Scoop manifest
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: The release's version tag, at which the release's run runs.
+        required: true
+        type: string
+      staged:
+        description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
+        required: true
+        type: string
+    secrets:
+{%- if scoop_pull_request %}
+      SCOOP_PUBLISH_TOKEN:
+        description: A token with write access to the bucket's contents and pull requests.
+{%- else %}
+      SCOOP_PUBLISH_KEY:
+        description: An SSH key with write access to the bucket.
+{%- endif %}
+        required: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # scoop always follows github-release, so the GitHub Release is already
+  # public and download needs only contents: read.
+  download:
+    name: Download the staged Scoop manifest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:{% raw %}
+      bucket: ${{ steps.files.outputs.bucket }}
+      manifest: ${{ steps.files.outputs.manifest }}
+      version: ${{ steps.files.outputs.version }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - id: files
+        name: Download the staged Scoop manifest
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          TARGETS: ${{ steps.describe.outputs.targets }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          jq -e 'index("scoop") != null' <<<"$TARGETS" >/dev/null
+          unit="$(jq -er '.targets.scoop.release_unit' "$plan")"
+          bucket="$(jq -er '.targets.scoop.consumer_path.repository' "$plan")"
+          manifest="$(jq -er '.targets.scoop.consumer_path.path' "$plan")"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/scoop-manifest" "${manifest##*/}"
+          printf 'bucket=%s\nmanifest=%s\nversion=%s\n' "$bucket" "$manifest" "$version" >>"$GITHUB_OUTPUT"
+      - name: Check the manifest against the build's
+        env:{% raw %}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/scoop-manifest"
+      - name: Save the staged manifest
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-scoop-manifest
+          path: ${{ runner.temp }}/scoop-manifest/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+
+  publish:
+    name: Publish Scoop manifest
+    needs: download
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+{%- if scoop_pull_request %}
+      - name: Check for the bucket's token
+        env:{% raw %}
+          SCOOP_PUBLISH_TOKEN: ${{ secrets.SCOOP_PUBLISH_TOKEN }}
+          BUCKET: ${{ needs.download.outputs.bucket }}{% endraw %}
+        run: |
+          if [[ -z "$SCOOP_PUBLISH_TOKEN" ]]; then
+            echo "::error::The Actions secret SCOOP_PUBLISH_TOKEN is not set. Save a token with write access to the contents and pull requests of $BUCKET as that secret, then re-run the failed jobs of the release's run."
+            exit 1
+          fi
+{%- else %}
+      - name: Check for the bucket's key
+        env:{% raw %}
+          SCOOP_PUBLISH_KEY: ${{ secrets.SCOOP_PUBLISH_KEY }}
+          BUCKET: ${{ needs.download.outputs.bucket }}{% endraw %}
+        run: |
+          if [[ -z "$SCOOP_PUBLISH_KEY" ]]; then
+            echo "::error::The Actions secret SCOOP_PUBLISH_KEY is not set. Save an SSH key with write access to $BUCKET as that secret, then re-run the failed jobs of the release's run."
+            exit 1
+          fi
+{%- endif %}
+      - name: Download the staged manifest
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: staged-scoop-manifest
+          path: ${{ runner.temp }}/scoop-manifest{% endraw %}
+      - name: Check out the release chain's scripts
+        uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/intentional-release
+      - name: Checkout the bucket's default branch
+        uses: actions/checkout@{{ actions.checkout }}
+        with:{% raw %}
+          repository: ${{ needs.download.outputs.bucket }}
+          ref: ${{ needs.download.outputs.bucket == github.repository && github.event.repository.default_branch || '' }}
+          path: intentional-release-bucket{% endraw %}
+{%- if scoop_pull_request %}{% raw %}
+          token: ${{ secrets.SCOOP_PUBLISH_TOKEN }}{% endraw %}
+      - name: Open a pull request with the staged manifest
+{%- else %}{% raw %}
+          ssh-key: ${{ secrets.SCOOP_PUBLISH_KEY }}{% endraw %}
+      - name: Commit and push the staged manifest
+{%- endif %}
+        working-directory: intentional-release-bucket
+        env:
+{%- if scoop_pull_request %}{% raw %}
+          GH_TOKEN: ${{ secrets.SCOOP_PUBLISH_TOKEN }}
+          BUCKET: ${{ needs.download.outputs.bucket }}{% endraw %}
+{%- endif %}{% raw %}
+          MANIFEST: ${{ needs.download.outputs.manifest }}
+          RELEASE: ${{ inputs.release }}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+        run: |
+          destination="$(realpath --canonicalize-missing -- "$MANIFEST")"
+          if [[ "$destination" != "$PWD/$MANIFEST" ]]; then
+            echo "::error::The bucket's manifest path must be relative and contain no symbolic links."
+            exit 1
+          fi
+          staged_manifest="$RUNNER_TEMP/scoop-manifest/${MANIFEST##*/}"
+          if [[ -f "$MANIFEST" ]]; then
+            newer_version="$(bash "$GITHUB_WORKSPACE/.github/actions/intentional-release/publish/newer-release.sh" scoop-newer "$MANIFEST" "$staged_manifest" "${VERSION:-}")"
+            if [[ -n "$newer_version" ]]; then
+              message="Leaving $MANIFEST at version $newer_version: it is newer than the staged manifest for $RELEASE."
+              echo "::notice::$message"
+              printf '%s\n\n' "$message" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+              exit 0
+            fi
+          fi
+          install -D -m 0644 -- "$staged_manifest" "$MANIFEST"
+          git add -- "$MANIFEST"
+          checked="$(git hash-object --no-filters -- "$staged_manifest")"
+          holds_checked() {
+            if [[ "$(git rev-parse "$1:$MANIFEST")" != "$checked" ]]; then
+              echo "::error::The bucket's Git attributes change $MANIFEST as Git stores it, so the bucket would not hold the manifest the smoke test tested. Have the bucket store $MANIFEST byte for byte, such as with the .gitattributes line '*.json -text', then re-run the failed jobs of the release's run."
+              exit 1
+            fi
+          }
+          holds_checked ""
+          if git diff --cached --quiet -- "$MANIFEST"; then
+            echo "The bucket's manifest already matches the staged file."
+            exit 0
+          fi
+          identity=(-c user.name='github-actions[bot]'
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com')
+          git "${identity[@]}" commit -m "Publish $GITHUB_REPOSITORY $RELEASE" -- "$MANIFEST"
+{%- if scoop_pull_request %}
+          bash "$GITHUB_WORKSPACE/.github/actions/intentional-release/publish/scoop-pull-request.sh" "$checked"
+{%- else %}
+          ref="$(git symbolic-ref HEAD)"
+          attempts=5
+          for ((attempt = 1; ; attempt++)); do
+            holds_checked HEAD
+            if pushed="$(git push --porcelain origin "HEAD:$ref" 2>&1)"; then
+              echo "$pushed"
+              exit 0
+            fi
+            echo "$pushed"
+            lost=0
+            status="!"$'\t'"HEAD:$ref"$'\t'
+            while IFS= read -r line; do
+              case "$line" in
+                "$status"'[rejected] (fetch first)' | "$status"'[rejected] (non-fast-forward)' | "$status"'[remote rejected] (failed to update ref)' | "$status"'[remote rejected] (incorrect old value provided)') lost=1 ;;
+                *) ;;
+              esac
+            done <<<"$pushed"
+            if ((lost == 0)); then
+              echo "::error::The bucket refused the push for a reason other than a newer commit, so the step does not retry it. Read the push's output above."
+              exit 1
+            fi
+            if ((attempt >= attempts)); then
+              echo "::error::The bucket kept moving: $attempts pushes of the manifest were each rejected. Re-run the failed jobs of the release's run."
+              exit 1
+            fi
+            git fetch --quiet origin "$ref"
+            tip="$(git rev-parse FETCH_HEAD)"
+            if git merge-base --is-ancestor "$tip" HEAD; then
+              echo "::error::The push to the bucket was rejected although the bucket has not moved. Read the push's output above."
+              exit 1
+            fi
+            if git diff --quiet "$tip" HEAD -- "$MANIFEST"; then
+              echo "The bucket's manifest already matches the staged file."
+              exit 0
+            fi
+            if ! git diff --quiet HEAD~1 "$tip" -- "$MANIFEST"; then
+              echo "::error::The bucket changed $MANIFEST after this release checked it out. Someone else changed this product's manifest, so the release does not overwrite it. Check the bucket's history for $MANIFEST, then re-run the failed jobs of the release's run."
+              exit 1
+            fi
+            echo "The bucket moved. Rebasing the manifest commit onto it, attempt $attempt of $attempts."
+            if ! git "${identity[@]}" rebase --onto "$tip" HEAD~1; then
+              git rebase --abort || true
+              echo "::error::The manifest commit does not rebase onto the bucket's new tip. Re-run the failed jobs of the release's run."
+              exit 1
+            fi
+            sleep "${BUCKET_RETRY_SECONDS:-$((RANDOM % 5 + 1))}"
+          done
+{%- endif %}

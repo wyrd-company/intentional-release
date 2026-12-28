@@ -22,6 +22,12 @@ on:
         description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
         required: true
         type: string
+{%- if github_env_approval %}
+      version:
+        description: The release unit version for the npm target, verified before the approval gate.
+        required: true
+        type: string
+{%- endif %}
 
 permissions: {}
 
@@ -30,6 +36,7 @@ defaults:
     shell: bash
 
 jobs:
+{%- if not github_env_approval %}
   # GitHub lists drafts only to a token with push access. This job reads
   # the staged tarballs, checks them against the build's, and only those
   # bytes cross into the publisher.
@@ -80,11 +87,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30{% endraw %}
+{%- endif %}
 
   publish:
     name: Publish npm
+{%- if not github_env_approval %}
     needs: download
-{%- if approval and approval_path == 'github-environment' %}
+{%- else %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
     runs-on: ubuntu-latest
@@ -118,8 +127,8 @@ jobs:
           path: ${{ runner.temp }}/npm-tarballs{% endraw %}
       - name: Publish the staged tarballs with trusted publishing
         env:{% raw %}
-          TARGET: ${{ inputs.target }}
-          VERSION: ${{ needs.download.outputs.version }}
+          TARGET: ${{ inputs.target }}{% endraw %}
+          VERSION: {% raw %}${{ {% endraw %}{{ 'inputs.version' if github_env_approval else 'needs.download.outputs.version' }}{% raw %} }}
           NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/intentional-release-npm-userconfig
           NPM_CONFIG_GLOBALCONFIG: ${{ runner.temp }}/intentional-release-npm-globalconfig{% endraw %}
           WAIT_SECONDS: 600
@@ -128,7 +137,7 @@ jobs:
 
   served:
     name: Wait for npm to serve the packages
-    needs: [download, publish]
+    needs: {{ 'publish' if github_env_approval else '[download, publish]' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -141,8 +150,8 @@ jobs:
             .github/intentional
       - name: Check that npm serves the staged tarballs
         env:{% raw %}
-          TARGET: ${{ inputs.target }}
-          VERSION: ${{ needs.download.outputs.version }}
+          TARGET: ${{ inputs.target }}{% endraw %}
+          VERSION: {% raw %}${{ {% endraw %}{{ 'inputs.version' if github_env_approval else 'needs.download.outputs.version' }}{% raw %} }}
           STAGED: ${{ inputs.staged }}{% endraw %}
           # Every five seconds, within ten minutes for all the packages.
           WAIT_SECONDS: 600

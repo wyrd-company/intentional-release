@@ -14,8 +14,9 @@ def release_targets($units):
           | if $position == null then error("version tag does not contain the version: " + $unit.tag)
             else .value.consumer_path.tag = ($unit.tag[:$position] + ($unit.version | split(".")[0]))
             end
-{%- if 'linux-packages' in targets %}
-        elif .value.kind == "linux-packages" then
+{%- set stable_only_kinds = ['linux-packages', 'scoop', 'winget', 'chocolatey'] | select('in', targets) | list %}
+{%- if stable_only_kinds %}
+        elif {% for k in stable_only_kinds %}{% if not loop.first %} or {% endif %}.value.kind == {{ k | tojson }}{% endfor %} then
           select($unit.version | split("+")[0] | contains("-") | not)
 {%- endif %}
         else .
