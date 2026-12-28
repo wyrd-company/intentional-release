@@ -18,6 +18,12 @@ on:
         description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
         required: true
         type: string
+{%- if github_env_approval %}
+      pep440-version:
+        description: The canonical PEP 440 version for the PyPI target, verified before the approval gate.
+        required: true
+        type: string
+{%- endif %}
 
 permissions: {}
 
@@ -26,6 +32,7 @@ defaults:
     shell: bash
 
 jobs:
+{%- if not github_env_approval %}
   # GitHub lists drafts only to a token with push access. This job reads
   # the staged wheels and sdists, checks them against the build's digests,
   # and only those verified bytes cross into the publisher.
@@ -81,11 +88,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30{% endraw %}
+{%- endif %}
 
   publish:
     name: Publish PyPI
+{%- if not github_env_approval %}
     needs: download
-{%- if approval and approval_path == 'github-environment' %}
+{%- else %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
     runs-on: ubuntu-latest
@@ -108,8 +117,8 @@ jobs:
           path: ${{ runner.temp }}/pypi-files{% endraw %}
       - id: check
         name: Pre-check PyPI via PEP 691
-        env:{% raw %}
-          PEP440_VERSION: ${{ needs.download.outputs.pep440-version }}{% endraw %}
+        env:
+          PEP440_VERSION: {% raw %}${{ {% endraw %}{{ 'inputs.pep440-version' if github_env_approval else 'needs.download.outputs.pep440-version' }}{% raw %} }}{% endraw %}
         run: bash .github/actions/intentional-release/publish/pypi.sh check "$RUNNER_TEMP/pypi-files" "$RUNNER_TEMP/pypi-to-upload"
       - name: Upload the staged distributions with Trusted Publishing
         if: steps.check.outputs.has-uploads == 'true'
@@ -123,7 +132,7 @@ jobs:
 
   served:
     name: Wait for PyPI to serve the distributions
-    needs: [download, publish]
+    needs: {{ 'publish' if github_env_approval else '[download, publish]' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

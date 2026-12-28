@@ -1,0 +1,208 @@
+# Smoke tests staged WinGet multi-file YAML manifests on Windows:
+# 1. Runs `winget validate --manifest` on the unmodified staged manifests.
+# 2. Serves verified staged GitHub Release archives on 127.0.0.1 loopback and
+#    installs a smoke-only copy rewriting only InstallerUrl (keeping
+#    InstallerSha256 and all other fields identical).
+# 3. Verifies installed version via local portable ARP registration (not a bare
+#    catalog `winget list --id` lookup), runs WINGET_SMOKE_COMMAND, and
+#    verifies clean uninstall via `winget uninstall --manifest`.
+$ErrorActionPreference = "Stop"
+
+$stagedManifestDir = $env:WINGET_MANIFEST_DIR
+$releaseDir = $env:INTENTIONAL_RELEASE_FILES
+$packageId = $env:WINGET_PACKAGE_ID
+$stagingTag = $env:STAGING_TAG
+$version = $env:VERSION
+$smokeCommand = $env:WINGET_SMOKE_COMMAND
+$serverUrl = if ($env:GITHUB_SERVER_URL) { $env:GITHUB_SERVER_URL.TrimEnd("/") } else { "https://github.com" }
+$repository = $env:GITHUB_REPOSITORY
+$helperPy = ".github/actions/intentional-release/download/smoke-winget.py"
+
+function Get-ArpEntries {
+    $paths = @(
+        "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    )
+    $map = @{}
+    foreach ($p in $paths) {
+        if (Test-Path $p) {
+            Get-ItemProperty $p -ErrorAction SilentlyContinue | ForEach-Object {
+                $map[$_.PSPath] = $_
+            }
+        }
+    }
+    return $map
+}
+
+function Refresh-ProcessPath {
+    $machine = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
+    $user = [System.Environment]::GetEnvironmentVariable("Path", "User")
+    $env:PATH = @($user, $machine) -join ";"
+}
+
+Write-Host "Validating unmodified staged WinGet manifests in $stagedManifestDir..."
+winget validate --manifest $stagedManifestDir
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "winget validate failed with exit code $LASTEXITCODE."
+    exit $LASTEXITCODE
+}
+
+winget settings --enable LocalManifestFiles
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "winget settings --enable LocalManifestFiles failed with exit code $LASTEXITCODE."
+    exit $LASTEXITCODE
+}
+
+$portFile = Join-Path $env:RUNNER_TEMP "winget-loopback-port.txt"
+if (Test-Path -LiteralPath $portFile) { Remove-Item -LiteralPath $portFile -Force }
+$smokeManifestDir = Join-Path $env:RUNNER_TEMP "winget-smoke-manifest"
+
+$serverProc = Start-Process -FilePath "python" -ArgumentList @($helperPy, "serve", $releaseDir, $portFile) -PassThru -NoNewWindow
+try {
+    $deadline = (Get-Date).AddSeconds(30)
+    while (-not (Test-Path -LiteralPath $portFile) -or -not (Get-Content -LiteralPath $portFile -Raw).Trim()) {
+        if ($serverProc.HasExited) {
+            Write-Error "Loopback server exited unexpectedly with code $($serverProc.ExitCode)."
+            exit 1
+        }
+        if ((Get-Date) -gt $deadline) {
+            Write-Error "Timed out waiting for loopback server port file."
+            exit 1
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    $port = (Get-Content -LiteralPath $portFile -Raw).Trim()
+    $baseUrl = "http://127.0.0.1:$port"
+
+    python $helperPy rewrite-loopback $stagedManifestDir $smokeManifestDir $baseUrl $stagingTag $serverUrl $repository
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to prepare loopback WinGet smoke manifests."
+        exit $LASTEXITCODE
+    }
+
+    $beforeArp = Get-ArpEntries
+
+    Write-Host "Installing WinGet smoke manifest from loopback $baseUrl..."
+    winget install --manifest $smokeManifestDir --disable-interactivity --accept-package-agreements --accept-source-agreements
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "winget install --manifest failed with exit code $LASTEXITCODE."
+        exit $LASTEXITCODE
+    }
+
+    Refresh-ProcessPath
+    $afterArp = Get-ArpEntries
+    $newArp = @()
+    foreach ($key in $afterArp.Keys) {
+        if (-not $beforeArp.ContainsKey($key)) {
+            $newArp += $afterArp[$key]
+        }
+    }
+
+    # WinGet's PortableFlow constructs local portable ProductCode from both the
+    # sanitized PackageIdentifier and source marker (e.g.
+    # "<PackageIdentifier>_DefaultSource"). Require an unambiguous newly added
+    # ARP entry matching the package-specific identity AND exact version.
+    $sanitizedPkgId = ($packageId -replace '[^A-Za-z0-9._-]', '_')
+    $matchedEntries = @($newArp | Where-Object {
+        $_.DisplayVersion -eq $version -and (
+            $_.PSChildName -eq $packageId -or
+            $_.PSChildName -eq $sanitizedPkgId -or
+            $_.PSChildName -like "${packageId}_*" -or
+            $_.PSChildName -like "${sanitizedPkgId}_*"
+        )
+    })
+    if ($matchedEntries.Count -eq 0) {
+        $seen = ($newArp | ForEach-Object { "$($_.PSChildName) ($($_.DisplayVersion))" }) -join ", "
+        Write-Error "WinGet local install did not register a package-specific ARP entry for '$packageId' version '$version' (new ARP entries seen: $seen)."
+        exit 1
+    }
+    if ($matchedEntries.Count -gt 1) {
+        $seen = ($matchedEntries | ForEach-Object { $_.PSChildName }) -join ", "
+        Write-Error "Ambiguous local ARP registration for '$packageId' version '$version': $seen."
+        exit 1
+    }
+    $matchedArp = $matchedEntries[0]
+    $verifiedProductCode = $matchedArp.PSChildName
+    Write-Host "Verified local ARP registration: $verifiedProductCode ($($matchedArp.DisplayName) $($matchedArp.DisplayVersion))"
+
+    # Record registered portable executable and shim paths before uninstall.
+    # WinGet's PortableARPEntry writes TargetFullPath and SymlinkFullPath for
+    # direct portable installs, and extracts archive-backed portable packages
+    # under InstallLocation (creating shims under WinGet\Links).
+    $registeredPaths = @()
+    foreach ($prop in @("TargetFullPath", "SymlinkFullPath")) {
+        if ($matchedArp.PSObject.Properties.Name -contains $prop -and $matchedArp.$prop) {
+            $regPath = [string]$matchedArp.$prop
+            if (-not (Test-Path -LiteralPath $regPath)) {
+                Write-Error "Registered WinGet portable path $prop='$regPath' does not exist after install."
+                exit 1
+            }
+            if ($registeredPaths -notcontains $regPath) {
+                $registeredPaths += $regPath
+            }
+        }
+    }
+    if ($matchedArp.PSObject.Properties.Name -contains "InstallLocation" -and $matchedArp.InstallLocation) {
+        $installLoc = ([string]$matchedArp.InstallLocation).TrimEnd("\", "/")
+        if ($installLoc -and (Test-Path -LiteralPath $installLoc)) {
+            if ($installLoc -like "*$verifiedProductCode*" -or $installLoc -like "*$packageId*" -or $installLoc -like "*$sanitizedPkgId*") {
+                Get-ChildItem -LiteralPath $installLoc -Recurse -File -Filter "*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+                    if ($registeredPaths -notcontains $_.FullName) {
+                        $registeredPaths += $_.FullName
+                    }
+                }
+            }
+            $linksDir = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"
+            if (Test-Path -LiteralPath $linksDir) {
+                Get-ChildItem -LiteralPath $linksDir -ErrorAction SilentlyContinue | ForEach-Object {
+                    $target = $_.Target
+                    if ($target -and ($target -like "$installLoc*")) {
+                        if ($registeredPaths -notcontains $_.FullName) {
+                            $registeredPaths += $_.FullName
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ($registeredPaths.Count -eq 0) {
+        Write-Error "WinGet local install for '$verifiedProductCode' registered no verifiable TargetFullPath, SymlinkFullPath, or package-specific InstallLocation executables."
+        exit 1
+    }
+
+    Write-Host "Running WinGet smoke command: $smokeCommand"
+    & pwsh -NoProfile -Command $smokeCommand
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "WinGet smoke command failed with exit code $LASTEXITCODE."
+        exit $LASTEXITCODE
+    }
+
+    Write-Host "Uninstalling WinGet smoke package..."
+    winget uninstall --manifest $smokeManifestDir --disable-interactivity
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "winget uninstall --manifest returned $LASTEXITCODE; retrying by verified local ARP product code $verifiedProductCode..."
+        winget uninstall --id $verifiedProductCode --exact --disable-interactivity
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "winget uninstall failed with exit code $LASTEXITCODE."
+            exit $LASTEXITCODE
+        }
+    }
+
+    $postUninstallArp = Get-ArpEntries
+    if ($postUninstallArp.ContainsKey($matchedArp.PSPath)) {
+        Write-Error "Local ARP registration $verifiedProductCode is still present after winget uninstall."
+        exit 1
+    }
+    foreach ($regPath in $registeredPaths) {
+        if (Test-Path -LiteralPath $regPath) {
+            Write-Error "WinGet registered portable file or shim '$regPath' still exists after uninstall."
+            exit 1
+        }
+    }
+    Write-Host "WinGet smoke test passed and uninstalled $packageId $version cleanly."
+} finally {
+    if ($serverProc -and -not $serverProc.HasExited) {
+        Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue
+    }
+}

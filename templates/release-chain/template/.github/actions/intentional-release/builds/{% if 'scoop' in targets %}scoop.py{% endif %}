@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Validates a staged Scoop JSON manifest against GitHub Release SHA256SUMS."""
+
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+SHA256_HASH_RE = re.compile(r"^(?:sha256:)?([0-9a-fA-F]{64})$")
+CHECKSUM_LINE_RE = re.compile(r"^([a-f0-9]{64}) [ *]([^\s\x00-\x1f\x7f]+)$")
+ALLOWED_ARCHES = {"64bit", "32bit", "arm64"}
+
+
+def fail(message: str) -> "NoReturn":
+    print(f"::error::{message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def parse_sha256sums(release_dir: Path) -> dict[str, str]:
+    sums_path = release_dir / "SHA256SUMS"
+    if not sums_path.is_file() or sums_path.is_symlink():
+        fail(f"Missing SHA256SUMS in {release_dir}.")
+    checksums: dict[str, str] = {}
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        if not line:
+            continue
+        match = CHECKSUM_LINE_RE.match(line)
+        if not match:
+            fail(f"Invalid line in {sums_path}: {line!r}")
+        digest, name = match.group(1), match.group(2)
+        if name in checksums:
+            fail(f"Duplicate asset {name} in {sums_path}.")
+        checksums[name] = digest
+    if not checksums:
+        fail(f"{sums_path} lists no staged release archives.")
+    return checksums
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def normalize_list(value, field: str) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+        return value
+    fail(f"Scoop manifest field '{field}' must be a non-empty string or array of strings.")
+
+
+def validate_bin(value, location: str) -> None:
+    if value is None:
+        return
+    if isinstance(value, str) and value.strip():
+        return
+    if isinstance(value, list) and value:
+        for entry in value:
+            if isinstance(entry, str) and entry.strip():
+                continue
+            if (
+                isinstance(entry, list)
+                and 2 <= len(entry) <= 3
+                and all(isinstance(part, str) and part.strip() for part in entry)
+            ):
+                continue
+            fail(f"Scoop manifest '{location}' contains an invalid bin entry: {entry!r}")
+        return
+    fail(f"Scoop manifest '{location}' must be a non-empty string or array of shim definitions.")
+
+
+def validate_manifest(
+    manifest_path: Path,
+    version: str,
+    staging_tag: str,
+    server_url: str,
+    repository: str,
+    release_dir: Path,
+) -> None:
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        fail(f"Scoop manifest recipe did not write a regular file at {manifest_path}.")
+    try:
+        raw = manifest_path.read_bytes().decode("utf-8")
+        data = json.loads(raw)
+    except Exception as exc:
+        fail(f"Scoop manifest {manifest_path} is not valid UTF-8 JSON: {exc}")
+
+    if not isinstance(data, dict):
+        fail(f"Scoop manifest {manifest_path} must be a JSON object.")
+
+    manifest_version = data.get("version")
+    if manifest_version != version:
+        fail(
+            f"Scoop manifest version {manifest_version!r} does not match release version {version!r}."
+        )
+
+    validate_bin(data.get("bin"), "bin")
+
+    pairs: list[tuple[str, str, str]] = []
+    if "url" in data or "hash" in data:
+        if "url" not in data or "hash" not in data:
+            fail("Scoop manifest top-level 'url' and 'hash' must be declared together.")
+        urls = normalize_list(data["url"], "url")
+        hashes = normalize_list(data["hash"], "hash")
+        if len(urls) != len(hashes):
+            fail("Scoop manifest top-level 'url' and 'hash' arrays must have equal length.")
+        for u, h in zip(urls, hashes):
+            pairs.append(("top-level", u, h))
+
+    if "architecture" in data:
+        arch_map = data["architecture"]
+        if not isinstance(arch_map, dict) or not arch_map:
+            fail("Scoop manifest 'architecture' must be a non-empty object.")
+        for arch, entry in arch_map.items():
+            if arch not in ALLOWED_ARCHES:
+                fail(f"Scoop manifest declares unsupported architecture {arch!r}.")
+            if not isinstance(entry, dict):
+                fail(f"Scoop manifest architecture.{arch} must be an object.")
+            validate_bin(entry.get("bin"), f"architecture.{arch}.bin")
+            if "url" not in entry or "hash" not in entry:
+                fail(f"Scoop manifest architecture.{arch} must declare both 'url' and 'hash'.")
+            urls = normalize_list(entry["url"], f"architecture.{arch}.url")
+            hashes = normalize_list(entry["hash"], f"architecture.{arch}.hash")
+            if len(urls) != len(hashes):
+                fail(
+                    f"Scoop manifest architecture.{arch} 'url' and 'hash' arrays must have equal length."
+                )
+            for u, h in zip(urls, hashes):
+                pairs.append((f"architecture.{arch}", u, h))
+
+    if not pairs:
+        fail("Scoop manifest declares no download URLs (top-level or architecture).")
+
+    checksums = parse_sha256sums(release_dir)
+    prefix = f"{server_url.rstrip('/')}/{repository}/releases/download/{staging_tag}/"
+    verified_urls = []
+    for scope, raw_url, raw_hash in pairs:
+        hash_match = SHA256_HASH_RE.match(raw_hash)
+        if not hash_match:
+            fail(
+                f"Scoop manifest {scope} hash {raw_hash!r} is not a 64-hex SHA-256 digest (weak or malformed hash refused)."
+            )
+        expected_hash = hash_match.group(1).lower()
+        clean_url = raw_url.split("#", 1)[0]
+        if not clean_url.startswith(prefix):
+            fail(
+                f"Scoop manifest {scope} URL {raw_url!r} must start with {prefix!r}."
+            )
+        filename = clean_url[len(prefix) :]
+        if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+            fail(f"Scoop manifest {scope} URL {raw_url!r} has an invalid asset filename.")
+        if filename not in checksums:
+            fail(
+                f"Scoop manifest {scope} URL references {filename}, which is not in {release_dir / 'SHA256SUMS'}."
+            )
+        asset_path = release_dir / filename
+        if not asset_path.is_file() or asset_path.is_symlink():
+            fail(f"Staged release file {asset_path} referenced by Scoop manifest is missing.")
+        actual_hash = sha256_file(asset_path)
+        if actual_hash != checksums[filename]:
+            fail(
+                f"Staged file {filename} has SHA-256 {actual_hash}, not {checksums[filename]} from SHA256SUMS."
+            )
+        if expected_hash != checksums[filename]:
+            fail(
+                f"Scoop manifest {scope} hash {expected_hash} for {filename} does not match SHA256SUMS digest {checksums[filename]}."
+            )
+        verified_urls.append(f"{scope}:{filename}")
+
+    print(
+        f"Validated Scoop manifest {manifest_path.name} ({version}) against SHA256SUMS: {', '.join(verified_urls)}."
+    )
+
+
+def main(argv: list[str]) -> None:
+    if len(argv) < 2 or argv[1] != "validate" or len(argv) != 8:
+        fail(
+            "Usage: scoop.py validate <manifest-path> <version> <staging-tag> <github-server-url> <github-repository> <github-release-dir>"
+        )
+    validate_manifest(
+        Path(argv[2]),
+        argv[3],
+        argv[4],
+        argv[5],
+        argv[6],
+        Path(argv[7]),
+    )
+
+
+if __name__ == "__main__":
+    main(sys.argv)

@@ -18,6 +18,20 @@ on:
         description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
         required: true
         type: string
+{%- if homebrew_direct_env %}
+      tap:
+        description: The Homebrew tap repository, verified before the approval gate.
+        required: true
+        type: string
+      formula:
+        description: The Homebrew formula path inside the tap, verified before the approval gate.
+        required: true
+        type: string
+      version:
+        description: The release unit version for the Homebrew target, verified before the approval gate.
+        required: true
+        type: string
+{%- endif %}
     secrets:
 {%- if homebrew_pull_request %}
       FORMULAE_PUBLISH_TOKEN:
@@ -35,6 +49,7 @@ defaults:
     shell: bash
 
 jobs:
+{%- if not homebrew_direct_env %}
   # GitHub lists drafts only to a token with push access. This job reads
   # the staged formula, checks it against the build's, and only those bytes
   # cross into the publisher.
@@ -82,19 +97,25 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30{% endraw %}
+{%- endif %}
 
   publish:
     name: Publish Homebrew formula
+{%- if not homebrew_direct_env %}
     needs: download
+{%- else %}
+    environment: {{ effective_approval_environment | tojson }}
+{%- endif %}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
+{%- set hb_src = 'inputs' if homebrew_direct_env else 'needs.download.outputs' %}
 {%- if homebrew_pull_request %}
       - name: Check for the tap's token
         env:{% raw %}
-          FORMULAE_PUBLISH_TOKEN: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}
-          TAP: ${{ needs.download.outputs.tap }}{% endraw %}
+          FORMULAE_PUBLISH_TOKEN: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}{% endraw %}
+          TAP: {% raw %}${{ {% endraw %}{{ hb_src }}.tap{% raw %} }}{% endraw %}
         run: |
           if [[ -z "$FORMULAE_PUBLISH_TOKEN" ]]; then
             echo "::error::The Actions secret FORMULAE_PUBLISH_TOKEN is not set. Save a token with write access to the contents and pull requests of $TAP as that secret, then re-run the failed jobs of the release's run."
@@ -103,8 +124,8 @@ jobs:
 {%- else %}
       - name: Check for the tap's key
         env:{% raw %}
-          FORMULAE_PUBLISH_KEY: ${{ secrets.FORMULAE_PUBLISH_KEY }}
-          TAP: ${{ needs.download.outputs.tap }}{% endraw %}
+          FORMULAE_PUBLISH_KEY: ${{ secrets.FORMULAE_PUBLISH_KEY }}{% endraw %}
+          TAP: {% raw %}${{ {% endraw %}{{ hb_src }}.tap{% raw %} }}{% endraw %}
         run: |
           if [[ -z "$FORMULAE_PUBLISH_KEY" ]]; then
             echo "::error::The Actions secret FORMULAE_PUBLISH_KEY is not set. Save an SSH key with write access to $TAP as that secret, then re-run the failed jobs of the release's run."
@@ -124,11 +145,11 @@ jobs:
             .github/actions/intentional-release
       - name: Checkout the tap's default branch
         uses: actions/checkout@{{ actions.checkout }}
-        with:{% raw %}
-          repository: ${{ needs.download.outputs.tap }}
+        with:
+          repository: {% raw %}${{ {% endraw %}{{ hb_src }}.tap{% raw %} }}
           # Without a ref, checkout takes another repository's default branch,
-          # but this repository's release tag, when it is its own tap.
-          ref: ${{ needs.download.outputs.tap == github.repository && github.event.repository.default_branch || '' }}
+          # but this repository's release tag, when it is its own tap.{% endraw %}
+          ref: {% raw %}${{ {% endraw %}{{ hb_src }}.tap{% raw %} == github.repository && github.event.repository.default_branch || '' }}
           path: intentional-release-tap{% endraw %}
 {%- if homebrew_pull_request %}{% raw %}
           token: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}{% endraw %}
@@ -140,12 +161,12 @@ jobs:
         working-directory: intentional-release-tap
         env:
 {%- if homebrew_pull_request %}{% raw %}
-          GH_TOKEN: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}
-          TAP: ${{ needs.download.outputs.tap }}{% endraw %}
-{%- endif %}{% raw %}
-          FORMULA: ${{ needs.download.outputs.formula }}
-          RELEASE: ${{ inputs.release }}
-          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          GH_TOKEN: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}{% endraw %}
+          TAP: {% raw %}${{ {% endraw %}{{ hb_src }}.tap{% raw %} }}{% endraw %}
+{%- endif %}
+          FORMULA: {% raw %}${{ {% endraw %}{{ hb_src }}.formula{% raw %} }}
+          RELEASE: ${{ inputs.release }}{% endraw %}
+          VERSION: {% raw %}${{ {% endraw %}{{ hb_src }}.version{% raw %} }}{% endraw %}
         run: |
           destination="$(realpath --canonicalize-missing -- "$FORMULA")"
           if [[ "$destination" != "$PWD/$FORMULA" ]]; then

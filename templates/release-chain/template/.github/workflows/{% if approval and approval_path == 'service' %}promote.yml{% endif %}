@@ -161,7 +161,7 @@ jobs:
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}{{ ready }}{% raw %} &&
       {% endraw %}fromJSON(inputs.plan).targets[{{ name | tojson | replace('"', "'") }}].kind == {{ kind | tojson | replace('"', "'") }}
     permissions:
-{%- if kind in ["crates-io", "linux-packages"] %}
+{%- if kind in ["crates-io", "linux-packages", "scoop", "winget", "chocolatey"] %}
       contents: read
 {%- else %}
       contents: write
@@ -193,6 +193,19 @@ jobs:
 {%- else %}{% raw %}
       FORMULAE_PUBLISH_KEY: ${{ secrets.FORMULAE_PUBLISH_KEY }}{% endraw %}
 {%- endif %}
+{%- elif kind == "scoop" %}
+    secrets:
+{%- if scoop_pull_request %}{% raw %}
+      SCOOP_PUBLISH_TOKEN: ${{ secrets.SCOOP_PUBLISH_TOKEN }}{% endraw %}
+{%- else %}{% raw %}
+      SCOOP_PUBLISH_KEY: ${{ secrets.SCOOP_PUBLISH_KEY }}{% endraw %}
+{%- endif %}
+{%- elif kind == "winget" %}
+    secrets:{% raw %}
+      WINGET_PUBLISH_TOKEN: ${{ secrets.WINGET_PUBLISH_TOKEN }}{% endraw %}
+{%- elif kind == "chocolatey" %}
+    secrets:{% raw %}
+      CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}{% endraw %}
 {%- elif kind == "linux-packages" and linux_submit_secrets %}
     secrets:
 {%- for secret in linux_submit_secrets %}

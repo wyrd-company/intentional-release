@@ -7,6 +7,16 @@ import Ajv2020 from "ajv/dist/2020.js";
 const schema = JSON.parse(
   readFileSync(
     new URL(
+      "../docs/specifications/release-approval.schema.v4.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+
+const v3Schema = JSON.parse(
+  readFileSync(
+    new URL(
       "../docs/specifications/release-approval.schema.v3.json",
       import.meta.url,
     ),
@@ -233,6 +243,58 @@ test("a plan with PyPI or NuGet targets conforms", () => {
     ajv.errorsText(validate.errors),
   );
   assert.ok(validate(nugetPlan()), ajv.errorsText(validate.errors));
+});
+
+const scoopPlan = (consumerPath = {}) => {
+  const plan = clone(approvalRequest.plan);
+  plan.targets.scoop = {
+    kind: "scoop",
+    release_unit: "truename",
+    follows: ["github-release"],
+    consumer_path: {
+      repository: "wyrd-company/scoop-tools",
+      path: "bucket/truename.json",
+      ...consumerPath,
+    },
+  };
+  return plan;
+};
+
+const wingetPlan = (consumerPath = {}) => {
+  const plan = clone(approvalRequest.plan);
+  plan.targets.winget = {
+    kind: "winget",
+    release_unit: "truename",
+    follows: ["github-release"],
+    consumer_path: {
+      repository: "microsoft/winget-pkgs",
+      package_identifier: "WyrdCompany.Truename",
+      ...consumerPath,
+    },
+  };
+  return plan;
+};
+
+const chocolateyPlan = (consumerPath = {}) => {
+  const plan = clone(approvalRequest.plan);
+  plan.targets.chocolatey = {
+    kind: "chocolatey",
+    release_unit: "truename",
+    follows: ["github-release"],
+    consumer_path: {
+      registry: "https://community.chocolatey.org/api/v2/",
+      packages: ["truename"],
+      ...consumerPath,
+    },
+  };
+  return plan;
+};
+
+test("a plan with Scoop, WinGet, or Chocolatey targets conforms", () => {
+  const validate = validator("plan");
+  assert.ok(validate(scoopPlan()), ajv.errorsText(validate.errors));
+  assert.ok(validate(wingetPlan()), ajv.errorsText(validate.errors));
+  assert.ok(validate(chocolateyPlan()), ajv.errorsText(validate.errors));
 });
 
 for (const definition of ["plan", "plan-data"]) {
@@ -633,6 +695,41 @@ const invalid = [
     keyword: "uniqueItems",
   },
   {
+    name: "plan with scoop target carrying non-json manifest path",
+    definition: "plan",
+    message: scoopPlan({ path: "bucket/truename.rb" }),
+    path: "/targets/scoop/consumer_path/path",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with scoop target carrying parent traversal in manifest path",
+    definition: "plan",
+    message: scoopPlan({ path: "../truename.json" }),
+    path: "/targets/scoop/consumer_path/path",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with winget target carrying single-segment package_identifier",
+    definition: "plan",
+    message: wingetPlan({ package_identifier: "SingleSegment" }),
+    path: "/targets/winget/consumer_path/package_identifier",
+    keyword: "pattern",
+  },
+  {
+    name: "plan with chocolatey target carrying arbitrary registry URL",
+    definition: "plan",
+    message: chocolateyPlan({ registry: "https://example.com/api/v2/" }),
+    path: "/targets/chocolatey/consumer_path/registry",
+    keyword: "const",
+  },
+  {
+    name: "plan with chocolatey target carrying invalid package ID",
+    definition: "plan",
+    message: chocolateyPlan({ packages: ["Bad..Pkg"] }),
+    path: "/targets/chocolatey/consumer_path/packages/0",
+    keyword: "pattern",
+  },
+  {
     name: "abandon request with colon in tag",
     definition: "abandon-request",
     message: {
@@ -702,7 +799,7 @@ test("approval request accepts optional draft_release_url and release_notes", ()
   );
 });
 
-test("v1 and v2 schemas remain immutable and reject newer targets while v3 accepts all v1, v2, pypi, and nuget examples", () => {
+test("v1, v2, and v3 schemas remain immutable and reject newer targets while v4 accepts all v1-v4 examples", () => {
   assert.equal(
     v1Schema.$id,
     "https://intentional.foo/schemas/release-approval/1",
@@ -712,29 +809,42 @@ test("v1 and v2 schemas remain immutable and reject newer targets while v3 accep
     "https://intentional.foo/schemas/release-approval/2",
   );
   assert.equal(
-    schema.$id,
+    v3Schema.$id,
     "https://intentional.foo/schemas/release-approval/3",
+  );
+  assert.equal(
+    schema.$id,
+    "https://intentional.foo/schemas/release-approval/4",
   );
   const v1Ajv = new Ajv2020({ allErrors: true, strictTypes: false });
   v1Ajv.addSchema(v1Schema);
   const v2Ajv = new Ajv2020({ allErrors: true, strictTypes: false });
   v2Ajv.addSchema(v2Schema);
+  const v3Ajv = new Ajv2020({ allErrors: true, strictTypes: false });
+  v3Ajv.addSchema(v3Schema);
   const v1PlanData = v1Ajv.getSchema(`${v1Schema.$id}#/$defs/plan-data`);
   const v2PlanData = v2Ajv.getSchema(`${v2Schema.$id}#/$defs/plan-data`);
-  const v3PlanData = validator("plan-data");
+  const v3PlanData = v3Ajv.getSchema(`${v3Schema.$id}#/$defs/plan-data`);
+  const v4PlanData = validator("plan-data");
   for (const example of v1Schema.$defs["plan-data"].examples ?? []) {
     assert.equal(v1PlanData(example), true, "v1 accepts its own example");
     assert.equal(v2PlanData(example), true, "v2 accepts v1 example");
     assert.equal(v3PlanData(example), true, "v3 accepts v1 example");
+    assert.equal(v4PlanData(example), true, "v4 accepts v1 example");
   }
   for (const example of v2Schema.$defs["plan-data"].examples ?? []) {
     assert.equal(v2PlanData(example), true, "v2 accepts its own example");
     assert.equal(v3PlanData(example), true, "v3 accepts v2 example");
+    assert.equal(v4PlanData(example), true, "v4 accepts v2 example");
+  }
+  for (const example of v3Schema.$defs["plan-data"].examples ?? []) {
+    assert.equal(v3PlanData(example), true, "v3 accepts its own example");
+    assert.equal(v4PlanData(example), true, "v4 accepts v3 example");
   }
   const pagesPlan = examples("plan-data").find(
     (entry) => entry.deploy?.kind === "github-pages",
   );
-  assert.ok(pagesPlan, "v3 carries a github-pages plan-data example");
+  assert.ok(pagesPlan, "v4 carries a github-pages plan-data example");
   assert.equal(
     v1PlanData(pagesPlan),
     false,
@@ -742,15 +852,28 @@ test("v1 and v2 schemas remain immutable and reject newer targets while v3 accep
   );
   assert.equal(v2PlanData(pagesPlan), true, "v2 accepts github-pages");
   assert.equal(v3PlanData(pagesPlan), true, "v3 accepts github-pages");
+  assert.equal(v4PlanData(pagesPlan), true, "v4 accepts github-pages");
 
   for (const kind of ["pypi", "nuget"]) {
     const targetPlan = examples("plan-data").find(
       (entry) => entry.targets?.[kind]?.kind === kind,
     );
-    assert.ok(targetPlan, `v3 carries a ${kind} plan-data example`);
+    assert.ok(targetPlan, `v4 carries a ${kind} plan-data example`);
     assert.equal(v1PlanData(targetPlan), false, `immutable v1 rejects ${kind}`);
     assert.equal(v2PlanData(targetPlan), false, `immutable v2 rejects ${kind}`);
     assert.equal(v3PlanData(targetPlan), true, `v3 accepts ${kind}`);
+    assert.equal(v4PlanData(targetPlan), true, `v4 accepts ${kind}`);
+  }
+
+  for (const kind of ["scoop", "winget", "chocolatey"]) {
+    const targetPlan = examples("plan-data").find(
+      (entry) => entry.targets?.[kind]?.kind === kind,
+    );
+    assert.ok(targetPlan, `v4 carries a ${kind} plan-data example`);
+    assert.equal(v1PlanData(targetPlan), false, `immutable v1 rejects ${kind}`);
+    assert.equal(v2PlanData(targetPlan), false, `immutable v2 rejects ${kind}`);
+    assert.equal(v3PlanData(targetPlan), false, `immutable v3 rejects ${kind}`);
+    assert.equal(v4PlanData(targetPlan), true, `v4 accepts ${kind}`);
   }
 });
 

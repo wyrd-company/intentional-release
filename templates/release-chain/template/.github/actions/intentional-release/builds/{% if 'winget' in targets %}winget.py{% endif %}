@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Validates staged multi-file WinGet YAML manifests against GitHub Release SHA256SUMS."""
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+CHECKSUM_LINE_RE = re.compile(r"^([a-f0-9]{64}) [ *]([^\s\x00-\x1f\x7f]+)$")
+LOCALE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+
+
+def fail(message: str) -> "NoReturn":
+    print(f"::error::{message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def parse_yaml_file(path: Path) -> dict:
+    try:
+        import yaml  # type: ignore
+
+        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except ModuleNotFoundError:
+        result = subprocess.run(
+            ["yq", "-o=json", ".", str(path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if result.returncode != 0:
+            fail(f"Could not parse YAML manifest {path.name}: {result.stderr.strip()}")
+        try:
+            parsed = json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            fail(f"Could not decode YAML manifest {path.name}: {exc}")
+    except Exception as exc:
+        fail(f"Could not parse YAML manifest {path.name}: {exc}")
+    if not isinstance(parsed, dict):
+        fail(f"WinGet manifest {path.name} must be a YAML mapping.")
+    return parsed
+
+
+def parse_sha256sums(release_dir: Path) -> dict[str, str]:
+    sums_path = release_dir / "SHA256SUMS"
+    if not sums_path.is_file() or sums_path.is_symlink():
+        fail(f"Missing SHA256SUMS in {release_dir}.")
+    checksums: dict[str, str] = {}
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        if not line:
+            continue
+        match = CHECKSUM_LINE_RE.match(line)
+        if not match:
+            fail(f"Invalid line in {sums_path}: {line!r}")
+        digest, name = match.group(1), match.group(2)
+        if name in checksums:
+            fail(f"Duplicate asset {name} in {sums_path}.")
+        checksums[name] = digest
+    if not checksums:
+        fail(f"{sums_path} lists no staged release archives.")
+    return checksums
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_lf_utf8(path: Path) -> None:
+    raw = path.read_bytes()
+    if b"\r" in raw:
+        fail(
+            f"WinGet manifest {path.name} contains CR (\\r) line endings; manifests must be LF-only UTF-8."
+        )
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        fail(f"WinGet manifest {path.name} is not valid UTF-8: {exc}")
+
+
+def validate_manifests(
+    manifest_dir: Path,
+    package_id: str,
+    version: str,
+    staging_tag: str,
+    server_url: str,
+    repository: str,
+    release_dir: Path,
+) -> None:
+    if not manifest_dir.is_dir():
+        fail(f"WinGet manifest directory {manifest_dir} does not exist.")
+
+    entries = sorted(manifest_dir.iterdir(), key=lambda p: p.name)
+    if not entries:
+        fail(f"WinGet manifest recipe wrote no files in {manifest_dir}.")
+
+    version_name = f"{package_id}.yaml"
+    installer_name = f"{package_id}.installer.yaml"
+    locale_prefix = f"{package_id}.locale."
+
+    files: dict[str, Path] = {}
+    locale_files: dict[str, Path] = {}
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_file():
+            fail(f"WinGet manifest directory contains non-regular entry {entry.name}.")
+        name = entry.name
+        if not name.endswith(".yaml"):
+            fail(f"Unexpected non-.yaml file in WinGet manifest directory: {name}.")
+        check_lf_utf8(entry)
+        if name == version_name or name == installer_name:
+            files[name] = entry
+        elif name.startswith(locale_prefix):
+            locale = name[len(locale_prefix) : -len(".yaml")]
+            if not LOCALE_RE.match(locale):
+                fail(f"Invalid WinGet locale manifest filename: {name}.")
+            locale_files[locale] = entry
+            files[name] = entry
+        else:
+            fail(
+                f"Unexpected file {name} in WinGet manifest directory for PackageIdentifier {package_id}."
+            )
+
+    if version_name not in files:
+        fail(f"Missing required WinGet version manifest {version_name}.")
+    if installer_name not in files:
+        fail(f"Missing required WinGet installer manifest {installer_name}.")
+    if not locale_files:
+        fail(f"Missing required WinGet locale manifest for {package_id}.")
+
+    version_doc = parse_yaml_file(files[version_name])
+    if version_doc.get("ManifestType") != "version":
+        fail(f"{version_name} must declare ManifestType: version.")
+    if version_doc.get("PackageIdentifier") != package_id:
+        fail(
+            f"{version_name} PackageIdentifier {version_doc.get('PackageIdentifier')!r} does not match {package_id!r}."
+        )
+    if str(version_doc.get("PackageVersion", "")) != version:
+        fail(
+            f"{version_name} PackageVersion {version_doc.get('PackageVersion')!r} does not match {version!r}."
+        )
+    default_locale = version_doc.get("DefaultLocale")
+    if not isinstance(default_locale, str) or not LOCALE_RE.match(default_locale):
+        fail(f"{version_name} must declare a valid DefaultLocale.")
+    if default_locale not in locale_files:
+        fail(
+            f"Missing default locale manifest {package_id}.locale.{default_locale}.yaml referenced by {version_name}."
+        )
+
+    for locale, path in sorted(locale_files.items()):
+        doc = parse_yaml_file(path)
+        expected_type = "defaultLocale" if locale == default_locale else "locale"
+        if doc.get("ManifestType") != expected_type:
+            fail(f"{path.name} must declare ManifestType: {expected_type}.")
+        if doc.get("PackageIdentifier") != package_id:
+            fail(
+                f"{path.name} PackageIdentifier {doc.get('PackageIdentifier')!r} does not match {package_id!r}."
+            )
+        if str(doc.get("PackageVersion", "")) != version:
+            fail(
+                f"{path.name} PackageVersion {doc.get('PackageVersion')!r} does not match {version!r}."
+            )
+        if doc.get("PackageLocale") != locale:
+            fail(
+                f"{path.name} PackageLocale {doc.get('PackageLocale')!r} does not match filename locale {locale!r}."
+            )
+
+    installer_doc = parse_yaml_file(files[installer_name])
+    if installer_doc.get("ManifestType") != "installer":
+        fail(f"{installer_name} must declare ManifestType: installer.")
+    if installer_doc.get("PackageIdentifier") != package_id:
+        fail(
+            f"{installer_name} PackageIdentifier {installer_doc.get('PackageIdentifier')!r} does not match {package_id!r}."
+        )
+    if str(installer_doc.get("PackageVersion", "")) != version:
+        fail(
+            f"{installer_name} PackageVersion {installer_doc.get('PackageVersion')!r} does not match {version!r}."
+        )
+
+    installers = installer_doc.get("Installers")
+    if not isinstance(installers, list) or not installers:
+        fail(f"{installer_name} must declare a non-empty Installers list.")
+
+    checksums = parse_sha256sums(release_dir)
+    prefix = f"{server_url.rstrip('/')}/{repository}/releases/download/{staging_tag}/"
+    verified: list[str] = []
+    for idx, entry in enumerate(installers):
+        if not isinstance(entry, dict):
+            fail(f"{installer_name} Installers[{idx}] must be a mapping.")
+        url = entry.get("InstallerUrl")
+        sha = entry.get("InstallerSha256")
+        if not isinstance(url, str) or not url:
+            fail(f"{installer_name} Installers[{idx}] is missing InstallerUrl.")
+        if not isinstance(sha, str) or not SHA256_RE.match(sha):
+            fail(
+                f"{installer_name} Installers[{idx}] InstallerSha256 {sha!r} must be a 64-hex SHA-256 digest."
+            )
+        if not url.startswith(prefix):
+            fail(
+                f"{installer_name} Installers[{idx}] InstallerUrl {url!r} must start with {prefix!r}."
+            )
+        filename = url[len(prefix) :]
+        if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+            fail(
+                f"{installer_name} Installers[{idx}] InstallerUrl {url!r} has an invalid asset filename."
+            )
+        if filename not in checksums:
+            fail(
+                f"{installer_name} Installers[{idx}] references {filename}, which is not in {release_dir / 'SHA256SUMS'}."
+            )
+        asset_path = release_dir / filename
+        if not asset_path.is_file() or asset_path.is_symlink():
+            fail(f"Staged release file {asset_path} referenced by {installer_name} is missing.")
+        actual = sha256_file(asset_path)
+        if actual != checksums[filename]:
+            fail(
+                f"Staged file {filename} has SHA-256 {actual}, not {checksums[filename]} from SHA256SUMS."
+            )
+        if sha.lower() != checksums[filename]:
+            fail(
+                f"{installer_name} Installers[{idx}] InstallerSha256 {sha.lower()} for {filename} does not match SHA256SUMS digest {checksums[filename]}."
+            )
+        verified.append(filename)
+
+    print(
+        f"Validated {len(files)} WinGet manifests for {package_id} {version} against SHA256SUMS: {', '.join(verified)}."
+    )
+
+
+def extract_installer_urls(installer_path: Path) -> list[str]:
+    if not installer_path.is_file() or installer_path.is_symlink():
+        fail(f"WinGet installer manifest {installer_path} does not exist.")
+    installer_doc = parse_yaml_file(installer_path)
+    installers = installer_doc.get("Installers")
+    if not isinstance(installers, list) or not installers:
+        fail(f"{installer_path.name} must declare a non-empty Installers list.")
+    urls: list[str] = []
+    for idx, entry in enumerate(installers):
+        if not isinstance(entry, dict):
+            fail(f"{installer_path.name} Installers[{idx}] must be a mapping.")
+        url = entry.get("InstallerUrl")
+        if not isinstance(url, str) or not url.strip():
+            fail(f"{installer_path.name} Installers[{idx}] is missing InstallerUrl.")
+        if "\n" in url or "\r" in url:
+            fail(f"{installer_path.name} Installers[{idx}] InstallerUrl contains a newline.")
+        urls.append(url)
+    return urls
+
+
+def main(argv: list[str]) -> None:
+    if len(argv) == 3 and argv[1] == "installer-urls":
+        for url in extract_installer_urls(Path(argv[2])):
+            print(url)
+        return
+    if len(argv) < 2 or argv[1] != "validate" or len(argv) != 9:
+        fail(
+            "Usage: winget.py validate <manifest-dir> <package-identifier> <version> <staging-tag> <github-server-url> <github-repository> <github-release-dir> | winget.py installer-urls <installer-manifest>"
+        )
+    validate_manifests(
+        Path(argv[2]),
+        argv[3],
+        argv[4],
+        argv[5],
+        argv[6],
+        argv[7],
+        Path(argv[8]),
+    )
+
+
+if __name__ == "__main__":
+    main(sys.argv)

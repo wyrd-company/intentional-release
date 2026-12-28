@@ -207,7 +207,7 @@ describe("GitHub Pages and Cloudflare Static Assets deploy targets", () => {
     }
   }
 
-  test("reserves deploy-github-pages.yml against hook collisions and 36 hook cap", () => {
+  test("reserves deploy-github-pages.yml against hook collisions and 33 hook cap", () => {
     const base = {
       release_model: intentionalModel,
       targets: [],
@@ -226,12 +226,12 @@ describe("GitHub Pages and Cloudflare Static Assets deploy targets", () => {
       /workflow the template writes/,
     );
     const tooMany = Array.from(
-      { length: 37 },
+      { length: 34 },
       (_, i) => `h${i} h${i}.yml intentional`,
     );
     assert.match(
       JSON.stringify(render({ ...base, hooks: tooMany }).result),
-      /at most 36/,
+      /at most 33/,
     );
   });
 
@@ -472,7 +472,7 @@ printf '000'
     const oldManifest = readFileSync(oldManifestPath, "utf8")
       .replace(/^version:\s*"[^"]+"$/m, 'version: "0.5.10"')
       .replace(
-        /  - id: deploy_target\n[\s\S]*?  - id: has_deploy\n    computed: deploy_target != 'none'/,
+        / {2}- id: deploy_target\n[\s\S]*? {2}- id: has_deploy\n {4}computed: deploy_target != 'none'/,
         `  - id: cloudflare_worker
     type: confirm
     prompt: Deploy a Cloudflare Worker?

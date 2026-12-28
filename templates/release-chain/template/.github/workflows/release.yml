@@ -442,24 +442,301 @@ jobs:
           });
           EOF{% endraw %}
 {%- else %}
-{%- set gate = ["approve"] if (approval and approval_path == 'github-environment') else [] %}
+{%- set pre_publish = ["download-publish"] if pre_download_targets else [] %}
+{%- set gate_info = namespace(self_gated=[], first_wave=[], approve_clauses=[], approve_always=false, non_self_gated_follows=[]) %}
+{%- for name in plan_targets %}
+{%- set target = plan_target_settings[name] %}
+{%- set kind = target.kind if target else 'npm' %}
+{%- if not target %}
+{%- set unit = (npm_groups | selectattr(0, 'eq', name) | first)[1] %}
+{%- set dependencies = npm_groups | selectattr(1, 'in', release_model.release_units[unit].depends_on) | map('first') | list %}
+{%- set t_follows = npm_follows + dependencies %}
+{%- else %}
+{%- set t_follows = target.follows %}
+{%- endif %}
+{%- set t_self_gated = github_env_approval and (kind in ['npm', 'crates-io', 'pypi', 'nuget', 'chocolatey'] or (not has_deploy and ((kind == 'github-release' and github_release_direct_env) or (kind == 'homebrew' and homebrew_direct_env) or (kind == 'github-action-major-tag' and github_action_direct_env) or (kind == 'ghcr' and ghcr_direct_env) or (kind == 'devcontainer-feature' and devcontainer_feature_direct_env)))) %}
+{%- if t_self_gated %}
+{%- set gate_info.self_gated = gate_info.self_gated + [name] %}
+{%- if t_follows | length == 0 %}
+{%- set gate_info.first_wave = gate_info.first_wave + [name] %}
+{%- endif %}
+{%- elif github_env_approval and not has_deploy %}
+{%- set gate_info.non_self_gated_follows = gate_info.non_self_gated_follows + [[name, t_follows]] %}
+{%- endif %}
+{%- endfor %}
+{%- if github_env_approval and not has_deploy %}
+{%- set omittable_targets = ['github-action-major-tag', 'linux-packages', 'scoop', 'winget', 'chocolatey'] %}
+{%- if gate_info.first_wave | length == 0 %}
+{%- set gate_info.approve_always = true %}
+{%- else %}
+{%- set first_wave_can_be_empty = (release_units | length > 1) or (gate_info.first_wave | reject('in', omittable_targets) | list | length == 0) %}
+{%- if first_wave_can_be_empty %}
+{%- set fw_checks = namespace(parts=[]) %}
+{%- for t in gate_info.first_wave %}
+{%- set fw_checks.parts = fw_checks.parts + ["fromJSON(inputs.plan).targets[" ~ (t | tojson | replace('"', "'")) ~ "]"] %}
+{%- endfor %}
+{%- set gate_info.approve_clauses = gate_info.approve_clauses + ["!(" ~ (fw_checks.parts | join(" || ")) ~ ")"] %}
+{%- endif %}
+{%- for hook in hooks %}
+{%- set h_parts = hook | split(" ") | list %}
+{%- set h_name = h_parts[0] %}
+{%- set h_follows_raw = ((h_parts | select("startingwith", "follows=") | first) or "follows=")[8:] | split(",") | reject("eq", "") | list %}
+{%- set h_follows = namespace(names=[]) %}
+{%- for f in h_follows_raw %}
+{%- set h_follows.names = h_follows.names + (npm_target_names if f == 'npm' else [f]) %}
+{%- endfor %}
+{%- set h_expr = "fromJSON(inputs.plan).hooks[" ~ (h_name | tojson | replace('"', "'")) ~ "]" %}
+{%- if h_follows.names | length == 0 %}
+{%- set gate_info.approve_clauses = gate_info.approve_clauses + [h_expr] %}
+{%- elif (release_units | length > 1) or (h_follows.names | select('in', omittable_targets) | list | length > 0) %}
+{%- set hf_checks = namespace(parts=[]) %}
+{%- for f in h_follows.names %}
+{%- set hf_checks.parts = hf_checks.parts + ["fromJSON(inputs.plan).targets[" ~ (f | tojson | replace('"', "'")) ~ "]"] %}
+{%- endfor %}
+{%- set gate_info.approve_clauses = gate_info.approve_clauses + ["(" ~ h_expr ~ " && !(" ~ (hf_checks.parts | join(" || ")) ~ "))"] %}
+{%- endif %}
+{%- endfor %}
+{%- for pair in gate_info.non_self_gated_follows %}
+{%- set n_name = pair[0] %}
+{%- set n_follows = pair[1] %}
+{%- if (release_units | length > 1) or (n_follows | select('in', omittable_targets) | list | length > 0) %}
+{%- set nf_checks = namespace(parts=[]) %}
+{%- for f in n_follows %}
+{%- set nf_checks.parts = nf_checks.parts + ["fromJSON(inputs.plan).targets[" ~ (f | tojson | replace('"', "'")) ~ "]"] %}
+{%- endfor %}
+{%- set n_expr = "fromJSON(inputs.plan).targets[" ~ (n_name | tojson | replace('"', "'")) ~ "]" %}
+{%- set gate_info.approve_clauses = gate_info.approve_clauses + ["(" ~ n_expr ~ " && !(" ~ (nf_checks.parts | join(" || ")) ~ "))"] %}
+{%- endif %}
+{%- endfor %}
+{%- endif %}
+{%- endif %}
+{%- set render_approve = github_env_approval and (has_deploy or gate_info.approve_always or (gate_info.approve_clauses | length > 0)) %}
+{%- set approve_gate = ["approve"] if render_approve else [] %}
+{%- set deploy_gate = [] %}
 {%- set ready = "" %}
+{%- set self_gated_ready = "" %}
 {%- if has_deploy %}
 {%- set prod_deploy_job = "deploy-production" if is_cloudflare_deploy else "deploy-github-pages" %}
-{%- set gate = gate + [prod_deploy_job] %}
+{%- set deploy_gate = [prod_deploy_job] %}
+{%- set self_gated_ready = " && (!fromJSON(inputs.plan).deploy || needs." ~ prod_deploy_job ~ ".result == 'success')" %}
 {%- if approval %}
 {%- set ready = " && ((fromJSON(inputs.plan).deploy && needs." ~ prod_deploy_job ~ ".result == 'success') || (!fromJSON(inputs.plan).deploy && needs.approve.result == 'success'))" %}
 {%- else %}
-{%- set ready = " && (!fromJSON(inputs.plan).deploy || needs." ~ prod_deploy_job ~ ".result == 'success')" %}
+{%- set ready = self_gated_ready %}
 {%- endif %}
 {%- endif %}
-{%- if approval and approval_path == 'github-environment' %}
+{%- set gate = approve_gate + deploy_gate %}
+{%- if pre_download_targets %}
+
+  download-publish:
+    name: Download staged publish files
+    needs: [{{ (["claim", "build"] + jobs.smoke) | join(", ") }}]
+    if: >-{% raw %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      ({% endraw %}{% for t in pre_download_targets %}{% if not loop.first %} || {% endif %}fromJSON(inputs.plan).targets[{{ t | tojson | replace('"', "'") }}]{% endfor %})
+    runs-on: ubuntu-latest
+    permissions:
+{%- if 'npm' in targets or 'pypi' in targets or 'nuget' in targets or homebrew_direct_env %}
+      contents: write
+{%- else %}
+      contents: read
+{%- endif %}
+{%- if ghcr_direct_env or devcontainer_feature_direct_env %}
+      packages: read
+{%- endif %}
+    outputs:{% raw %}
+      versions: ${{ steps.describe.outputs.versions }}{% endraw %}
+{%- if 'pypi' in targets %}{% raw %}
+      pypi-pep440-version: ${{ steps.pypi-files.outputs.pep440-version }}{% endraw %}
+{%- endif %}
+{%- if homebrew_direct_env %}{% raw %}
+      homebrew-tap: ${{ steps.homebrew-files.outputs.tap }}
+      homebrew-formula: ${{ steps.homebrew-files.outputs.formula }}{% endraw %}
+{%- endif %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+{%- if 'npm' in targets %}
+{%- for name in npm_target_names %}
+      - name: Download the {{ name }} tarballs
+        if: contains(fromJSON(steps.describe.outputs.targets), '{{ name }}')
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          TARGETS: ${{ steps.describe.outputs.targets }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}
+          STAGED: ${{ needs.build.outputs.staged }}{% endraw %}
+          TARGET: {{ name | tojson }}
+        run: |
+          plan=.github/intentional/plan.json
+          settings="$(jq -ec --arg target "$TARGET" '.targets[$target] | select(.kind == "npm")' "$plan")"
+          unit="$(jq -er '.release_unit' <<<"$settings")"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+          mapfile -t files < <(jq -r --arg version "$version" '
+            .consumer_path.packages[] | ltrimstr("@") | sub("/"; "-") | . + "-" + $version + ".tgz"
+          ' <<<"$settings")
+          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/npm-tarballs-$TARGET" "${files[@]}"
+          bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/npm-tarballs-$TARGET"
+      - name: Save the staged {{ name }} tarballs
+        if: contains(fromJSON(steps.describe.outputs.targets), '{{ name }}')
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:
+          name: staged-{{ name }}-tarballs
+          path: {% raw %}${{ runner.temp }}{% endraw %}/npm-tarballs-{{ name }}/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+{%- endfor %}
+{%- endif %}
+{%- if 'pypi' in targets %}
+      - id: pypi-files
+        name: Download and check the PyPI distributions
+        if: contains(fromJSON(steps.describe.outputs.targets), 'pypi')
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}
+          STAGED: ${{ needs.build.outputs.staged }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          settings="$(jq -ec '.targets.pypi | select(.kind == "pypi")' "$plan")"
+          unit="$(jq -er '.release_unit' <<<"$settings")"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+          packages="$(jq -ec '.consumer_path.packages' <<<"$settings")"
+          pep440="$(python3 .github/actions/intentional-release/builds/pypi.py pep440 "$version")"
+          mapfile -t files < <(jq -er '.targets.pypi.files[].name' <<<"$STAGED")
+          python3 .github/actions/intentional-release/builds/pypi.py verify-filenames "$version" "$packages" "${files[@]}"
+          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/pypi-files" "${files[@]}"
+          bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/pypi-files"
+          echo "pep440-version=$pep440" >>"$GITHUB_OUTPUT"
+      - name: Save the staged PyPI distributions
+        if: contains(fromJSON(steps.describe.outputs.targets), 'pypi')
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-pypi-files
+          path: ${{ runner.temp }}/pypi-files/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+{%- endif %}
+{%- if 'nuget' in targets %}
+      - name: Download and check the NuGet packages
+        if: contains(fromJSON(steps.describe.outputs.targets), 'nuget')
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}
+          STAGED: ${{ needs.build.outputs.staged }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          settings="$(jq -ec '.targets.nuget | select(.kind == "nuget")' "$plan")"
+          unit="$(jq -er '.release_unit' <<<"$settings")"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+          packages="$(jq -ec '.consumer_path.packages' <<<"$settings")"
+          mapfile -t files < <(jq -er '.targets.nuget.files[].name' <<<"$STAGED")
+          python3 .github/actions/intentional-release/builds/nuget.py verify-filenames "$version" "$packages" "${files[@]}"
+          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/nuget-files" "${files[@]}"
+          bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/nuget-files"
+      - name: Save the staged NuGet packages
+        if: contains(fromJSON(steps.describe.outputs.targets), 'nuget')
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-nuget-files
+          path: ${{ runner.temp }}/nuget-files/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+{%- endif %}
+{%- if homebrew_direct_env %}
+      - id: homebrew-files
+        name: Download and check the Homebrew formula
+        if: contains(fromJSON(steps.describe.outputs.targets), 'homebrew')
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          STAGED: ${{ needs.build.outputs.staged }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          tap="$(jq -er '.targets.homebrew.consumer_path.repository' "$plan")"
+          formula="$(jq -er '.targets.homebrew.consumer_path.path' "$plan")"
+          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/homebrew-formula" "${formula##*/}"
+          bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/homebrew-formula"
+          printf 'tap=%s\nformula=%s\n' "$tap" "$formula" >>"$GITHUB_OUTPUT"
+      - name: Save the staged Homebrew formula
+        if: contains(fromJSON(steps.describe.outputs.targets), 'homebrew')
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-homebrew-formula
+          path: ${{ runner.temp }}/homebrew-formula/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+{%- endif %}
+{%- if ghcr_direct_env or devcontainer_feature_direct_env %}
+      - name: Log in to ghcr.io
+        if: >-
+          {% if ghcr_direct_env %}contains(fromJSON(steps.describe.outputs.targets), 'ghcr'){% endif %}{% if ghcr_direct_env and devcontainer_feature_direct_env %} || {% endif %}{% if devcontainer_feature_direct_env %}contains(fromJSON(steps.describe.outputs.targets), 'devcontainer-feature'){% endif %}
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+{%- endif %}
+{%- if ghcr_direct_env %}
+      - name: Resolve and check the staged image descriptor
+        if: contains(fromJSON(steps.describe.outputs.targets), 'ghcr')
+        env:{% raw %}
+          COMMIT: ${{ steps.describe.outputs.commit }}
+          STAGED: ${{ needs.build.outputs.staged }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          image="ghcr.io/$(jq -er '.targets.ghcr.consumer_path.image' "$plan")"
+          bash .github/actions/intentional-release/builds/stage-image.sh --resolve "$image" "candidate-$COMMIT" "$RUNNER_TEMP/ghcr-image"
+          bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/ghcr-image"
+      - name: Save the staged image descriptor
+        if: contains(fromJSON(steps.describe.outputs.targets), 'ghcr')
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-ghcr-image
+          path: ${{ runner.temp }}/ghcr-image/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+{%- endif %}
+{%- if devcontainer_feature_direct_env %}
+      - name: Resolve and check the staged Feature descriptor
+        if: contains(fromJSON(steps.describe.outputs.targets), 'devcontainer-feature')
+        env:{% raw %}
+          COMMIT: ${{ steps.describe.outputs.commit }}
+          STAGED: ${{ needs.build.outputs.staged }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          collection="ghcr.io/$(jq -er '.targets["devcontainer-feature"].consumer_path.namespace' "$plan")"
+          feature="$collection/$(jq -er '.targets["devcontainer-feature"].consumer_path.feature_id' "$plan")"
+          bash .github/actions/intentional-release/builds/stage-devcontainer-feature.sh --resolve "$feature" "$collection" "candidate-$COMMIT" "$RUNNER_TEMP/devcontainer-feature"
+          bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/devcontainer-feature"
+      - name: Save the staged Feature descriptor
+        if: contains(fromJSON(steps.describe.outputs.targets), 'devcontainer-feature')
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-devcontainer-feature
+          path: ${{ runner.temp }}/devcontainer-feature/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+{%- endif %}
+{%- endif %}
+{%- if render_approve %}
 
   approve:
     name: Approve production
-    needs: [{{ (["claim", "build"] + jobs.smoke) | join(", ") }}]
+    needs: [{{ (["claim", "build"] + jobs.smoke + pre_publish) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{% if has_deploy %} && !fromJSON(inputs.plan).deploy{% endif %}
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{% if has_deploy %} && !fromJSON(inputs.plan).deploy{% elif not gate_info.approve_always %} && ({{ gate_info.approve_clauses | join(" || ") }}){% endif %}
     environment: {{ effective_approval_environment | tojson }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -476,18 +753,22 @@ jobs:
 {%- if not target %}
 {%- set unit = (npm_groups | selectattr(0, 'eq', name) | first)[1] %}
 {%- set dependencies = npm_groups | selectattr(1, 'in', release_model.release_units[unit].depends_on) | map('first') | list %}
+{%- else %}
+{%- set unit = target.release_unit %}
 {%- endif %}
 {%- for followed in (target.follows if target else npm_follows + dependencies) %}
 {%- set follows.jobs = follows.jobs + ["publish-" ~ followed] %}
 {%- endfor %}
+{%- set t_self_gated = name in gate_info.self_gated %}
+{%- set t_pre_downloaded = name in pre_download_targets %}
 
   publish-{{ name }}:
-    needs: [{{ (["claim", "build"] + jobs.smoke + gate + follows.jobs) | join(", ") }}]
+    needs: [{{ (["claim", "build"] + jobs.smoke + pre_publish + (deploy_gate if t_self_gated else gate) + follows.jobs) | join(", ") }}]
     if: >-{% raw %}
-      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}{% raw %} &&
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ self_gated_ready if t_self_gated else ready }}{% raw %} &&
       {% endraw %}fromJSON(inputs.plan).targets[{{ name | tojson | replace('"', "'") }}].kind == {{ kind | tojson | replace('"', "'") }}
     permissions:
-{%- if kind in ["crates-io", "linux-packages"] %}
+{%- if kind in ["crates-io", "linux-packages", "scoop", "winget", "chocolatey"] or t_pre_downloaded %}
       contents: read
 {%- else %}
       contents: write
@@ -512,6 +793,17 @@ jobs:
 {%- else %}{% raw %}
       staged: ${{ needs.build.outputs.staged }}{% endraw %}
 {%- endif %}
+{%- if t_pre_downloaded %}
+{%- if kind == "pypi" %}{% raw %}
+      pep440-version: ${{ needs.download-publish.outputs.pypi-pep440-version }}{% endraw %}
+{%- elif kind == "homebrew" %}{% raw %}
+      tap: ${{ needs.download-publish.outputs.homebrew-tap }}
+      formula: ${{ needs.download-publish.outputs.homebrew-formula }}{% endraw %}
+      version: {% raw %}${{ fromJSON(needs.download-publish.outputs.versions)[{% endraw %}{{ unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+{%- else %}
+      version: {% raw %}${{ fromJSON(needs.download-publish.outputs.versions)[{% endraw %}{{ unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+{%- endif %}
+{%- endif %}
 {%- if kind == "homebrew" %}
     secrets:
 {%- if homebrew_pull_request %}{% raw %}
@@ -519,6 +811,19 @@ jobs:
 {%- else %}{% raw %}
       FORMULAE_PUBLISH_KEY: ${{ secrets.FORMULAE_PUBLISH_KEY }}{% endraw %}
 {%- endif %}
+{%- elif kind == "scoop" %}
+    secrets:
+{%- if scoop_pull_request %}{% raw %}
+      SCOOP_PUBLISH_TOKEN: ${{ secrets.SCOOP_PUBLISH_TOKEN }}{% endraw %}
+{%- else %}{% raw %}
+      SCOOP_PUBLISH_KEY: ${{ secrets.SCOOP_PUBLISH_KEY }}{% endraw %}
+{%- endif %}
+{%- elif kind == "winget" %}
+    secrets:{% raw %}
+      WINGET_PUBLISH_TOKEN: ${{ secrets.WINGET_PUBLISH_TOKEN }}{% endraw %}
+{%- elif kind == "chocolatey" %}
+    secrets:{% raw %}
+      CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}{% endraw %}
 {%- elif kind == "linux-packages" and linux_submit_secrets %}
     secrets:
 {%- for secret in linux_submit_secrets %}
@@ -545,7 +850,7 @@ jobs:
 {%- set hook_secrets = ((parts | select("startingwith", "secrets=") | first) or "secrets=")[8:] | split(",") | reject("eq", "") | map("upper") | list %}
 
   {{ id }}:
-    needs: [{{ (["claim", "build"] + jobs.smoke + gate + followed.jobs) | join(", ") }}]
+    needs: [{{ (["claim", "build"] + jobs.smoke + pre_publish + gate + followed.jobs) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}{% raw %} &&
       {% endraw %}fromJSON(inputs.plan).hooks[{{ name | tojson | replace('"', "'") }}].release_unit == {{ parts[2] | tojson | replace('"', "'") }}
@@ -568,7 +873,7 @@ jobs:
 
   publish-notes:
     name: Publish the GitHub Release
-    needs: [{{ (["claim", "build"] + jobs.smoke + gate + jobs.publish + jobs.hook) | join(", ") }}]
+    needs: [{{ (["claim", "build"] + jobs.smoke + pre_publish + gate + jobs.publish + jobs.hook) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}
 {%- if 'github-release' in targets %} &&
@@ -594,7 +899,7 @@ jobs:
 {%- if announce %}
 
   announce:
-    needs: [{{ (["claim", "build"] + jobs.smoke + gate + jobs.publish + jobs.hook + ["publish-notes"]) | join(", ") }}]
+    needs: [{{ (["claim", "build"] + jobs.smoke + pre_publish + gate + jobs.publish + jobs.hook + ["publish-notes"]) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}
     permissions:
@@ -608,7 +913,7 @@ jobs:
 
   end:
     name: End the release
-    needs: [{{ (["claim", "build"] + jobs.smoke + gate + jobs.publish + jobs.hook + ["publish-notes"] + (["announce"] if announce else [])) | join(", ") }}]
+    needs: [{{ (["claim", "build"] + jobs.smoke + pre_publish + gate + jobs.publish + jobs.hook + ["publish-notes"] + (["announce"] if announce else [])) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}
     runs-on: ubuntu-latest

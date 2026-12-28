@@ -17,6 +17,12 @@ on:
         description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
         required: true
         type: string
+{%- if ghcr_direct_env %}
+      version:
+        description: The release unit version for the GHCR target, verified before the approval gate.
+        required: true
+        type: string
+{%- endif %}
 
 permissions: {}
 
@@ -25,6 +31,7 @@ defaults:
     shell: bash
 
 jobs:
+{%- if not ghcr_direct_env %}
   # Resolves the candidate image descriptor from GHCR and checks its digest
   # against the build's staged files, so publish-github-release can exclude the
   # internal descriptor from the public GitHub Release.
@@ -73,10 +80,15 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30{% endraw %}
+{%- endif %}
 
   publish:
     name: Tag the verified image on GHCR
+{%- if not ghcr_direct_env %}
     needs: download
+{%- else %}
+    environment: {{ effective_approval_environment | tojson }}
+{%- endif %}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -100,7 +112,7 @@ jobs:
         run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - name: Promote the verified digest to release tags
         env:{% raw %}
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+          VERSION: {% raw %}${{ {% endraw %}{{ 'inputs.version' if ghcr_direct_env else 'needs.download.outputs.version' }}{% raw %} }}{% endraw %}
           FLOATING_TAGS: {{ ("true" if ghcr_floating_tags else "false") | tojson }}
         run: bash .github/actions/intentional-release/publish/ghcr.sh "$RUNNER_TEMP/ghcr-image/intentional-release-ghcr-image.json"

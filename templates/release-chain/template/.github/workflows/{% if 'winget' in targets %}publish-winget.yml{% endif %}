@@ -1,0 +1,116 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+# The release's run calls this to submit the staged WinGet multi-file YAML
+# manifests to microsoft/winget-pkgs (or the configured rehearsal repository)
+# via an idempotent cross-fork pull request on ubuntu-latest once the GitHub
+# Release is public.
+name: Publish WinGet manifests
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: The release's version tag, at which the release's run runs.
+        required: true
+        type: string
+      staged:
+        description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
+        required: true
+        type: string
+    secrets:
+      WINGET_PUBLISH_TOKEN:
+        description: Classic GitHub PAT (public_repo and workflow scopes) for the dedicated WinGet publisher account.
+        required: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # winget always follows github-release, so the GitHub Release is already
+  # public and download needs only contents: read.
+  download:
+    name: Download the staged WinGet manifests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:{% raw %}
+      repository: ${{ steps.files.outputs.repository }}
+      package-identifier: ${{ steps.files.outputs.package-identifier }}
+      version: ${{ steps.files.outputs.version }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - id: files
+        name: Download the staged WinGet manifests
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          TARGETS: ${{ steps.describe.outputs.targets }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          jq -e 'index("winget") != null' <<<"$TARGETS" >/dev/null
+          unit="$(jq -er '.targets.winget.release_unit' "$plan")"
+          repository="$(jq -er '.targets.winget.consumer_path.repository' "$plan")"
+          package_id="$(jq -er '.targets.winget.consumer_path.package_identifier' "$plan")"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+          mapfile -t files < <(jq -er '.targets.winget.files[].name' <<<"$STAGED")
+          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/winget-manifests" "${files[@]}"
+          printf 'repository=%s\npackage-identifier=%s\nversion=%s\n' "$repository" "$package_id" "$version" >>"$GITHUB_OUTPUT"
+      - name: Check the manifests against the build's
+        env:{% raw %}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/winget-manifests"
+      - name: Save the staged manifests
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-winget-manifests
+          path: ${{ runner.temp }}/winget-manifests/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+
+  publish:
+    name: Submit WinGet pull request
+    needs: download
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check for the WinGet publisher token
+        env:{% raw %}
+          WINGET_PUBLISH_TOKEN: ${{ secrets.WINGET_PUBLISH_TOKEN }}
+          UPSTREAM_REPO: ${{ needs.download.outputs.repository }}{% endraw %}
+        run: |
+          if [[ -z "$WINGET_PUBLISH_TOKEN" ]]; then
+            echo "::error::The Actions secret WINGET_PUBLISH_TOKEN is not set. Save a classic PAT (public_repo and workflow scopes) for the dedicated publisher account owning the fork of $UPSTREAM_REPO as WINGET_PUBLISH_TOKEN, then re-run failed jobs."
+            exit 1
+          fi
+      - name: Download the staged manifests
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: staged-winget-manifests
+          path: ${{ runner.temp }}/winget-manifests{% endraw %}
+      - name: Check out the release chain's scripts
+        uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/intentional-release
+      - name: Sync fork and submit WinGet pull request
+        env:{% raw %}
+          GH_TOKEN: ${{ secrets.WINGET_PUBLISH_TOKEN }}
+          UPSTREAM_REPO: ${{ needs.download.outputs.repository }}
+          PACKAGE_ID: ${{ needs.download.outputs.package-identifier }}
+          VERSION: ${{ needs.download.outputs.version }}
+          RELEASE: ${{ inputs.release }}{% endraw %}
+        run: bash .github/actions/intentional-release/publish/winget.sh "$RUNNER_TEMP/winget-manifests"

@@ -40,7 +40,7 @@ export const intentionalAnswers = fixture("intentional-answers.json");
 export const schema = JSON.parse(
   readFileSync(
     new URL(
-      "../../../docs/specifications/release-approval.schema.v3.json",
+      "../../../docs/specifications/release-approval.schema.v4.json",
       import.meta.url,
     ),
     "utf8",
@@ -271,15 +271,48 @@ export const planProblems = (plan, releaseUnits) => {
         problems.push(`${name} must use publish-nuget.yml`);
       }
     }
-    if (target.kind === "homebrew") {
+    if (target.kind === "homebrew" || target.kind === "scoop") {
       const formulaPath = target.consumer_path?.path;
+      const label =
+        target.kind === "homebrew" ? "formula path" : "manifest path";
       if (
         typeof formulaPath !== "string" ||
         !relativePath.test(formulaPath) ||
         formulaPath.includes("\\") ||
         formulaPath.split("/").includes("..")
       ) {
-        problems.push(`${name} has invalid formula path ${formulaPath}`);
+        problems.push(`${name} has invalid ${label} ${formulaPath}`);
+      }
+    }
+    if (target.kind === "chocolatey") {
+      if (
+        target.consumer_path?.registry !==
+        "https://community.chocolatey.org/api/v2/"
+      ) {
+        problems.push(
+          `${name} has invalid Chocolatey registry URL ${target.consumer_path?.registry}`,
+        );
+      }
+      const seen = new Set();
+      for (const pkg of target.consumer_path?.packages ?? []) {
+        const norm = pkg.toLowerCase();
+        if (seen.has(norm)) {
+          problems.push(`${name} has duplicate Chocolatey package ${pkg}`);
+        }
+        seen.add(norm);
+      }
+      if (plan.workflows[`published:${name}`] !== "publish-chocolatey.yml") {
+        problems.push(`${name} must use publish-chocolatey.yml`);
+      }
+    }
+    if (target.kind === "scoop") {
+      if (plan.workflows[`published:${name}`] !== "publish-scoop.yml") {
+        problems.push(`${name} must use publish-scoop.yml`);
+      }
+    }
+    if (target.kind === "winget") {
+      if (plan.workflows[`published:${name}`] !== "publish-winget.yml") {
+        problems.push(`${name} must use publish-winget.yml`);
       }
     }
     if (target.kind === "ghcr") {
