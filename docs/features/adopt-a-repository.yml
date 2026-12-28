@@ -92,18 +92,18 @@ rules:
           - when: >-
               The maintainer enables `windows_signing: azure-trusted-signing` for its Windows build leg and sets `linux_runner: blacksmith-4vcpu-ubuntu-2404` while leaving `control_plane_runner` at `ubuntu-latest`.
           - then: >-
-              The template writes a template-owned `sign-windows` job (`contents: read`, `id-token: write`, bound to the tag-restricted `windows-signing` environment) in `build.yml` between `build` and archive consumers, adds Authenticode signature coverage verification in `smoke.yml`, routes read-only Linux compute jobs to `blacksmith-4vcpu-ubuntu-2404`, and keeps write-permission, attestation, and publish jobs on `ubuntu-latest`.
+              The template writes a template-owned `sign-windows` job (`contents: read`, `id-token: write`, bound to the tag-restricted `windows-signing` environment) in `build.yml` between `build` and archive consumers, adds a dedicated `verify-windows-signatures` job on `windows-latest` in `smoke.yml`, routes read-only Linux compute jobs to `blacksmith-4vcpu-ubuntu-2404`, and keeps write-permission, attestation, and publish jobs on `ubuntu-latest`.
           - and: >-
-              The setup list names the tag-restricted `windows-signing` environment, Entra ID Flexible FIC admitting `sign-windows` and excluding `Stage`, Azure signing variables, and `.github/actionlint.yml` custom runner label declaration, with zero static signing certificates.
+              The setup list names the tag-restricted `windows-signing` environment, Entra ID Flexible FIC (`sub`, `repository_id`, tagged `job_workflow_ref`) admitting `sign-windows` and excluding `Stage`, Azure signing variables, and `.github/actionlint.yml` custom runner label declaration, with zero static signing certificates.
       adopt-with-mergify-and-otel:
         steps:
           - given: The maintainer runs the release template on a repository using Mergify and OpenTelemetry.
           - when: >-
               The maintainer enables `requires_pull_requests: true`, `release_contents_check: true`, `release_pr_labels`, pull-request mode with `merge_mode: none` and labels on Homebrew/Scoop, and `otel_tracing: true`.
           - then: >-
-              The template renders `release-contents.yml` to check `intentional-release/next`, same-repository `mergify/merge-queue/` pull requests, and `merge_group` commits carrying an untagged release commit, skips `gh pr merge --auto` on tap/bucket pull requests, and renders an isolated, bounded `emit-trace` job (`actions: read`, `contents: read`, `persist-credentials: false`, `continue-on-error: true`, `timeout-minutes: 2`).
+              The template renders `release-contents.yml` to check `intentional-release/next`, same-repository `mergify/merge-queue/` pull requests, and `merge_group` commits carrying an untagged release commit, skips `gh pr merge --auto` on tap/bucket pull requests, and renders an isolated, execution-bounded `emit-trace` job (`actions: read`, `contents: read`, `persist-credentials: false`, `continue-on-error: true`, `timeout-minutes: 2`).
           - and: >-
-              The setup list names the `.mergify.yml` rules (`head!=intentional-release/next` for updates, `batch_size: 1`, and `allow_inplace_checks: false` for release pull requests) and `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_HEADERS`.
+              The setup list names enabling Draft PRs for Batches on the base branch, `.mergify.yml` rules (`head!=intentional-release/next` for updates, `batch_size: 1`, and distinct two-step `queue_conditions` vs `merge_conditions` for release pull requests), and `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_HEADERS`.
       choose-targets:
         steps:
           - given: The maintainer runs the release template.
