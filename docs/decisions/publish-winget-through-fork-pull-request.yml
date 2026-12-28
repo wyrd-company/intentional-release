@@ -1,0 +1,37 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Publish WinGet manifests through cross-fork pull requests with loopback local smoke testing
+relationships:
+  contextualizes:
+    - release-workflow-templates
+    - repository-trust
+    - publish-target
+description: >-
+  The `winget` publish target submits multi-file WinGet YAML manifests (`<PackageIdentifier>.yaml`, `<PackageIdentifier>.installer.yaml`, and `<PackageIdentifier>.locale.<locale>.yaml`) for a release's Windows archives to `microsoft/winget-pkgs` (or `microsoft/winget-pkgs-submission-test` during rehearsal and pilots) once the GitHub Release is public. Upstream `microsoft/winget-pkgs` merges submissions asynchronously after automated WinGet Validation Pipeline runs and moderator review that can take hours or days. Furthermore, GitHub fine-grained PATs and GitHub Apps cannot open cross-repository pull requests against a third-party public repository they are not installed on, and `winget` does not expose a documented URL-keyed download cache for testing draft GitHub Release URLs offline.
+considered-options:
+  1: >-
+    Generate the multi-file WinGet YAML manifests in `build.yml`'s `Prepare` job via a repository-supplied composite action (`winget_manifest_recipe`, default `./.github/actions/winget-manifest`), validate schema structure, `PackageIdentifier`, `PackageVersion`, and exact `InstallerUrl` and `InstallerSha256` matches against `$STAGED/github-release/` (`SHA256SUMS`) before staging; smoke test on Windows (`smoke.yml` and `rehearse.yml`) by running `winget validate --manifest` on the unmodified staged manifests and then running `winget install --manifest` (with `LocalManifestFiles` enabled) on a smoke-only copy whose `InstallerUrl` points at a runner-local loopback server serving the verified staged archives (keeping `InstallerSha256` and all installer fields identical), running the configured `winget_smoke_command`, and verifying `winget uninstall`; omit `winget` on prereleases; and submit in `publish-winget.yml` on `ubuntu-latest` via pure Git and GitHub REST API using a classic `public_repo` PAT (`WINGET_PUBLISH_TOKEN`) belonging to a dedicated publisher account, pushing the unmodified staged manifests to deterministic per-version branch `intentional-release/<PackageIdentifier>-<version>` on the publisher account's fork, opening or reusing the cross-fork pull request against `consumer_path.repository` (default `microsoft/winget-pkgs`), and completing once the pull request is open (or the identical manifests are already merged upstream) without waiting for upstream moderation or merge.
+  2: >-
+    Run Microsoft's `wingetcreate submit` on a `windows-latest` runner inside `publish-winget.yml` against the staged manifests.
+  3: >-
+    Run `wingetcreate update --submit` inside `publish-winget.yml` at publish time without staging or smoke testing manifests in `build.yml` and `smoke.yml`.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Staging the multi-file manifests in `build.yml` and testing them with both `winget validate` and loopback-served `winget install --manifest` preserves the chain's core guarantee that the bytes tested before approval are the exact bytes submitted after approval, and works identically for first-time package submissions and subsequent version updates (whereas `wingetcreate update` fails when no prior version exists in `winget-pkgs` and generates untested manifests at publish time). Submitting via pure Git and GitHub REST API from `ubuntu-latest` avoids Windows runner overhead at publish time, works uniformly against `microsoft/winget-pkgs`, `microsoft/winget-pkgs-submission-test`, and throwaway test repositories without `wingetcreate` test-configuration overrides, enforces deterministic per-version branch names (`intentional-release/<PackageIdentifier>-<version>`) so retries are idempotent without clobbering an earlier release's still-open moderation pull request, and fails fast if upstream already holds conflicting bytes for the same version. Completing once the upstream pull request is open matches `homebrew_pull_request: true` and ensures multi-day Microsoft moderation never stalls `intentional-release/in-flight`.
+expected-outcomes:
+  positive:
+    - >-
+        Unmodified staged manifests pass `winget validate` and `SHA256SUMS` verification before approval, and real `winget install` + smoke command + `winget uninstall` run against the exact staged Windows archive before the GitHub Release is public.
+    - >-
+        `consumer_path.repository` supports both production `microsoft/winget-pkgs` and rehearsal against `microsoft/winget-pkgs-submission-test` (or a test repository) with the exact same workflow code.
+    - >-
+        Per-version branch naming, upstream default-branch byte verification, and open-PR reuse make `Re-run failed jobs` idempotent without resetting upstream validation checks or clobbering prior pending pull requests, while asynchronous upstream moderation never blocks subsequent releases.
+  negative:
+    - >-
+        `publish-winget.yml` consumes one reusable-workflow slot from GitHub's 50-workflow limit.
+    - >-
+        GitHub's API prevents fine-grained PATs and third-party GitHub Apps from opening cross-fork pull requests into `microsoft/winget-pkgs`, so `WINGET_PUBLISH_TOKEN` must be a classic PAT with `public_repo` scope issued for a dedicated publisher account (strictly isolated to `publish-winget.yml`'s `publish` job).
+    - >-
+        Because `publish-winget.yml` completes once the upstream pull request is open, downstream hooks and announcements can run before Microsoft's validation pipeline and moderators merge the manifest into the public WinGet catalog.
+    - >-
+        Live Windows runner verification of `winget validate`, `LocalManifestFiles` loopback installation on `windows-latest`, and cross-fork submission against `microsoft/winget-pkgs-submission-test` is required during the Wave 4 pilot (`winget-local-manifest-installs-from-loopback`).

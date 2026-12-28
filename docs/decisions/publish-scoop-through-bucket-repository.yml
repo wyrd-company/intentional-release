@@ -1,0 +1,37 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Publish Scoop manifests through a bucket repository with cache-seeded Windows smoke tests
+relationships:
+  contextualizes:
+    - release-workflow-templates
+    - repository-trust
+    - publish-target
+description: >-
+  The `scoop` publish target updates a JSON application manifest in a Scoop bucket GitHub repository (such as `wyrd-company/scoop-tools`) once a release's Windows archives are public on its GitHub Release. Scoop reads third-party buckets over Git (`scoop update`), so a commit pushed to the bucket's default branch is served immediately. Buckets are shared across products and either accept fast-forward pushes to their default branch or enforce branch protection requiring pull requests. Before the GitHub Release becomes public, `smoke.yml` must prove on Windows that Scoop parses the exact staged manifest, verifies the staged archive's SHA-256 hash, installs working shims, and uninstalls cleanly without rewriting the manifest's download URL or touching the bucket.
+considered-options:
+  1: >-
+    Mirror the Homebrew tap architecture: generate `<manifest>.json` in `build.yml`'s `Prepare` job via a repository-supplied composite action (`scoop_manifest_recipe`, default `./.github/actions/scoop-manifest`), validate JSON syntax, matching `version`, and exact SHA-256 correspondence between every manifest URL and `$STAGED/github-release/` (`SHA256SUMS`) before staging; smoke test on Windows (`smoke.yml` and `rehearse.yml`) by installing Scoop from a template-pinned commit SHA, seeding `SCOOP_CACHE` using Scoop's own `cache_path` helper with the verified staged archive so `scoop install <staged-manifest.json>` installs the unmodified manifest offline and verifies its hash, executing the configured smoke command (`scoop_smoke_command`), and verifying clean removal with `scoop uninstall`; omit `scoop` on prereleases so a bucket's single manifest serves stable releases only; and publish in `publish-scoop.yml` on `ubuntu-latest` with a `newer-release.sh` SemVer downgrade guard, `.gitattributes` byte-identity check (`git hash-object --no-filters`), and a `scoop_pull_request` toggle supporting direct fast-forward push with 5-attempt race-safe rebase (`SCOOP_PUBLISH_KEY` SSH key, default) or deterministic single-branch pull requests (`intentional-release/<manifest path without .json>`, auto-merge when enabled, `SCOOP_PUBLISH_TOKEN` token, completing once the pull request is open).
+  2: >-
+    Always require pull requests into the Scoop bucket (`SCOOP_PUBLISH_TOKEN` only) and rewrite the manifest URL to a `file://` path during Windows smoke testing instead of seeding `SCOOP_CACHE`.
+  3: >-
+    Rely on Scoop's built-in `checkver` and `autoupdate` scheduled GitHub Actions workflow inside the bucket repository instead of publishing from `release-chain`.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Mirroring `publish-homebrew.yml` keeps shared Git package-index targets uniform across macOS/Linux (`homebrew`) and Windows (`scoop`): repositories choose direct fast-forward push with race-safe rebase (`SCOOP_PUBLISH_KEY`) or pull-request mode (`SCOOP_PUBLISH_TOKEN`, compatible with a bucket-scoped fine-grained PAT or GitHub App token) depending on the bucket's branch protection rules, and both modes guard against downgrades on stale retries via `newer-release.sh` and against `.gitattributes` line-ending rewriting via `git hash-object --no-filters`. Seeding `SCOOP_CACHE` through Scoop's own `cache_path` function tests the exact unmodified staged manifest bytes (including its GitHub Release download URL and SHA-256 hash) while the GitHub Release is still a draft, matching `smoke-homebrew.sh`'s `HOMEBREW_CACHE` seeding. Relying on bucket-side `checkver`/`autoupdate` polling would bypass pre-publish Windows smoke testing, decouple bucket updates from the release run, and allow broken manifests to land after a release finishes.
+expected-outcomes:
+  positive:
+    - >-
+        Every staged Scoop manifest URL and SHA-256 hash is verified against `SHA256SUMS` before staging (including architectures without a dedicated Windows smoke runner, such as `arm64`), and the unmodified staged manifest is installed, exercised, and uninstalled on a clean Windows runner before the GitHub Release is public.
+    - >-
+        Shared Scoop buckets handle concurrent product releases safely through 5-attempt rebase retries in direct-push mode (refusing to overwrite if another commit modified the same manifest file) or through a single deterministic pull-request branch in pull-request mode.
+    - >-
+        `publish-scoop.yml` runs on `ubuntu-latest` using pure Git and GitHub APIs, avoiding Windows runner cost at publish time and preventing prereleases or stale single-job retries from downgrading a newer bucket manifest.
+  negative:
+    - >-
+        `publish-scoop.yml` consumes one reusable-workflow slot from GitHub's 50-workflow limit.
+    - >-
+        Scoop is not preinstalled on GitHub-hosted Windows runners, so `smoke.yml` and `rehearse.yml` bootstrap a template-pinned Scoop installation during each Windows smoke job.
+    - >-
+        In pull-request mode (`scoop_pull_request: true`), the release completes once the pull request is open rather than waiting for human merge, so downstream hooks and announcements can run before the bucket's default branch serves the new manifest.
+    - >-
+        Live Windows runner verification of pinned Scoop bootstrapping and `SCOOP_CACHE` offline installation is required during the Wave 4 pilot (`scoop-local-cache-installs-unmodified-manifest`).
