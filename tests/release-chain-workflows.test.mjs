@@ -1742,6 +1742,9 @@ describe("the secrets the rendered workflows pass", () => {
       inherit: [],
       named: {
         "release.yml publish-homebrew": ["FORMULAE_PUBLISH_KEY"],
+        "release.yml publish-scoop": ["SCOOP_PUBLISH_KEY"],
+        "release.yml publish-winget": ["WINGET_PUBLISH_TOKEN"],
+        "release.yml publish-chocolatey": ["CHOCOLATEY_API_KEY"],
         "release.yml publish-linux-packages": ["LINUX_PUBLISHER_KEY"],
         "release.yml hook-product-page": ["DOCS_PUBLISHER_KEY"],
         "release.yml announce": ["INTENTIONAL_ANNOUNCEMENT_SECRET"],
@@ -1759,6 +1762,9 @@ describe("the secrets the rendered workflows pass", () => {
       inherit: [],
       named: {
         "promote.yml publish-homebrew": ["FORMULAE_PUBLISH_KEY"],
+        "promote.yml publish-scoop": ["SCOOP_PUBLISH_KEY"],
+        "promote.yml publish-winget": ["WINGET_PUBLISH_TOKEN"],
+        "promote.yml publish-chocolatey": ["CHOCOLATEY_API_KEY"],
         "promote.yml publish-linux-packages": ["LINUX_PUBLISHER_KEY"],
         "promote.yml hook-product-page": ["DOCS_PUBLISHER_KEY"],
         "promote.yml announce": ["INTENTIONAL_ANNOUNCEMENT_SECRET"],
