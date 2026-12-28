@@ -19,7 +19,7 @@ world-schema:
   registry: object
 background:
   description: >-
-    `repository`: A GitHub repository on the standalone chain whose publish targets include a GitHub Release, a Homebrew tap, a Scoop bucket, WinGet (`microsoft/winget-pkgs`), Chocolatey (`community.chocolatey.org`), a GitHub Action's major tag, crates.io, npm, PyPI or NuGet.org. `release`: One version of the repository's release units, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release. `registry`: npm, crates.io, PyPI (or TestPyPI) or NuGet.org, each of which accepts a published version and serves it to installers a few seconds to minutes later, or Chocolatey and WinGet, which accept submissions asynchronously into upstream moderation queues.
+    `repository`: A GitHub repository on the standalone chain whose publish targets include a GitHub Release, a Homebrew tap, a Scoop bucket, WinGet (`microsoft/winget-pkgs`), Chocolatey (`community.chocolatey.org`), a GitHub Action's major tag, crates.io, npm, PyPI, NuGet.org, GitHub Container Registry (`ghcr.io`), or Docker Hub (`docker.io`). `release`: One version of the repository's release units, from its tag to its end. `release-run`: The one run of `release.yml` that carries the release. `registry`: npm, crates.io, PyPI (or TestPyPI), NuGet.org, GHCR, or Docker Hub, each of which accepts a published version and serves it to installers or container runtimes a few seconds to minutes later, or Chocolatey and WinGet, which accept submissions asynchronously into upstream moderation queues.
   steps:
     - given: >-
         The repository has adopted the release workflows, npm and crates.io trusted publishers name `release.yml`, PyPI trusted publishers name `publish-pypi.yml`, and NuGet.org trusted publishers name `publish-nuget.yml`.
@@ -242,3 +242,35 @@ rules:
               `smoke.yml` checks `FindPackagesById` and, when no released or actively pending version is listed, probes recent prior stable tags of `github_release_unit` via exact-version `Packages(Id='<id>',Version='<prior-ver>')`—counting both `IsApproved == true` nonterminal entries and `PackageStatus == "Exempted"` public releases as released, stopping before approval and publication only when zero released versions exist and positive evidence of active moderation (`IsApproved == false` with `PackageStatus` in `Submitted`, `Waiting`, `Pending`) is found, and treating empty or non-confirming results as inconclusive with a visibility-limit notice—then installs the unmodified `.nupkg` completely offline from the staged local folder feed (`choco install --source <staged-dir>`), verifies `choco list --exact`, runs the package's smoke command, and uninstalls cleanly with `choco uninstall`.
           - and: >-
               `publish-chocolatey.yml` pre-checks `https://community.chocolatey.org/api/v2/` for exact-version staged-byte verification with strict OData precedence (failing first on terminal `Rejected`/`Deleted` status, gating approved-package download and SHA-256/ZIP verification on `IsApproved == true` alone, and applying pending `PackageHash` or byte verification to `IsApproved == false` with any nonterminal `PackageStatus` including `Exempted`), fails closed on staged-byte mismatch (including after an out-of-band same-version moderator resubmission verified against `V1`'s published `SHA256SUMS`), pushes unlisted packages to `https://push.chocolatey.org/` via `choco push`, diagnoses HTTP `403 Unauthorized` separately by confirming a first-package moderation lock only when zero released versions (`IsApproved == true` nonterminal or `PackageStatus == "Exempted"`) exist and positive evidence of active moderation (`Submitted`, `Waiting`, `Pending`) is observed while leaving every other HTTP `403` explicitly ambiguous (covering invalid/revoked API key, ownership mismatch, too many concurrent pending versions, and hidden pending first submissions), fails closed on an unresolved HTTP `409 Conflict` without cryptographic match (holding `intentional-release/in-flight` until moderation clears on OData v2 or the release is abandoned), and completes once every package is accepted without stalling the release on human moderation.
+  - rule: Container images promote staged digests to Docker Hub without rebuilding
+    description: >-
+      A container image targeting Docker Hub stages its candidate digest on GHCR with zero Docker Hub credentials in build or smoke jobs, smoke tests that exact digest, and promotes the exact manifest or multi-arch index byte-for-byte to Docker Hub using authenticated `crane` operations without rebuilding, guarding floating tags against downgrades and verifying served bytes before the release ends.
+    scenarios:
+      shared-ghcr-and-docker-hub-digest-promotion:
+        steps:
+          - given: A repository releases a stable `1.2.0` container image targeting both `ghcr` and `docker-hub` on the same release unit with floating tags enabled and `approval_path: github-environment`.
+          - when: >-
+              `build.yml` builds the multi-arch image once, pushes `ghcr.io/<ghcr_image>:candidate-<commit>`, stages descriptors for both `ghcr` and `docker-hub`, `smoke.yml` smoke-tests the digest and checks OCI manifest compatibility, `download-publish` resolves and verifies both descriptors before the gate, and a reviewer approves `<approval_environment>` in one click.
+          - then: >-
+              `publish-ghcr.yml` tags the digest on GHCR and `publish-docker-hub.yml` copies the exact staged digest from `ghcr.io/<ghcr_image>@<digest>` to `index.docker.io/<docker_hub_image>:1.2.0` via pinned `crane copy` and tags `1.2`, `1`, and `latest` via `crane tag`, without rebuilding.
+          - and: >-
+              `publish-docker-hub.yml` confirms via authenticated `crane digest` and `crane manifest` SHA-256 verification that `index.docker.io` serves every published tag at the exact staged digest before the release ends.
+      standalone-docker-hub-stages-on-ghcr-with-zero-dockerhub-secrets-in-build:
+        steps:
+          - given: A repository targets `docker-hub` without `ghcr` and releases `0.4.0-rc.1` (a prerelease).
+          - when: >-
+              `build.yml` runs `build-docker-hub-image` pushing `ghcr.io/<staging_image>:candidate-<commit>` using `GITHUB_TOKEN` alone, `smoke.yml` tests that digest with `docker_hub_smoke_recipe`, and `publish-docker-hub.yml` promotes the verified digest.
+          - then: Neither `build.yml` nor `smoke.yml` receives `DOCKERHUB_TOKEN`, and `publish-docker-hub.yml` publishes only the exact tag `0.4.0-rc.1` on Docker Hub without moving `0.4` or `latest`.
+      docker-hub-retry-skips-matching-tags-and-guards-floating-tags:
+        steps:
+          - given: Attempt 1 copied `1.2.0` to Docker Hub and failed before moving `1.2`, `1`, and `latest`, or a stale retry runs after `1.3.0` is already published on Docker Hub.
+          - when: The maintainer re-runs failed jobs on the release's run.
+          - then: >-
+              `publish-docker-hub.yml` skips re-copying `1.2.0` because authenticated `crane digest` matches the staged digest, queries `newer-release.sh` candidates on Docker Hub via authenticated `crane digest`, skips any floating tag superseded by a newer published release on Docker Hub, and completes once every remaining tag resolves to the staged digest.
+      docker-hub-refuses-conflicting-exact-version-digest:
+        steps:
+          - given: Docker Hub already serves `1.2.0` at a different digest than the release's staged digest.
+          - when: >-
+              `publish-docker-hub.yml` runs its authenticated pre-check.
+          - then: >-
+              `publish-docker-hub.yml` fails before copying or moving any tag, naming the image, version tag, and both digests, so the maintainer abandons the release and fixes forward with a newer version.
