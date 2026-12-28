@@ -103,7 +103,7 @@ rules:
           - then: >-
               The template renders `release-contents.yml` to check `intentional-release/next`, same-repository `mergify/merge-queue/` pull requests, and `merge_group` commits carrying an untagged release commit, skips `gh pr merge --auto` on tap/bucket pull requests, and renders an isolated, execution-bounded `emit-trace` job (`actions: read`, `contents: read`, `persist-credentials: false`, `continue-on-error: true`, `timeout-minutes: 2`).
           - and: >-
-              The setup list names enabling Draft PRs for Batches on the base branch, disabling GitHub's native strict up-to-date rule while keeping `Release contents` required on the base branch and queue candidates (conditioned on `release_contents_check: true`), `.mergify.yml` rules (`head!=intentional-release/next` on update and direct `merge` rules, `batch_size: 1`, and distinct two-step `queue_conditions` vs `merge_conditions` for release pull requests), and `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_HEADERS`.
+              The setup list names enabling Draft PRs for Batches on the base branch, disabling GitHub's native strict up-to-date rule and restricting merges to Mergify (whether `release_contents_check` is `false` or `true`), requiring `Release contents` on the base branch and queue candidates under serial queue ordering when `release_contents_check: true`, `.mergify.yml` rules (`head!=intentional-release/next` on update and direct `merge` rules, `batch_size: 1`, and distinct two-step `queue_conditions` vs `merge_conditions` for release pull requests), and `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_HEADERS`.
       choose-targets:
         steps:
           - given: The maintainer runs the release template.
