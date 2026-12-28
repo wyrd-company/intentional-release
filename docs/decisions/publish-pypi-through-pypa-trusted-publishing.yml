@@ -32,7 +32,7 @@ expected-outcomes:
     - >-
         Published PyPI distributions do not carry PyPI PEP 740 Sigstore digital attestations (`attestations: false`); adopters who want release provenance verify the GitHub build provenance attached to staged assets on public repositories.
     - >-
-        `publish-pypi.yml` consumes one reusable-workflow slot (reserving 13 chain slots total, allowing 37 hooks without a deploy target and 36 with one).
+        `publish-pypi.yml` consumes one reusable-workflow slot from GitHub's 50-workflow limit (counted in the shared chain budget in `release-workflow-templates`, `standalone-run`).
     - >-
         Because Warehouse's `PendingGitHubPublisher` allows only one pending project per `(repository, workflow, environment)` tuple at a time, multi-package targets with multiple brand-new PyPI projects must either stagger first publishes sequentially or create additional project names before attaching Project Trusted Publishers.
     - >-
