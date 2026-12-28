@@ -18,7 +18,7 @@ relationships:
 description: >-
   Defines the HTTP messages between a repository's release workflows and the Intentional Release approval service, the standalone plan data a repository renders and passes through its release workflows, and the dispatch inputs the service sends to `promote.yml` and `abandon.yml`.
 
-  `docs/specifications/release-approval.schema.v3.json` is the machine-readable definition in JSON Schema Draft 2020-12, with one entry under `$defs` for each contract type: `approval-request`, `abandon-request`, `promote-dispatch-inputs`, `abandon-dispatch-inputs`, `refusal`, `plan-data`, `plan`, `staged-files` and `workflow-provenance`, plus the primitive types they share. Each contract type carries examples. The identity `https://intentional.foo/schemas/release-approval/3` names the contract and is not fetched. `docs/specifications/release-approval.schema.v1.json` (`https://intentional.foo/schemas/release-approval/1`) and `docs/specifications/release-approval.schema.v2.json` (`https://intentional.foo/schemas/release-approval/2`) are preserved byte-for-byte unchanged for published v1 and v2 contracts.
+  `docs/specifications/release-approval.schema.v4.json` is the machine-readable definition in JSON Schema Draft 2020-12, with one entry under `$defs` for each contract type: `approval-request`, `abandon-request`, `promote-dispatch-inputs`, `abandon-dispatch-inputs`, `refusal`, `plan-data`, `plan`, `staged-files` and `workflow-provenance`, plus the primitive types they share. Each contract type carries examples. The identity `https://intentional.foo/schemas/release-approval/4` names the contract and is not fetched. `docs/specifications/release-approval.schema.v1.json` (`https://intentional.foo/schemas/release-approval/1`), `docs/specifications/release-approval.schema.v2.json` (`https://intentional.foo/schemas/release-approval/2`) and `docs/specifications/release-approval.schema.v3.json` (`https://intentional.foo/schemas/release-approval/3`) are preserved byte-for-byte unchanged for published v1, v2 and v3 contracts.
 
   Workflows send UTF-8 JSON with `Content-Type: application/json` to `https://release.intentional.foo`, authenticated by a GitHub Actions OIDC bearer token requested with `https://release.intentional.foo` as its audience. `POST /v1/approvals` takes an `approval-request` of at most 64 KiB from `.github/workflows/release.yml@refs/tags/<release>` and returns `202` once the waiting approval is persisted. Replaying an identical request for the same release tag, commit SHA, plan and staged files returns `202` without resetting an existing decision; sending a conflicting commit, plan or staged files for a release tag the service already holds returns `409` `approval-conflict`. `POST /v1/approvals/abandon` takes an `abandon-request` (`release` and resolved release `commit` SHA) of at most 4 KiB from `.github/workflows/abandon.yml@refs/heads/<default_branch>`, matches an existing approval by `release` or by `sha = commit` so abandoning a multi-unit release by any of its version tags clears the waiting approval, and returns `202` once the approval is marked abandoned or when no approval exists for that release.
 
@@ -27,11 +27,11 @@ description: >-
   When an authorized user approves a release, the service sends a GitHub `workflow_dispatch` for `promote.yml` at the release's version tag with `promote-dispatch-inputs` (`release`, `plan`, `commit` and `staged`, each a string). When an authorized user abandons a release from its check run, the service sends a `workflow_dispatch` for `abandon.yml` on the repository's default branch with `abandon-dispatch-inputs` (`release`).
 format: json-schema
 validation-criteria: |-
-  A conforming payload validates against its entry in `docs/specifications/release-approval.schema.v3.json` as JSON interpreted by JSON Schema Draft 2020-12. `task test` validates every example against its definition, verifies that the `tag` pattern matches `git check-ref-format`, verifies that `docs/specifications/release-approval.schema.v1.json` (`https://intentional.foo/schemas/release-approval/1`) and `docs/specifications/release-approval.schema.v2.json` (`https://intentional.foo/schemas/release-approval/2`) remain intact, and verifies that every invalid case in `tests/release-approval-schema.test.mjs` is refused at the expected path and keyword.
+  A conforming payload validates against its entry in `docs/specifications/release-approval.schema.v4.json` as JSON interpreted by JSON Schema Draft 2020-12. `task test` validates every example against its definition, verifies that the `tag` pattern matches `git check-ref-format`, verifies that `docs/specifications/release-approval.schema.v1.json` (`https://intentional.foo/schemas/release-approval/1`), `docs/specifications/release-approval.schema.v2.json` (`https://intentional.foo/schemas/release-approval/2`) and `docs/specifications/release-approval.schema.v3.json` (`https://intentional.foo/schemas/release-approval/3`) remain intact, and verifies that every invalid case in `tests/release-approval-schema.test.mjs` is refused at the expected path and keyword.
 
   Member names use snake_case. Objects admit unrecognized members and readers ignore them, except `promote-dispatch-inputs` and `abandon-dispatch-inputs`, which forbid extra members because GitHub rejects undeclared `workflow_dispatch` inputs. Optional members are omitted, never `null`. Release unit, publish target and release hook names use `[a-z0-9][a-z0-9._-]*`. Versions are Semantic Versioning 2.0.0 without a `v` prefix. Tags follow Git's ref-format rules up to 255 characters and hold no `:`. Commit SHAs are 40 lowercase hexadecimal characters and SHA-256 digests are 64 lowercase hexadecimal characters.
 
-  `plan` holds `units` (ordered, non-empty, first unit's `tag` equal to `release`), `targets` (keyed by target name with `kind`, `release_unit`, `follows` and kind-specific `consumer_path`), optional `hooks` (keyed by hook name with `release_unit`, `follows` and optional `tag_input`), and `workflows` (mapping each step key to its workflow filename). `consumer_path` holds `registry` and `packages` for `npm`, `crates-io`, `pypi` (`https://pypi.org` or `https://test.pypi.org`) and `nuget` (`https://api.nuget.org/v3/index.json`), `repository` and `path` for `homebrew`, `tag` for `github-action-major-tag`, `registry` (`ghcr.io`) and `image` for `ghcr`, `registry` (`ghcr.io`), `namespace` and `feature_id` for `devcontainer-feature`, `packages`, `architectures` (`amd64`, `arm64`), at least one of `apt` (`url`, `suite`, `component`, `key`) and `rpm` (`repository_file`), and optional `aur` (`packages`) for `linux-packages`, and nothing for `github-release`. A `linux-packages` target follows the `github-release` target of its release unit. The service keeps every member named here in the plan it passes to `promote.yml`. `plan-data` is `plan` without `units` and is what `.github/intentional/plan.json` stores on disk. `staged-files` holds `targets`, mapping each target with staged files to `{ files: [{ name, sha256 }] }`, with an empty `targets` object when a release stages no files. In `approval-request`, `release` must equal `plan.units[0].tag`, `commit` must equal the verified OIDC token's `sha`, and the JSON-serialized `promote-dispatch-inputs` object must be at most 65,535 characters. Optional `draft_release_url` (an HTTPS URL under `https://github.com/<owner>/<repo>/releases/`) and optional `release_notes` (1 to 16,384 characters of UTF-8 Markdown) give the service the draft GitHub Release link and release notes to display on the `Intentional Release` check run and include in approver notifications; both are omitted when absent and are not forwarded in `promote-dispatch-inputs`.
+  `plan` holds `units` (ordered, non-empty, first unit's `tag` equal to `release`), `targets` (keyed by target name with `kind`, `release_unit`, `follows` and kind-specific `consumer_path`), optional `hooks` (keyed by hook name with `release_unit`, `follows` and optional `tag_input`), and `workflows` (mapping each step key to its workflow filename). `consumer_path` holds `registry` and `packages` for `npm`, `crates-io`, `pypi` (`https://pypi.org` or `https://test.pypi.org`), `nuget` (`https://api.nuget.org/v3/index.json`) and `chocolatey` (`https://community.chocolatey.org/api/v2/`), `repository` and `path` for `homebrew` and `scoop`, `repository` and `package_identifier` for `winget`, `tag` for `github-action-major-tag`, `registry` (`ghcr.io`) and `image` for `ghcr`, `registry` (`ghcr.io`), `namespace` and `feature_id` for `devcontainer-feature`, `packages`, `architectures` (`amd64`, `arm64`), at least one of `apt` (`url`, `suite`, `component`, `key`) and `rpm` (`repository_file`), and optional `aur` (`packages`) for `linux-packages`, and nothing for `github-release`. `linux-packages`, `scoop`, `winget` and `chocolatey` targets each follow the `github-release` target of their release unit. The service keeps every member named here in the plan it passes to `promote.yml`. `plan-data` is `plan` without `units` and is what `.github/intentional/plan.json` stores on disk. `staged-files` holds `targets`, mapping each target with staged files to `{ files: [{ name, sha256 }] }`, with an empty `targets` object when a release stages no files. In `approval-request`, `release` must equal `plan.units[0].tag`, `commit` must equal the verified OIDC token's `sha`, and the JSON-serialized `promote-dispatch-inputs` object must be at most 65,535 characters. Optional `draft_release_url` (an HTTPS URL under `https://github.com/<owner>/<repo>/releases/`) and optional `release_notes` (1 to 16,384 characters of UTF-8 Markdown) give the service the draft GitHub Release link and release notes to display on the `Intentional Release` check run and include in approver notifications; both are omitted when absent and are not forwarded in `promote-dispatch-inputs`.
 
   A release can carry one deploy target (`cloudflare-worker` or `github-pages`) alongside any publish targets. The following v1 approval request deploys a `cloudflare-worker` unit. Its `plan` without `units` is the complete `plan-data` for a repository with that target alone. Its `staged` is the complete `staged-files` value. The dispatch tag identifies the release throughout approval. The deploy target receives the tag of the unit named by `deploy.release_unit`.
 
@@ -193,4 +193,170 @@ validation-criteria: |-
   }
   ```
 
-  Rollout compatibility: deploy the backward-compatible approval service update accepting `release-approval/3` (`pypi` and `nuget` targets alongside all v1 and v2 publish and deploy plans) to `staging` and `production` before releasing `release-chain` `0.7.0` templates that emit `pypi` or `nuget` plans.
+  The v4 schema (`https://intentional.foo/schemas/release-approval/4` in `docs/specifications/release-approval.schema.v4.json`, leaving published `release-approval/1`, `release-approval/2` and `release-approval/3` byte-for-byte immutable) adds `"scoop"`, `"winget"` and `"chocolatey"` to `target-base.properties.kind.enum` with dedicated per-kind `consumer_path` rules:
+
+  - **JSON Schema (`docs/specifications/release-approval.schema.v4.json`):** enforces per-kind `consumer_path` structure and syntax: for `scoop`, `consumer_path` requires `repository` (`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$`) and relative `.json` `path` (`^(?:[A-Za-z0-9_][A-Za-z0-9._+@-]*/)*[A-Za-z0-9_][A-Za-z0-9._+@-]*\.json$`, max 256 characters, refusing leading slashes, backslashes, and `.` or `..` segments); for `winget`, `consumer_path` requires `repository` (GitHub `owner/repo`, such as `microsoft/winget-pkgs` or `microsoft/winget-pkgs-submission-test`) and `package_identifier` (`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?:\.[A-Za-z0-9][A-Za-z0-9_-]{0,31}){1,7}$`, max 128 characters, two to eight dot-separated segments); and for `chocolatey`, `consumer_path` requires `registry` (`const: "https://community.chocolatey.org/api/v2/"`, refusing arbitrary feed URLs) and `packages` (unique non-empty NuGet/Chocolatey package IDs matching `^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*$`, max 100 characters).
+  - **Cross-field validator (`src/validation.ts` in the approval service, matching the template interview):** enforces workflow filename bindings, prerequisite ordering, prerelease exclusion, and normalized package uniqueness, returning `400` `invalid-message` on violation: for `scoop`, `workflows["published:<name>"]` must be `"publish-scoop.yml"`, its target must follow the `github-release` target of its release unit, and its unit's version must not be a prerelease; for `winget`, `workflows["published:<name>"]` must be `"publish-winget.yml"`, its target must follow the `github-release` target of its release unit, and its unit's version must not be a prerelease; and for `chocolatey`, ASCII case-insensitive package IDs must be unique across `consumer_path.packages` (refusing e.g. `["Intentional", "intentional"]`), `workflows["published:<name>"]` must be `"publish-chocolatey.yml"`, its target must follow the `github-release` target of its release unit, and its unit's version must not be a prerelease.
+
+  The following v4 approval request publishes a Windows CLI manifest to a Scoop bucket:
+
+  ```json
+  {
+    "release": "0.8.0",
+    "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "plan": {
+      "units": [
+        {"id": "intentional", "version": "0.8.0", "tag": "0.8.0"}
+      ],
+      "targets": {
+        "github-release": {
+          "kind": "github-release",
+          "release_unit": "intentional",
+          "follows": [],
+          "consumer_path": {}
+        },
+        "scoop": {
+          "kind": "scoop",
+          "release_unit": "intentional",
+          "follows": ["github-release"],
+          "consumer_path": {
+            "repository": "wyrd-company/scoop-tools",
+            "path": "bucket/intentional.json"
+          }
+        }
+      },
+      "workflows": {
+        "built": "build.yml",
+        "smoked:github-release": "smoke.yml",
+        "smoked:scoop": "smoke.yml",
+        "published:github-release": "publish-github-release.yml",
+        "published:scoop": "publish-scoop.yml"
+      }
+    },
+    "staged": {
+      "targets": {
+        "github-release": {
+          "files": [
+            {"name": "intentional-windows-x86_64.zip", "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"},
+            {"name": "SHA256SUMS", "sha256": "0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c"}
+          ]
+        },
+        "scoop": {
+          "files": [
+            {"name": "intentional.json", "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"}
+          ]
+        }
+      }
+    }
+  }
+  ```
+
+  The following v4 approval request submits a Windows CLI manifest bundle to `microsoft/winget-pkgs`:
+
+  ```json
+  {
+    "release": "0.8.0",
+    "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "plan": {
+      "units": [
+        {"id": "intentional", "version": "0.8.0", "tag": "0.8.0"}
+      ],
+      "targets": {
+        "github-release": {
+          "kind": "github-release",
+          "release_unit": "intentional",
+          "follows": [],
+          "consumer_path": {}
+        },
+        "winget": {
+          "kind": "winget",
+          "release_unit": "intentional",
+          "follows": ["github-release"],
+          "consumer_path": {
+            "repository": "microsoft/winget-pkgs",
+            "package_identifier": "WyrdCompany.Intentional"
+          }
+        }
+      },
+      "workflows": {
+        "built": "build.yml",
+        "smoked:github-release": "smoke.yml",
+        "smoked:winget": "smoke.yml",
+        "published:github-release": "publish-github-release.yml",
+        "published:winget": "publish-winget.yml"
+      }
+    },
+    "staged": {
+      "targets": {
+        "github-release": {
+          "files": [
+            {"name": "intentional-windows-x86_64.zip", "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"},
+            {"name": "SHA256SUMS", "sha256": "0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c"}
+          ]
+        },
+        "winget": {
+          "files": [
+            {"name": "WyrdCompany.Intentional.yaml", "sha256": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b"},
+            {"name": "WyrdCompany.Intentional.installer.yaml", "sha256": "2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c"},
+            {"name": "WyrdCompany.Intentional.locale.en-US.yaml", "sha256": "3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d"}
+          ]
+        }
+      }
+    }
+  }
+  ```
+
+  The following v4 approval request publishes a Chocolatey package to the Chocolatey Community Repository:
+
+  ```json
+  {
+    "release": "0.8.0",
+    "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "plan": {
+      "units": [
+        {"id": "intentional", "version": "0.8.0", "tag": "0.8.0"}
+      ],
+      "targets": {
+        "github-release": {
+          "kind": "github-release",
+          "release_unit": "intentional",
+          "follows": [],
+          "consumer_path": {}
+        },
+        "chocolatey": {
+          "kind": "chocolatey",
+          "release_unit": "intentional",
+          "follows": ["github-release"],
+          "consumer_path": {
+            "registry": "https://community.chocolatey.org/api/v2/",
+            "packages": ["intentional"]
+          }
+        }
+      },
+      "workflows": {
+        "built": "build.yml",
+        "smoked:github-release": "smoke.yml",
+        "smoked:chocolatey": "smoke.yml",
+        "published:github-release": "publish-github-release.yml",
+        "published:chocolatey": "publish-chocolatey.yml"
+      }
+    },
+    "staged": {
+      "targets": {
+        "github-release": {
+          "files": [
+            {"name": "intentional-windows-x86_64.zip", "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"},
+            {"name": "SHA256SUMS", "sha256": "0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c"}
+          ]
+        },
+        "chocolatey": {
+          "files": [
+            {"name": "intentional.0.8.0.nupkg", "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"}
+          ]
+        }
+      }
+    }
+  }
+  ```
+
+  Rollout compatibility: deploy the backward-compatible approval service update accepting `release-approval/4` (`scoop`, `winget` and `chocolatey` targets alongside all v1, v2 and v3 publish and deploy plans) to `staging` and `production` before releasing `release-chain` `0.8.0` templates that emit `scoop`, `winget` or `chocolatey` plans.
