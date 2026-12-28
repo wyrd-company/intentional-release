@@ -361,8 +361,9 @@ validation-criteria: |-
 
   The v5 schema (`https://intentional.foo/schemas/release-approval/5` in `docs/specifications/release-approval.schema.v5.json`, leaving published `release-approval/1`, `release-approval/2`, `release-approval/3` and `release-approval/4` byte-for-byte immutable) adds `"docker-hub"` to `target-base.properties.kind.enum` with a dedicated `consumer_path` rule:
 
-  - **JSON Schema (`docs/specifications/release-approval.schema.v5.json`):** enforces `consumer_path.registry` (`const: "docker.io"`, refusing arbitrary registries such as `ghcr.io` or `example.com`) and `consumer_path.image` (two-segment lowercase Docker Hub `namespace/repository` matching `^[a-z0-9]{2,30}/[a-z0-9]+(?:[._-][a-z0-9]+)*$`, max 128 characters, enforcing Docker Hub's alphanumeric-only namespace rule and refusing registry prefixes such as `docker.io/` or `index.docker.io/`, nested multi-slash paths, missing namespaces, tags, and uppercase letters).
-  - **Cross-field validator (`src/validation.ts` in the approval service, matching the template interview):** enforces workflow filename binding (`workflows["published:<name>"]` must be `"publish-docker-hub.yml"`), returning `400` `invalid-message` on violation. Unlike `scoop`, `winget` and `chocolatey`, `docker-hub` does not require `github-release` or `ghcr` in `follows` and permits prerelease versions (publishing only the exact SemVer tag without floating tags).
+  - **JSON Schema (`docs/specifications/release-approval.schema.v5.json`):** enforces `consumer_path.registry` (`const: "docker.io"`, refusing arbitrary registries such as `ghcr.io` or `example.com`) and `consumer_path.image` (two-segment lowercase Docker Hub `namespace/repository` matching `^[a-z0-9]{2,30}/[a-z0-9][a-z0-9_-]*[a-z0-9]$`, max 128 characters, enforcing Docker Hub's alphanumeric-only namespace rule and repository creation rules—2-character minimum repository segment using only lowercase letters, digits, hyphens, and underscores—while refusing registry prefixes such as `docker.io/` or `index.docker.io/`, periods in repository names, single-character repositories, leading or trailing separators, nested multi-slash paths, missing namespaces, tags, and uppercase letters).
+  - **Cross-field validator (`src/validation.ts` in the approval service, matching the template interview):** enforces workflow filename binding (`workflows["published:<name>"]` must be `"publish-docker-hub.yml"`), returning `400` `invalid-message` on violation. Unlike `scoop`, `winget` and `chocolatey`, `docker-hub` does not require `github-release` or `ghcr` in `follows` and permits prerelease versions (publishing only the exact stripped tag without floating tags).
+  - **SemVer build-metadata tag mapping:** Although `plan.units[].version` permits SemVer 2.0.0 build metadata (`+<metadata>`, such as `1.2.3+build.7`), Docker/OCI tags forbid `+`. Matching `publish/ghcr.sh`, `publish-docker-hub.yml` strips `+` and all trailing build metadata (`version_tag="${version%%+*}"`, mapping `1.2.3+build.7` to `1.2.3` and `1.2.3-rc.1+build.7` to `1.2.3-rc.1`) for the exact-version pre-check, `crane copy`, `newer-release.sh` downgrade-guard probes, and post-publish served-digest verification. Two distinct releases whose SemVer versions map to the same stripped tag (such as `1.2.3` and `1.2.3+build.7`) follow the exact-version digest-conflict rule: an identical staged digest is skipped idempotently, and a different digest fails closed before writing any tag.
 
   The following v5 approval request promotes one staged container image digest to both GHCR and Docker Hub in parallel:
 
@@ -419,7 +420,7 @@ validation-criteria: |-
   }
   ```
 
-  The following v5 approval request promotes a standalone Docker Hub container image staged by digest on GHCR:
+  The following v5 approval request promotes a standalone Docker Hub container image staged by digest on GHCR (a unit version carrying build metadata such as `1.0.0+build.7` maps to registry tag `1.0.0` under the build-metadata stripping rule above):
 
   ```json
   {
