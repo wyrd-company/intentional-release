@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
+  actionlint,
   applied,
   assertValidPlan,
   filesIn,
@@ -190,9 +191,40 @@ describe("winget interview guards and rendering", () => {
       WINGET_PUBLISH_TOKEN: "${{ secrets.WINGET_PUBLISH_TOKEN }}",
     });
 
+    const smokeWf = workflowOf(rendered, "smoke.yml");
     const rehearse = workflowOf(rendered, "rehearse.yml");
     assert.ok(rehearse.jobs["winget-manifest"]);
     assert.ok(rehearse.jobs.winget);
+
+    // Both generated WinGet Windows jobs provision SHA-256 verified yq before smoke-winget.ps1.
+    for (const [label, job] of [
+      ["smoke.yml winget", smokeWf.jobs.winget],
+      ["rehearse.yml winget", rehearse.jobs.winget],
+    ]) {
+      assert.equal(job["runs-on"], "windows-latest", label);
+      const yqIndex = job.steps.findIndex((s) =>
+        s.name?.startsWith("Install yq "),
+      );
+      const smokeIndex = job.steps.findIndex((s) =>
+        s.run?.includes("smoke-winget.ps1"),
+      );
+      assert.ok(yqIndex >= 0, `${label} installs yq`);
+      assert.ok(
+        smokeIndex > yqIndex,
+        `${label} installs yq before smoke-winget.ps1`,
+      );
+      const yqStep = job.steps[yqIndex];
+      assert.equal(yqStep.shell, "pwsh", label);
+      assert.match(
+        yqStep.env.YQ_SHA256_WINDOWS_X86_64,
+        /^[0-9a-f]{64}$/,
+        label,
+      );
+      assert.match(yqStep.run, /yq_windows_amd64\.exe/, label);
+      assert.match(yqStep.run, /Get-FileHash/, label);
+      assert.match(yqStep.run, /GITHUB_PATH/, label);
+    }
+    actionlint(rendered.target);
 
     const setup = setupList(rendered.result).join("\n");
     assert.match(setup, /WINGET_PUBLISH_TOKEN/);
@@ -296,7 +328,9 @@ describe("builds/winget.py and download/smoke-winget.py", () => {
       new RegExp(`InstallerSha256: ${arm64Hash.toUpperCase()}`),
     );
 
-    // Smoke PowerShell script requires package-specific portable ARP identity and verifies registered file/shim cleanup after uninstall.
+    // Smoke PowerShell script requires package-specific portable ARP identity,
+    // reads WinGet's actual TargetFullPath/SymlinkFullPath registry values plus
+    // archive-backed InstallLocation executables, and verifies cleanup after uninstall.
     const smokePs1 = readFileSync(
       join(
         rendered.target,
@@ -305,9 +339,15 @@ describe("builds/winget.py and download/smoke-winget.py", () => {
       "utf8",
     );
     assert.equal(smokePs1.includes("*DefaultSource*"), false);
+    assert.equal(smokePs1.includes("PortableTargetFullPath"), false);
+    assert.equal(smokePs1.includes("PortableSymlinkFullPath"), false);
     assert.match(smokePs1, /\$\{packageId\}_\*/);
-    assert.match(smokePs1, /PortableTargetFullPath/);
-    assert.match(smokePs1, /PortableSymlinkFullPath/);
+    assert.match(smokePs1, /@\("TargetFullPath", "SymlinkFullPath"\)/);
+    assert.match(
+      smokePs1,
+      /Get-ChildItem -LiteralPath \$installLoc -Recurse -File -Filter "\*\.exe"/,
+    );
+    assert.match(smokePs1, /\$registeredPaths\.Count -eq 0/);
     assert.match(
       smokePs1,
       /winget uninstall --id \$verifiedProductCode --exact/,

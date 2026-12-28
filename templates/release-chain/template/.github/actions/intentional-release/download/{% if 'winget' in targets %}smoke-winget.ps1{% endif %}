@@ -127,30 +127,48 @@ try {
     Write-Host "Verified local ARP registration: $verifiedProductCode ($($matchedArp.DisplayName) $($matchedArp.DisplayVersion))"
 
     # Record registered portable executable and shim paths before uninstall.
+    # WinGet's PortableARPEntry writes TargetFullPath and SymlinkFullPath for
+    # direct portable installs, and extracts archive-backed portable packages
+    # under InstallLocation (creating shims under WinGet\Links).
     $registeredPaths = @()
-    foreach ($prop in @("PortableTargetFullPath", "PortableSymlinkFullPath")) {
+    foreach ($prop in @("TargetFullPath", "SymlinkFullPath")) {
         if ($matchedArp.PSObject.Properties.Name -contains $prop -and $matchedArp.$prop) {
             $regPath = [string]$matchedArp.$prop
             if (-not (Test-Path -LiteralPath $regPath)) {
                 Write-Error "Registered WinGet portable path $prop='$regPath' does not exist after install."
                 exit 1
             }
-            $registeredPaths += $regPath
+            if ($registeredPaths -notcontains $regPath) {
+                $registeredPaths += $regPath
+            }
         }
     }
     if ($matchedArp.PSObject.Properties.Name -contains "InstallLocation" -and $matchedArp.InstallLocation) {
-        $installLoc = [string]$matchedArp.InstallLocation
-        $linksDir = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"
-        if (Test-Path -LiteralPath $linksDir) {
-            Get-ChildItem -LiteralPath $linksDir -ErrorAction SilentlyContinue | ForEach-Object {
-                $target = $_.Target
-                if ($target -and ($target -like "$installLoc*")) {
+        $installLoc = ([string]$matchedArp.InstallLocation).TrimEnd("\", "/")
+        if ($installLoc -and (Test-Path -LiteralPath $installLoc)) {
+            if ($installLoc -like "*$verifiedProductCode*" -or $installLoc -like "*$packageId*" -or $installLoc -like "*$sanitizedPkgId*") {
+                Get-ChildItem -LiteralPath $installLoc -Recurse -File -Filter "*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
                     if ($registeredPaths -notcontains $_.FullName) {
                         $registeredPaths += $_.FullName
                     }
                 }
             }
+            $linksDir = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"
+            if (Test-Path -LiteralPath $linksDir) {
+                Get-ChildItem -LiteralPath $linksDir -ErrorAction SilentlyContinue | ForEach-Object {
+                    $target = $_.Target
+                    if ($target -and ($target -like "$installLoc*")) {
+                        if ($registeredPaths -notcontains $_.FullName) {
+                            $registeredPaths += $_.FullName
+                        }
+                    }
+                }
+            }
         }
+    }
+    if ($registeredPaths.Count -eq 0) {
+        Write-Error "WinGet local install for '$verifiedProductCode' registered no verifiable TargetFullPath, SymlinkFullPath, or package-specific InstallLocation executables."
+        exit 1
     }
 
     Write-Host "Running WinGet smoke command: $smokeCommand"

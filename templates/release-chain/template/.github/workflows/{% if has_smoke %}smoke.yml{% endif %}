@@ -865,6 +865,23 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP "winget-staged"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP "staged") -Filter "*.yaml" -File | Copy-Item -Destination $dir -Force
+      - name: Install yq {{ yq.version }}
+        shell: pwsh
+        env:
+          YQ_VERSION: {{ yq.version | tojson }}
+          YQ_SHA256_WINDOWS_X86_64: {{ yq.sha256["windows-x86_64"] | tojson }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "yq-$env:YQ_VERSION"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $yqExe = Join-Path $dir "yq.exe"
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/mikefarah/yq/releases/download/v$env:YQ_VERSION/yq_windows_amd64.exe" -OutFile $yqExe
+          $actual = (Get-FileHash -LiteralPath $yqExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:YQ_SHA256_WINDOWS_X86_64.ToLowerInvariant()) {
+            Write-Error "yq_windows_amd64.exe SHA-256 $actual does not match expected $env:YQ_SHA256_WINDOWS_X86_64."
+            exit 1
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
+          & $yqExe --version
       - name: Validate and install the WinGet manifests via loopback
         shell: pwsh
         env:{% raw %}

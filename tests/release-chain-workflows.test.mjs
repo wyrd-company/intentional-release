@@ -1942,7 +1942,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'scoop' in targets %}smoke-scoop.ps1{% endif %}":
     "2a6d10f8936164e897425bca0dff0412884c7657a6167955d979a479b7aef481",
   "template/.github/actions/intentional-release/download/{% if 'winget' in targets %}smoke-winget.ps1{% endif %}":
-    "93cf7a70e90e40ea5b8b1ad8247f8546abfedcb679f3f4c2c009495bc932e601",
+    "11980a78986c8b2db71174df27cb62aac204aaa1330a3f2d34d0503c187f3e83",
   "template/.github/actions/intentional-release/download/{% if 'winget' in targets %}smoke-winget.py{% endif %}":
     "bdc97b55124d098db13f51ba181462ea0d4a5ad2269eecec68765cc2defd5be2",
   "template/.github/actions/intentional-release/install/action.yml":
@@ -2090,7 +2090,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "9aacfb4e0dd90a770f68a854598a02e8e0b236183dbd305b0e27403bcae53722",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "efee9d8ba0cbeb26505c66437fe1b22e9697c91b9ad95db751d19905ba5eccf5",
+    "23b0e721ac04da1fdf13edd8f3d919f06ca3f1794746b56629848b126ba3002e",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
     "be7f112392de98d55719dab999928065f82f187d119e8cfb2757abbe873e0b5e",
   "template/.github/workflows/{% if 'linux-packages' in targets %}publish-linux-packages.yml{% endif %}":
@@ -2110,7 +2110,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
     "a487d97c5c1b637bd93ac68a6e8765868e25223fcab3612757a0e0440ae49660",
   "template/.github/workflows/{% if has_smoke %}smoke.yml{% endif %}":
-    "131ada09f1e3e78f65d885ca65b44f6a7936bb302b56bfdd2154e97161c75589",
+    "c47c880565d37ca8849d72059eb693a8011094c8f25633d745ee23120dfa4cff",
   "template/.github/workflows/{% if is_cloudflare_deploy %}deploy-cloudflare-worker.yml{% endif %}":
     "a2e8acb83d1e5f5dfdc842139ebce39daa3310d4947a0c5dd11f5f55e69cb13a",
   "template/.github/workflows/{% if is_github_pages_deploy %}deploy-github-pages.yml{% endif %}":
@@ -2391,6 +2391,7 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         '.data.yq.version = "5.0.1"',
         `.data.yq.sha256["linux-x86_64"] = "${"4".repeat(64)}"`,
         `.data.yq.sha256["linux-arm64"] = "${"5".repeat(64)}"`,
+        `.data.yq.sha256["windows-x86_64"] = "${"8".repeat(64)}"`,
         '.data.npm_version = "12.0.1"',
         '.data.pnpm_version = "12.30.2"',
         '.data.node_version = "26"',
