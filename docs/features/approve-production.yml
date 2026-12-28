@@ -38,8 +38,8 @@ rules:
       approve-with-github-environment:
         steps:
           - given: The repository is public and uses the GitHub environment reviewers path, with no Intentional Release service.
-          - and: The release's build is staged and every smoke test has passed, and the `approve` job is waiting for reviewers.
-          - when: Alice approves the waiting `approve` job in GitHub Actions, and approves any protected `npm`, `crates-io`, `pypi`, `nuget` or `chocolatey` publishing jobs that subsequently enter the approval environment to carry its OIDC environment claim or protected API key.
+          - and: The release's build is staged, every smoke test has passed, any pre-approval `download-publish` artifacts are verified, and the first-wave protected publish jobs (or fallback `approve` job) are waiting on the approval environment.
+          - when: Alice approves the waiting approval environment in GitHub Actions in one review click (and approves any sequenced `npm`, `crates-io`, `pypi`, `nuget`, `chocolatey`, or `docker-hub` publishing jobs that subsequently enter the approval environment after a `follows` prerequisite or production deployment to carry its OIDC environment claim or protected registry credentials).
           - then: The same run verifies the staged digests, publishes every target, runs every release hook, makes the GitHub Release public, announces if enabled, and clears the in-flight mark.
           - and: GitHub's deployment review history records that Alice approved the release, and when.
       approve-with-service-check:

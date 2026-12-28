@@ -18,7 +18,7 @@ relationships:
 description: >-
   Defines the HTTP messages between a repository's release workflows and the Intentional Release approval service, the standalone plan data a repository renders and passes through its release workflows, and the dispatch inputs the service sends to `promote.yml` and `abandon.yml`.
 
-  `docs/specifications/release-approval.schema.v4.json` is the machine-readable definition in JSON Schema Draft 2020-12, with one entry under `$defs` for each contract type: `approval-request`, `abandon-request`, `promote-dispatch-inputs`, `abandon-dispatch-inputs`, `refusal`, `plan-data`, `plan`, `staged-files` and `workflow-provenance`, plus the primitive types they share. Each contract type carries examples. The identity `https://intentional.foo/schemas/release-approval/4` names the contract and is not fetched. `docs/specifications/release-approval.schema.v1.json` (`https://intentional.foo/schemas/release-approval/1`), `docs/specifications/release-approval.schema.v2.json` (`https://intentional.foo/schemas/release-approval/2`) and `docs/specifications/release-approval.schema.v3.json` (`https://intentional.foo/schemas/release-approval/3`) are preserved byte-for-byte unchanged for published v1, v2 and v3 contracts.
+  `docs/specifications/release-approval.schema.v5.json` is the machine-readable definition in JSON Schema Draft 2020-12, with one entry under `$defs` for each contract type: `approval-request`, `abandon-request`, `promote-dispatch-inputs`, `abandon-dispatch-inputs`, `refusal`, `plan-data`, `plan`, `staged-files` and `workflow-provenance`, plus the primitive types they share. Each contract type carries examples. The identity `https://intentional.foo/schemas/release-approval/5` names the contract and is not fetched. `docs/specifications/release-approval.schema.v1.json` (`https://intentional.foo/schemas/release-approval/1`), `docs/specifications/release-approval.schema.v2.json` (`https://intentional.foo/schemas/release-approval/2`), `docs/specifications/release-approval.schema.v3.json` (`https://intentional.foo/schemas/release-approval/3`) and `docs/specifications/release-approval.schema.v4.json` (`https://intentional.foo/schemas/release-approval/4`) are preserved byte-for-byte unchanged for published v1, v2, v3 and v4 contracts.
 
   Workflows send UTF-8 JSON with `Content-Type: application/json` to `https://release.intentional.foo`, authenticated by a GitHub Actions OIDC bearer token requested with `https://release.intentional.foo` as its audience. `POST /v1/approvals` takes an `approval-request` of at most 64 KiB from `.github/workflows/release.yml@refs/tags/<release>` and returns `202` once the waiting approval is persisted. Replaying an identical request for the same release tag, commit SHA, plan and staged files returns `202` without resetting an existing decision; sending a conflicting commit, plan or staged files for a release tag the service already holds returns `409` `approval-conflict`. `POST /v1/approvals/abandon` takes an `abandon-request` (`release` and resolved release `commit` SHA) of at most 4 KiB from `.github/workflows/abandon.yml@refs/heads/<default_branch>`, matches an existing approval by `release` or by `sha = commit` so abandoning a multi-unit release by any of its version tags clears the waiting approval, and returns `202` once the approval is marked abandoned or when no approval exists for that release.
 
@@ -27,11 +27,11 @@ description: >-
   When an authorized user approves a release, the service sends a GitHub `workflow_dispatch` for `promote.yml` at the release's version tag with `promote-dispatch-inputs` (`release`, `plan`, `commit` and `staged`, each a string). When an authorized user abandons a release from its check run, the service sends a `workflow_dispatch` for `abandon.yml` on the repository's default branch with `abandon-dispatch-inputs` (`release`).
 format: json-schema
 validation-criteria: |-
-  A conforming payload validates against its entry in `docs/specifications/release-approval.schema.v4.json` as JSON interpreted by JSON Schema Draft 2020-12. `task test` validates every example against its definition, verifies that the `tag` pattern matches `git check-ref-format`, verifies that `docs/specifications/release-approval.schema.v1.json` (`https://intentional.foo/schemas/release-approval/1`), `docs/specifications/release-approval.schema.v2.json` (`https://intentional.foo/schemas/release-approval/2`) and `docs/specifications/release-approval.schema.v3.json` (`https://intentional.foo/schemas/release-approval/3`) remain intact, and verifies that every invalid case in `tests/release-approval-schema.test.mjs` is refused at the expected path and keyword.
+  A conforming payload validates against its entry in `docs/specifications/release-approval.schema.v5.json` as JSON interpreted by JSON Schema Draft 2020-12. `task test` validates every example against its definition, verifies that the `tag` pattern matches `git check-ref-format`, verifies that `docs/specifications/release-approval.schema.v1.json` (`https://intentional.foo/schemas/release-approval/1`), `docs/specifications/release-approval.schema.v2.json` (`https://intentional.foo/schemas/release-approval/2`), `docs/specifications/release-approval.schema.v3.json` (`https://intentional.foo/schemas/release-approval/3`) and `docs/specifications/release-approval.schema.v4.json` (`https://intentional.foo/schemas/release-approval/4`) remain intact, and verifies that every invalid case in `tests/release-approval-schema.test.mjs` is refused at the expected path and keyword.
 
   Member names use snake_case. Objects admit unrecognized members and readers ignore them, except `promote-dispatch-inputs` and `abandon-dispatch-inputs`, which forbid extra members because GitHub rejects undeclared `workflow_dispatch` inputs. Optional members are omitted, never `null`. Release unit, publish target and release hook names use `[a-z0-9][a-z0-9._-]*`. Versions are Semantic Versioning 2.0.0 without a `v` prefix. Tags follow Git's ref-format rules up to 255 characters and hold no `:`. Commit SHAs are 40 lowercase hexadecimal characters and SHA-256 digests are 64 lowercase hexadecimal characters.
 
-  `plan` holds `units` (ordered, non-empty, first unit's `tag` equal to `release`), `targets` (keyed by target name with `kind`, `release_unit`, `follows` and kind-specific `consumer_path`), optional `hooks` (keyed by hook name with `release_unit`, `follows` and optional `tag_input`), and `workflows` (mapping each step key to its workflow filename). `consumer_path` holds `registry` and `packages` for `npm`, `crates-io`, `pypi` (`https://pypi.org` or `https://test.pypi.org`), `nuget` (`https://api.nuget.org/v3/index.json`) and `chocolatey` (`https://community.chocolatey.org/api/v2/`), `repository` and `path` for `homebrew` and `scoop`, `repository` and `package_identifier` for `winget`, `tag` for `github-action-major-tag`, `registry` (`ghcr.io`) and `image` for `ghcr`, `registry` (`ghcr.io`), `namespace` and `feature_id` for `devcontainer-feature`, `packages`, `architectures` (`amd64`, `arm64`), at least one of `apt` (`url`, `suite`, `component`, `key`) and `rpm` (`repository_file`), and optional `aur` (`packages`) for `linux-packages`, and nothing for `github-release`. `linux-packages`, `scoop`, `winget` and `chocolatey` targets each follow the `github-release` target of their release unit. The service keeps every member named here in the plan it passes to `promote.yml`. `plan-data` is `plan` without `units` and is what `.github/intentional/plan.json` stores on disk. `staged-files` holds `targets`, mapping each target with staged files to `{ files: [{ name, sha256 }] }`, with an empty `targets` object when a release stages no files. In `approval-request`, `release` must equal `plan.units[0].tag`, `commit` must equal the verified OIDC token's `sha`, and the JSON-serialized `promote-dispatch-inputs` object must be at most 65,535 characters. Optional `draft_release_url` (an HTTPS URL under `https://github.com/<owner>/<repo>/releases/`) and optional `release_notes` (1 to 16,384 characters of UTF-8 Markdown) give the service the draft GitHub Release link and release notes to display on the `Intentional Release` check run and include in approver notifications; both are omitted when absent and are not forwarded in `promote-dispatch-inputs`.
+  `plan` holds `units` (ordered, non-empty, first unit's `tag` equal to `release`), `targets` (keyed by target name with `kind`, `release_unit`, `follows` and kind-specific `consumer_path`), optional `hooks` (keyed by hook name with `release_unit`, `follows` and optional `tag_input`), and `workflows` (mapping each step key to its workflow filename). `consumer_path` holds `registry` and `packages` for `npm`, `crates-io`, `pypi` (`https://pypi.org` or `https://test.pypi.org`), `nuget` (`https://api.nuget.org/v3/index.json`) and `chocolatey` (`https://community.chocolatey.org/api/v2/`), `repository` and `path` for `homebrew` and `scoop`, `repository` and `package_identifier` for `winget`, `tag` for `github-action-major-tag`, `registry` (`ghcr.io`) and `image` for `ghcr`, `registry` (`docker.io`) and `image` for `docker-hub`, `registry` (`ghcr.io`), `namespace` and `feature_id` for `devcontainer-feature`, `packages`, `architectures` (`amd64`, `arm64`), at least one of `apt` (`url`, `suite`, `component`, `key`) and `rpm` (`repository_file`), and optional `aur` (`packages`) for `linux-packages`, and nothing for `github-release`. `linux-packages`, `scoop`, `winget` and `chocolatey` targets each follow the `github-release` target of their release unit. The service keeps every member named here in the plan it passes to `promote.yml`. `plan-data` is `plan` without `units` and is what `.github/intentional/plan.json` stores on disk. `staged-files` holds `targets`, mapping each target with staged files to `{ files: [{ name, sha256 }] }`, with an empty `targets` object when a release stages no files. In `approval-request`, `release` must equal `plan.units[0].tag`, `commit` must equal the verified OIDC token's `sha`, and the JSON-serialized `promote-dispatch-inputs` object must be at most 65,535 characters. Optional `draft_release_url` (an HTTPS URL under `https://github.com/<owner>/<repo>/releases/`) and optional `release_notes` (1 to 16,384 characters of UTF-8 Markdown) give the service the draft GitHub Release link and release notes to display on the `Intentional Release` check run and include in approver notifications; both are omitted when absent and are not forwarded in `promote-dispatch-inputs`.
 
   A release can carry one deploy target (`cloudflare-worker` or `github-pages`) alongside any publish targets. The following v1 approval request deploys a `cloudflare-worker` unit. Its `plan` without `units` is the complete `plan-data` for a repository with that target alone. Its `staged` is the complete `staged-files` value. The dispatch tag identifies the release throughout approval. The deploy target receives the tag of the unit named by `deploy.release_unit`.
 
@@ -359,4 +359,104 @@ validation-criteria: |-
   }
   ```
 
-  Rollout compatibility: deploy the backward-compatible approval service update accepting `release-approval/4` (`scoop`, `winget` and `chocolatey` targets alongside all v1, v2 and v3 publish and deploy plans) to `staging` and `production` before releasing `release-chain` `0.8.0` templates that emit `scoop`, `winget` or `chocolatey` plans.
+  The v5 schema (`https://intentional.foo/schemas/release-approval/5` in `docs/specifications/release-approval.schema.v5.json`, leaving published `release-approval/1`, `release-approval/2`, `release-approval/3` and `release-approval/4` byte-for-byte immutable) adds `"docker-hub"` to `target-base.properties.kind.enum` with a dedicated `consumer_path` rule:
+
+  - **JSON Schema (`docs/specifications/release-approval.schema.v5.json`):** enforces `consumer_path.registry` (`const: "docker.io"`, refusing arbitrary registries such as `ghcr.io` or `example.com`) and `consumer_path.image` (two-segment lowercase Docker Hub `namespace/repository` matching `^[a-z0-9]{2,30}/[a-z0-9][a-z0-9_-]*[a-z0-9]$`, max 128 characters, enforcing Docker Hub's alphanumeric-only namespace rule and repository creation rules—2-character minimum repository segment using only lowercase letters, digits, hyphens, and underscores—while refusing registry prefixes such as `docker.io/` or `index.docker.io/`, periods in repository names, single-character repositories, leading or trailing separators, nested multi-slash paths, missing namespaces, tags, and uppercase letters).
+  - **Cross-field validator (`src/validation.ts` in the approval service, matching the template interview):** enforces workflow filename binding (`workflows["published:<name>"]` must be `"publish-docker-hub.yml"`), returning `400` `invalid-message` on violation. Unlike `scoop`, `winget` and `chocolatey`, `docker-hub` does not require `github-release` or `ghcr` in `follows` and permits prerelease versions (publishing only the exact stripped tag without floating tags).
+  - **SemVer build-metadata tag mapping:** Although `plan.units[].version` permits SemVer 2.0.0 build metadata (`+<metadata>`, such as `1.2.3+build.7`), Docker/OCI tags forbid `+`. Matching `publish/ghcr.sh`, `publish-docker-hub.yml` strips `+` and all trailing build metadata (`version_tag="${version%%+*}"`, mapping `1.2.3+build.7` to `1.2.3` and `1.2.3-rc.1+build.7` to `1.2.3-rc.1`) for the exact-version pre-check, `crane copy`, `newer-release.sh` downgrade-guard probes, and post-publish served-digest verification. Two distinct releases whose SemVer versions map to the same stripped tag (such as `1.2.3` and `1.2.3+build.7`) follow the exact-version digest-conflict rule: an identical staged digest is skipped idempotently, and a different digest fails closed before writing any tag.
+
+  The following v5 approval request promotes one staged container image digest to both GHCR and Docker Hub in parallel:
+
+  ```json
+  {
+    "release": "0.9.0",
+    "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "plan": {
+      "units": [
+        {"id": "app", "version": "0.9.0", "tag": "0.9.0"}
+      ],
+      "targets": {
+        "ghcr": {
+          "kind": "ghcr",
+          "release_unit": "app",
+          "follows": [],
+          "consumer_path": {
+            "registry": "ghcr.io",
+            "image": "wyrd-company/app"
+          }
+        },
+        "docker-hub": {
+          "kind": "docker-hub",
+          "release_unit": "app",
+          "follows": [],
+          "consumer_path": {
+            "registry": "docker.io",
+            "image": "wyrdcompany/app"
+          }
+        }
+      },
+      "workflows": {
+        "built": "build.yml",
+        "smoked:ghcr": "smoke.yml",
+        "smoked:docker-hub": "smoke.yml",
+        "published:ghcr": "publish-ghcr.yml",
+        "published:docker-hub": "publish-docker-hub.yml"
+      }
+    },
+    "staged": {
+      "targets": {
+        "ghcr": {
+          "files": [
+            {"name": "intentional-release-ghcr-image.json", "sha256": "3f2a9c4e1b7d8a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a21"}
+          ]
+        },
+        "docker-hub": {
+          "files": [
+            {"name": "intentional-release-docker-hub-image.json", "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"}
+          ]
+        }
+      }
+    }
+  }
+  ```
+
+  The following v5 approval request promotes a standalone Docker Hub container image staged by digest on GHCR (a unit version carrying build metadata such as `1.0.0+build.7` maps to registry tag `1.0.0` under the build-metadata stripping rule above):
+
+  ```json
+  {
+    "release": "1.0.0",
+    "commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "plan": {
+      "units": [
+        {"id": "app", "version": "1.0.0", "tag": "1.0.0"}
+      ],
+      "targets": {
+        "docker-hub": {
+          "kind": "docker-hub",
+          "release_unit": "app",
+          "follows": [],
+          "consumer_path": {
+            "registry": "docker.io",
+            "image": "wyrdcompany/app"
+          }
+        }
+      },
+      "workflows": {
+        "built": "build.yml",
+        "smoked:docker-hub": "smoke.yml",
+        "published:docker-hub": "publish-docker-hub.yml"
+      }
+    },
+    "staged": {
+      "targets": {
+        "docker-hub": {
+          "files": [
+            {"name": "intentional-release-docker-hub-image.json", "sha256": "e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9"}
+          ]
+        }
+      }
+    }
+  }
+  ```
+
+  Rollout compatibility: deploy the backward-compatible approval service update accepting `release-approval/5` (`docker-hub` targets alongside all v1, v2, v3 and v4 publish and deploy plans) to `staging` and `production` before releasing `release-chain` `0.9.0` templates that emit `docker-hub` plans.
