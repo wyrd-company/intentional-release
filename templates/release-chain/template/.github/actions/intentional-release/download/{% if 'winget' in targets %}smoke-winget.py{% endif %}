@@ -1,23 +1,70 @@
 #!/usr/bin/env python3
 """Loopback file server and smoke-only InstallerUrl rewriter for WinGet smoke tests."""
 
+import copy
 import http.server
+import json
 import os
 import re
 import shutil
 import socketserver
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import unquote
 
 INSTALLER_URL_LINE_RE = re.compile(
-    r'^(\s*(?:-\s+)?InstallerUrl:\s*)(["\']?)([^\r\n"\']+)(["\']?)(\s*)$'
+    r'^(\s*(?:-\s+)?(?:InstallerUrl|"InstallerUrl"|\'InstallerUrl\')\s*:\s*)(["\']?)([^\r\n"\'#]+?)(["\']?)(\s*(?:#.*)?)$'
 )
 
 
 def fail(message: str) -> "NoReturn":
     print(f"::error::{message}", file=sys.stderr)
     sys.exit(1)
+
+
+def parse_yaml_file(path: Path) -> dict:
+    try:
+        import yaml  # type: ignore
+
+        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except ModuleNotFoundError:
+        result = subprocess.run(
+            ["yq", "-o=json", ".", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            fail(f"Could not parse YAML manifest {path.name}: {result.stderr.strip()}")
+        try:
+            parsed = json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            fail(f"Could not decode YAML manifest {path.name}: {exc}")
+    except Exception as exc:
+        fail(f"Could not parse YAML manifest {path.name}: {exc}")
+    if not isinstance(parsed, dict):
+        fail(f"WinGet manifest {path.name} must be a YAML mapping.")
+    return parsed
+
+
+def dump_yaml_file(doc: dict, dest: Path) -> None:
+    try:
+        import yaml  # type: ignore
+
+        text = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+    except ModuleNotFoundError:
+        result = subprocess.run(
+            ["yq", "-P", "-p=json", "-o=yaml", "."],
+            input=json.dumps(doc),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            fail(f"Could not serialize rewritten YAML manifest {dest.name}: {result.stderr.strip()}")
+        text = result.stdout
+    dest.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
 
 
 def rewrite_loopback(
@@ -46,27 +93,72 @@ def rewrite_loopback(
             shutil.copyfile(entry, dest)
             continue
 
+        parsed_staged = parse_yaml_file(entry)
+        installers = parsed_staged.get("Installers")
+        if not isinstance(installers, list) or not installers:
+            fail(f"{entry.name} must declare a non-empty Installers list.")
+
+        expected_doc = copy.deepcopy(parsed_staged)
+        expected_urls: list[str] = []
+        for idx, inst in enumerate(expected_doc["Installers"]):
+            if not isinstance(inst, dict):
+                fail(f"{entry.name} Installers[{idx}] must be a mapping.")
+            url = inst.get("InstallerUrl")
+            if not isinstance(url, str) or not url:
+                fail(f"{entry.name} Installers[{idx}] is missing InstallerUrl.")
+            if not url.startswith(prefix):
+                fail(
+                    f"InstallerUrl {url!r} in {entry.name} Installers[{idx}] does not start with {prefix!r}."
+                )
+            filename = url[len(prefix) :]
+            if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+                fail(
+                    f"InstallerUrl {url!r} in {entry.name} Installers[{idx}] has an invalid filename."
+                )
+            new_url = loopback_prefix + filename
+            inst["InstallerUrl"] = new_url
+            expected_urls.append(new_url)
+
+        # Prefer line-preserving rewrite for standard block-style YAML (including
+        # quoted "InstallerUrl" / 'InstallerUrl' keys), then verify by re-parsing;
+        # fall back to YAML serialization if complex/flow YAML prevented full rewrite.
         lines = entry.read_text(encoding="utf-8").splitlines(keepends=True)
         out_lines: list[str] = []
+        line_rewrites = 0
         for line in lines:
             stripped_nl = line.rstrip("\n")
             nl = "\n" if line.endswith("\n") else ""
             match = INSTALLER_URL_LINE_RE.match(stripped_nl)
             if match:
-                lead, open_q, url, close_q, tail = match.groups()
-                if not url.startswith(prefix):
-                    fail(
-                        f"InstallerUrl {url!r} in {entry.name} does not start with {prefix!r}."
-                    )
-                filename = url[len(prefix) :]
-                if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
-                    fail(f"InstallerUrl {url!r} in {entry.name} has an invalid filename.")
-                new_url = loopback_prefix + filename
-                out_lines.append(f"{lead}{open_q}{new_url}{close_q}{tail}{nl}")
-                rewritten_count += 1
-            else:
-                out_lines.append(line)
+                lead, open_q, raw_val, close_q, tail = match.groups()
+                url = raw_val.strip()
+                if url.startswith(prefix):
+                    filename = url[len(prefix) :]
+                    if filename and "/" not in filename and "\\" not in filename and filename not in (".", ".."):
+                        new_url = loopback_prefix + filename
+                        out_lines.append(f"{lead}{open_q}{new_url}{close_q}{tail}{nl}")
+                        line_rewrites += 1
+                        continue
+            out_lines.append(line)
+
         dest.write_bytes("".join(out_lines).encode("utf-8"))
+        parsed_smoke = parse_yaml_file(dest)
+        if parsed_smoke != expected_doc or line_rewrites != len(expected_urls):
+            dump_yaml_file(expected_doc, dest)
+            parsed_smoke = parse_yaml_file(dest)
+
+        if parsed_smoke != expected_doc:
+            fail(
+                f"Smoke-only rewrite of {entry.name} changed fields other than InstallerUrl or missed an installer entry."
+            )
+        smoke_urls = [inst.get("InstallerUrl") for inst in parsed_smoke.get("Installers", [])]
+        if smoke_urls != expected_urls or not all(
+            isinstance(u, str) and u.startswith(loopback_prefix) for u in smoke_urls
+        ):
+            fail(
+                f"Smoke-only rewrite of {entry.name} did not redirect every parsed InstallerUrl to loopback ({loopback_prefix})."
+            )
+        rewritten_count += len(expected_urls)
 
     if rewritten_count == 0:
         fail(f"No InstallerUrl entries were found to rewrite in {staged_dir}.")

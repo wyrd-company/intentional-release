@@ -231,10 +231,34 @@ def validate_manifests(
     )
 
 
+def extract_installer_urls(installer_path: Path) -> list[str]:
+    if not installer_path.is_file() or installer_path.is_symlink():
+        fail(f"WinGet installer manifest {installer_path} does not exist.")
+    installer_doc = parse_yaml_file(installer_path)
+    installers = installer_doc.get("Installers")
+    if not isinstance(installers, list) or not installers:
+        fail(f"{installer_path.name} must declare a non-empty Installers list.")
+    urls: list[str] = []
+    for idx, entry in enumerate(installers):
+        if not isinstance(entry, dict):
+            fail(f"{installer_path.name} Installers[{idx}] must be a mapping.")
+        url = entry.get("InstallerUrl")
+        if not isinstance(url, str) or not url.strip():
+            fail(f"{installer_path.name} Installers[{idx}] is missing InstallerUrl.")
+        if "\n" in url or "\r" in url:
+            fail(f"{installer_path.name} Installers[{idx}] InstallerUrl contains a newline.")
+        urls.append(url)
+    return urls
+
+
 def main(argv: list[str]) -> None:
+    if len(argv) == 3 and argv[1] == "installer-urls":
+        for url in extract_installer_urls(Path(argv[2])):
+            print(url)
+        return
     if len(argv) < 2 or argv[1] != "validate" or len(argv) != 9:
         fail(
-            "Usage: winget.py validate <manifest-dir> <package-identifier> <version> <staging-tag> <github-server-url> <github-repository> <github-release-dir>"
+            "Usage: winget.py validate <manifest-dir> <package-identifier> <version> <staging-tag> <github-server-url> <github-repository> <github-release-dir> | winget.py installer-urls <installer-manifest>"
         )
     validate_manifests(
         Path(argv[2]),

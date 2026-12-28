@@ -99,23 +99,59 @@ try {
         }
     }
 
-    $matchedArp = $newArp | Where-Object {
+    # WinGet's PortableFlow constructs local portable ProductCode from both the
+    # sanitized PackageIdentifier and source marker (e.g.
+    # "<PackageIdentifier>_DefaultSource"). Require an unambiguous newly added
+    # ARP entry matching the package-specific identity AND exact version.
+    $sanitizedPkgId = ($packageId -replace '[^A-Za-z0-9._-]', '_')
+    $matchedEntries = @($newArp | Where-Object {
         $_.DisplayVersion -eq $version -and (
-            $_.PSChildName -like "*$packageId*" -or
-            $_.PSChildName -like "*DefaultSource*" -or
-            $_.DisplayName -like "*$($packageId.Split('.')[-1])*"
+            $_.PSChildName -eq $packageId -or
+            $_.PSChildName -eq $sanitizedPkgId -or
+            $_.PSChildName -like "${packageId}_*" -or
+            $_.PSChildName -like "${sanitizedPkgId}_*"
         )
-    } | Select-Object -First 1
-
-    if (-not $matchedArp) {
-        # Fallback: check any newly added ARP entry with exact DisplayVersion.
-        $matchedArp = $newArp | Where-Object { $_.DisplayVersion -eq $version } | Select-Object -First 1
-    }
-    if (-not $matchedArp) {
-        Write-Error "WinGet local install did not register an ARP uninstall entry with DisplayVersion '$version'."
+    })
+    if ($matchedEntries.Count -eq 0) {
+        $seen = ($newArp | ForEach-Object { "$($_.PSChildName) ($($_.DisplayVersion))" }) -join ", "
+        Write-Error "WinGet local install did not register a package-specific ARP entry for '$packageId' version '$version' (new ARP entries seen: $seen)."
         exit 1
     }
-    Write-Host "Verified local ARP registration: $($matchedArp.PSChildName) ($($matchedArp.DisplayName) $($matchedArp.DisplayVersion))"
+    if ($matchedEntries.Count -gt 1) {
+        $seen = ($matchedEntries | ForEach-Object { $_.PSChildName }) -join ", "
+        Write-Error "Ambiguous local ARP registration for '$packageId' version '$version': $seen."
+        exit 1
+    }
+    $matchedArp = $matchedEntries[0]
+    $verifiedProductCode = $matchedArp.PSChildName
+    Write-Host "Verified local ARP registration: $verifiedProductCode ($($matchedArp.DisplayName) $($matchedArp.DisplayVersion))"
+
+    # Record registered portable executable and shim paths before uninstall.
+    $registeredPaths = @()
+    foreach ($prop in @("PortableTargetFullPath", "PortableSymlinkFullPath")) {
+        if ($matchedArp.PSObject.Properties.Name -contains $prop -and $matchedArp.$prop) {
+            $regPath = [string]$matchedArp.$prop
+            if (-not (Test-Path -LiteralPath $regPath)) {
+                Write-Error "Registered WinGet portable path $prop='$regPath' does not exist after install."
+                exit 1
+            }
+            $registeredPaths += $regPath
+        }
+    }
+    if ($matchedArp.PSObject.Properties.Name -contains "InstallLocation" -and $matchedArp.InstallLocation) {
+        $installLoc = [string]$matchedArp.InstallLocation
+        $linksDir = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links"
+        if (Test-Path -LiteralPath $linksDir) {
+            Get-ChildItem -LiteralPath $linksDir -ErrorAction SilentlyContinue | ForEach-Object {
+                $target = $_.Target
+                if ($target -and ($target -like "$installLoc*")) {
+                    if ($registeredPaths -notcontains $_.FullName) {
+                        $registeredPaths += $_.FullName
+                    }
+                }
+            }
+        }
+    }
 
     Write-Host "Running WinGet smoke command: $smokeCommand"
     & pwsh -NoProfile -Command $smokeCommand
@@ -127,8 +163,8 @@ try {
     Write-Host "Uninstalling WinGet smoke package..."
     winget uninstall --manifest $smokeManifestDir --disable-interactivity
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning "winget uninstall --manifest returned $LASTEXITCODE; retrying by local ARP product code $($matchedArp.PSChildName)..."
-        winget uninstall --id $matchedArp.PSChildName --exact --disable-interactivity
+        Write-Warning "winget uninstall --manifest returned $LASTEXITCODE; retrying by verified local ARP product code $verifiedProductCode..."
+        winget uninstall --id $verifiedProductCode --exact --disable-interactivity
         if ($LASTEXITCODE -ne 0) {
             Write-Error "winget uninstall failed with exit code $LASTEXITCODE."
             exit $LASTEXITCODE
@@ -137,8 +173,14 @@ try {
 
     $postUninstallArp = Get-ArpEntries
     if ($postUninstallArp.ContainsKey($matchedArp.PSPath)) {
-        Write-Error "Local ARP registration $($matchedArp.PSChildName) is still present after winget uninstall."
+        Write-Error "Local ARP registration $verifiedProductCode is still present after winget uninstall."
         exit 1
+    }
+    foreach ($regPath in $registeredPaths) {
+        if (Test-Path -LiteralPath $regPath) {
+            Write-Error "WinGet registered portable file or shim '$regPath' still exists after uninstall."
+            exit 1
+        }
     }
     Write-Host "WinGet smoke test passed and uninstalled $packageId $version cleanly."
 } finally {

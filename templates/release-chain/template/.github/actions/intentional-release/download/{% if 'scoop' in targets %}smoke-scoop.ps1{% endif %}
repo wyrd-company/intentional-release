@@ -116,15 +116,24 @@ if ($manifest.PSObject.Properties.Name -contains "architecture" -and $manifest.a
     $rawBin = $manifest.bin
     if ($rawBin -is [System.Array]) { $binEntries += $rawBin } elseif ($rawBin) { $binEntries += @($rawBin) }
 }
+$verifiedShims = @()
 foreach ($entry in $binEntries) {
     $shimTarget = if ($entry -is [System.Array] -and $entry.Count -ge 2) { $entry[1] } else { [System.IO.Path]::GetFileNameWithoutExtension([string]$entry) }
     $shimName = [System.IO.Path]::GetFileNameWithoutExtension([string]$shimTarget)
-    $shimExe = Join-Path $scoopShims "$shimName.exe"
-    $shimCmd = Join-Path $scoopShims "$shimName.cmd"
-    $shimPs1 = Join-Path $scoopShims "$shimName.ps1"
-    if (-not ((Test-Path -LiteralPath $shimExe) -or (Test-Path -LiteralPath $shimCmd) -or (Test-Path -LiteralPath $shimPs1))) {
+    $shimCandidates = @(
+        (Join-Path $scoopShims "$shimName.exe"),
+        (Join-Path $scoopShims "$shimName.cmd"),
+        (Join-Path $scoopShims "$shimName.ps1")
+    )
+    $presentShims = @($shimCandidates | Where-Object { Test-Path -LiteralPath $_ })
+    if ($presentShims.Count -eq 0) {
         Write-Error "Expected Scoop shim for '$shimName' in $scoopShims was not created."
         exit 1
+    }
+    $verifiedShims += $presentShims
+    $shimMeta = Join-Path $scoopShims "$shimName.shim"
+    if (Test-Path -LiteralPath $shimMeta) {
+        $verifiedShims += $shimMeta
     }
 }
 
@@ -144,5 +153,11 @@ $installedAppDir = Join-Path $scoopRoot "apps\$appName"
 if (Test-Path -LiteralPath $installedAppDir) {
     Write-Error "Scoop app directory $installedAppDir still exists after uninstall."
     exit 1
+}
+foreach ($shimPath in $verifiedShims) {
+    if (Test-Path -LiteralPath $shimPath) {
+        Write-Error "Scoop shim $shimPath still exists after uninstall."
+        exit 1
+    }
 }
 Write-Host "Scoop smoke test passed and uninstalled $appName $version cleanly."

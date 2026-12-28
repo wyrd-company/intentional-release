@@ -490,6 +490,65 @@ describe("publish/chocolatey.py OData v2 classifiers and strict precedence", () 
         "skip",
       );
 
+      // Recompressed ZIP with identical entries but differing whole-archive SHA-256 must fail closed on BOTH IsApproved=true and HTTP 409!
+      const recompressedNupkg = join(
+        dir,
+        "intentional.0.8.0.recompressed.nupkg",
+      );
+      ok("python3", [
+        "-c",
+        `
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr("intentional.nuspec", b"<package/>")
+    zf.writestr("tools/a.txt", b"ok")
+`,
+        recompressedNupkg,
+      ]);
+      const recompressedBuf = readFileSync(recompressedNupkg);
+      assert.notEqual(sha256(recompressedBuf), sha256(rawNupkg));
+      routeHandler = (url) => {
+        if (url.includes("/package/")) {
+          return {
+            status: 200,
+            contentType: "application/octet-stream",
+            body: recompressedBuf,
+          };
+        }
+        return {
+          status: 200,
+          body: odataEntryXml({
+            id: "intentional",
+            version: "0.8.0",
+            isApproved: "true",
+            packageStatus: "Approved",
+            contentSrc: `${baseUrl}package/intentional/0.8.0`,
+          }),
+        };
+      };
+      const recompressedApproved = await runAsync(
+        "python3",
+        [odataPy, "check-version", "intentional", "0.8.0", nupkg],
+        { env: { CHOCOLATEY_ODATA_URL: baseUrl } },
+      );
+      assert.notEqual(recompressedApproved.status, 0);
+      assert.match(recompressedApproved.stderr, /different \.nupkg bytes/);
+
+      const recompressedConflict = await runAsync(
+        "python3",
+        [
+          odataPy,
+          "check-version",
+          "intentional",
+          "0.8.0",
+          nupkg,
+          "--on-conflict",
+        ],
+        { env: { CHOCOLATEY_ODATA_URL: baseUrl } },
+      );
+      assert.notEqual(recompressedConflict.status, 0);
+      assert.match(recompressedConflict.stderr, /different \.nupkg bytes/);
+
       // (4) IsApproved=false with Exempted or Submitted: skips ONLY when SHA-512 matches, fails on mismatch, fails closed on --on-conflict without hash.
       routeHandler = () => ({
         status: 200,

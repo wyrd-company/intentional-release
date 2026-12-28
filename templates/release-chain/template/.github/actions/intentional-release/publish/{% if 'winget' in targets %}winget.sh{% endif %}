@@ -11,32 +11,31 @@ set -euo pipefail
 staged_dir="${1:?staged WinGet manifests directory is required}"
 : "${UPSTREAM_REPO:?}" "${PACKAGE_ID:?}" "${VERSION:?}" "${RELEASE:?}" "${GITHUB_REPOSITORY:?}" "${GH_TOKEN:?}"
 
-# 1. Verify every InstallerUrl is publicly reachable (unauthenticated HTTP 200)
-#    before touching upstream or opening a pull request.
+# 1. Verify every parsed Installers[].InstallerUrl is publicly reachable
+#    (unauthenticated HTTP 200) before touching upstream or opening a PR.
 installer_file="$staged_dir/$PACKAGE_ID.installer.yaml"
 if [[ ! -f "$installer_file" ]]; then
   echo "::error::Missing staged installer manifest $installer_file."
   exit 1
 fi
 
-mapfile -t installer_urls < <(
-  python3 - "$installer_file" <<'PY'
-import re, sys
-from pathlib import Path
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+winget_py="$script_dir/../builds/winget.py"
+if [[ ! -f "$winget_py" ]]; then
+  echo "::error::Missing WinGet manifest parser $winget_py."
+  exit 1
+fi
 
-pattern = re.compile(r'^\s*(?:-\s+)?InstallerUrl:\s*["\']?([^\r\n"\']+)["\']?\s*$')
-urls = []
-for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
-    m = pattern.match(line)
-    if m:
-        urls.append(m.group(1))
-if not urls:
-    print("::error::No InstallerUrl entries found in installer manifest.", file=sys.stderr)
-    sys.exit(1)
-for u in urls:
-    print(u)
-PY
-)
+raw_installer_urls="$(python3 "$winget_py" installer-urls "$installer_file")"
+if [[ -z "$raw_installer_urls" ]]; then
+  echo "::error::No InstallerUrl entries extracted from $installer_file."
+  exit 1
+fi
+mapfile -t installer_urls <<<"$raw_installer_urls"
+if [[ "${#installer_urls[@]}" -eq 0 ]]; then
+  echo "::error::No InstallerUrl entries found in $installer_file."
+  exit 1
+fi
 
 for url in "${installer_urls[@]}"; do
   status="$(curl -sSL -o /dev/null -w '%{http_code}' --head "$url" || true)"
@@ -58,57 +57,26 @@ pkg_dir="manifests/$first_char/$seg_path"
 manifest_dir="$pkg_dir/$VERSION"
 branch="intentional-release/$PACKAGE_ID-$VERSION"
 
-# 3. Query upstream metadata and resolve publisher account's fork.
+# 3. Query upstream metadata and fetch upstream default branch FIRST before any
+#    fork creation or merge-upstream sync so already-merged or stale retries
+#    exit cleanly even if the fork cannot sync.
 upstream_meta="$(gh api "repos/$UPSTREAM_REPO")"
 default_branch="$(jq -er '.default_branch' <<<"$upstream_meta")"
 repo_name="$(jq -er '.name' <<<"$upstream_meta")"
 
-token_owner="$(gh api user --jq .login)"
-fork_repo="$token_owner/$repo_name"
-
-if ! gh api "repos/$fork_repo" >/dev/null 2>&1; then
-  echo "Fork $fork_repo does not exist; creating fork of $UPSTREAM_REPO..."
-  gh api --method POST "repos/$UPSTREAM_REPO/forks" >/dev/null
-  ready=0
-  for ((i = 1; i <= 15; i++)); do
-    if gh api "repos/$fork_repo" >/dev/null 2>&1; then
-      ready=1
-      break
-    fi
-    sleep "${WINGET_FORK_POLL_SECONDS:-2}"
-  done
-  if ((ready == 0)); then
-    echo "::error::Timed out waiting for fork $fork_repo to become available."
-    exit 1
-  fi
-fi
-
-# Sync the fork's default branch with upstream via merge-upstream (requires
-# classic PAT with public_repo + workflow scopes when upstream edits workflows).
-sync_output=""
-if ! sync_output="$(gh api --method POST "repos/$fork_repo/merge-upstream" -f branch="$default_branch" 2>&1)"; then
-  if [[ "$sync_output" != *"already up-to-date"* && "$sync_output" != *"already up to date"* && "$sync_output" != *"This branch is not behind"* ]]; then
-    echo "::error::Failed to sync fork $fork_repo ($default_branch) with $UPSTREAM_REPO via merge-upstream: $sync_output"
-    exit 1
-  fi
-fi
-echo "Fork $fork_repo synced with $UPSTREAM_REPO ($default_branch)."
-
-# 4. Prepare local Git workspace with both upstream and fork remotes.
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 git_base="${WINGET_GIT_BASE:-https://github.com}"
 upstream_url="${WINGET_UPSTREAM_GIT_URL:-$git_base/$UPSTREAM_REPO.git}"
-fork_url="${WINGET_FORK_GIT_URL:-$git_base/$fork_repo.git}"
 
 auth_header=""
-if [[ "$fork_url" == https://* || "$fork_url" == http://* ]]; then
+if [[ "$upstream_url" == https://* || "$upstream_url" == http://* ]]; then
   auth_b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
   echo "::add-mask::$auth_b64"
   auth_header="AUTHORIZATION: basic $auth_b64"
 fi
 
-git_fork() {
+git_authed() {
   if [[ -n "$auth_header" ]]; then
     GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="http.$git_base/.extraheader" \
@@ -121,8 +89,7 @@ git_fork() {
 
 git -C "$work" init --quiet
 git -C "$work" remote add upstream "$upstream_url"
-git -C "$work" remote add origin "$fork_url"
-git_fork -C "$work" fetch --quiet --depth 1 upstream "refs/heads/$default_branch:refs/remotes/upstream/$default_branch"
+git_authed -C "$work" fetch --quiet --depth 1 upstream "refs/heads/$default_branch:refs/remotes/upstream/$default_branch"
 
 # Compute expected staged file blob OIDs with --no-filters.
 mapfile -t staged_files < <(find "$staged_dir" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
@@ -154,7 +121,7 @@ tree_matches_staged() {
   [[ "$actual_count" -eq "${#staged_files[@]}" ]]
 }
 
-# 5. Check upstream default branch for exact version or strictly newer version.
+# 4. Check upstream default branch for exact version or strictly newer version.
 upstream_existing="$(git -C "$work" ls-tree -r --full-name "refs/remotes/upstream/$default_branch" -- "$manifest_dir" || true)"
 if [[ -n "$upstream_existing" ]]; then
   if tree_matches_staged "refs/remotes/upstream/$default_branch"; then
@@ -219,13 +186,52 @@ NODE
   fi
 fi
 
+# 5. Upstream still needs this version: resolve, create if absent, and sync the
+#    publisher account's fork via merge-upstream.
+token_owner="$(gh api user --jq .login)"
+fork_repo="$token_owner/$repo_name"
+
+if ! gh api "repos/$fork_repo" >/dev/null 2>&1; then
+  echo "Fork $fork_repo does not exist; creating fork of $UPSTREAM_REPO..."
+  gh api --method POST "repos/$UPSTREAM_REPO/forks" >/dev/null
+  ready=0
+  for ((i = 1; i <= 15; i++)); do
+    if gh api "repos/$fork_repo" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep "${WINGET_FORK_POLL_SECONDS:-2}"
+  done
+  if ((ready == 0)); then
+    echo "::error::Timed out waiting for fork $fork_repo to become available."
+    exit 1
+  fi
+fi
+
+sync_output=""
+if ! sync_output="$(gh api --method POST "repos/$fork_repo/merge-upstream" -f branch="$default_branch" 2>&1)"; then
+  if [[ "$sync_output" != *"already up-to-date"* && "$sync_output" != *"already up to date"* && "$sync_output" != *"This branch is not behind"* ]]; then
+    echo "::error::Failed to sync fork $fork_repo ($default_branch) with $UPSTREAM_REPO via merge-upstream: $sync_output"
+    exit 1
+  fi
+fi
+echo "Fork $fork_repo synced with $UPSTREAM_REPO ($default_branch)."
+
+fork_url="${WINGET_FORK_GIT_URL:-$git_base/$fork_repo.git}"
+if [[ -z "$auth_header" && ( "$fork_url" == https://* || "$fork_url" == http://* ) ]]; then
+  auth_b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+  echo "::add-mask::$auth_b64"
+  auth_header="AUTHORIZATION: basic $auth_b64"
+fi
+git -C "$work" remote add origin "$fork_url"
+
 # 6. Check for existing open cross-fork PR and matching head branch.
 open_pr="$(gh api "repos/$UPSTREAM_REPO/pulls?state=open&head=$token_owner:$branch&base=$default_branch" \
   --jq 'first // empty')"
-remote_tip="$(git_fork -C "$work" ls-remote origin "refs/heads/$branch" | cut -f1)"
+remote_tip="$(git_authed -C "$work" ls-remote origin "refs/heads/$branch" | cut -f1)"
 
 if [[ -n "$open_pr" && -n "$remote_tip" ]]; then
-  git_fork -C "$work" fetch --quiet --depth 1 origin "$remote_tip"
+  git_authed -C "$work" fetch --quiet --depth 1 origin "$remote_tip"
   if tree_matches_staged "$remote_tip"; then
     pr_url="$(jq -er '.html_url' <<<"$open_pr")"
     echo "Existing WinGet pull request $pr_url already holds the exact checked staged manifests."
@@ -270,7 +276,7 @@ if ! tree_matches_staged HEAD; then
   exit 1
 fi
 
-git_fork -C "$work" push --force-with-lease="refs/heads/$branch:$remote_tip" origin "HEAD:refs/heads/$branch"
+git_authed -C "$work" push --force-with-lease="refs/heads/$branch:$remote_tip" origin "HEAD:refs/heads/$branch"
 
 # 8. Open or update the cross-fork pull request on upstream.
 # shellcheck disable=SC2016

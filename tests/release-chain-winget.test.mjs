@@ -243,7 +243,27 @@ describe("builds/winget.py and download/smoke-winget.py", () => {
       relDir,
     ]);
 
-    // Loopback rewrite changes ONLY InstallerUrl while keeping InstallerSha256 identical.
+    // Loopback rewrite changes ONLY InstallerUrl (including quoted "InstallerUrl" keys) while keeping InstallerSha256 identical.
+    const arm64Bytes = Buffer.from("fake-winget-arm64-zip-bytes");
+    const arm64Hash = sha256(arm64Bytes);
+    writeFileSync(join(relDir, "intentional-windows-arm64.zip"), arm64Bytes);
+    writeFileSync(
+      join(relDir, "SHA256SUMS"),
+      `${hash}  intentional-windows-x86_64.zip\n${arm64Hash}  intentional-windows-arm64.zip\n`,
+    );
+    const arm64Url =
+      "https://github.com/wyrd-company/intentional/releases/download/0.8.0/intentional-windows-arm64.zip";
+    writeFileSync(
+      join(manifestsDir, "WyrdCompany.Intentional.installer.yaml"),
+      `PackageIdentifier: WyrdCompany.Intentional\nPackageVersion: 0.8.0\nInstallerType: zip\nNestedInstallerType: portable\nInstallers:\n  - Architecture: x64\n    InstallerUrl: ${url}\n    InstallerSha256: ${hash.toUpperCase()}\n  - Architecture: arm64\n    "InstallerUrl": "${arm64Url}"\n    InstallerSha256: ${arm64Hash.toUpperCase()}\nManifestType: installer\nManifestVersion: 1.6.0\n`,
+    );
+    const extractedUrls = ok("python3", [
+      wingetPy,
+      "installer-urls",
+      join(manifestsDir, "WyrdCompany.Intentional.installer.yaml"),
+    ]).split(/\r?\n/);
+    assert.deepEqual(extractedUrls, [url, arm64Url]);
+
     ok("python3", [
       smokePy,
       "rewrite-loopback",
@@ -264,7 +284,33 @@ describe("builds/winget.py and download/smoke-winget.py", () => {
     );
     assert.match(
       rewrittenInstaller,
+      /"InstallerUrl": "http:\/\/127\.0\.0\.1:45678\/intentional-windows-arm64\.zip"/,
+    );
+    assert.equal(rewrittenInstaller.includes("github.com"), false);
+    assert.match(
+      rewrittenInstaller,
       new RegExp(`InstallerSha256: ${hash.toUpperCase()}`),
+    );
+    assert.match(
+      rewrittenInstaller,
+      new RegExp(`InstallerSha256: ${arm64Hash.toUpperCase()}`),
+    );
+
+    // Smoke PowerShell script requires package-specific portable ARP identity and verifies registered file/shim cleanup after uninstall.
+    const smokePs1 = readFileSync(
+      join(
+        rendered.target,
+        ".github/actions/intentional-release/download/smoke-winget.ps1",
+      ),
+      "utf8",
+    );
+    assert.equal(smokePs1.includes("*DefaultSource*"), false);
+    assert.match(smokePs1, /\$\{packageId\}_\*/);
+    assert.match(smokePs1, /PortableTargetFullPath/);
+    assert.match(smokePs1, /PortableSymlinkFullPath/);
+    assert.match(
+      smokePs1,
+      /winget uninstall --id \$verifiedProductCode --exact/,
     );
 
     // Reject CRLF line endings.
@@ -427,6 +473,67 @@ NODE
 
       const state = JSON.parse(readFileSync(stateFile, "utf8"));
       assert.equal(state.mergeUpstreamCalled, 2);
+
+      // Quoted ARM64 InstallerUrl pointing at 404 must fail public probe before touching upstream/fork.
+      writeFileSync(
+        join(stagedDir, "WyrdCompany.Intentional.installer.yaml"),
+        `PackageIdentifier: WyrdCompany.Intentional\nPackageVersion: 0.8.0\nInstallerType: zip\nNestedInstallerType: portable\nInstallers:\n  - Architecture: x64\n    InstallerUrl: http://127.0.0.1:${port}/intentional-windows-x86_64.zip\n    InstallerSha256: ${hash.toUpperCase()}\n  - Architecture: arm64\n    "InstallerUrl": "http://127.0.0.1:${port}/missing-arm64.zip"\n    InstallerSha256: ${hash.toUpperCase()}\nManifestType: installer\nManifestVersion: 1.6.0\n`,
+      );
+      const badArm64 = await runAsync("bash", [wingetSh, stagedDir], {
+        env: commonEnv,
+      });
+      assert.notEqual(badArm64.status, 0);
+      assert.match(
+        badArm64.stdout + badArm64.stderr,
+        /missing-arm64\.zip returned HTTP 404/,
+      );
+
+      // Upstream-first retry order: when upstream already holds identical manifests, winget.sh exits 0 WITHOUT calling merge-upstream or fork creation even if merge-upstream would fail with HTTP 409!
+      writeValidWingetManifests(stagedDir, {
+        version: "0.8.0",
+        url: `http://127.0.0.1:${port}/intentional-windows-x86_64.zip`,
+        hash,
+      });
+      const manifestRelDir = "manifests/w/WyrdCompany/Intentional/0.8.0";
+      mkdirSync(join(seed, manifestRelDir), { recursive: true });
+      for (const file of [
+        "WyrdCompany.Intentional.yaml",
+        "WyrdCompany.Intentional.locale.en-US.yaml",
+        "WyrdCompany.Intentional.installer.yaml",
+      ]) {
+        writeFileSync(
+          join(seed, manifestRelDir, file),
+          readFileSync(join(stagedDir, file)),
+        );
+      }
+      ok("git", ["add", manifestRelDir], { cwd: seed });
+      ok("git", ["commit", "-m", "merge 0.8.0 upstream"], { cwd: seed });
+      ok("git", ["push", "--quiet", "origin", "HEAD:refs/heads/main"], {
+        cwd: seed,
+      });
+
+      // Replace gh stub so any fork or merge-upstream call fails with HTTP 409.
+      writeFileSync(
+        ghStub,
+        `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"repos/microsoft/winget-pkgs-submission-test"* && "$*" != *"forks"* && "$*" != *"pulls"* ]]; then
+  echo '{"default_branch":"main","name":"winget-pkgs-submission-test"}'
+  exit 0
+fi
+echo "HTTP 409 Conflict: fork operation must not be called when upstream already has exact/newer version ($*)" >&2
+exit 1
+`,
+      );
+      chmodSync(ghStub, 0o755);
+
+      const alreadyUpstreamOut = await okAsync("bash", [wingetSh, stagedDir], {
+        env: commonEnv,
+      });
+      assert.match(
+        alreadyUpstreamOut,
+        /already holds identical WinGet manifests/,
+      );
     } finally {
       server.close();
     }

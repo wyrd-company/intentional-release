@@ -454,7 +454,7 @@ jobs:
 {%- else %}
 {%- set t_follows = target.follows %}
 {%- endif %}
-{%- set t_self_gated = github_env_approval and not has_deploy and (kind in ['npm', 'crates-io', 'pypi', 'nuget', 'chocolatey'] or (kind == 'github-release' and github_release_direct_env) or (kind == 'homebrew' and homebrew_direct_env) or (kind == 'github-action-major-tag' and github_action_direct_env) or (kind == 'ghcr' and ghcr_direct_env) or (kind == 'devcontainer-feature' and devcontainer_feature_direct_env)) %}
+{%- set t_self_gated = github_env_approval and (kind in ['npm', 'crates-io', 'pypi', 'nuget', 'chocolatey'] or (not has_deploy and ((kind == 'github-release' and github_release_direct_env) or (kind == 'homebrew' and homebrew_direct_env) or (kind == 'github-action-major-tag' and github_action_direct_env) or (kind == 'ghcr' and ghcr_direct_env) or (kind == 'devcontainer-feature' and devcontainer_feature_direct_env)))) %}
 {%- if t_self_gated %}
 {%- set gate_info.self_gated = gate_info.self_gated + [name] %}
 {%- if t_follows | length == 0 %}

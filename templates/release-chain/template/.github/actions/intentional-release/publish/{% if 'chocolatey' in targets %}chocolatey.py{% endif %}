@@ -9,10 +9,10 @@ Keeps two classifiers strictly separate:
 2. Exact-version staged-byte verification (used by `check-version` before push
    and with `--on-conflict` on HTTP 409): strict precedence (1) HTTP 404,
    (2) terminal PackageStatus (`Rejected`/`Deleted`) checked first regardless
-   of `IsApproved`, (3) `IsApproved == true` downloads and verifies SHA-256 +
-   uncompressed ZIP entries, (4) `IsApproved == false` with nonterminal
+   of `IsApproved`, (3) `IsApproved == true` downloads and verifies exact
+   staged `.nupkg` SHA-256 bytes, (4) `IsApproved == false` with nonterminal
    PackageStatus (including `Exempted`) skips only when cryptographic
-   `PackageHash` (SHA-512) or downloaded bytes match the staged `.nupkg`.
+   `PackageHash` (SHA-512) or exact downloaded bytes match the staged `.nupkg`.
 """
 
 import base64
@@ -26,7 +26,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -314,37 +313,12 @@ def cmd_diagnose_403(registry: str, pkg_id: str, current_version: str, unit: str
 
 # --- Classifier 2: Exact-version staged-byte verification (strict precedence (1)-(4)) ---
 
-def zip_entry_digests(data: bytes) -> dict[str, str]:
-    import io
-
-    with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
-        result: dict[str, str] = {}
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            name = info.filename.replace("\\", "/")
-            if name == ".signature.p7s":
-                continue
-            result[name] = hashlib.sha256(zf.read(info.filename)).hexdigest()
-        return result
-
-
 def verify_served_bytes(pkg_id: str, version: str, staged_bytes: bytes, served_bytes: bytes) -> None:
     staged_sha256 = hashlib.sha256(staged_bytes).hexdigest()
     served_sha256 = hashlib.sha256(served_bytes).hexdigest()
-    if staged_sha256 == served_sha256:
-        return
-    try:
-        staged_entries = zip_entry_digests(staged_bytes)
-        served_entries = zip_entry_digests(served_bytes)
-    except zipfile.BadZipFile:
+    if staged_sha256 != served_sha256:
         fail(
-            f"Chocolatey served non-ZIP bytes for {pkg_id} {version} (SHA-256 {served_sha256} != staged {staged_sha256}): "
-            f"{moderation_url(pkg_id, version)}"
-        )
-    if staged_entries != served_entries:
-        fail(
-            f"Chocolatey served {pkg_id} {version} with different contents than the staged .nupkg "
+            f"Chocolatey served {pkg_id} {version} with different .nupkg bytes than the staged archive "
             f"(served SHA-256 {served_sha256} != staged {staged_sha256}): {moderation_url(pkg_id, version)}"
         )
 
@@ -382,7 +356,7 @@ def cmd_check_version(
             f"(IsApproved={entry.is_approved}). Refusing to proceed: {mod_url}"
         )
 
-    # Rule (3): IsApproved == true alone gates approved-package download and SHA-256/ZIP verification
+    # Rule (3): IsApproved == true alone gates approved-package download and exact SHA-256 byte verification
     if entry.is_approved is True:
         download_url = entry.content_src or f"{registry.rstrip('/')}/package/{urllib.parse.quote(pkg_id)}/{urllib.parse.quote(version)}"
         dl_status, served_bytes = http_get(download_url)

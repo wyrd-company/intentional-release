@@ -190,6 +190,20 @@ describe("scoop interview guards and rendering", () => {
     const publishPr = workflowOf(pr, "publish-scoop.yml");
     assert.ok("SCOOP_PUBLISH_TOKEN" in publishPr.on.workflow_call.secrets);
     assert.match(setupList(pr.result).join("\n"), /SCOOP_PUBLISH_TOKEN/);
+
+    // Verify smoke-scoop.ps1 checks removal of verified shims after scoop uninstall.
+    const smokePs1 = readFileSync(
+      join(
+        direct.target,
+        ".github/actions/intentional-release/download/smoke-scoop.ps1",
+      ),
+      "utf8",
+    );
+    assert.match(smokePs1, /\$verifiedShims/);
+    assert.match(
+      smokePs1,
+      /Scoop shim \$shimPath still exists after uninstall/,
+    );
   });
 });
 

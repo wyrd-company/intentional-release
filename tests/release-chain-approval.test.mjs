@@ -2076,6 +2076,13 @@ describe("ordered Worker deployment", () => {
           /approval-environment: "production"/,
         );
       } else assert.equal(release.approve, undefined);
+      const envBoundTargets = new Set([
+        "publish-crates-io",
+        "publish-npm",
+        "publish-pypi",
+        "publish-nuget",
+        "publish-chocolatey",
+      ]);
       for (const id of [
         ...intentionalAnswers.targets.map((t) => `publish-${t}`),
         "hook-docs",
@@ -2086,20 +2093,51 @@ describe("ordered Worker deployment", () => {
         const job = finish[id];
         assert.ok(job.needs.includes("deploy-production"), id);
         assert.match(job.if, /needs.deploy-production.result == 'success'/);
-        if (path === "github-environment") {
-          assert.ok(job.needs.includes("approve"));
+        if (path === "github-environment" && !envBoundTargets.has(id)) {
+          assert.ok(job.needs.includes("approve"), id);
           assert.match(
             job.if,
             /!fromJSON\(inputs.plan\).deploy && needs.approve.result == 'success'/,
           );
-        } else
+        } else {
+          if (path === "github-environment") {
+            assert.equal(job.needs.includes("approve"), false, id);
+          }
           assert.match(
             job.if,
             /!fromJSON\(inputs.plan\).deploy \|\| needs.deploy-production/,
           );
+        }
       }
     });
   }
+  test("multi-unit deploy-configured repo lets unsequenced OIDC publisher enter production alongside fallback approve when deploy unit is omitted", () => {
+    const rendered = renderApproval({
+      targets: ["crates-io"],
+      crates_io_from_release: false,
+      announce: false,
+      approval: true,
+      approval_path: "github-environment",
+      deploy_target: "cloudflare-worker",
+      cloudflare_worker_unit: "intentional-docs",
+      cloudflare_worker_config: "src/wrangler.json",
+      environments: "staging production",
+      cloudflare_worker_verify: "./.github/actions/verify-worker",
+    });
+    const release = workflowOf(rendered, "release.yml").jobs;
+    assert.equal(release.approve.environment, "production");
+    assert.match(release.approve.if, /&& !fromJSON\(inputs.plan\).deploy$/);
+    const publishCrates = release["publish-crates-io"];
+    assert.ok(publishCrates.needs.includes("deploy-production"));
+    assert.equal(publishCrates.needs.includes("approve"), false);
+    assert.match(
+      publishCrates.if,
+      /!fromJSON\(inputs.plan\).deploy \|\| needs.deploy-production.result == 'success'/,
+    );
+    const publishWorkflow = workflowOf(rendered, "publish-crates-io.yml").jobs;
+    assert.equal(publishWorkflow.publish.environment, "production");
+    actionlint(rendered.target);
+  });
   test("the service receives both archives for a deploy-only release and refuses a missing staged output", async () => {
     const rendered = renderApproval({
       targets: [],

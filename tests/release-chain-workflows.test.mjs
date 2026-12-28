@@ -1906,7 +1906,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/{% if 'scoop' in targets %}scoop.py{% endif %}":
     "ee16f99273ffca07a900103d85e340484b36135fb5f34b29eb47e6516664a4cb",
   "template/.github/actions/intentional-release/builds/{% if 'winget' in targets %}winget.py{% endif %}":
-    "5d67eac87ef0eea7c87bbe4ecd67e823d5811bceb8954fd569cde543c6c4a1c4",
+    "b97720abb3011d7f3b15b1c77246a8d3cda672f705ea99de22811e6fc4ef1356",
   "template/.github/actions/intentional-release/builds/{% if is_github_pages_deploy %}github-pages.sh{% endif %}":
     "f261d7e6bfa90cee4ee5bc54ed051b2dde0f3140d4e48399f161ecfbfea87af4",
   "template/.github/actions/intentional-release/builds/{% if npm_handoff %}npm-directory.sh{% endif %}":
@@ -1940,11 +1940,11 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'pypi' in targets %}smoke-pypi.py{% endif %}":
     "ab96dbaff531099fdc6b2e14fbebb1943fe896106a2d2d6cc6eb46914611598c",
   "template/.github/actions/intentional-release/download/{% if 'scoop' in targets %}smoke-scoop.ps1{% endif %}":
-    "6427bf5d8cfa5d1a9e755769bca4cf648639edc859b49ae47bac17cfa572d62b",
+    "2a6d10f8936164e897425bca0dff0412884c7657a6167955d979a479b7aef481",
   "template/.github/actions/intentional-release/download/{% if 'winget' in targets %}smoke-winget.ps1{% endif %}":
-    "4cee891a8b799fa1d2494102f0db02d44be1e69ae4fec58297269e93bdde3d72",
+    "93cf7a70e90e40ea5b8b1ad8247f8546abfedcb679f3f4c2c009495bc932e601",
   "template/.github/actions/intentional-release/download/{% if 'winget' in targets %}smoke-winget.py{% endif %}":
-    "010b05778c8872847924e7a70f33779027f703cfa124e10d5b930b975e6e09fb",
+    "bdc97b55124d098db13f51ba181462ea0d4a5ad2269eecec68765cc2defd5be2",
   "template/.github/actions/intentional-release/install/action.yml":
     "51d1c7dd13caf1c385d344f14148835ba7107190e7fe2e4d3ad04cfcbf0c5ec2",
   "template/.github/actions/intentional-release/install/check-pin.sh":
@@ -1980,7 +1980,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if 'chocolatey' in targets %}chocolatey.ps1{% endif %}":
     "8400da791d0f93f5294d1aabc732ca3bcbeef1edf5659282ce6ea337c55a4eba",
   "template/.github/actions/intentional-release/publish/{% if 'chocolatey' in targets %}chocolatey.py{% endif %}":
-    "8eca1e80ee9a2e91a4c34e2346a3b851055569520c0620e1675d2317a70959e3",
+    "b584a0351f7d58eadfe1e0ee40fa4257f594be64b3f04f074853df90ed0a1587",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":
@@ -2002,7 +2002,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if 'scoop' in targets and scoop_pull_request %}scoop-pull-request.sh{% endif %}":
     "2845b9ba6beb008ce3e1ef61cb99525e6c097d0df65ced726d0fb1738f301e42",
   "template/.github/actions/intentional-release/publish/{% if 'winget' in targets %}winget.sh{% endif %}":
-    "43bca2e3fe049d766a023f51772941083d05a17acf427f354d5410baaa30bbd8",
+    "2406a67bb7e0262ae44ea6c2d95aea332b78e8385616d4f180b9a20259b911bc",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
     "45b3ed58d0b67dfe8a325b043a4dc6b42fddb8071d71c48b3b9803236722fd03",
   "template/.github/actions/intentional-release/release-targets.jq":
@@ -2072,7 +2072,7 @@ const reviewedTemplate = {
   "template/.github/workflows/build.yml":
     "d31a63e8089ebbd7d1a4c3bbc02648406c5283572a7e318e4e6cd9ce88d356b7",
   "template/.github/workflows/release.yml":
-    "e31ad9a4d9c3d4942e5497fce75b9236df240c51f76850f89b44cdb74b847821",
+    "96ce48e858ce0e59f85f68ec0c0cc383f30fa56973987a7e16a9ba62d648df29",
   "template/.github/workflows/version.yml":
     "3a2558b632d90cc0f5b21d2de3f9fa38e6084dae203492f06d67ad30db69adb2",
   "template/.github/workflows/{% if 'chocolatey' in targets %}publish-chocolatey.yml{% endif %}":
