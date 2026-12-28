@@ -149,6 +149,7 @@
 {%- if is_cloudflare_deploy %}{% set builds.jobs = builds.jobs + ["build-worker"] %}{% endif %}
 {%- if is_github_pages_deploy %}{% set builds.jobs = builds.jobs + ["build-github-pages"] %}{% endif %}
 {%- if 'github-release' in targets %}{% set builds.jobs = builds.jobs + ["build"] %}{% endif %}
+{%- if 'chocolatey' in targets %}{% set builds.jobs = builds.jobs + ["collect-archives", "build-chocolatey"] %}{% endif %}
 {%- if npm_handoff %}{% set builds.jobs = builds.jobs + ["build-npm"] %}{% endif %}
 {%- if 'pypi' in targets and pypi_build_recipe %}{% set builds.jobs = builds.jobs + ["build-pypi"] %}{% endif %}
 {%- if 'ghcr' in targets %}{% set builds.jobs = builds.jobs + ["build-image"] %}{% endif %}
@@ -203,7 +204,10 @@ jobs:
 {%- if is_github_pages_deploy %}{% raw %}
       pages-tag: ${{ steps.pages.outputs.tag }}{% endraw %}
 {%- endif %}
-{%- if npm_handoff or ('pypi' in targets and pypi_build_recipe) or 'ghcr' in targets or 'devcontainer-feature' in targets %}{% raw %}
+{%- if 'chocolatey' in targets %}{% raw %}
+      staging-tag: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+{%- endif %}
+{%- if npm_handoff or ('pypi' in targets and pypi_build_recipe) or 'ghcr' in targets or 'devcontainer-feature' in targets or 'chocolatey' in targets %}{% raw %}
       versions: ${{ steps.describe.outputs.versions }}{% endraw %}
 {%- endif %}
     steps:
@@ -344,6 +348,85 @@ jobs:
           # prepare job downloads them again when failed jobs are re-run.
           overwrite: true
           retention-days: 30
+{%- if 'chocolatey' in targets %}
+
+  collect-archives:
+    name: Collect GitHub Release archives
+    needs: [describe, build]
+    if: contains(fromJSON(needs.describe.outputs.targets), 'github-release')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - name: Create the archive collection folder
+        run: |
+          mkdir -p "$RUNNER_TEMP/collected"
+          echo "STAGED=$RUNNER_TEMP/collected" >>"$GITHUB_ENV"
+{{- collect_archives("needs.describe.outputs.targets") }}
+      - name: Upload the collected GitHub Release archives
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: collected-github-release
+          path: ${{ runner.temp }}/collected/github-release/{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  build-chocolatey:
+    name: Build Chocolatey packages
+    needs: [describe, collect-archives]
+    if: >-{% raw %}
+      !cancelled() && needs.describe.result == 'success' &&
+      needs.collect-archives.result == 'success' &&
+      contains(fromJSON(needs.describe.outputs.targets), 'chocolatey'){% endraw %}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+      - name: Download the collected GitHub Release archives
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: collected-github-release
+          path: ${{ runner.temp }}/collected-github-release{% endraw %}
+      - name: Verify collected archives against SHA256SUMS
+        shell: bash
+        run: python .github/actions/intentional-release/builds/chocolatey.py verify-archives "$RUNNER_TEMP/collected-github-release"
+      - name: Create the Chocolatey build output directory
+        shell: bash
+        run: mkdir -p -- "$RUNNER_TEMP/chocolatey-build"
+      - name: Pack the Chocolatey packages
+        uses: {{ chocolatey_build_recipe | tojson }}
+        with:{% raw %}
+          release: ${{ needs.describe.outputs.staging-tag }}{% endraw %}
+          version: {% raw %}${{ fromJSON(needs.describe.outputs.versions)[{% endraw %}{{ github_release_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          files-directory: ${{ runner.temp }}/collected-github-release
+          output-directory: ${{ runner.temp }}/chocolatey-build{% endraw %}
+      - name: Validate the embedded-binary Chocolatey packages
+        shell: bash
+        env:
+          PACKAGES: {{ chocolatey_package_names | tojson | tojson }}
+          VERSION: {% raw %}${{ fromJSON(needs.describe.outputs.versions)[{% endraw %}{{ github_release_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          STAGING_TAG: ${{ needs.describe.outputs.staging-tag }}{% endraw %}
+        run: >-
+          python .github/actions/intentional-release/builds/chocolatey.py validate
+          "$RUNNER_TEMP/chocolatey-build" "$VERSION" "$PACKAGES" "$STAGING_TAG"
+          "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RUNNER_TEMP/collected-github-release"
+          ".github/actions/intentional-release/windows-imports/index.mjs"
+      - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: chocolatey-build
+          path: ${{ runner.temp }}/chocolatey-build/{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+{%- endif %}
 {%- endif %}
 {%- if npm_handoff %}
 
@@ -580,7 +663,20 @@ jobs:
           mkdir -p "$RUNNER_TEMP/prepared-release/files"
           echo "STAGED=$RUNNER_TEMP/prepared-release/files" >>"$GITHUB_ENV"
           cp -- "$NOTES" "$RUNNER_TEMP/prepared-release/release-notes.md"
-{%- if 'github-release' in targets %}
+{%- if 'chocolatey' in targets %}
+      - name: Download the collected GitHub Release archives
+        if: contains(fromJSON(env.TARGETS), 'github-release')
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: collected-github-release
+          path: {% raw %}${{ env.STAGED }}{% endraw %}/github-release
+      - name: Download the validated Chocolatey packages
+        if: contains(fromJSON(env.TARGETS), 'chocolatey')
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: chocolatey-build
+          path: {% raw %}${{ env.STAGED }}{% endraw %}/chocolatey
+{%- elif 'github-release' in targets %}
 {{- collect_archives("env.TARGETS") }}
 {%- endif %}
 {%- if npm_handoff %}
@@ -618,6 +714,52 @@ jobs:
 {%- if homebrew_installs_npm %}{% raw %}
           npm-directory: ${{ runner.temp }}/npm-directory{% endraw %}
 {%- endif %}
+{%- endif %}
+{%- if 'scoop' in targets %}
+      - name: Create the Scoop staging folder
+        if: contains(fromJSON(env.TARGETS), 'scoop')
+        run: mkdir -p -- "$STAGED/scoop"
+      - name: Write the Scoop manifest
+        if: contains(fromJSON(env.TARGETS), 'scoop')
+        uses: {{ scoop_manifest_recipe | tojson }}
+        with:{% raw %}
+          release: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+          version: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ github_release_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          files-directory: ${{ env.STAGED }}/github-release
+          output: ${{ env.STAGED }}/scoop/{% endraw %}{{ scoop_manifest | split("/") | last }}
+      - name: Validate the Scoop manifest against SHA256SUMS
+        if: contains(fromJSON(env.TARGETS), 'scoop')
+        env:
+          VERSION: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ github_release_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          STAGING_TAG: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+        run: >-
+          python3 .github/actions/intentional-release/builds/scoop.py validate
+          "$STAGED/scoop/{{ scoop_manifest | split("/") | last }}" "$VERSION" "$STAGING_TAG"
+          "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$STAGED/github-release"
+{%- endif %}
+{%- if 'winget' in targets %}
+      - name: Create the WinGet staging folder
+        if: contains(fromJSON(env.TARGETS), 'winget')
+        run: mkdir -p -- "$STAGED/winget"
+      - name: Write the WinGet manifests
+        if: contains(fromJSON(env.TARGETS), 'winget')
+        uses: {{ winget_manifest_recipe | tojson }}
+        with:{% raw %}
+          release: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+          version: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ github_release_unit | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+          package-identifier: {{ winget_package_identifier | tojson }}{% raw %}
+          files-directory: ${{ env.STAGED }}/github-release
+          output-directory: ${{ env.STAGED }}/winget{% endraw %}
+      - name: Validate the WinGet manifests against SHA256SUMS
+        if: contains(fromJSON(env.TARGETS), 'winget')
+        env:
+          VERSION: {% raw %}${{ fromJSON(steps.describe.outputs.versions)[{% endraw %}{{ github_release_unit | tojson | replace('"', "'") }}{% raw %}] }}
+          STAGING_TAG: ${{ steps.describe.outputs.staging-tag }}{% endraw %}
+          PACKAGE_ID: {{ winget_package_identifier | tojson }}
+        run: >-
+          python3 .github/actions/intentional-release/builds/winget.py validate
+          "$STAGED/winget" "$PACKAGE_ID" "$VERSION" "$STAGING_TAG"
+          "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$STAGED/github-release"
 {%- endif %}
 {%- if 'crates-io' in targets %}
       - id: rust-toolchain

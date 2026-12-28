@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""Chocolatey Community Repository OData v2 helpers.
+
+Keeps two classifiers strictly separate:
+1. Released-versus-actively-pending classifier (used ONLY by `smoke-precheck`
+   and `diagnose-403`): counts `IsApproved == true` (nonterminal) OR
+   `PackageStatus == "Exempted"` as released, and `IsApproved == false` with
+   `PackageStatus` in `{"Submitted", "Waiting", "Pending"}` as actively pending.
+2. Exact-version staged-byte verification (used by `check-version` before push
+   and with `--on-conflict` on HTTP 409): strict precedence (1) HTTP 404,
+   (2) terminal PackageStatus (`Rejected`/`Deleted`) checked first regardless
+   of `IsApproved`, (3) `IsApproved == true` downloads and verifies SHA-256 +
+   uncompressed ZIP entries, (4) `IsApproved == false` with nonterminal
+   PackageStatus (including `Exempted`) skips only when cryptographic
+   `PackageHash` (SHA-512) or downloaded bytes match the staged `.nupkg`.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+DEFAULT_REGISTRY = "https://community.chocolatey.org/api/v2/"
+TERMINAL_STATUSES = {"Rejected", "Deleted"}
+ACTIVE_PENDING_STATUSES = {"Submitted", "Waiting", "Pending"}
+SEMVER_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
+
+
+def fail(message: str) -> "NoReturn":
+    print(f"::error::{message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def append_summary(text: str) -> None:
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(text + "\n\n")
+
+
+def moderation_url(pkg_id: str, version: str | None = None) -> str:
+    if version:
+        return f"https://community.chocolatey.org/packages/{pkg_id}/{version}"
+    return f"https://community.chocolatey.org/packages/{pkg_id}"
+
+
+@dataclass
+class ODataEntry:
+    pkg_id: str
+    version: str
+    is_approved: bool | None
+    package_status: str
+    package_submitted_status: str
+    package_hash: str
+    package_hash_algorithm: str
+    content_src: str
+
+
+def http_get(url: str) -> tuple[int, bytes]:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/atom+xml, application/xml, text/xml, */*",
+            "Cache-Control": "no-cache, no-store",
+            "Pragma": "no-cache",
+            "User-Agent": "intentional-release-chocolatey/1",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+    except Exception as exc:
+        fail(f"Failed to query Chocolatey OData endpoint {url}: {exc}")
+
+
+def parse_odata_entries(xml_bytes: bytes) -> list[ODataEntry]:
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as exc:
+        fail(f"Malformed OData XML from Chocolatey repository: {exc}")
+
+    def local_name(tag: str) -> str:
+        return tag.split("}", 1)[-1] if "}" in tag else tag
+
+    raw_entries = []
+    if local_name(root.tag) == "entry":
+        raw_entries = [root]
+    else:
+        raw_entries = [child for child in root if local_name(child.tag) == "entry"]
+
+    entries: list[ODataEntry] = []
+    for entry in raw_entries:
+        content_src = ""
+        props: dict[str, str] = {}
+        for child in entry:
+            name = local_name(child.tag)
+            if name == "content":
+                content_src = child.attrib.get("src", "").strip()
+            elif name == "properties":
+                for prop in child:
+                    props[local_name(prop.tag)] = (prop.text or "").strip()
+        is_approved_raw = props.get("IsApproved", "").lower()
+        is_approved: bool | None
+        if is_approved_raw == "true":
+            is_approved = True
+        elif is_approved_raw == "false":
+            is_approved = False
+        else:
+            is_approved = None
+        entries.append(
+            ODataEntry(
+                pkg_id=props.get("Id", ""),
+                version=props.get("Version", ""),
+                is_approved=is_approved,
+                package_status=props.get("PackageStatus", ""),
+                package_submitted_status=props.get("PackageSubmittedStatus", ""),
+                package_hash=props.get("PackageHash", ""),
+                package_hash_algorithm=props.get("PackageHashAlgorithm", ""),
+                content_src=content_src,
+            )
+        )
+    return entries
+
+
+def query_find_by_id(registry: str, pkg_id: str) -> list[ODataEntry]:
+    quoted = urllib.parse.quote(pkg_id, safe="")
+    url = f"{registry.rstrip('/')}/FindPackagesById()?id='{quoted}'"
+    status, body = http_get(url)
+    if status == 404:
+        return []
+    if status != 200:
+        fail(f"Chocolatey OData FindPackagesById for {pkg_id} returned HTTP {status}.")
+    return parse_odata_entries(body)
+
+
+def query_exact_version(registry: str, pkg_id: str, version: str) -> tuple[int, ODataEntry | None]:
+    q_id = urllib.parse.quote(pkg_id, safe="")
+    q_ver = urllib.parse.quote(version, safe="")
+    url = f"{registry.rstrip('/')}/Packages(Id='{q_id}',Version='{q_ver}')"
+    status, body = http_get(url)
+    if status == 404:
+        return 404, None
+    if status != 200:
+        return status, None
+    entries = parse_odata_entries(body)
+    if len(entries) != 1:
+        fail(f"Chocolatey OData exact-version lookup for {pkg_id} {version} returned {len(entries)} entries.")
+    return 200, entries[0]
+
+
+# --- Classifier 1: Released vs actively pending (smoke-precheck & diagnose-403) ---
+
+def is_released_entry(entry: ODataEntry) -> bool:
+    if entry.package_status in TERMINAL_STATUSES:
+        return False
+    return entry.is_approved is True or entry.package_status == "Exempted"
+
+
+def is_actively_pending_entry(entry: ODataEntry) -> bool:
+    return entry.is_approved is False and entry.package_status in ACTIVE_PENDING_STATUSES
+
+
+def parse_semver(raw: str) -> tuple[int, int, int, str | None] | None:
+    m = SEMVER_RE.match(raw)
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4))
+
+
+def recent_prior_stable_versions(unit: str, current_version: str, limit: int = 5) -> list[str]:
+    model_path = Path(".intentional/release-model.json")
+    if not model_path.is_file():
+        return []
+    try:
+        model = json.loads(model_path.read_text(encoding="utf-8"))
+        tags_spec = model["release_units"][unit]["tags"]
+        if isinstance(tags_spec, list):
+            tmpl = next(t["template"] for t in tags_spec if t.get("role") == "primary")
+        else:
+            tmpl = tags_spec["primary"]["template"]
+    except Exception:
+        return []
+
+    expanded = tmpl.replace("{id}", unit)
+    marker = "{version}"
+    if expanded.count(marker) != 1:
+        return []
+    prefix, suffix = expanded.split(marker, 1)
+
+    result = subprocess.run(
+        ["git", "tag", "--list"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+
+    cur_parsed = parse_semver(current_version)
+    candidates: list[tuple[tuple[int, int, int], str]] = []
+    seen: set[str] = set()
+    for tag in result.stdout.splitlines():
+        if not tag.startswith(prefix) or not tag.endswith(suffix):
+            continue
+        ver_str = tag[len(prefix) : len(tag) - len(suffix) if suffix else len(tag)]
+        parsed = parse_semver(ver_str)
+        if not parsed or parsed[3] is not None:
+            continue
+        core = (parsed[0], parsed[1], parsed[2])
+        if cur_parsed and core == (cur_parsed[0], cur_parsed[1], cur_parsed[2]):
+            continue
+        if ver_str in seen:
+            continue
+        seen.add(ver_str)
+        candidates.append((core, ver_str))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [ver for _, ver in candidates[:limit]]
+
+
+def inspect_moderation_state(
+    registry: str, pkg_id: str, current_version: str, unit: str
+) -> tuple[list[ODataEntry], list[ODataEntry]]:
+    """Returns (released_entries, actively_pending_entries)."""
+    listed = query_find_by_id(registry, pkg_id)
+    released = [e for e in listed if is_released_entry(e)]
+    pending = [e for e in listed if is_actively_pending_entry(e)]
+    if released or pending:
+        return released, pending
+
+    for prior_ver in recent_prior_stable_versions(unit, current_version, limit=5):
+        status, entry = query_exact_version(registry, pkg_id, prior_ver)
+        if status == 200 and entry is not None:
+            if is_released_entry(entry):
+                released.append(entry)
+            elif is_actively_pending_entry(entry):
+                pending.append(entry)
+    return released, pending
+
+
+def cmd_smoke_precheck(registry: str, pkg_id: str, current_version: str, unit: str) -> None:
+    released, pending = inspect_moderation_state(registry, pkg_id, current_version, unit)
+    if released:
+        print(
+            f"Chocolatey pre-check: {pkg_id} already has {len(released)} released version(s) (latest listed: {released[-1].version}); proceeding."
+        )
+        return
+    if pending:
+        first = pending[0]
+        fail(
+            f"Chocolatey package {pkg_id} has zero released versions and an actively pending submission "
+            f"({first.version}, PackageStatus={first.package_status}). Chocolatey refuses a second version "
+            f"with HTTP 403 until the initial submission clears moderation: {moderation_url(pkg_id, first.version)}"
+        )
+    notice = (
+        f"Chocolatey OData visibility notice for {pkg_id}: neither FindPackagesById nor exact-version probes "
+        f"of recent prior stable tags confirmed a released or actively pending version. This check is "
+        f"inconclusive (not proof that no pending first submission exists); an unapproved first submission "
+        f"outside the probed tags can still trigger HTTP 403 at publish time."
+    )
+    print(f"::notice::{notice}")
+    append_summary(notice)
+
+
+def cmd_diagnose_403(registry: str, pkg_id: str, current_version: str, unit: str) -> None:
+    released, pending = inspect_moderation_state(registry, pkg_id, current_version, unit)
+    pkg_url = moderation_url(pkg_id)
+    if not released and pending:
+        first = pending[0]
+        fail(
+            f"Confirmed first-package Chocolatey moderation lock for {pkg_id}: HTTP 403 Unauthorized while "
+            f"zero released versions exist and prior version {first.version} is actively in moderation "
+            f"(PackageStatus={first.package_status}, {moderation_url(pkg_id, first.version)}). Wait for "
+            f"moderation approval (or resubmit a moderator-requested fix out-of-band) and click Re-run failed "
+            f"jobs, or abandon with abandon.yml (note: github-release is already public)."
+        )
+    if released:
+        pending_note = (
+            f" Actively pending versions observed: {', '.join(e.version for e in pending)}."
+            if pending
+            else ""
+        )
+        fail(
+            f"Ambiguous HTTP 403 Unauthorized pushing {pkg_id} {current_version} (at least one released "
+            f"version already exists). Possible causes: invalid or revoked CHOCOLATEY_API_KEY, package-ID "
+            f"ownership mismatch, or Chocolatey's limit on too many concurrent pending versions in moderation."
+            f"{pending_note} Inspect {pkg_url} while signed in, resolve the cause, and click Re-run failed "
+            f"jobs (or abandon with abandon.yml; note: github-release is already public)."
+        )
+    fail(
+        f"Ambiguous HTTP 403 Unauthorized pushing {pkg_id} {current_version} (OData listed neither a released "
+        f"nor an actively pending version). Possible causes include a hidden pending first submission omitted "
+        f"by FindPackagesById, an invalid or revoked CHOCOLATEY_API_KEY, package-ID ownership mismatch, or "
+        f"too many concurrent pending versions in moderation. Inspect {pkg_url} while signed in, resolve the "
+        f"cause, and click Re-run failed jobs (or abandon with abandon.yml; note: github-release is already public)."
+    )
+
+
+# --- Classifier 2: Exact-version staged-byte verification (strict precedence (1)-(4)) ---
+
+def zip_entry_digests(data: bytes) -> dict[str, str]:
+    import io
+
+    with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+        result: dict[str, str] = {}
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename.replace("\\", "/")
+            if name == ".signature.p7s":
+                continue
+            result[name] = hashlib.sha256(zf.read(info.filename)).hexdigest()
+        return result
+
+
+def verify_served_bytes(pkg_id: str, version: str, staged_bytes: bytes, served_bytes: bytes) -> None:
+    staged_sha256 = hashlib.sha256(staged_bytes).hexdigest()
+    served_sha256 = hashlib.sha256(served_bytes).hexdigest()
+    if staged_sha256 == served_sha256:
+        return
+    try:
+        staged_entries = zip_entry_digests(staged_bytes)
+        served_entries = zip_entry_digests(served_bytes)
+    except zipfile.BadZipFile:
+        fail(
+            f"Chocolatey served non-ZIP bytes for {pkg_id} {version} (SHA-256 {served_sha256} != staged {staged_sha256}): "
+            f"{moderation_url(pkg_id, version)}"
+        )
+    if staged_entries != served_entries:
+        fail(
+            f"Chocolatey served {pkg_id} {version} with different contents than the staged .nupkg "
+            f"(served SHA-256 {served_sha256} != staged {staged_sha256}): {moderation_url(pkg_id, version)}"
+        )
+
+
+def cmd_check_version(
+    registry: str, pkg_id: str, version: str, staged_path: Path, on_conflict: bool
+) -> None:
+    if not staged_path.is_file():
+        fail(f"Staged Chocolatey package not found at {staged_path}.")
+    staged_bytes = staged_path.read_bytes()
+    staged_sha512_b64 = base64.b64encode(hashlib.sha512(staged_bytes).digest()).decode("ascii")
+    mod_url = moderation_url(pkg_id, version)
+
+    status, entry = query_exact_version(registry, pkg_id, version)
+
+    # Rule (1): HTTP 404
+    if status == 404:
+        if on_conflict:
+            fail(
+                f"choco push returned HTTP 409 Conflict for {pkg_id} {version}, but OData returned HTTP 404 "
+                f"(no cryptographic hash or byte proof matching staged .nupkg). Failing closed: {mod_url}"
+            )
+        print("push")
+        return
+
+    if status != 200 or entry is None:
+        fail(
+            f"Chocolatey OData exact-version check for {pkg_id} {version} returned unexpected HTTP {status}: {mod_url}"
+        )
+
+    # Rule (2): Terminal PackageStatus checked FIRST regardless of IsApproved
+    if entry.package_status in TERMINAL_STATUSES:
+        fail(
+            f"Chocolatey package {pkg_id} {version} has terminal PackageStatus={entry.package_status} "
+            f"(IsApproved={entry.is_approved}). Refusing to proceed: {mod_url}"
+        )
+
+    # Rule (3): IsApproved == true alone gates approved-package download and SHA-256/ZIP verification
+    if entry.is_approved is True:
+        download_url = entry.content_src or f"{registry.rstrip('/')}/package/{urllib.parse.quote(pkg_id)}/{urllib.parse.quote(version)}"
+        dl_status, served_bytes = http_get(download_url)
+        if dl_status != 200:
+            fail(
+                f"Approved Chocolatey package {pkg_id} {version} could not be downloaded from {download_url} "
+                f"(HTTP {dl_status}): {mod_url}"
+            )
+        verify_served_bytes(pkg_id, version, staged_bytes, served_bytes)
+        print("skip")
+        return
+
+    # Rule (4): IsApproved == false with any nonterminal PackageStatus
+    # (Submitted, Waiting, Pending, Exempted, Unknown): skip ONLY with cryptographic
+    # PackageHash (SHA-512) or downloaded byte proof matching the staged .nupkg.
+    has_proof = False
+    if entry.package_hash and entry.package_hash_algorithm.upper() == "SHA512":
+        if entry.package_hash != staged_sha512_b64:
+            fail(
+                f"Chocolatey package {pkg_id} {version} (PackageStatus={entry.package_status}, IsApproved=false) "
+                f"has PackageHash {entry.package_hash}, which differs from staged SHA-512 {staged_sha512_b64}: {mod_url}"
+            )
+        has_proof = True
+
+    if entry.content_src:
+        dl_status, served_bytes = http_get(entry.content_src)
+        if dl_status == 200 and served_bytes:
+            verify_served_bytes(pkg_id, version, staged_bytes, served_bytes)
+            has_proof = True
+
+    if has_proof:
+        print("skip")
+        return
+
+    if on_conflict:
+        fail(
+            f"choco push returned HTTP 409 Conflict for {pkg_id} {version} "
+            f"(PackageStatus={entry.package_status or 'Unknown'}, IsApproved=false) with neither verifiable "
+            f"SHA-512 PackageHash nor downloadable bytes matching the staged .nupkg. Failing closed until "
+            f"moderation clears or the release is abandoned with abandon.yml: {mod_url}"
+        )
+
+    print("push")
+
+
+def main(argv: list[str]) -> None:
+    registry = os.environ.get("CHOCOLATEY_ODATA_URL", DEFAULT_REGISTRY)
+    args = argv[1:]
+    if not args:
+        fail("Usage: chocolatey.py <smoke-precheck|check-version|diagnose-403> ...")
+    cmd = args[0]
+    if cmd == "smoke-precheck" and len(args) == 4:
+        cmd_smoke_precheck(registry, args[1], args[2], args[3])
+    elif cmd == "diagnose-403" and len(args) == 4:
+        cmd_diagnose_403(registry, args[1], args[2], args[3])
+    elif cmd == "check-version" and len(args) in (4, 5):
+        on_conflict = len(args) == 5 and args[4] == "--on-conflict"
+        if len(args) == 5 and not on_conflict:
+            fail(f"Unknown flag {args[4]} for check-version.")
+        cmd_check_version(registry, args[1], args[2], Path(args[3]), on_conflict)
+    else:
+        fail(f"Invalid arguments for chocolatey.py {cmd}.")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

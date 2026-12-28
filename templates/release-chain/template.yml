@@ -19,6 +19,7 @@ static:
   # A script only some targets render, whose file name holds the condition.
   - ".github/actions/*/*/*.sh[{]% endif %[}]"
   - ".github/actions/*/*/*.py[{]% endif %[}]"
+  - ".github/actions/*/*/*.ps1[{]% endif %[}]"
   - .github/actions/*/cut/action.yml
   - .github/actions/intentional-release/describe/action.yml
   - .github/actions/intentional-release/stage/action.yml
@@ -50,6 +51,9 @@ data:
   # The default Python and .NET SDK versions for PyPI and NuGet targets.
   python_version: "3.13"
   dotnet_version: "10.0"
+  # The Scoop commit SHA bootstrapped during Windows Scoop smoke tests.
+  scoop:
+    commit: "fdd8f6a77e42e9650a53b0a6f033b92f263e6dc5"
   # Build smoke runners that identify a native x86-64 Linux archive.
   linux_x64_smoke_runners: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, ubuntu-slim, linux-x64, linux-x86_64]
   # The actions the workflows use, pinned to a commit.
@@ -92,6 +96,9 @@ data:
     - publish-pypi.yml
     - publish-nuget.yml
     - publish-homebrew.yml
+    - publish-scoop.yml
+    - publish-winget.yml
+    - publish-chocolatey.yml
     - publish-github-action-major-tag.yml
     - publish-ghcr.yml
     - publish-devcontainer-feature.yml
@@ -116,11 +123,11 @@ interview:
     type: multiselect
     prompt: Where do people get what this repository releases?
     description: >-
-      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, pypi for Python packages on PyPI (or TestPyPI), nuget for .NET packages on NuGet.org, homebrew for a formula in a Homebrew tap, github-action-major-tag for a floating major version tag of the Action at this repository's root, ghcr for a container image on GitHub Container Registry (ghcr.io), devcontainer-feature for a Dev Container Feature on ghcr.io, and linux-packages for packages on APT and RPM repositories and the AUR. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets. Every completed release has a published GitHub Release with its notes.
+      Choose each publish target: github-release for files attached to a GitHub Release, crates-io for crates on crates.io, npm for packages on npmjs.com, pypi for Python packages on PyPI (or TestPyPI), nuget for .NET packages on NuGet.org, homebrew for a formula in a Homebrew tap, scoop for a manifest in a Scoop bucket, winget for multi-file YAML manifests in microsoft/winget-pkgs, chocolatey for embedded-binary packages on the Chocolatey Community Repository, github-action-major-tag for a floating major version tag of the Action at this repository's root, ghcr for a container image on GitHub Container Registry (ghcr.io), devcontainer-feature for a Dev Container Feature on ghcr.io, and linux-packages for packages on APT and RPM repositories and the AUR. Each target is smoke tested before it is published. Choose none when this repository only tags releases, deploys through release hooks, or announces without publishing to these targets. Every completed release has a published GitHub Release with its notes.
     # In chain order. A target can follow only targets before it: the GitHub
     # Release, which follows nothing, and for the GHCR targets npm too, so no
     # target follows itself.
-    options: [github-release, crates-io, npm, pypi, nuget, homebrew, github-action-major-tag, ghcr, devcontainer-feature, linux-packages]
+    options: [github-release, crates-io, npm, pypi, nuget, homebrew, scoop, winget, chocolatey, github-action-major-tag, ghcr, devcontainer-feature, linux-packages]
     default: []
 
   - id: keep_staged_files
@@ -164,6 +171,12 @@ interview:
           github_release_smoke_runners | map('lower') | select('in', linux_x64_smoke_runners) | list | length > 0
       - id: github_release_smoke_systems
         computed: github_release_smoke_runners | map('lower') | map('split', '-') | map('first') | list
+      - id: github_release_build_systems
+        computed: github_release_builds | map('split', ' ') | map(attribute=1) | map('lower') | map('split', '-') | map('first') | list
+      - id: github_release_has_windows_smoke
+        computed: "'windows' in github_release_smoke_systems"
+      - id: github_release_has_windows_build
+        computed: "'windows' in github_release_build_systems or 'windows' in github_release_smoke_systems"
       - id: github_release_recipe
         type: text
         prompt: Which action builds the GitHub Release's files for one build?
@@ -660,6 +673,150 @@ interview:
         computed: >-
           {"name": "homebrew", "kind": "homebrew", "release_unit": homebrew_unit, "follows": homebrew_npm_targets if homebrew_installs_npm else (["github-release"] if homebrew_from_release and 'github-release' in targets else []), "consumer_path": {"repository": homebrew_tap, "path": homebrew_formula}}
 
+  - group: scoop_publishing
+    when: "'scoop' in targets"
+    nodes:
+      - flow: stop
+        label: Scoop needs the GitHub Release target. Start the interview again and choose github-release as well.
+        when: "'github-release' not in targets"
+      - flow: stop
+        label: Scoop needs a Windows archive from the GitHub Release. Configure a Windows smoke runner for a build that supplies it.
+        when: not github_release_has_windows_smoke
+      - id: scoop_bucket
+        type: text
+        prompt: Which GitHub repository is the Scoop bucket?
+        description: >-
+          As owner/name, such as wyrd-company/scoop-tools. publish-scoop.yml updates the manifest there.
+        required: true
+        validate:
+          regex: '^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$'
+      - id: scoop_pull_request
+        type: confirm
+        prompt: Does the Scoop bucket take changes only through pull requests?
+        description: >-
+          Answer Yes when the bucket's rules refuse a direct push to its default branch, such as a required status check or review. publish-scoop.yml then pushes the manifest to a branch of its own, opens a pull request and asks GitHub to merge it once the bucket's requirements are met, when the bucket allows auto-merge. The release does not wait for the merge. Answer No to push the manifest straight to the bucket's default branch.
+        default: false
+      - id: scoop_manifest
+        type: text
+        prompt: Where is the Scoop manifest in the bucket?
+        default: "bucket/{{ github_release_unit }}.json"
+        required: true
+        validate:
+          regex: '^(?:[A-Za-z0-9_][A-Za-z0-9._+@-]*/)*[A-Za-z0-9_][A-Za-z0-9._+@-]*\.json$'
+          max: 256
+      - id: scoop_manifest_recipe
+        type: text
+        prompt: Which action writes the Scoop manifest?
+        description: >-
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository[/folder]@ref. build.yml runs it in a checkout of the tagged commit with release (the staging GitHub Release tag), version (the bare SemVer version), files-directory (the collected GitHub Release files and SHA256SUMS), and output (the JSON file path to write).
+        default: ./.github/actions/scoop-manifest
+        required: true
+        validate:
+          regex: *action-reference
+      - id: scoop_smoke_command
+        type: text
+        prompt: Which command tests the Scoop package after installation on Windows?
+        description: >-
+          Runs in PowerShell with Scoop's shims on PATH and VERSION set, for example intentional --version.
+        default: "{{ github_release_unit }} --version"
+        required: true
+        validate:
+          regex: '^\S[^\r\n]*$'
+          max: 256
+      - id: scoop_target
+        computed: >-
+          {"name": "scoop", "kind": "scoop", "release_unit": github_release_unit, "follows": ["github-release"], "consumer_path": {"repository": scoop_bucket, "path": scoop_manifest}}
+
+  - group: winget
+    when: "'winget' in targets"
+    nodes:
+      - flow: stop
+        label: WinGet needs the GitHub Release target. Start the interview again and choose github-release as well.
+        when: "'github-release' not in targets"
+      - flow: stop
+        label: WinGet needs a Windows archive from the GitHub Release. Configure a Windows smoke runner for a build that supplies it.
+        when: not github_release_has_windows_smoke
+      - id: winget_repository
+        type: text
+        prompt: Which GitHub repository receives the WinGet manifests?
+        description: >-
+          As owner/name, defaulting to microsoft/winget-pkgs. Use microsoft/winget-pkgs-submission-test or a test repository for rehearsal and pilots.
+        default: microsoft/winget-pkgs
+        required: true
+        validate:
+          regex: '^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$'
+      - id: winget_package_identifier
+        type: text
+        prompt: What is the WinGet PackageIdentifier?
+        description: >-
+          Two to eight dot-separated segments, such as WyrdCompany.Intentional.
+        required: true
+        validate:
+          regex: '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?:\.[A-Za-z0-9][A-Za-z0-9_-]{0,31}){1,7}$'
+          max: 128
+      - id: winget_manifest_recipe
+        type: text
+        prompt: Which action writes the WinGet multi-file YAML manifests?
+        description: >-
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository[/folder]@ref. build.yml runs it with release (the staging GitHub Release tag), version (the bare SemVer version), package-identifier, files-directory, and output-directory (an empty directory into which the action writes the LF-only multi-file YAML manifests).
+        default: ./.github/actions/winget-manifest
+        required: true
+        validate:
+          regex: *action-reference
+      - id: winget_smoke_command
+        type: text
+        prompt: Which command tests the WinGet package after installation on Windows?
+        description: >-
+          Runs in PowerShell after refreshing PATH with VERSION set, for example intentional --version.
+        default: "{{ github_release_unit }} --version"
+        required: true
+        validate:
+          regex: '^\S[^\r\n]*$'
+          max: 256
+      - id: winget_target
+        computed: >-
+          {"name": "winget", "kind": "winget", "release_unit": github_release_unit, "follows": ["github-release"], "consumer_path": {"repository": winget_repository, "package_identifier": winget_package_identifier}}
+
+  - group: chocolatey
+    when: "'chocolatey' in targets"
+    nodes:
+      - flow: stop
+        label: Chocolatey needs the GitHub Release target. Start the interview again and choose github-release as well.
+        when: "'github-release' not in targets"
+      - flow: stop
+        label: Chocolatey needs a Windows build from the GitHub Release. Configure at least one Windows build in github_release_builds.
+        when: not github_release_has_windows_build
+      - id: chocolatey_packages
+        type: text
+        prompt: Name a Chocolatey package ID and the command that tests it on Windows (empty to finish)
+        description: >-
+          One line per package, for example intentional intentional --version. Package IDs must be unique case-insensitively. The command runs in PowerShell with PACKAGE and VERSION set.
+        required: true
+        loop:
+          min: 1
+        validate:
+          regex: '^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)* +\S[^\r\n]*$'
+      - id: chocolatey_package_names
+        computed: chocolatey_packages | map('split', ' ') | map('first') | list
+      - flow: stop
+        label: A Chocolatey package ID exceeds 100 characters. Start the interview again and use package IDs of at most 100 characters.
+        when: chocolatey_package_names | map('length') | select('gt', 100) | list | length > 0
+      - flow: stop
+        label: A Chocolatey package ID is named more than once (case-insensitively). Start the interview again and name each package ID once.
+        when: chocolatey_package_names | map('lower') | unique | list | length != chocolatey_package_names | length
+      - id: chocolatey_build_recipe
+        type: text
+        prompt: Which action packs the embedded-binary Chocolatey packages?
+        description: >-
+          A composite action in this repository, as ./ or ./ and its folder, or one in another repository, as owner/repository[/folder]@ref. build.yml runs it on windows-latest with release, version, files-directory (the verified collected GitHub Release directory), and output-directory.
+        default: ./.github/actions/chocolatey-package
+        required: true
+        validate:
+          regex: *action-reference
+      - id: chocolatey_target
+        computed: >-
+          {"name": "chocolatey", "kind": "chocolatey", "release_unit": github_release_unit, "follows": ["github-release"], "consumer_path": {"registry": "https://community.chocolatey.org/api/v2/", "packages": chocolatey_package_names}}
+
   - group: github_action
     when: "'github-action-major-tag' in targets"
     nodes:
@@ -978,10 +1135,10 @@ interview:
   # The plan's publish targets, in chain order.
   - id: plan_target_settings
     computed: >-
-      {"github-release": github_release_target, "crates-io": crates_io_target, "pypi": pypi_target, "nuget": nuget_target, "homebrew": homebrew_target, "github-action-major-tag": github_action_target, "ghcr": ghcr_target, "devcontainer-feature": devcontainer_feature_target, "linux-packages": linux_packages_target}
+      {"github-release": github_release_target, "crates-io": crates_io_target, "pypi": pypi_target, "nuget": nuget_target, "homebrew": homebrew_target, "scoop": scoop_target, "winget": winget_target, "chocolatey": chocolatey_target, "github-action-major-tag": github_action_target, "ghcr": ghcr_target, "devcontainer-feature": devcontainer_feature_target, "linux-packages": linux_packages_target}
   - id: plan_targets
     computed: >-
-      (['github-release', 'crates-io'] | select('in', targets) | list) + (npm_target_names if 'npm' in targets else []) + (['pypi', 'nuget', 'homebrew', 'github-action-major-tag', 'ghcr', 'devcontainer-feature', 'linux-packages'] | select('in', targets) | list)
+      (['github-release', 'crates-io'] | select('in', targets) | list) + (npm_target_names if 'npm' in targets else []) + (['pypi', 'nuget', 'homebrew', 'scoop', 'winget', 'chocolatey', 'github-action-major-tag', 'ghcr', 'devcontainer-feature', 'linux-packages'] | select('in', targets) | list)
 
   # Whether build.yml packs the npm packages before the builds of the targets
   # that follow npm, and hands those builds the tarballs.
@@ -1175,11 +1332,11 @@ interview:
       regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
   - flow: stop
-    label: The release chain allows at most 36 release hooks with a deploy target. The deploy workflow uses one of GitHub's 50 reusable workflow slots.
-    when: has_deploy and hooks | length > 36
+    label: The release chain allows at most 33 release hooks with a deploy target. The deploy workflow uses one of GitHub's 50 reusable workflow slots.
+    when: has_deploy and hooks | length > 33
   - flow: stop
-    label: The release chain allows at most 37 release hooks without a deploy target. Build, smoke, ten publishers and announcement reserve thirteen of GitHub's 50 reusable workflow slots.
-    when: hooks | length > 37
+    label: The release chain allows at most 34 release hooks without a deploy target. Build, smoke, thirteen publishers and announcement reserve sixteen of GitHub's 50 reusable workflow slots.
+    when: hooks | length > 34
   - id: hook_names
     computed: hooks | map('split', ' ') | map('first') | list
   - id: hook_workflows
@@ -1301,6 +1458,21 @@ interview:
       max: 255
   - id: effective_approval_environment
     computed: "production_environment if has_deploy else (approval_environment | default('production', true))"
+  - id: github_env_approval
+    computed: "approval and approval_path == 'github-environment'"
+  - id: github_release_direct_env
+    computed: "github_env_approval and not has_deploy and 'github-release' in targets"
+  - id: homebrew_direct_env
+    computed: "github_env_approval and not has_deploy and 'homebrew' in targets and not (homebrew_installs_npm | default(false)) and not ('github-release' in targets and (homebrew_from_release | default(false)))"
+  - id: github_action_direct_env
+    computed: "github_env_approval and not has_deploy and 'github-action-major-tag' in targets and not (github_action_from_release | default(false))"
+  - id: ghcr_direct_env
+    computed: "github_env_approval and not has_deploy and 'ghcr' in targets and not ('github-release' in targets and (ghcr_from_release | default(false))) and not ('npm' in targets and (ghcr_from_npm | default(false)))"
+  - id: devcontainer_feature_direct_env
+    computed: "github_env_approval and not has_deploy and 'devcontainer-feature' in targets and not ('github-release' in targets and (devcontainer_feature_from_release | default(false))) and not ('npm' in targets and (devcontainer_feature_from_npm | default(false)))"
+  - id: pre_download_targets
+    computed: >-
+      ((npm_target_names if 'npm' in targets else []) + (['pypi'] if 'pypi' in targets else []) + (['nuget'] if 'nuget' in targets else []) + (['homebrew'] if homebrew_direct_env else []) + (['ghcr'] if ghcr_direct_env else []) + (['devcontainer-feature'] if devcontainer_feature_direct_env else [])) if github_env_approval else []
   - flow: stop
     label: crates.io trusted publishing refuses environment names containing ', ", `, ,, ; or \. Start the interview again and choose an environment name without those characters.
     when: >-
@@ -1385,7 +1557,7 @@ messages:
     - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
     {%- endif %}
     {%- if approval and approval_path == 'github-environment' %}
-    - Before merging or enabling release workflows, create the GitHub environment {{ effective_approval_environment }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ effective_approval_environment }} is missing or lacks required reviewers.{% if 'npm' in targets or 'crates-io' in targets or 'pypi' in targets or 'nuget' in targets %} The registry publishing jobs also enter {{ effective_approval_environment }} so the registries can enforce the environment claim on the OIDC token; because GitHub enforces required reviewers per job, reviewers also approve those waiting publish jobs after the initial approval.{% endif %}
+    - Before merging or enabling release workflows, create the GitHub environment {{ effective_approval_environment }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ effective_approval_environment }} is missing or lacks required reviewers.{% if 'npm' in targets or 'crates-io' in targets or 'pypi' in targets or 'nuget' in targets or 'chocolatey' in targets %} First-wave publish jobs enter {{ effective_approval_environment }} simultaneously after pre-approval staging so one review approves them together; any environment-bound registry or Chocolatey target sequenced after another publish target or a deployment enters {{ effective_approval_environment }} once its prerequisite finishes and requires its own review.{% endif %}
     {%- endif %}
     {%- if approval and approval_path == 'service' %}
     - Install the Intentional Release GitHub App on this repository (its owner account ID must be in the approval service's configured allowlist). The App holds Actions write, Checks write and Metadata read, and dispatches promote.yml or abandon.yml from the Intentional Release check run on each tagged commit.
@@ -1452,6 +1624,22 @@ messages:
     {%- else %}
     - Let publish-homebrew.yml push to {{ homebrew_tap }}: the step needs an SSH key with write access to that repository, saved as the Actions secret FORMULAE_PUBLISH_KEY. It can be an organization secret shared by every product that publishes to the tap.
     {%- endif %}
+    {%- endif %}
+    {%- if 'scoop' in targets %}
+    - Add the action {{ scoop_manifest_recipe }}, which writes the Scoop JSON manifest: given release, version, files-directory, and output, it writes a valid UTF-8 JSON manifest whose version equals version and whose download URLs and SHA-256 hashes match the collected GitHub Release archives in files-directory (SHA256SUMS).
+    {%- if scoop_pull_request %}
+    - Let publish-scoop.yml open pull requests on {{ scoop_bucket }}: save a bucket-scoped token with write access to contents and pull requests as the Actions secret SCOOP_PUBLISH_TOKEN. Turn on Allow auto-merge on {{ scoop_bucket }} if you want pull requests to merge automatically, and allow the token's owner to create and force-push branches under intentional-release/. Keep '*.json -text' in the bucket's .gitattributes if its rules normalize line endings.
+    {%- else %}
+    - Let publish-scoop.yml push to {{ scoop_bucket }}: save an SSH key with write access to that repository as the Actions secret SCOOP_PUBLISH_KEY. Keep '*.json -text' in the bucket's .gitattributes if its rules normalize line endings.
+    {%- endif %}
+    {%- endif %}
+    {%- if 'winget' in targets %}
+    - Add the action {{ winget_manifest_recipe }}, which writes the LF-only multi-file WinGet YAML manifests for {{ winget_package_identifier }} into output-directory given release, version, package-identifier, files-directory, and output-directory.
+    - Provision a dedicated GitHub publisher account that owns only the fork of {{ winget_repository }} (with zero write access to source repositories) and save a classic Personal Access Token with public_repo and workflow scopes as the Actions secret WINGET_PUBLISH_TOKEN. Rehearse first against microsoft/winget-pkgs-submission-test (including a stale-fork merge-upstream sync), and have the operator managing the publisher account complete Microsoft's one-time Contributor License Agreement (CLA) on the publisher account's first pull request to microsoft/winget-pkgs.
+    {%- endif %}
+    {%- if 'chocolatey' in targets %}
+    - Add the action {{ chocolatey_build_recipe }}, which packs embedded-binary .nupkg packages on windows-latest for {{ chocolatey_package_names | join(', ') }} given release, version, files-directory, and output-directory. Embed binaries from files-directory under tools/ alongside tools/LICENSE.txt and tools/VERIFICATION.txt citing the official GitHub Release download URL and matching SHA-256 digests, and do not use runtime remote-download helpers (Install-ChocolateyZipPackage, Install-ChocolateyPackage, Get-ChocolateyWebFile).
+    - Create a Chocolatey Community Repository account and save its push API key as the Actions secret CHOCOLATEY_API_KEY{% if approval and approval_path == 'github-environment' %} on the {{ effective_approval_environment }} environment (or repository/organization){% endif %}. Expect a brand-new package's first version to pass human moderation before pushing a second version (HTTP 403 Unauthorized while actively pending); if a moderator requests packaging changes on a pending version, commit the fix to the default branch, repack a corrected same-version .nupkg from that version's published GitHub Release binaries verified against its published SHA256SUMS with builds/chocolatey.py, windows-imports, and local install/uninstall, and push it manually until released.
     {%- endif %}
     {%- if 'ghcr' in targets %}
     - Let build.yml and publish-ghcr.yml push to ghcr.io/{{ ghcr_image }} with GITHUB_TOKEN (packages: write). If the package already exists in GitHub Packages, confirm this repository has Write access under the package's Actions access settings.

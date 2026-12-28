@@ -18,6 +18,12 @@ on:
         description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
         required: true
         type: string
+{%- if github_env_approval %}
+      version:
+        description: The release unit version for the NuGet target, verified before the approval gate.
+        required: true
+        type: string
+{%- endif %}
 
 permissions: {}
 
@@ -26,6 +32,7 @@ defaults:
     shell: bash
 
 jobs:
+{%- if not github_env_approval %}
   # GitHub lists drafts only to a token with push access. This job reads
   # the staged .nupkg and .snupkg files, checks them against the build's
   # digests, and only those verified bytes cross into the publisher.
@@ -76,11 +83,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30{% endraw %}
+{%- endif %}
 
   publish:
     name: Publish NuGet
+{%- if not github_env_approval %}
     needs: download
-{%- if approval and approval_path == 'github-environment' %}
+{%- else %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
     runs-on: ubuntu-latest
@@ -133,8 +142,8 @@ jobs:
           path: ${{ runner.temp }}/nuget-files{% endraw %}
       - id: check
         name: Pre-check NuGet.org V3 flat container
-        env:{% raw %}
-          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+        env:
+          VERSION: {% raw %}${{ {% endraw %}{{ 'inputs.version' if github_env_approval else 'needs.download.outputs.version' }}{% raw %} }}{% endraw %}
         run: bash .github/actions/intentional-release/publish/nuget.sh check "$RUNNER_TEMP/nuget-files" "$RUNNER_TEMP/nuget-to-push"
       - name: Verify NUGET_USER is configured
         if: steps.check.outputs.has-pushes == 'true'
@@ -154,15 +163,15 @@ jobs:
       - name: Push the staged NuGet packages
         if: steps.check.outputs.has-pushes == 'true'
         env:{% raw %}
-          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
-          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}{% endraw %}
+          VERSION: {% raw %}${{ {% endraw %}{{ 'inputs.version' if github_env_approval else 'needs.download.outputs.version' }}{% raw %} }}{% endraw %}
           SNUPKG_WAIT_SECONDS: 300
           SNUPKG_POLL_SECONDS: 15
         run: bash .github/actions/intentional-release/publish/nuget.sh publish "$RUNNER_TEMP/nuget-files" "$RUNNER_TEMP/nuget-to-push"
 
   served:
     name: Wait for NuGet.org to serve the packages
-    needs: [download, publish]
+    needs: {{ 'publish' if github_env_approval else '[download, publish]' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -209,8 +218,8 @@ jobs:
           name: staged-nuget-files
           path: ${{ runner.temp }}/nuget-files{% endraw %}
       - name: Check that NuGet.org serves every staged package
-        env:{% raw %}
-          VERSION: ${{ needs.download.outputs.version }}
+        env:
+          VERSION: {% raw %}${{ {% endraw %}{{ 'inputs.version' if github_env_approval else 'needs.download.outputs.version' }}{% raw %} }}
           STAGED: ${{ inputs.staged }}{% endraw %}
           # Every ten seconds, within fifteen minutes for all packages.
           WAIT_SECONDS: 900

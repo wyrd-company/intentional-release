@@ -1,0 +1,104 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+# The release's run calls this to push staged embedded-binary .nupkg packages
+# to the Chocolatey Community Repository once the GitHub Release is public.
+name: Publish Chocolatey packages
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: The release's version tag, at which the release's run runs.
+        required: true
+        type: string
+      staged:
+        description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
+        required: true
+        type: string
+    secrets:
+      CHOCOLATEY_API_KEY:
+        description: Push API key for the Chocolatey Community Repository (https://push.chocolatey.org/).
+        required: false
+
+permissions: {}
+
+jobs:
+  # chocolatey always follows github-release, so the GitHub Release is already
+  # public and download needs only contents: read.
+  download:
+    name: Download the staged Chocolatey packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:{% raw %}
+      version: ${{ steps.files.outputs.version }}{% endraw %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:{% raw %}
+          release: ${{ inputs.release }}{% endraw %}
+      - id: files
+        name: Download the Chocolatey packages
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          TARGETS: ${{ steps.describe.outputs.targets }}
+          VERSIONS: ${{ steps.describe.outputs.versions }}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: |
+          plan=.github/intentional/plan.json
+          jq -e 'index("chocolatey") != null' <<<"$TARGETS" >/dev/null
+          settings="$(jq -ec '.targets.chocolatey | select(.kind == "chocolatey")' "$plan")"
+          unit="$(jq -er '.release_unit' <<<"$settings")"
+          version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
+          packages="$(jq -ec '.consumer_path.packages' <<<"$settings")"
+          mapfile -t files < <(jq -er '.targets.chocolatey.files[].name' <<<"$STAGED")
+          python3 .github/actions/intentional-release/builds/chocolatey.py verify-filenames "$version" "$packages" "${files[@]}"
+          bash .github/actions/intentional-release/publish/download.sh "$TAG" "$RUNNER_TEMP/chocolatey-packages" "${files[@]}"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - name: Check the packages against the build's
+        env:{% raw %}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: bash .github/actions/intentional-release/staged/check-files.sh "$RUNNER_TEMP/chocolatey-packages"
+      - name: Save the staged Chocolatey packages
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: staged-chocolatey-packages
+          path: ${{ runner.temp }}/chocolatey-packages/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30{% endraw %}
+
+  publish:
+    name: Publish Chocolatey packages
+    needs: download
+{%- if approval and approval_path == 'github-environment' %}
+    environment: {{ effective_approval_environment | tojson }}
+{%- endif %}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: |
+            .github/actions/intentional-release
+            .github/intentional
+            .intentional/release-model.json
+      - name: Download the staged Chocolatey packages
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: staged-chocolatey-packages
+          path: ${{ runner.temp }}/chocolatey-packages{% endraw %}
+      - name: Push staged packages to Chocolatey Community Repository
+        shell: pwsh
+        env:{% raw %}
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+          CHOCOLATEY_STAGED_DIR: ${{ runner.temp }}/chocolatey-packages
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+        run: "& .github/actions/intentional-release/publish/chocolatey.ps1"

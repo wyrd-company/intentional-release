@@ -32,7 +32,7 @@ import {
 const approvalSchema = JSON.parse(
   readFileSync(
     new URL(
-      "../docs/specifications/release-approval.schema.v3.json",
+      "../docs/specifications/release-approval.schema.v4.json",
       import.meta.url,
     ),
     "utf8",
@@ -132,7 +132,7 @@ describe("github-environment approval path rendering", () => {
     hooks,
   });
 
-  test("wires pre-flight environment checks in version.yml and release.yml and inserts inline approve before production", () => {
+  test("wires pre-flight environment checks in version.yml and release.yml and applies #262 Option A direct first-wave gating", () => {
     assert.equal(
       filesIn(rendered.target).includes(".github/workflows/promote.yml"),
       false,
@@ -169,17 +169,59 @@ describe("github-environment approval path rendering", () => {
     const smokes = intentionalAnswers.targets.map(
       (target) => `smoke-${target}`,
     );
+    // Pre-approval download-publish runs before the approval gate for npm.
+    const downloadPublish = release.jobs["download-publish"];
+    assert.ok(downloadPublish);
+    assert.deepEqual(downloadPublish.needs, ["claim", "build", ...smokes]);
+    assert.deepEqual(downloadPublish.permissions, { contents: "write" });
+    assert.equal(downloadPublish.environment, undefined);
+
+    // Fallback approve runs only when no first-wave target is carried or a
+    // hook's prerequisite is absent (multi-unit release with docs hook).
     const approve = release.jobs.approve;
     assert.ok(approve);
-    assert.deepEqual(approve.needs, ["claim", "build", ...smokes]);
-    assert.equal(approve.if.replace(/\s+/g, " "), afterGuard);
+    assert.deepEqual(approve.needs, [
+      "claim",
+      "build",
+      ...smokes,
+      "download-publish",
+    ]);
+    assert.match(
+      approve.if.replace(/\s+/g, " "),
+      new RegExp(`^${afterGuard.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+    );
     assert.equal(approve.environment, "production");
     assert.equal(approve["runs-on"], "ubuntu-latest");
     assert.deepEqual(approve.permissions, {});
     assert.equal(approve.uses, undefined);
 
+    // Self-gated publishers (github-release, crates-io, npm) do NOT depend on
+    // approve so first-wave jobs enter waiting simultaneously for 1-click approval.
     for (const id of [
-      ...intentionalAnswers.targets.map((target) => `publish-${target}`),
+      "publish-github-release",
+      "publish-crates-io",
+      "publish-npm",
+    ]) {
+      assert.equal(
+        release.jobs[id].needs.includes("approve"),
+        false,
+        `${id} gates directly on environment instead of waiting on approve`,
+      );
+      assert.ok(
+        release.jobs[id].needs.includes("download-publish"),
+        `${id} waits for download-publish`,
+      );
+    }
+    // publish-npm drops contents: write on github-environment (download moved to download-publish).
+    assert.deepEqual(release.jobs["publish-npm"].permissions, {
+      contents: "read",
+      "id-token": "write",
+    });
+
+    // Non-self-gated second-wave targets, hooks, notes, announce, and end keep approve in needs.
+    for (const id of [
+      "publish-homebrew",
+      "publish-github-action-major-tag",
       "hook-docs",
       "publish-notes",
       "announce",
@@ -191,6 +233,18 @@ describe("github-environment approval path rendering", () => {
       );
     }
 
+    // First-wave github-release publish job carries environment directly;
+    // second-wave homebrew does not.
+    assert.equal(
+      workflowOf(rendered, "publish-github-release.yml").jobs.publish
+        .environment,
+      "production",
+    );
+    assert.equal(
+      workflowOf(rendered, "publish-homebrew.yml").jobs.publish.environment,
+      undefined,
+    );
+
     const abandon = workflowOf(rendered, "abandon.yml");
     assert.deepEqual(abandon.jobs.abandon.permissions, {
       contents: "write",
@@ -199,7 +253,43 @@ describe("github-environment approval path rendering", () => {
     assert.equal(abandon.jobs.abandon.steps.length, 2);
   });
 
-  test("binds publish-npm.yml and publish-crates-io.yml OIDC jobs to the approval environment and documents it in setup", () => {
+  test("omits standalone approve job completely on single-unit first-wave publish-only repo (#262 Option A)", () => {
+    const singleUnitModel = structuredClone(intentionalModel);
+    delete singleUnitModel.release_units["intentional-docs"];
+    const singleRun = applied({
+      release_model: singleUnitModel,
+      targets: ["npm"],
+      npm_unit: "intentional",
+      npm_packages: ["@wyrd-company/intentional"],
+      announce: false,
+      approval: true,
+      approval_path: "github-environment",
+      approval_environment: "production",
+    });
+    const release = workflowOf(singleRun, "release.yml");
+    assert.equal(release.jobs.approve, undefined);
+    assert.ok(release.jobs["download-publish"]);
+    assert.deepEqual(release.jobs["download-publish"].permissions, {
+      contents: "write",
+    });
+    assert.deepEqual(release.jobs["publish-npm"].permissions, {
+      contents: "read",
+      "id-token": "write",
+    });
+    assert.deepEqual(release.jobs["publish-npm"].needs, [
+      "claim",
+      "build",
+      "smoke-npm",
+      "download-publish",
+    ]);
+    const publishNpm = workflowOf(singleRun, "publish-npm.yml");
+    assert.equal(publishNpm.jobs.download, undefined);
+    assert.equal(publishNpm.jobs.publish.environment, "production");
+    assert.equal(publishNpm.jobs.publish.needs, undefined);
+    assert.equal(publishNpm.jobs.served.needs, "publish");
+  });
+
+  test("binds publish-npm.yml and publish-crates-io.yml OIDC jobs to the approval environment and moves download pre-gate (#262 Option A)", () => {
     const checkRegistryEnvironments = (overrides, expectedEnv) => {
       const run = renderApproval({
         targets: ["github-release", "npm", "crates-io"],
@@ -212,7 +302,21 @@ describe("github-environment approval path rendering", () => {
       const npm = workflowOf(run, "publish-npm.yml");
       const crates = workflowOf(run, "publish-crates-io.yml");
       assert.equal(npm.jobs.publish.environment, expectedEnv);
-      assert.equal(npm.jobs.download.environment, undefined);
+      if (expectedEnv) {
+        assert.equal(npm.jobs.download, undefined);
+        assert.equal(npm.jobs.publish.needs, undefined);
+        assert.equal(npm.jobs.served.needs, "publish");
+        const rel = workflowOf(run, "release.yml");
+        assert.ok(rel.jobs["download-publish"]);
+        assert.equal(rel.jobs["download-publish"].environment, undefined);
+        assert.deepEqual(rel.jobs["publish-npm"].permissions, {
+          contents: "read",
+          "id-token": "write",
+        });
+      } else {
+        assert.ok(npm.jobs.download);
+        assert.equal(npm.jobs.download.environment, undefined);
+      }
       assert.equal(npm.jobs.served.environment, undefined);
       assert.equal(crates.jobs.publish.environment, expectedEnv);
       assert.equal(crates.jobs.served.environment, undefined);
@@ -232,7 +336,7 @@ describe("github-environment approval path rendering", () => {
         assert.match(
           envLine,
           new RegExp(
-            `The registry publishing jobs also enter ${expectedEnv} .* reviewers also approve those waiting publish jobs after the initial approval\\.`,
+            `First-wave publish jobs enter ${expectedEnv} simultaneously after pre-approval staging so one review approves them together`,
           ),
         );
         assert.match(
@@ -1693,7 +1797,10 @@ describe("partial multi-unit release skipping smoke jobs", () => {
       "build",
       "smoke-github-release",
     ]);
-    assert.equal(envRelease.jobs.approve.if.replace(/\s+/g, " "), afterGuard);
+    assert.equal(
+      envRelease.jobs.approve.if.replace(/\s+/g, " "),
+      `${afterGuard} && (!(fromJSON(inputs.plan).targets['github-release']) || fromJSON(inputs.plan).hooks['docs'])`,
+    );
     assert.deepEqual(envRelease.jobs["hook-docs"].needs, [
       "claim",
       "build",

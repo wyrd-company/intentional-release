@@ -26,6 +26,9 @@ defaults:
 jobs:
   publish:
     name: Publish GitHub Action major tag
+{%- if github_action_direct_env %}
+    environment: {{ effective_approval_environment | tojson }}
+{%- endif %}
     runs-on: ubuntu-latest
     permissions:
       contents: write

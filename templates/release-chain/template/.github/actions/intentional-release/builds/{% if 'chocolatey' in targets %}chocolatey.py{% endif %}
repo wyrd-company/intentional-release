@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Validates embedded-binary Chocolatey .nupkg packages and archive integrity."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+CHECKSUM_LINE_RE = re.compile(r"^([a-f0-9]{64}) [ *]([^\s\x00-\x1f\x7f]+)$")
+EMBEDDED_EXTENSIONS = (".exe", ".msi", ".zip", ".7z")
+REMOTE_DOWNLOAD_HELPERS = re.compile(
+    r"\b(?:Install-ChocolateyZipPackage|Install-ChocolateyPackage|Get-ChocolateyWebFile)\b",
+    re.IGNORECASE,
+)
+
+
+def fail(message: str) -> "NoReturn":
+    print(f"::error::{message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def parse_sha256sums(release_dir: Path) -> dict[str, str]:
+    sums_path = release_dir / "SHA256SUMS"
+    if not sums_path.is_file() or sums_path.is_symlink():
+        fail(f"Missing SHA256SUMS in {release_dir}.")
+    checksums: dict[str, str] = {}
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        if not line:
+            continue
+        match = CHECKSUM_LINE_RE.match(line)
+        if not match:
+            fail(f"Invalid line in {sums_path}: {line!r}")
+        digest, name = match.group(1), match.group(2)
+        if name in checksums:
+            fail(f"Duplicate asset {name} in {sums_path}.")
+        checksums[name] = digest
+    if not checksums:
+        fail(f"{sums_path} lists no staged release archives.")
+    return checksums
+
+
+def verify_archives(release_dir: Path) -> dict[str, str]:
+    checksums = parse_sha256sums(release_dir)
+    for name, expected in checksums.items():
+        asset = release_dir / name
+        if not asset.is_file() or asset.is_symlink():
+            fail(f"Staged release file {name} listed in SHA256SUMS is missing from {release_dir}.")
+        actual = sha256_file(asset)
+        if actual != expected:
+            fail(
+                f"Staged release file {name} has SHA-256 {actual}, not {expected} recorded in SHA256SUMS."
+            )
+    return checksums
+
+
+def collect_allowed_digests(release_dir: Path, checksums: dict[str, str]) -> set[str]:
+    allowed = set(checksums.values())
+    for name in checksums:
+        asset = release_dir / name
+        lower = name.lower()
+        if lower.endswith(".zip"):
+            try:
+                with zipfile.ZipFile(asset, "r") as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        allowed.add(sha256_bytes(zf.read(info.filename)))
+            except zipfile.BadZipFile as exc:
+                fail(f"Could not inspect staged zip archive {name}: {exc}")
+        elif lower.endswith(".tar.gz") or lower.endswith(".tgz"):
+            try:
+                with tarfile.open(asset, "r:gz") as tf:
+                    for member in tf.getmembers():
+                        if not member.isfile():
+                            continue
+                        extracted = tf.extractfile(member)
+                        if extracted is not None:
+                            allowed.add(sha256_bytes(extracted.read()))
+            except tarfile.TarError as exc:
+                fail(f"Could not inspect staged tar archive {name}: {exc}")
+    return allowed
+
+
+def strip_ps1_comments(text: str) -> str:
+    # Remove block comments <# ... #> and single-line # comments conservatively.
+    without_blocks = re.sub(r"<#.*?#>", "", text, flags=re.DOTALL)
+    lines = []
+    for line in without_blocks.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def verify_filenames(version: str, packages_json: str, filenames: list[str]) -> None:
+    packages = json.loads(packages_json)
+    expected = {f"{pkg}.{version}.nupkg" for pkg in packages}
+    seen: set[str] = set()
+    for name in filenames:
+        if name in seen:
+            fail(f"Duplicate Chocolatey package filename: {name}.")
+        seen.add(name)
+        if name not in expected:
+            fail(
+                f"Unexpected staged Chocolatey file {name}; expected one of: {', '.join(sorted(expected))}."
+            )
+    missing = sorted(expected - seen)
+    if missing:
+        fail(f"Missing staged Chocolatey package(s): {', '.join(missing)}.")
+
+
+def validate_packages(
+    output_dir: Path,
+    version: str,
+    packages_json: str,
+    staging_tag: str,
+    server_url: str,
+    repository: str,
+    release_dir: Path,
+    windows_imports_script: Path,
+) -> None:
+    if not output_dir.is_dir():
+        fail(f"Chocolatey output directory {output_dir} does not exist.")
+    packages = json.loads(packages_json)
+    if not isinstance(packages, list) or not packages:
+        fail("Chocolatey package list must be non-empty.")
+
+    checksums = verify_archives(release_dir)
+    allowed_digests = collect_allowed_digests(release_dir, checksums)
+
+    entries = sorted(output_dir.iterdir(), key=lambda p: p.name)
+    actual_names: list[str] = []
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_file():
+            fail(f"Chocolatey output directory contains non-regular entry {entry.name}.")
+        if not entry.name.endswith(".nupkg"):
+            fail(f"Unexpected non-.nupkg file in Chocolatey output directory: {entry.name}.")
+        actual_names.append(entry.name)
+
+    verify_filenames(version, packages_json, actual_names)
+
+    download_prefix = f"{server_url.rstrip('/')}/{repository}/releases/download/{staging_tag}/"
+    tag_url = f"{server_url.rstrip('/')}/{repository}/releases/tag/{staging_tag}"
+
+    with tempfile.TemporaryDirectory(prefix="choco-imports-") as exe_temp:
+        exe_dir = Path(exe_temp)
+        exe_count = 0
+
+        for pkg in packages:
+            nupkg_path = output_dir / f"{pkg}.{version}.nupkg"
+            try:
+                zf = zipfile.ZipFile(nupkg_path, "r")
+            except zipfile.BadZipFile as exc:
+                fail(f"{nupkg_path.name} is not a valid ZIP/.nupkg archive: {exc}")
+
+            with zf:
+                names = [info.filename for info in zf.infolist() if not info.is_dir()]
+                nuspecs = [
+                    name
+                    for name in names
+                    if "/" not in name.replace("\\", "/") and name.lower().endswith(".nuspec")
+                ]
+                if len(nuspecs) != 1:
+                    fail(
+                        f"{nupkg_path.name} must contain exactly one root .nuspec file (found {len(nuspecs)})."
+                    )
+                try:
+                    root = ET.fromstring(zf.read(nuspecs[0]))
+                except ET.ParseError as exc:
+                    fail(f"{nupkg_path.name} has malformed .nuspec XML: {exc}")
+
+                def find_meta(tag: str) -> str:
+                    for elem in root.iter():
+                        local = elem.tag.split("}", 1)[-1]
+                        if local == tag and elem.text:
+                            return elem.text.strip()
+                    return ""
+
+                nuspec_id = find_meta("id")
+                nuspec_version = find_meta("version")
+                if nuspec_id.lower() != pkg.lower():
+                    fail(
+                        f"{nupkg_path.name} .nuspec <id> {nuspec_id!r} does not match expected package ID {pkg!r}."
+                    )
+                if nuspec_version != version:
+                    fail(
+                        f"{nupkg_path.name} .nuspec <version> {nuspec_version!r} does not match release version {version!r}."
+                    )
+                for required_tag in ("authors", "description", "projectUrl", "licenseUrl"):
+                    if not find_meta(required_tag):
+                        fail(
+                            f"{nupkg_path.name} .nuspec is missing required Chocolatey metadata <{required_tag}>."
+                        )
+
+                normalized_entries = {name.replace("\\", "/").lower(): name for name in names}
+                license_entry = normalized_entries.get("tools/license.txt")
+                verification_entry = normalized_entries.get("tools/verification.txt")
+                if not license_entry or not zf.read(license_entry).strip():
+                    fail(
+                        f"{nupkg_path.name} must include a non-empty tools/LICENSE.txt for embedded-binary packaging."
+                    )
+                if not verification_entry:
+                    fail(
+                        f"{nupkg_path.name} must include tools/VERIFICATION.txt citing the official GitHub Release URL and embedded binary SHA-256 digests."
+                    )
+                verification_text = zf.read(verification_entry).decode("utf-8", errors="replace")
+                if not verification_text.strip():
+                    fail(f"{nupkg_path.name} tools/VERIFICATION.txt must not be empty.")
+                if download_prefix not in verification_text and tag_url not in verification_text:
+                    fail(
+                        f"{nupkg_path.name} tools/VERIFICATION.txt must cite the official GitHub Release URL ({download_prefix} or {tag_url})."
+                    )
+                verification_lower = verification_text.lower()
+
+                embedded_found: list[tuple[str, str]] = []
+                for entry_name in names:
+                    norm = entry_name.replace("\\", "/")
+                    norm_lower = norm.lower()
+                    if not norm_lower.startswith("tools/"):
+                        continue
+                    if norm_lower.endswith(".ps1"):
+                        script_text = zf.read(entry_name).decode("utf-8", errors="replace")
+                        cleaned = strip_ps1_comments(script_text)
+                        match = REMOTE_DOWNLOAD_HELPERS.search(cleaned)
+                        if match:
+                            fail(
+                                f"{nupkg_path.name} {norm} calls forbidden runtime remote download helper {match.group(0)}; Wave 4 Chocolatey packages must embed verified binaries under tools/."
+                            )
+                    if norm_lower.endswith(EMBEDDED_EXTENSIONS):
+                        data = zf.read(entry_name)
+                        digest = sha256_bytes(data)
+                        if digest not in allowed_digests:
+                            fail(
+                                f"{nupkg_path.name} embeds {norm} (SHA-256 {digest}), which does not match any verified staged GitHub Release file or archive member in SHA256SUMS."
+                            )
+                        if digest not in verification_lower:
+                            fail(
+                                f"{nupkg_path.name} tools/VERIFICATION.txt does not list the SHA-256 digest {digest} for embedded file {norm}."
+                            )
+                        embedded_found.append((norm, digest))
+                        if norm_lower.endswith(".exe"):
+                            exe_count += 1
+                            target = exe_dir / pkg / norm
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            target.write_bytes(data)
+
+                if not embedded_found:
+                    fail(
+                        f"{nupkg_path.name} embeds no binary or archive ({', '.join(EMBEDDED_EXTENSIONS)}) under tools/."
+                    )
+
+        if exe_count > 0:
+            if not windows_imports_script.is_file():
+                fail(f"windows-imports checker script is missing at {windows_imports_script}.")
+            env = dict(os.environ)
+            env["INPUT_ARCHIVE-DIRECTORY"] = str(exe_dir)
+            result = subprocess.run(
+                ["node", str(windows_imports_script)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout).strip()
+                fail(
+                    f"windows-imports rejected an embedded Chocolatey executable:\n{detail}"
+                )
+
+    print(
+        f"Validated {len(packages)} Chocolatey package(s) for version {version} ({exe_count} embedded .exe checked with windows-imports)."
+    )
+
+
+def main(argv: list[str]) -> None:
+    if len(argv) < 2:
+        fail("Usage: chocolatey.py <verify-archives|verify-filenames|validate> ...")
+    cmd = argv[1]
+    if cmd == "verify-archives" and len(argv) == 3:
+        verify_archives(Path(argv[2]))
+        print(f"Verified staged GitHub Release archives in {argv[2]}.")
+    elif cmd == "verify-filenames" and len(argv) >= 4:
+        verify_filenames(argv[2], argv[3], argv[4:])
+    elif cmd == "validate" and len(argv) == 10:
+        validate_packages(
+            Path(argv[2]),
+            argv[3],
+            argv[4],
+            argv[5],
+            argv[6],
+            argv[7],
+            Path(argv[8]),
+            Path(argv[9]),
+        )
+    else:
+        fail(f"Invalid arguments for chocolatey.py {cmd}.")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

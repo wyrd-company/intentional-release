@@ -1,0 +1,148 @@
+# Smoke tests a staged Scoop JSON manifest on Windows completely offline by
+# bootstrapping Scoop from a template-pinned commit SHA, seeding SCOOP_CACHE
+# through Scoop's own cache_path helper with the verified staged archive,
+# running `scoop install --no-update-scoop`, verifying shims and running
+# SCOOP_SMOKE_COMMAND, and verifying clean `scoop uninstall`.
+$ErrorActionPreference = "Stop"
+
+$manifestPath = $env:SCOOP_MANIFEST_PATH
+$releaseDir = $env:INTENTIONAL_RELEASE_FILES
+$stagingTag = $env:STAGING_TAG
+$version = $env:VERSION
+$scoopCommit = $env:SCOOP_COMMIT
+$smokeCommand = $env:SCOOP_SMOKE_COMMAND
+$serverUrl = if ($env:GITHUB_SERVER_URL) { $env:GITHUB_SERVER_URL.TrimEnd("/") } else { "https://github.com" }
+$repository = $env:GITHUB_REPOSITORY
+
+if (-not (Test-Path -LiteralPath $manifestPath)) {
+    Write-Error "Staged Scoop manifest not found at $manifestPath"
+    exit 1
+}
+if (-not $scoopCommit -or $scoopCommit -notmatch '^[0-9a-f]{40}$') {
+    Write-Error "SCOOP_COMMIT must be a 40-character hexadecimal commit SHA."
+    exit 1
+}
+
+$scoopRoot = Join-Path $env:RUNNER_TEMP "scoop-smoke"
+$scoopCache = Join-Path $env:RUNNER_TEMP "scoop-cache"
+$scoopCurrent = Join-Path $scoopRoot "apps\scoop\current"
+$scoopShims = Join-Path $scoopRoot "shims"
+New-Item -ItemType Directory -Force -Path (Join-Path $scoopRoot "apps\scoop"), $scoopCache, $scoopShims | Out-Null
+
+# Bootstrap Scoop from the template-pinned commit SHA without running an
+# unpinned remote installer script.
+$scoopZip = Join-Path $env:RUNNER_TEMP "scoop-$scoopCommit.zip"
+$scoopExtract = Join-Path $env:RUNNER_TEMP "scoop-extract"
+$scoopArchiveUrl = "https://github.com/ScoopInstaller/Scoop/archive/$scoopCommit.zip"
+Invoke-WebRequest -UseBasicParsing -Uri $scoopArchiveUrl -OutFile $scoopZip
+Expand-Archive -LiteralPath $scoopZip -DestinationPath $scoopExtract -Force
+$extractedDir = Get-ChildItem -LiteralPath $scoopExtract -Directory | Select-Object -First 1
+if (-not $extractedDir) {
+    Write-Error "Failed to extract Scoop archive from $scoopArchiveUrl"
+    exit 1
+}
+Move-Item -LiteralPath $extractedDir.FullName -Destination $scoopCurrent
+
+$env:SCOOP = $scoopRoot
+$env:SCOOP_CACHE = $scoopCache
+$env:SCOOP_GLOBAL = Join-Path $env:RUNNER_TEMP "scoop-global"
+$env:PATH = "$scoopShims;$scoopCurrent\bin;$env:PATH"
+
+# Dot-source Scoop's own core helpers so cache_path matches Scoop's exact
+# URL-keyed cache layout.
+. (Join-Path $scoopCurrent "lib\core.ps1")
+. (Join-Path $scoopCurrent "lib\manifest.ps1")
+
+$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$appName = [System.IO.Path]::GetFileNameWithoutExtension($manifestPath)
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } elseif ([System.Environment]::Is64BitOperatingSystem) { "64bit" } else { "32bit" }
+
+$urls = @()
+if ($manifest.PSObject.Properties.Name -contains "architecture" -and $manifest.architecture.PSObject.Properties.Name -contains $arch) {
+    $archEntry = $manifest.architecture.$arch
+    $rawUrls = $archEntry.url
+    if ($rawUrls -is [System.Array]) { $urls += $rawUrls } elseif ($rawUrls) { $urls += @($rawUrls) }
+} elseif ($manifest.PSObject.Properties.Name -contains "url") {
+    $rawUrls = $manifest.url
+    if ($rawUrls -is [System.Array]) { $urls += $rawUrls } elseif ($rawUrls) { $urls += @($rawUrls) }
+}
+
+if ($urls.Count -eq 0) {
+    Write-Error "Scoop manifest $manifestPath defines no download URL for runner architecture $arch."
+    exit 1
+}
+
+$prefix = "$serverUrl/$repository/releases/download/$stagingTag/"
+foreach ($rawUrl in $urls) {
+    $cleanUrl = ($rawUrl -split "#", 2)[0]
+    if (-not $cleanUrl.StartsWith($prefix)) {
+        Write-Error "Scoop manifest URL '$rawUrl' does not start with '$prefix'."
+        exit 1
+    }
+    $fileName = $cleanUrl.Substring($prefix.Length)
+    $stagedAsset = Join-Path $releaseDir $fileName
+    if (-not (Test-Path -LiteralPath $stagedAsset)) {
+        Write-Error "Staged release archive '$stagedAsset' referenced by Scoop manifest is missing."
+        exit 1
+    }
+    $targetCachePath = cache_path $appName $manifest.version $rawUrl
+    $cacheParent = Split-Path -Parent $targetCachePath
+    if (-not (Test-Path -LiteralPath $cacheParent)) {
+        New-Item -ItemType Directory -Force -Path $cacheParent | Out-Null
+    }
+    Copy-Item -LiteralPath $stagedAsset -Destination $targetCachePath -Force
+    Write-Host "Seeded SCOOP_CACHE for $rawUrl -> $targetCachePath"
+}
+
+$scoopCmd = Join-Path $scoopCurrent "bin\scoop.ps1"
+& $scoopCmd install --no-update-scoop $manifestPath
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "scoop install --no-update-scoop failed with exit code $LASTEXITCODE."
+    exit $LASTEXITCODE
+}
+
+$infoOutput = (& $scoopCmd info $appName | Out-String)
+if ($LASTEXITCODE -ne 0 -or ($infoOutput -notmatch [regex]::Escape($version))) {
+    Write-Error "scoop info $appName did not report expected version $version.`n$infoOutput"
+    exit 1
+}
+
+# Verify every declared bin shim exists under $scoopShims.
+$binEntries = @()
+if ($manifest.PSObject.Properties.Name -contains "architecture" -and $manifest.architecture.PSObject.Properties.Name -contains $arch -and $manifest.architecture.$arch.PSObject.Properties.Name -contains "bin") {
+    $rawBin = $manifest.architecture.$arch.bin
+    if ($rawBin -is [System.Array]) { $binEntries += $rawBin } elseif ($rawBin) { $binEntries += @($rawBin) }
+} elseif ($manifest.PSObject.Properties.Name -contains "bin") {
+    $rawBin = $manifest.bin
+    if ($rawBin -is [System.Array]) { $binEntries += $rawBin } elseif ($rawBin) { $binEntries += @($rawBin) }
+}
+foreach ($entry in $binEntries) {
+    $shimTarget = if ($entry -is [System.Array] -and $entry.Count -ge 2) { $entry[1] } else { [System.IO.Path]::GetFileNameWithoutExtension([string]$entry) }
+    $shimName = [System.IO.Path]::GetFileNameWithoutExtension([string]$shimTarget)
+    $shimExe = Join-Path $scoopShims "$shimName.exe"
+    $shimCmd = Join-Path $scoopShims "$shimName.cmd"
+    $shimPs1 = Join-Path $scoopShims "$shimName.ps1"
+    if (-not ((Test-Path -LiteralPath $shimExe) -or (Test-Path -LiteralPath $shimCmd) -or (Test-Path -LiteralPath $shimPs1))) {
+        Write-Error "Expected Scoop shim for '$shimName' in $scoopShims was not created."
+        exit 1
+    }
+}
+
+Write-Host "Running Scoop smoke command: $smokeCommand"
+& pwsh -NoProfile -Command $smokeCommand
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Scoop smoke command failed with exit code $LASTEXITCODE."
+    exit $LASTEXITCODE
+}
+
+& $scoopCmd uninstall $appName
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "scoop uninstall $appName failed with exit code $LASTEXITCODE."
+    exit $LASTEXITCODE
+}
+$installedAppDir = Join-Path $scoopRoot "apps\$appName"
+if (Test-Path -LiteralPath $installedAppDir) {
+    Write-Error "Scoop app directory $installedAppDir still exists after uninstall."
+    exit 1
+}
+Write-Host "Scoop smoke test passed and uninstalled $appName $version cleanly."

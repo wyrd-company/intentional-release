@@ -102,7 +102,7 @@ jobs:
           STEP: ${{ inputs.step }}
           TARGETS: ${{ steps.describe.outputs.targets }}
           VERSIONS: ${{ steps.describe.outputs.versions }}{% endraw %}
-{%- if 'pypi' in targets or 'nuget' in targets %}{% raw %}
+{%- if 'pypi' in targets or 'nuget' in targets or 'winget' in targets or 'chocolatey' in targets %}{% raw %}
           STAGED: ${{ inputs.staged }}{% endraw %}
 {%- endif %}
 {%- if is_github_pages_deploy and github_pages_smoke %}{% raw %}
@@ -222,6 +222,23 @@ jobs:
                 archives=true
               fi
 {%- endif %}
+              ;;
+{%- endif %}
+{%- if 'scoop' in targets %}
+            scoop)
+              files="$(jq -c '[.consumer_path.path | split("/") | last]' <<<"$settings")"
+              archives=true
+              ;;
+{%- endif %}
+{%- if 'winget' in targets %}
+            winget)
+              files="$(jq -ec '.targets.winget.files | map(.name)' <<<"$STAGED")"
+              archives=true
+              ;;
+{%- endif %}
+{%- if 'chocolatey' in targets %}
+            chocolatey)
+              files="$(jq -ec '.targets.chocolatey.files | map(.name)' <<<"$STAGED")"
               ;;
 {%- endif %}
 {%- if 'github-action-major-tag' in targets %}
@@ -801,6 +818,83 @@ jobs:
           INTENTIONAL_RELEASE_FILES: ${{ needs.download.outputs.archives == 'true' && format('{0}/staged/github-release', runner.temp) || '' }}{% endraw %}
 {%- endif %}
         run: bash .github/actions/intentional-release/download/smoke-homebrew.sh
+{%- endif %}
+{%- if 'scoop' in targets %}
+
+  scoop:
+    name: Test the staged Scoop manifest{% raw %} (${{ matrix.runner }}){% endraw %}
+    needs: download
+    if: needs.download.outputs.target == 'scoop'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+{%- for runner in github_release_smoke_runners if runner | lower | split("-") | first == "windows" %}
+          - {{ runner | tojson }}
+{%- endfor %}{% raw %}
+    runs-on: ${{ matrix.runner }}{% endraw %}
+    permissions:
+      contents: read
+    steps:
+{{ smoke_files("scoop") }}
+      - name: Install and test the Scoop manifest offline via SCOOP_CACHE
+        shell: pwsh
+        env:{% raw %}
+          SCOOP_MANIFEST_PATH: ${{ runner.temp }}/staged/{% endraw %}{{ scoop_manifest | split("/") | last }}{% raw %}
+          INTENTIONAL_RELEASE_FILES: ${{ runner.temp }}/staged/github-release
+          STAGING_TAG: ${{ needs.download.outputs.staging-tag }}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          SCOOP_COMMIT: {{ scoop.commit | tojson }}
+          SCOOP_SMOKE_COMMAND: {{ scoop_smoke_command | tojson }}
+        run: "& .github/actions/intentional-release/download/smoke-scoop.ps1"
+{%- endif %}
+{%- if 'winget' in targets %}
+
+  winget:
+    name: Test the staged WinGet manifests
+    needs: download
+    if: needs.download.outputs.target == 'winget'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+{{ smoke_files("winget") }}
+      - name: Separate staged WinGet manifests from archives
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "winget-staged"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP "staged") -Filter "*.yaml" -File | Copy-Item -Destination $dir -Force
+      - name: Validate and install the WinGet manifests via loopback
+        shell: pwsh
+        env:{% raw %}
+          WINGET_MANIFEST_DIR: ${{ runner.temp }}/winget-staged
+          INTENTIONAL_RELEASE_FILES: ${{ runner.temp }}/staged/github-release
+          STAGING_TAG: ${{ needs.download.outputs.staging-tag }}
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          WINGET_PACKAGE_ID: {{ winget_package_identifier | tojson }}
+          WINGET_SMOKE_COMMAND: {{ winget_smoke_command | tojson }}
+        run: "& .github/actions/intentional-release/download/smoke-winget.ps1"
+{%- endif %}
+{%- if 'chocolatey' in targets %}
+
+  chocolatey:
+    name: Test the staged Chocolatey packages
+    needs: download
+    if: needs.download.outputs.target == 'chocolatey'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+{{ smoke_files("chocolatey", full_history=true) }}
+      - name: Pre-check moderation state and smoke test offline
+        shell: pwsh
+        env:{% raw %}
+          CHOCOLATEY_STAGED_DIR: ${{ runner.temp }}/staged
+          VERSION: ${{ needs.download.outputs.version }}{% endraw %}
+          CHOCOLATEY_UNIT: {{ github_release_unit | tojson }}
+          COMMANDS: {{ chocolatey_packages | tojson | tojson }}
+        run: "& .github/actions/intentional-release/download/smoke-chocolatey.ps1"
 {%- endif %}
 {%- if 'github-action-major-tag' in targets %}
 

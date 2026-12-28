@@ -11,6 +11,11 @@
 #     version (falling back to optional [staged-version]); otherwise prints
 #     nothing.
 #
+#   newer-release.sh scoop-newer <existing-manifest> <staged-manifest> [staged-version]
+#     Prints the existing Scoop manifest's SemVer version if its JSON `version`
+#     field is strictly higher than the staged manifest's `version` field
+#     (falling back to optional [staged-version]); otherwise prints nothing.
+#
 #   newer-release.sh action-major <unit> <version> <target-commit>
 #     Reads .intentional/release-model.json for <unit>'s primary tag template,
 #     queries remote tags from origin (or SOURCE_REMOTE), and prints the newest
@@ -29,7 +34,7 @@
 #     errors.
 set -euo pipefail
 
-mode="${1:?mode (formula-newer, action-major, or candidates) is required}"
+mode="${1:?mode (formula-newer, scoop-newer, action-major, or candidates) is required}"
 shift
 
 read_remote_tags() {
@@ -402,6 +407,74 @@ function formulaVersion(text) {
 const existing = formulaVersion(readFileSync(existingPath, "utf8"));
 const staged =
   formulaVersion(readFileSync(stagedPath, "utf8")) ??
+  (stagedVersionArg ? parseSemVer(stagedVersionArg) : null);
+if (existing && staged && compareSemVer(existing, staged) > 0) {
+  console.log(existing.raw);
+}
+NODE
+    ;;
+
+  scoop-newer)
+    existing_path="${1:?existing Scoop manifest path is required}"
+    staged_path="${2:?staged Scoop manifest path is required}"
+    staged_version="${3:-}"
+    if [[ ! -f "$existing_path" || ! -f "$staged_path" ]]; then
+      exit 0
+    fi
+    node --input-type=module - "$existing_path" "$staged_path" "$staged_version" <<'NODE'
+import { readFileSync } from "node:fs";
+
+const [existingPath, stagedPath, stagedVersionArg] = process.argv.slice(2);
+const SEMVER =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function parseSemVer(raw) {
+  if (typeof raw !== "string") return null;
+  const match = SEMVER.exec(raw.trim());
+  if (!match) return null;
+  return {
+    raw: raw.trim(),
+    major: BigInt(match[1]),
+    minor: BigInt(match[2]),
+    patch: BigInt(match[3]),
+    pre: match[4] === undefined ? null : match[4].split("."),
+  };
+}
+
+function compareSemVer(a, b) {
+  if (a.major !== b.major) return a.major > b.major ? 1 : -1;
+  if (a.minor !== b.minor) return a.minor > b.minor ? 1 : -1;
+  if (a.patch !== b.patch) return a.patch > b.patch ? 1 : -1;
+  if (a.pre === null || b.pre === null) {
+    if (a.pre === b.pre) return 0;
+    return a.pre === null ? 1 : -1;
+  }
+  const len = Math.max(a.pre.length, b.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    if (i === a.pre.length) return -1;
+    if (i === b.pre.length) return 1;
+    if (a.pre[i] === b.pre[i]) continue;
+    const an = /^\d+$/.test(a.pre[i]);
+    const bn = /^\d+$/.test(b.pre[i]);
+    if (an && bn) return BigInt(a.pre[i]) > BigInt(b.pre[i]) ? 1 : -1;
+    if (an !== bn) return an ? -1 : 1;
+    return a.pre[i] > b.pre[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function manifestVersion(filePath) {
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    return parseSemVer(parsed?.version);
+  } catch {
+    return null;
+  }
+}
+
+const existing = manifestVersion(existingPath);
+const staged =
+  manifestVersion(stagedPath) ??
   (stagedVersionArg ? parseSemVer(stagedVersionArg) : null);
 if (existing && staged && compareSemVer(existing, staged) > 0) {
   console.log(existing.raw);
