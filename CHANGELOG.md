@@ -2,6 +2,12 @@
 
 This changelog covers the Intentional Release service, the Cloudflare Workers in `src/` that run at release.intentional.foo. The release chain template has its own, in [`templates/CHANGELOG.md`](templates/CHANGELOG.md).
 
+## 0.3.5
+
+### Features
+
+- Validate release-approval/4 plans for Scoop, WinGet, and Chocolatey publish targets while preserving v1, v2, and v3 schema immutability.
+
 ## 0.3.4
 
 ### Features

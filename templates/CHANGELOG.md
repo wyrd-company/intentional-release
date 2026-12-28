@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.8.0
+
+### Breaking
+
+- Add Windows package manager publish targets (Scoop, WinGet, and embedded-binary Chocolatey), eliminate redundant Approve production double-approval on github-environment publish-only releases, and update the hook budget to 34 (33 with a deploy target).
+
 ## 0.7.0
 
 ### Breaking
