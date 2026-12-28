@@ -136,6 +136,45 @@ function validatePlanCrossFields(
         return `Publish step published:${name} must use publish-nuget.yml.`;
       }
     }
+    if (
+      target.kind === "scoop" ||
+      target.kind === "winget" ||
+      target.kind === "chocolatey"
+    ) {
+      const expectedWorkflow = `publish-${target.kind}.yml`;
+      if (workflows[`published:${name}`] !== expectedWorkflow) {
+        return `Publish step published:${name} must use ${expectedWorkflow}.`;
+      }
+      const unit = units.find(({ id }) => id === target.release_unit);
+      if (!unit) {
+        return `Target ${name} references unknown release unit ${target.release_unit}.`;
+      }
+      const [core] = unit.version.split("+");
+      if (core.includes("-")) {
+        return `Target ${name} (${target.kind}) cannot publish prerelease version ${unit.version}.`;
+      }
+      if (
+        !target.follows.some(
+          (followed) =>
+            Object.hasOwn(targets, followed) &&
+            targets[followed].kind === "github-release" &&
+            targets[followed].release_unit === target.release_unit,
+        )
+      ) {
+        return `Target ${name} must follow the GitHub Release of its release unit.`;
+      }
+      if (target.kind === "chocolatey") {
+        const packages = target.consumer_path.packages as string[];
+        const seen = new Set<string>();
+        for (const pkg of packages) {
+          const normalized = pkg.toLowerCase();
+          if (seen.has(normalized)) {
+            return `Target ${name} lists duplicate Chocolatey package IDs.`;
+          }
+          seen.add(normalized);
+        }
+      }
+    }
     // The packages are files of the GitHub Release, submitted once it is public.
     if (
       target.kind === "linux-packages" &&
@@ -266,17 +305,24 @@ function normalizeConsumerPath(
     kind === "npm" ||
     kind === "crates-io" ||
     kind === "pypi" ||
-    kind === "nuget"
+    kind === "nuget" ||
+    kind === "chocolatey"
   ) {
     return {
       registry: consumerPath.registry,
       packages: [...(consumerPath.packages as string[])],
     };
   }
-  if (kind === "homebrew") {
+  if (kind === "homebrew" || kind === "scoop") {
     return {
       repository: consumerPath.repository,
       path: consumerPath.path,
+    };
+  }
+  if (kind === "winget") {
+    return {
+      repository: consumerPath.repository,
+      package_identifier: consumerPath.package_identifier,
     };
   }
   if (kind === "ghcr") {
