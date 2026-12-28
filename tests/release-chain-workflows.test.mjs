@@ -670,9 +670,10 @@ esac
     assert.notEqual(moved, readFileSync(recorded, "utf8"));
     writeFileSync(recorded, moved);
     ok("git", ["-C", rendered.target, "commit", "-qam", "move the CLI"]);
+    const upgradedCommit = "f".repeat(40);
     ok("yq", [
       "-i",
-      '.data.intentional.version = "0.6.8" | .data.intentional.minimum = "0.6.5"',
+      `.data.intentional.action_sha = "${upgradedCommit}" | .data.intentional.version = "0.6.999" | .data.intentional.minimum = "0.6.5"`,
       join(copy, "template.yml"),
     ]);
     ok("git", ["-C", copy, "commit", "-qam", "upgrade"]);
