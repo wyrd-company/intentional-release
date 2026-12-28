@@ -1892,7 +1892,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/version.sh":
     "017a1e06305cf60eed54331d68894650daab0db661b6d4b302804ee79f5f567c",
   "template/.github/actions/intentional-release/builds/{% if 'chocolatey' in targets %}chocolatey.py{% endif %}":
-    "399a185b6435e73a76aef4bb411b99bf00d59d2676b0c0472aedfaa8f0f04a62",
+    "23bd47b5f4366d6b7c90c47427db3391c6eef0fa4b16cb19ad35bb1a76c390cd",
   "template/.github/actions/intentional-release/builds/{% if 'devcontainer-feature' in targets %}stage-devcontainer-feature.sh{% endif %}":
     "5fd0360f0455650c6089557acbb28d625a387dd16aef261283c4ce844a426fb2",
   "template/.github/actions/intentional-release/builds/{% if 'ghcr' in targets %}stage-image.sh{% endif %}":
@@ -1906,7 +1906,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/builds/{% if 'scoop' in targets %}scoop.py{% endif %}":
     "ee16f99273ffca07a900103d85e340484b36135fb5f34b29eb47e6516664a4cb",
   "template/.github/actions/intentional-release/builds/{% if 'winget' in targets %}winget.py{% endif %}":
-    "b97720abb3011d7f3b15b1c77246a8d3cda672f705ea99de22811e6fc4ef1356",
+    "4ff4f8964ad68d7d53e5bf2c3448e1464be469ef72503e23632c99a4de680e36",
   "template/.github/actions/intentional-release/builds/{% if is_github_pages_deploy %}github-pages.sh{% endif %}":
     "f261d7e6bfa90cee4ee5bc54ed051b2dde0f3140d4e48399f161ecfbfea87af4",
   "template/.github/actions/intentional-release/builds/{% if npm_handoff %}npm-directory.sh{% endif %}":
@@ -1944,7 +1944,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/download/{% if 'winget' in targets %}smoke-winget.ps1{% endif %}":
     "11980a78986c8b2db71174df27cb62aac204aaa1330a3f2d34d0503c187f3e83",
   "template/.github/actions/intentional-release/download/{% if 'winget' in targets %}smoke-winget.py{% endif %}":
-    "bdc97b55124d098db13f51ba181462ea0d4a5ad2269eecec68765cc2defd5be2",
+    "530c13ea5c4e1a28c6faea2398acc47e76394c0bf174fd2526611a3799bd3c5d",
   "template/.github/actions/intentional-release/install/action.yml":
     "51d1c7dd13caf1c385d344f14148835ba7107190e7fe2e4d3ad04cfcbf0c5ec2",
   "template/.github/actions/intentional-release/install/check-pin.sh":
@@ -1980,7 +1980,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if 'chocolatey' in targets %}chocolatey.ps1{% endif %}":
     "8400da791d0f93f5294d1aabc732ca3bcbeef1edf5659282ce6ea337c55a4eba",
   "template/.github/actions/intentional-release/publish/{% if 'chocolatey' in targets %}chocolatey.py{% endif %}":
-    "b584a0351f7d58eadfe1e0ee40fa4257f594be64b3f04f074853df90ed0a1587",
+    "5a333d92a518515e5493fac22236b97dc70ce2547c9b3c8df78346fce9338b62",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}cargo-config.sh{% endif %}":
     "8324bcbc667fcda654ae2975437e8eb1bee75d05e11926f4cef86056985dbfc6",
   "template/.github/actions/intentional-release/publish/{% if 'crates-io' in targets %}crates.sh{% endif %}":

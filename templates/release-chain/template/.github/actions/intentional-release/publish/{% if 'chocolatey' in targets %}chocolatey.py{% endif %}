@@ -206,6 +206,7 @@ def recent_prior_stable_versions(unit: str, current_version: str, limit: int = 5
         ["git", "tag", "--list"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     if result.returncode != 0:

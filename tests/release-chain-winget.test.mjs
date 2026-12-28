@@ -371,6 +371,131 @@ describe("builds/winget.py and download/smoke-winget.py", () => {
     assert.notEqual(crlfRes.status, 0);
     assert.match(crlfRes.stderr, /CR.*line endings/);
   });
+
+  test("yq fallback decodes and serializes non-ASCII UTF-8 manifests under a non-UTF-8 locale without PyYAML", () => {
+    const dir = mkdtempSync(join(scratch, "winget-utf8-yq-"));
+    const relDir = join(dir, "github-release");
+    const manifestsDir = join(dir, "manifests");
+    const outDirBlock = join(dir, "smoke-block");
+    const outDirFlow = join(dir, "smoke-flow");
+    const noYamlDir = join(dir, "no-yaml");
+    mkdirSync(relDir);
+    mkdirSync(noYamlDir);
+    writeFileSync(
+      join(noYamlDir, "yaml.py"),
+      "raise ModuleNotFoundError(\"No module named 'yaml'\")\n",
+    );
+
+    const zipBytes = Buffer.from("fake-winget-utf8-zip-bytes");
+    const hash = sha256(zipBytes);
+    writeFileSync(join(relDir, "intentional-windows-x86_64.zip"), zipBytes);
+    writeFileSync(
+      join(relDir, "SHA256SUMS"),
+      `${hash}  intentional-windows-x86_64.zip\n`,
+    );
+
+    const url =
+      "https://github.com/wyrd-company/intentional/releases/download/0.8.0/intentional-windows-x86_64.zip";
+    writeValidWingetManifests(manifestsDir, { version: "0.8.0", url, hash });
+
+    const nonUtf8Env = {
+      ...process.env,
+      LC_ALL: "C",
+      LANG: "C",
+      PYTHONCOERCECLOCALE: "0",
+      PYTHONUTF8: "0",
+      PYTHONPATH: noYamlDir,
+    };
+
+    // Block-style installer manifest with non-ASCII UTF-8 DisplayName exercises yq parse_yaml_file.
+    writeFileSync(
+      join(manifestsDir, "WyrdCompany.Intentional.installer.yaml"),
+      `PackageIdentifier: WyrdCompany.Intentional\nPackageVersion: 0.8.0\nInstallerType: zip\nNestedInstallerType: portable\nInstallers:\n  - Architecture: x64\n    InstallerUrl: ${url}\n    InstallerSha256: ${hash.toUpperCase()}\n    AppsAndFeaturesEntries:\n      - DisplayName: Ágil\nManifestType: installer\nManifestVersion: 1.6.0\n`,
+      "utf8",
+    );
+
+    ok(
+      "python3",
+      [
+        wingetPy,
+        "validate",
+        manifestsDir,
+        "WyrdCompany.Intentional",
+        "0.8.0",
+        "0.8.0",
+        "https://github.com",
+        "wyrd-company/intentional",
+        relDir,
+      ],
+      { env: nonUtf8Env },
+    );
+    const extracted = ok(
+      "python3",
+      [
+        wingetPy,
+        "installer-urls",
+        join(manifestsDir, "WyrdCompany.Intentional.installer.yaml"),
+      ],
+      { env: nonUtf8Env },
+    ).split(/\r?\n/);
+    assert.deepEqual(extracted, [url]);
+
+    ok(
+      "python3",
+      [
+        smokePy,
+        "rewrite-loopback",
+        manifestsDir,
+        outDirBlock,
+        "http://127.0.0.1:45678",
+        "0.8.0",
+        "https://github.com",
+        "wyrd-company/intentional",
+      ],
+      { env: nonUtf8Env },
+    );
+    const blockSmoke = readFileSync(
+      join(outDirBlock, "WyrdCompany.Intentional.installer.yaml"),
+      "utf8",
+    );
+    assert.match(blockSmoke, /DisplayName: Ágil/);
+    assert.match(
+      blockSmoke,
+      /InstallerUrl: http:\/\/127\.0\.0\.1:45678\/intentional-windows-x86_64\.zip/,
+    );
+    assert.equal(blockSmoke.includes("github.com"), false);
+
+    // Flow-style Installers entry forces dump_yaml_file via yq serialization as well as parse_yaml_file.
+    writeFileSync(
+      join(manifestsDir, "WyrdCompany.Intentional.installer.yaml"),
+      `PackageIdentifier: WyrdCompany.Intentional\nPackageVersion: 0.8.0\nInstallerType: zip\nNestedInstallerType: portable\nInstallers: [{Architecture: x64, InstallerUrl: "${url}", InstallerSha256: "${hash.toUpperCase()}", AppsAndFeaturesEntries: [{DisplayName: "Ágil"}]}]\nManifestType: installer\nManifestVersion: 1.6.0\n`,
+      "utf8",
+    );
+    ok(
+      "python3",
+      [
+        smokePy,
+        "rewrite-loopback",
+        manifestsDir,
+        outDirFlow,
+        "http://127.0.0.1:45678",
+        "0.8.0",
+        "https://github.com",
+        "wyrd-company/intentional",
+      ],
+      { env: nonUtf8Env },
+    );
+    const flowSmoke = readFileSync(
+      join(outDirFlow, "WyrdCompany.Intentional.installer.yaml"),
+      "utf8",
+    );
+    assert.match(flowSmoke, /DisplayName: Ágil/);
+    assert.match(
+      flowSmoke,
+      /InstallerUrl: http:\/\/127\.0\.0\.1:45678\/intentional-windows-x86_64\.zip/,
+    );
+    assert.equal(flowSmoke.includes("github.com"), false);
+  });
 });
 
 describe("publish/winget.sh pure Git + REST submission", () => {

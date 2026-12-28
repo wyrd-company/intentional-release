@@ -33,6 +33,7 @@ def parse_yaml_file(path: Path) -> dict:
             ["yq", "-o=json", ".", str(path)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         if result.returncode != 0:
@@ -59,6 +60,7 @@ def dump_yaml_file(doc: dict, dest: Path) -> None:
             input=json.dumps(doc),
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         if result.returncode != 0:
