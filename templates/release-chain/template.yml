@@ -16,6 +16,7 @@ static:
   - ".github/actions/intentional-release/builds/*.jq[{]% endif %[}]"
   - .github/actions/*/*/index.mjs
   - .github/actions/*/*/observe.mjs
+  - .github/actions/*/*/update.mjs
   - .github/actions/*/*/*.sh
   # A script only some targets render, whose file name holds the condition.
   - ".github/actions/*/*/*.sh[{]% endif %[}]"
@@ -79,6 +80,15 @@ data:
     azure-login: "dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1"
     artifact-signing: "c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0"
     deploy-pages: "368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1"
+    create-github-app-token: "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0"
+  # The Toha CLI that update-template.yml verifies by SHA-256 before probing
+  # and applying release-chain template updates.
+  toha:
+    repository: wyrd-company/toha
+    version: "0.6.2"
+    sha256:
+      linux-x86_64: c0be379e72f280ee750eb42a5a1e39c9349b6f09d43889c8e6ae98d8cf1bb978
+      linux-arm64: a135257cb6974c86ed1c895af6dc5cf599d601f2c729dc524d81139b0e7e134f
   # The yq that version.yml reads workflow files with when it checks the
   # release hooks before it tags, and that WinGet smoke/rehearsal jobs parse
   # manifests with on Windows, with the SHA-256 digest of each binary.
@@ -1494,6 +1504,21 @@ interview:
       otel-trace.yml then runs after each release, promotion or abandonment completes and sends its jobs and steps to your collector as one trace. Your build, smoke and hook code can add spans of its own. It runs apart from the release, so a collector that is slow or down never holds or fails one, and no release job receives the collector's credential.
     default: false
 
+  - id: template_updates
+    type: confirm
+    prompt: Open pull requests automatically when a new release-chain template version ships?
+    description: >-
+      update-template.yml checks for newer stable release-chain releases, runs Toha non-interactively, and opens a single rolling pull request on intentional-release/template-update when zero new interview questions and zero merge conflicts exist. Updating .github/workflows/ requires a repository workflow-write credential (a dedicated Template Updater GitHub App or a repository-scoped fine-grained PAT with Contents, Workflows and Pull requests write permissions).
+    default: false
+
+  - id: template_update_ui
+    type: confirm
+    prompt: Use release.intentional.foo for push-based template update notifications and a browser Interview UI?
+    description: >-
+      When enabled, update-template.yml omits its weekly schedule, self-registers for push fan-out after each release's 24-hour cooldown, and opens an interactive Interview UI session on release.intentional.foo whenever a release-chain update introduces new interview questions so a maintainer can answer them in a browser without installing Toha locally. Requires installing the Intentional Release GitHub App (Actions write, Checks write, Metadata read) on an allowlisted account. When disabled, update-template.yml runs completely standalone on a weekly schedule with zero service dependency.
+    default: false
+    when: template_updates
+
   - id: hooks
     type: text
     prompt: Name a workflow of this repository's own to run in each release as a release hook (empty to finish)
@@ -1584,12 +1609,12 @@ interview:
     when: "'github-release' in targets and github_release_rehearse and ((default_branch | default('')) == 'HEAD' or (default_branch | default('')) is startingwith('-'))"
   - flow: stop
     label: A release hook names a workflow the template writes. Start the interview again and name the repository's own workflow.
-    # Reserve rehearsal and deploy workflow names only when rendered.
-    when: hook_workflows | select('in', chain_workflows + (['deploy-cloudflare-worker.yml'] if is_cloudflare_deploy else []) + (['deploy-github-pages.yml'] if is_github_pages_deploy else []) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else [])) | list | length > 0
+    # Reserve rehearsal, deploy and template-update workflow names only when rendered.
+    when: hook_workflows | select('in', chain_workflows + (['deploy-cloudflare-worker.yml'] if is_cloudflare_deploy else []) + (['deploy-github-pages.yml'] if is_github_pages_deploy else []) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else []) + (['update-template.yml'] if template_updates | default(false) else [])) | list | length > 0
   - flow: stop
     label: The infrastructure workflow collides with a workflow the template writes. Start the interview again and name the repository's own infrastructure workflow.
     when: >-
-      has_infra_gate and (infra_workflow | default('', true)) in (chain_workflows + (['deploy-cloudflare-worker.yml'] if is_cloudflare_deploy else []) + (['deploy-github-pages.yml'] if is_github_pages_deploy else []) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else []))
+      has_infra_gate and (infra_workflow | default('', true)) in (chain_workflows + (['deploy-cloudflare-worker.yml'] if is_cloudflare_deploy else []) + (['deploy-github-pages.yml'] if is_github_pages_deploy else []) + (['rehearse.yml'] if 'github-release' in targets and github_release_rehearse | default(false) else []) + (['update-template.yml'] if template_updates | default(false) else []))
 
   - id: ci_workflow
     type: text
@@ -1933,6 +1958,12 @@ messages:
     {%- endfor %}
     {%- if otel_tracing %}
     - Set the Actions variable OTEL_EXPORTER_OTLP_ENDPOINT, on the repository or its organization, to your collector's full OTLP/HTTP traces URL, such as https://collector.example.com/v1/traces. Until you do, nothing is traced. If the collector needs a credential, set the Actions secret OTEL_EXPORTER_OTLP_HEADERS to name=value pairs separated by commas, with each value percent-encoded, such as authorization=Bearer%20TOKEN. Only otel-trace.yml reads it, from the default branch. https://intentional.foo/docs/release/trace-releases/ describes the trace and how your own code adds to it.
+    {%- endif %}
+    {%- if template_updates %}
+    - Configure a workflow-write credential so update-template.yml can push .github/workflows/ updates on intentional-release/template-update and open pull requests: either set Actions variable TEMPLATE_UPDATE_APP_ID and secret TEMPLATE_UPDATE_APP_PRIVATE_KEY for a dedicated Template Updater GitHub App (Contents write, Workflows write, Pull requests write), or set Actions secret TEMPLATE_UPDATE_TOKEN to a repository-scoped fine-grained PAT with those three permissions. GitHub's built-in GITHUB_TOKEN cannot push workflow changes.
+    {%- if template_update_ui %}
+    - Install the Intentional Release GitHub App (Actions write, Checks write, Metadata read) on this repository if it is not already installed (its owner account ID must be in the service allowlist). Merging update-template.yml or .toha.json on the default branch automatically registers this repository for push-based release fan-out; if you install or reinstall the App later, run Update release-chain template once via workflow_dispatch to activate fan-out. To switch back to standalone scheduled updates (template_update_ui: false) while keeping the App installed, run Update release-chain template with action=unsubscribe before merging or unsubscribe at https://release.intentional.foo/updates/subscriptions/<repository_id>.
+    {%- endif %}
     {%- endif %}
     {%- if announce %}
     - Add the action {{ announce_recipe }}. It takes release (the release's tag), release-url (the public GitHub Release URL), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.
