@@ -774,7 +774,33 @@ export function stageAndVerifyChanges(
   { cwd = process.cwd() } = {},
 ) {
   const allowed = new Set(changedPaths);
-  git(["--literal-pathspecs", "add", "-A", "--", ...changedPaths], { cwd });
+
+  // Toha may already have removed deleted paths from the Git index (e.g. via
+  // git rm). Collect already-staged deletions so `git add -A` does not fail on
+  // missing pathspecs, then verify the full index against `allowed` below.
+  const preStatusRaw = gitRaw(
+    [
+      "--literal-pathspecs",
+      "diff",
+      "--cached",
+      "--name-status",
+      "-z",
+      "--no-renames",
+    ],
+    { cwd },
+  );
+  const preTokens = preStatusRaw.split("\0");
+  const alreadyDeleted = new Set();
+  for (let i = 0; i + 1 < preTokens.length; i += 2) {
+    const st = preTokens[i];
+    const p = preTokens[i + 1];
+    if (st === "D" && p) alreadyDeleted.add(p);
+  }
+
+  const pathsToAdd = changedPaths.filter((p) => !alreadyDeleted.has(p));
+  if (pathsToAdd.length > 0) {
+    git(["--literal-pathspecs", "add", "-A", "--", ...pathsToAdd], { cwd });
+  }
 
   const cachedRaw = gitRaw(
     [

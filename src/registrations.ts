@@ -10,6 +10,7 @@ export type Registration = {
   repositoryOwnerId: number;
   templateUpdatesSubscribed?: boolean;
   templateUpdatesSubscribedAt?: number | null;
+  subscriptionToken?: string | null;
 };
 
 export type SessionLookupResult = {
@@ -66,7 +67,8 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
         installation_id INTEGER NOT NULL,
         repository_owner_id INTEGER NOT NULL,
         template_updates_subscribed INTEGER NOT NULL DEFAULT 0,
-        template_updates_subscribed_at INTEGER
+        template_updates_subscribed_at INTEGER,
+        subscription_token TEXT
       );
       CREATE INDEX IF NOT EXISTS registrations_by_installation
         ON registrations(installation_id);
@@ -119,6 +121,11 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
         "ALTER TABLE registrations ADD COLUMN template_updates_subscribed_at INTEGER",
       );
     }
+    if (!columns.includes("subscription_token")) {
+      this.sql.exec(
+        "ALTER TABLE registrations ADD COLUMN subscription_token TEXT",
+      );
+    }
   }
 
   getRegistration(repositoryId: number): Registration | undefined {
@@ -129,11 +136,13 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
         repositoryOwnerId: number;
         templateUpdatesSubscribed: number;
         templateUpdatesSubscribedAt: number | null;
+        subscriptionToken: string | null;
       }>(
         `SELECT installation_id AS installationId, repository_id AS repositoryId,
                 repository_owner_id AS repositoryOwnerId,
                 template_updates_subscribed AS templateUpdatesSubscribed,
-                template_updates_subscribed_at AS templateUpdatesSubscribedAt
+                template_updates_subscribed_at AS templateUpdatesSubscribedAt,
+                subscription_token AS subscriptionToken
          FROM registrations WHERE repository_id = ?`,
         repositoryId,
       )
@@ -145,6 +154,7 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
       repositoryOwnerId: row.repositoryOwnerId,
       templateUpdatesSubscribed: row.templateUpdatesSubscribed === 1,
       templateUpdatesSubscribedAt: row.templateUpdatesSubscribedAt,
+      subscriptionToken: row.subscriptionToken,
     };
   }
 
@@ -153,15 +163,29 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
     subscribed: boolean,
   ): { updated: boolean } {
     const now = Date.now();
-    const res = this.sql.exec(
-      `UPDATE registrations
-       SET template_updates_subscribed = ?,
-           template_updates_subscribed_at = ?
-       WHERE repository_id = ?`,
-      subscribed ? 1 : 0,
-      subscribed ? now : null,
-      repositoryId,
-    );
+    const res = subscribed
+      ? this.sql.exec(
+          `UPDATE registrations
+           SET template_updates_subscribed = 1,
+               template_updates_subscribed_at = ?,
+               subscription_token = CASE
+                 WHEN template_updates_subscribed = 1 AND subscription_token IS NOT NULL
+                 THEN subscription_token
+                 ELSE ?
+               END
+           WHERE repository_id = ?`,
+          now,
+          crypto.randomUUID(),
+          repositoryId,
+        )
+      : this.sql.exec(
+          `UPDATE registrations
+           SET template_updates_subscribed = 0,
+               template_updates_subscribed_at = NULL,
+               subscription_token = NULL
+           WHERE repository_id = ?`,
+          repositoryId,
+        );
     return { updated: res.rowsWritten > 0 };
   }
 
@@ -388,8 +412,8 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
             invalidatedRepoIds.push(repositoryId);
           }
           this.sql.exec(
-            `INSERT INTO registrations (repository_id, installation_id, repository_owner_id, template_updates_subscribed, template_updates_subscribed_at)
-             VALUES (?, ?, ?, 0, NULL)
+            `INSERT INTO registrations (repository_id, installation_id, repository_owner_id, template_updates_subscribed, template_updates_subscribed_at, subscription_token)
+             VALUES (?, ?, ?, 0, NULL, NULL)
              ON CONFLICT (repository_id) DO UPDATE
                SET template_updates_subscribed = CASE
                      WHEN registrations.installation_id != excluded.installation_id
@@ -402,6 +426,12 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
                        OR registrations.repository_owner_id != excluded.repository_owner_id
                      THEN NULL
                      ELSE registrations.template_updates_subscribed_at
+                   END,
+                   subscription_token = CASE
+                     WHEN registrations.installation_id != excluded.installation_id
+                       OR registrations.repository_owner_id != excluded.repository_owner_id
+                     THEN NULL
+                     ELSE registrations.subscription_token
                    END,
                    installation_id = excluded.installation_id,
                    repository_owner_id = excluded.repository_owner_id`,
@@ -544,8 +574,14 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
       }
 
       const batch = this.sql
-        .exec<{ repositoryId: number; repositoryOwnerId: number }>(
-          `SELECT repository_id AS repositoryId, repository_owner_id AS repositoryOwnerId
+        .exec<{
+          repositoryId: number;
+          repositoryOwnerId: number;
+          subscriptionToken: string | null;
+        }>(
+          `SELECT repository_id AS repositoryId,
+                  repository_owner_id AS repositoryOwnerId,
+                  subscription_token AS subscriptionToken
            FROM registrations
            WHERE template_updates_subscribed = 1 AND repository_id > ?
            ORDER BY repository_id ASC
@@ -585,6 +621,7 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
             repositoryId: recipient.repositoryId,
             version: fanout.version,
             tagName: fanout.tagName,
+            subscriptionToken: recipient.subscriptionToken,
           });
           cursor = recipient.repositoryId;
           failedAttempts = 0;

@@ -67,6 +67,7 @@ type FanoutRow = {
   version: string;
   tag_name: string;
   repository_id: number;
+  subscription_token: string | null;
   dispatch_state: FanoutDispatchState;
   dispatch_attempts: number;
   next_attempt_at: number | null;
@@ -190,6 +191,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
         version TEXT PRIMARY KEY,
         tag_name TEXT NOT NULL,
         repository_id INTEGER NOT NULL,
+        subscription_token TEXT,
         dispatch_state TEXT NOT NULL,
         dispatch_attempts INTEGER NOT NULL DEFAULT 0,
         next_attempt_at INTEGER,
@@ -206,6 +208,16 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
         PRIMARY KEY (session_id, round, dispatch_nonce)
       );
     `);
+
+    const fanoutCols = this.sql
+      .exec<{ name: string }>("PRAGMA table_info(fanout_dispatches)")
+      .toArray()
+      .map((c) => c.name);
+    if (!fanoutCols.includes("subscription_token")) {
+      this.sql.exec(
+        "ALTER TABLE fanout_dispatches ADD COLUMN subscription_token TEXT",
+      );
+    }
   }
 
   async createOrReuseSession(input: {
@@ -1000,10 +1012,12 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     repositoryId,
     version,
     tagName,
+    subscriptionToken = null,
   }: {
     repositoryId: number;
     version: string;
     tagName: string;
+    subscriptionToken?: string | null;
   }): Promise<void> {
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
@@ -1016,11 +1030,12 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       );
       this.sql.exec(
         `INSERT OR IGNORE INTO fanout_dispatches
-          (version, tag_name, repository_id, dispatch_state, dispatch_attempts, next_attempt_at, updated_at)
-         VALUES (?, ?, ?, 'pending', 0, ?, ?)`,
+          (version, tag_name, repository_id, subscription_token, dispatch_state, dispatch_attempts, next_attempt_at, updated_at)
+         VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)`,
         version,
         tagName,
         repositoryId,
+        subscriptionToken,
         now,
         now,
       );
@@ -1557,10 +1572,14 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       .toArray();
 
     for (const fanout of dueFanouts) {
-      // Re-verify subscription and allowlist before every send or retry.
+      // Re-verify subscription, subscription token binding, and allowlist before
+      // every send or retry so a re-add + resubscribe cannot revive an obsolete
+      // fan-out even if an earlier best-effort cancellation RPC failed.
       const registration = await regs.getRegistration(fanout.repository_id);
       if (
         !registration?.templateUpdatesSubscribed ||
+        (fanout.subscription_token !== null &&
+          registration.subscriptionToken !== fanout.subscription_token) ||
         !isAccountAllowed(
           this.env.ALLOWED_GITHUB_ACCOUNT_IDS,
           registration.repositoryOwnerId,

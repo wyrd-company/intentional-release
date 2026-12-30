@@ -790,6 +790,25 @@ describe("runUpdater orchestration with stubbed toha", () => {
     }
   });
 
+  test("stageAndVerifyChanges accepts deletions already staged in Git index (git rm)", () => {
+    const { dir, tohaBin } = makeFixtureRepo("process.exit(0);");
+    try {
+      rmSync(tohaBin);
+      // Simulate a tracked file deleted in the index by Toha alongside modified .toha.json
+      spawnSync("git", ["rm", "-q", ".toha.json"], { cwd: dir });
+      assert.doesNotThrow(() =>
+        stageAndVerifyChanges([".toha.json"], { cwd: dir }),
+      );
+      // An already-staged deletion NOT listed in changedPaths is still rejected
+      assert.throws(
+        () => stageAndVerifyChanges([], { cwd: dir }),
+        /Unexpected staged files outside/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("Path B session creation 409 superseded skips tracking issue overwrite", async () => {
     const { dir, tohaBin } = makeFixtureRepo(`
       process.stdout.write(JSON.stringify({

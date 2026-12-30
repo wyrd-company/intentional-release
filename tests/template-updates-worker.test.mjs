@@ -842,6 +842,22 @@ test("newer active interview is not superseded by older target, and installation
       "Iv23liiOpsq1rleeVbsY",
     );
 
+    // Verify staging OAuth login redirect uses staging callback URL
+    const stagingLogin = await dispatchFetch(
+      "https://staging.release.intentional.foo/auth/github/login?return_to=%2Fupdates%2Ftu_test1234",
+      { redirect: "manual" },
+    );
+    assert.equal(stagingLogin.status, 302);
+    const stagingLoc = stagingLogin.headers.get("location") ?? "";
+    assert.match(
+      stagingLoc,
+      /^https:\/\/github\.com\/login\/oauth\/authorize\?/,
+    );
+    assert.match(
+      stagingLoc,
+      /redirect_uri=https%3A%2F%2Fstaging\.release\.intentional\.foo%2Fauth%2Fgithub%2Fcallback/,
+    );
+
     // Replace installation with a new installation ID -> resets template_updates_subscribed = 0
     // and cancels any pending fan-out dispatches.
     const replacedPayload = structuredClone(installed);
