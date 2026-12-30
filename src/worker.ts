@@ -4,6 +4,16 @@ import { createGitHubApp } from "./github/app.ts";
 import { createOidcVerifier, type WorkflowIdentity } from "./oidc.ts";
 import type { Registration } from "./registrations.ts";
 import { readLimitedBody } from "./request-body.ts";
+import {
+  exportSpan,
+  parseTraceparent,
+  releaseTraceId,
+  SPAN_CLIENT,
+  SPAN_SERVER,
+  type Span,
+  startSpan,
+  traced,
+} from "./telemetry.ts";
 import type { ApprovalServiceEnv, RefusalError } from "./types.ts";
 import {
   isRepositoryReleaseUrl,
@@ -33,12 +43,22 @@ function refuse(error: RefusalError, detail: string): Response {
   return Response.json({ error, detail }, { status: refusalStatus[error] });
 }
 
+// Anyone can call the service, so only a caller it knows makes it export
+// anything. Most webhooks concern no approval.
+function isWorthTracing(path: string, status: number, span: Span): boolean {
+  if (status >= 500) return true;
+  if (status === 401 || status === 413) return false;
+  return path !== WEBHOOK_PATH || span.hasLinks;
+}
+
 interface AuthenticatedWorkflowCall {
   request: Request;
   rawBody: ArrayBuffer;
   env: ApprovalServiceEnv;
   identity: WorkflowIdentity;
   registration: Registration;
+  // The request's span, when the service traces its requests.
+  span: Span | undefined;
   waitingOn(step: string): void;
 }
 
@@ -59,16 +79,32 @@ export function createWorker(
     );
   }
 
+  // Puts a request that carries no trace of its own in the release's trace.
+  async function joinReleaseTrace(
+    span: Span | undefined,
+    repositoryId: number,
+    release: string,
+    commit: string,
+  ): Promise<void> {
+    if (!span) return;
+    span.set({ "release.tag": release, "release.commit": commit });
+    span.context ??= {
+      traceId: await releaseTraceId(repositoryId, commit, release),
+    };
+  }
+
   async function receiveApproval(
     call: AuthenticatedWorkflowCall,
   ): Promise<Response> {
-    const { request, rawBody, env, identity, registration, waitingOn } = call;
+    const { request, rawBody, env, identity, registration, span, waitingOn } =
+      call;
     const { repositoryId, repositoryOwnerId, buildRunId, provenance } =
       identity;
 
     waitingOn("approval payload validation");
-    const parsed = parseJsonBody(request, rawBody);
-    const validated = validateApprovalRequest(parsed, provenance.sha);
+    const validated = await traced(span, "payload.validate", () =>
+      validateApprovalRequest(parseJsonBody(request, rawBody), provenance.sha),
+    );
     if (!validated.ok) {
       return refuse("invalid-message", validated.detail);
     }
@@ -80,11 +116,16 @@ export function createWorker(
       draftReleaseUrl,
       releaseNotes,
     } = validated.value;
+    await joinReleaseTrace(span, repositoryId, release, commit);
 
     waitingOn("repository metadata");
-    const repository = await createGitHubApp(env, fetchGitHub).getRepository(
-      registration,
+    const repository = await traced(
+      span,
+      "github.get_repository",
+      () => createGitHubApp(env, fetchGitHub).getRepository(registration),
+      SPAN_CLIENT,
     );
+    if (repository) span?.set({ "repository.full_name": repository.fullName });
     if (!repository) {
       return refuse(
         "unregistered-repository",
@@ -116,21 +157,33 @@ export function createWorker(
     if (!env.REPOSITORY_APPROVALS) {
       throw new DependencyFailure("Repository approvals binding is missing");
     }
-    const result = await env.REPOSITORY_APPROVALS.getByName(
-      String(repositoryId),
-    ).requestApproval({
-      release,
-      repositoryId,
-      repositoryOwnerId,
-      repositoryFullName: repository.fullName,
-      sha: provenance.sha,
-      commitSha: commit,
-      planJson,
-      stagedJson,
-      buildRunId,
-      ...(draftReleaseUrl !== undefined ? { draftReleaseUrl } : {}),
-      ...(releaseNotes !== undefined ? { releaseNotes } : {}),
-    });
+    const approvals = env.REPOSITORY_APPROVALS.getByName(String(repositoryId));
+    // What the wait, the alarms and the decision hang from: the job that asked
+    // or, when it sent no trace, this request.
+    const inbound = request.headers.get("traceparent");
+    const traceparent = parseTraceparent(inbound)
+      ? inbound
+      : span?.context && `00-${span.context.traceId}-${span.spanId}-01`;
+    const result = await traced(
+      span,
+      "do.request_approval",
+      () =>
+        approvals.requestApproval({
+          release,
+          repositoryId,
+          repositoryOwnerId,
+          repositoryFullName: repository.fullName,
+          sha: provenance.sha,
+          commitSha: commit,
+          planJson,
+          stagedJson,
+          buildRunId,
+          ...(draftReleaseUrl !== undefined ? { draftReleaseUrl } : {}),
+          ...(releaseNotes !== undefined ? { releaseNotes } : {}),
+          ...(traceparent ? { traceparent } : {}),
+        }),
+      SPAN_CLIENT,
+    );
     if (result.outcome === "conflict") {
       return refuse(
         "approval-conflict",
@@ -143,21 +196,28 @@ export function createWorker(
   async function receiveAbandon(
     call: AuthenticatedWorkflowCall,
   ): Promise<Response> {
-    const { request, rawBody, env, identity, registration, waitingOn } = call;
+    const { request, rawBody, env, identity, registration, span, waitingOn } =
+      call;
     const { repositoryId, provenance } = identity;
 
     waitingOn("abandon payload validation");
-    const parsed = parseJsonBody(request, rawBody);
-    const validated = validateAbandonRequest(parsed);
+    const validated = await traced(span, "payload.validate", () =>
+      validateAbandonRequest(parseJsonBody(request, rawBody)),
+    );
     if (!validated.ok) {
       return refuse("invalid-message", validated.detail);
     }
     const { release, commit } = validated.value;
+    await joinReleaseTrace(span, repositoryId, release, commit);
 
     waitingOn("repository metadata");
-    const repository = await createGitHubApp(env, fetchGitHub).getRepository(
-      registration,
+    const repository = await traced(
+      span,
+      "github.get_repository",
+      () => createGitHubApp(env, fetchGitHub).getRepository(registration),
+      SPAN_CLIENT,
     );
+    if (repository) span?.set({ "repository.full_name": repository.fullName });
     if (!repository) {
       return refuse(
         "unregistered-repository",
@@ -180,19 +240,42 @@ export function createWorker(
     if (!env.REPOSITORY_APPROVALS) {
       throw new DependencyFailure("Repository approvals binding is missing");
     }
-    await env.REPOSITORY_APPROVALS.getByName(
-      String(repositoryId),
-    ).abandonFromWorkflow({
-      release,
-      commit,
-      actor: provenance.actor,
-    });
+    const approvals = env.REPOSITORY_APPROVALS.getByName(String(repositoryId));
+    await traced(
+      span,
+      "do.abandon_from_workflow",
+      async (abandonment) => {
+        const { traceparent } = await approvals.abandonFromWorkflow({
+          release,
+          commit,
+          actor: provenance.actor,
+        });
+        // Another tag of the release gives another trace. The abandonment
+        // belongs to the trace of the approval it ends, with a link to this one.
+        const approval = parseTraceparent(traceparent);
+        const own = span?.context;
+        if (
+          abandonment &&
+          approval &&
+          own &&
+          approval.traceId !== own.traceId
+        ) {
+          abandonment.context = approval;
+          abandonment.link({
+            traceId: own.traceId,
+            spanId: own.spanId ?? span.spanId,
+          });
+        }
+      },
+      SPAN_CLIENT,
+    );
     return new Response(null, { status: 202 });
   }
 
   async function handleWorkflowRoute(
     request: Request,
     env: ApprovalServiceEnv,
+    span: Span | undefined,
     maxBytes: number,
     handler: (call: AuthenticatedWorkflowCall) => Promise<Response>,
   ): Promise<Response> {
@@ -211,7 +294,9 @@ export function createWorker(
     };
     try {
       // 3. Verify GitHub Actions OIDC token.
-      const identity = await verifyOidc(request.headers.get("Authorization"));
+      const identity = await traced(span, "oidc.verify", () =>
+        verifyOidc(request.headers.get("Authorization")),
+      );
       if (!identity) {
         return refuse(
           "unauthenticated",
@@ -221,9 +306,15 @@ export function createWorker(
 
       // 4. Enforce fail-closed account allowlist and registration.
       const { repositoryId, repositoryOwnerId } = identity;
-      if (
-        !isAccountAllowed(env.ALLOWED_GITHUB_ACCOUNT_IDS, repositoryOwnerId)
-      ) {
+      if (span) {
+        // Only GitHub's own token lets a caller name the trace it belongs to.
+        span.context = parseTraceparent(request.headers.get("traceparent"));
+        span.set({ "repository.id": repositoryId });
+      }
+      const allowed = await traced(span, "allowlist.check", () =>
+        isAccountAllowed(env.ALLOWED_GITHUB_ACCOUNT_IDS, repositoryOwnerId),
+      );
+      if (!allowed) {
         return refuse(
           "account-not-allowed",
           accountNotAllowedDetail(repositoryOwnerId),
@@ -231,7 +322,12 @@ export function createWorker(
       }
 
       step = "registration";
-      const registration = await lookupRegistration(env, repositoryId);
+      const registration = await traced(
+        span,
+        "registration.lookup",
+        () => lookupRegistration(env, repositoryId),
+        SPAN_CLIENT,
+      );
       if (
         !registration ||
         registration.repositoryId !== repositoryId ||
@@ -250,6 +346,7 @@ export function createWorker(
         env,
         identity,
         registration,
+        span,
         waitingOn,
       });
     } catch (error) {
@@ -259,7 +356,11 @@ export function createWorker(
   }
 
   return {
-    async fetch(request: Request, env: ApprovalServiceEnv): Promise<Response> {
+    async fetch(
+      request: Request,
+      env: ApprovalServiceEnv,
+      ctx?: Pick<ExecutionContext, "waitUntil">,
+    ): Promise<Response> {
       const path = new URL(request.url).pathname;
       if (path === "/health") {
         if (request.method !== "GET") {
@@ -281,23 +382,32 @@ export function createWorker(
         return new Response(null, { status: 405, headers: { Allow: "POST" } });
       }
 
-      if (path === WEBHOOK_PATH) {
-        return handleWebhook(request, env, fetchGitHub);
+      const span =
+        ctx && startSpan(env, `http.server POST ${path}`, SPAN_SERVER);
+      const response =
+        path === WEBHOOK_PATH
+          ? await handleWebhook(request, env, fetchGitHub, span)
+          : path === APPROVALS_PATH
+            ? await handleWorkflowRoute(
+                request,
+                env,
+                span,
+                MAX_APPROVAL_REQUEST_BYTES,
+                receiveApproval,
+              )
+            : await handleWorkflowRoute(
+                request,
+                env,
+                span,
+                MAX_ABANDON_REQUEST_BYTES,
+                receiveAbandon,
+              );
+      if (span && ctx && isWorthTracing(path, response.status, span)) {
+        span.set({ "http.response.status_code": response.status });
+        if (response.status >= 500) span.fail(String(response.status));
+        exportSpan(env, ctx, span, fetchGitHub);
       }
-      if (path === APPROVALS_PATH) {
-        return handleWorkflowRoute(
-          request,
-          env,
-          MAX_APPROVAL_REQUEST_BYTES,
-          receiveApproval,
-        );
-      }
-      return handleWorkflowRoute(
-        request,
-        env,
-        MAX_ABANDON_REQUEST_BYTES,
-        receiveAbandon,
-      );
+      return response;
     },
   } satisfies ExportedHandler<ApprovalServiceEnv>;
 }

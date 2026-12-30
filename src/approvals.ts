@@ -8,6 +8,16 @@ import {
   buildApprovalWaitingNotification,
   sendApprovalNotification,
 } from "./notifications.ts";
+import {
+  exportSpan,
+  parseTraceparent,
+  releaseTraceId,
+  SPAN_CLIENT,
+  type Span,
+  startSpan,
+  type TraceContext,
+  traced,
+} from "./telemetry.ts";
 import type {
   AbandonDispatchInputs,
   Actor,
@@ -42,6 +52,7 @@ interface ApprovalRow extends Record<string, SqlStorageValue> {
   build_run_id: number;
   draft_release_url: string | null;
   release_notes: string | null;
+  traceparent: string | null;
   state: ApprovalState;
   dispatch_state: DispatchState;
   dispatch_attempts: number;
@@ -75,6 +86,7 @@ export interface RequestApprovalInput {
   buildRunId: number;
   draftReleaseUrl?: string;
   releaseNotes?: string;
+  traceparent?: string;
 }
 
 export interface AbandonWorkflowInput {
@@ -98,6 +110,7 @@ export type CheckRunInspection =
       release: string;
       state: ApprovalState;
       dispatchState: DispatchState;
+      traceparent?: string;
     };
 
 function toRecord(row: ApprovalRow): ApprovalRecord {
@@ -199,6 +212,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         build_run_id INTEGER NOT NULL,
         draft_release_url TEXT,
         release_notes TEXT,
+        traceparent TEXT,
         state TEXT NOT NULL,
         dispatch_state TEXT NOT NULL,
         dispatch_attempts INTEGER NOT NULL DEFAULT 0,
@@ -240,6 +254,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
       ["repository_full_name", "TEXT"],
       ["draft_release_url", "TEXT"],
       ["release_notes", "TEXT"],
+      ["traceparent", "TEXT"],
       ["notification_state", "TEXT NOT NULL DEFAULT 'none'"],
       ["notification_attempts", "INTEGER NOT NULL DEFAULT 0"],
       ["notification_next_attempt_at", "INTEGER"],
@@ -258,6 +273,56 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
     const turn = this.#turns.then(work, work);
     this.#turns = turn.catch(() => undefined);
     return turn;
+  }
+
+  // The trace of the request that asked for the approval or, for one recorded
+  // before the service traced, the release's own.
+  async #traceOf(row: ApprovalRow): Promise<TraceContext> {
+    return (
+      parseTraceparent(row.traceparent) ?? {
+        traceId: await releaseTraceId(
+          row.repository_id,
+          row.commit_sha,
+          row.release,
+        ),
+      }
+    );
+  }
+
+  async #startSpan(
+    row: ApprovalRow,
+    name: string,
+    start?: number,
+  ): Promise<Span | undefined> {
+    const span = startSpan(this.env, name, undefined, start);
+    if (!span) return;
+    span.context = await this.#traceOf(row);
+    span.set({
+      "repository.id": row.repository_id,
+      ...(row.repository_full_name && {
+        "repository.full_name": row.repository_full_name,
+      }),
+      "release.tag": row.release,
+      "release.commit": row.commit_sha,
+    });
+    return span;
+  }
+
+  // The time a release waited for a person, once someone decides.
+  async #traceWait(
+    row: ApprovalRow,
+    state: ApprovalState,
+    decidedAt: number,
+  ): Promise<void> {
+    if (row.state !== "waiting") return;
+    const span = await this.#startSpan(
+      row,
+      "approval.wait",
+      Date.parse(row.requested_at),
+    );
+    span?.set({ "approval.state": state });
+    span?.end(decidedAt);
+    exportSpan(this.env, this.ctx, span);
   }
 
   async #scheduleNextAlarm(now: number): Promise<void> {
@@ -335,7 +400,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
             `INSERT INTO approvals (
                release, repository_id, repository_owner_id, repository_full_name,
                sha, commit_sha, plan_json, staged_json, build_run_id,
-               draft_release_url, release_notes,
+               draft_release_url, release_notes, traceparent,
                state, dispatch_state,
                dispatch_attempts, next_attempt_at, dispatch_error,
                dispatch_run_id, dispatch_run_url, requested_at,
@@ -347,7 +412,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
              ) VALUES (
                ?, ?, ?, ?,
                ?, ?, ?, ?, ?,
-               ?, ?,
+               ?, ?, ?,
                'waiting', 'none',
                0, NULL, NULL,
                NULL, NULL, ?,
@@ -368,6 +433,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
             input.buildRunId,
             input.draftReleaseUrl ?? null,
             input.releaseNotes ?? null,
+            input.traceparent ?? null,
             nowIso,
           );
           shouldSchedule = true;
@@ -384,13 +450,13 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
 
   abandonFromWorkflow(
     input: AbandonWorkflowInput,
-  ): Promise<{ matched: boolean }> {
+  ): Promise<{ matched: boolean; traceparent?: string }> {
     return this.#serially(async () => {
       const now = Date.now();
       const nowIso = new Date(now).toISOString();
       let shouldSchedule = false;
 
-      const matched = this.ctx.storage.transactionSync((): boolean => {
+      const row = this.ctx.storage.transactionSync(() => {
         const existing =
           this.sql
             .exec<ApprovalRow>(
@@ -405,8 +471,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
             )
             .toArray()[0];
 
-        if (!existing) return false;
-        if (isTerminal(existing)) return true;
+        if (!existing || isTerminal(existing)) return existing;
 
         this.sql.exec(
           `UPDATE approvals
@@ -433,13 +498,17 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
           existing.release,
         );
         shouldSchedule = true;
-        return true;
+        return existing;
       });
 
-      if (shouldSchedule) {
+      if (row && shouldSchedule) {
         await this.#scheduleNextAlarm(now);
+        await this.#traceWait(row, "abandoned", now);
       }
-      return { matched };
+      return {
+        matched: row !== undefined,
+        ...(row?.traceparent ? { traceparent: row.traceparent } : {}),
+      };
     });
   }
 
@@ -460,8 +529,9 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
           release: string;
           state: ApprovalState;
           dispatch_state: DispatchState;
+          traceparent: string | null;
         }>(
-          `SELECT a.release, a.state, a.dispatch_state
+          `SELECT a.release, a.state, a.dispatch_state, a.traceparent
            FROM check_runs c
            JOIN approvals a ON a.release = c.release AND a.check_run_id = c.check_run_id
            WHERE c.check_run_id = ?`,
@@ -474,6 +544,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         release: match.release,
         state: match.state,
         dispatchState: match.dispatch_state,
+        ...(match.traceparent ? { traceparent: match.traceparent } : {}),
       };
     });
   }
@@ -484,6 +555,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
     return this.#serially(async () => {
       const now = Date.now();
       const nowIso = new Date(now).toISOString();
+      let decided: ApprovalRow | undefined;
 
       const outcome = this.ctx.storage.transactionSync(
         (): "applied" | "duplicate" | "ignored" => {
@@ -507,6 +579,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
           if (!row || !canApplyButton(row, input.action)) {
             return "ignored";
           }
+          decided = row;
 
           if (input.action === "approve") {
             this.sql.exec(
@@ -593,6 +666,13 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
 
       if (outcome === "applied") {
         await this.#scheduleNextAlarm(now);
+        if (decided) {
+          await this.#traceWait(
+            decided,
+            input.action === "abandon" ? "abandoned" : "approved",
+            now,
+          );
+        }
       }
       return { outcome };
     });
@@ -896,7 +976,47 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
     }
   }
 
-  async #deliverNotificationOutsideLock(row: ApprovalRow): Promise<void> {
+  // Runs one piece of an alarm's work for a release in a span, and says in the
+  // span where the release then stands.
+  async #tracedWork(
+    parent: Span | undefined,
+    name: string,
+    row: ApprovalRow,
+    work: () => Promise<void>,
+  ): Promise<void> {
+    await traced(
+      parent,
+      name,
+      async (span) => {
+        await work();
+        if (!span) return;
+        const [after] = this.sql
+          .exec<
+            Pick<ApprovalRow, "state" | "dispatch_state" | "check_run_dirty">
+          >(
+            "SELECT state, dispatch_state, check_run_dirty FROM approvals WHERE release = ?",
+            row.release,
+          )
+          .toArray();
+        if (!after) return;
+        span.set({
+          "approval.state": after.state,
+          "dispatch.state": after.dispatch_state,
+        });
+        const problem =
+          name === "github.workflow_dispatch"
+            ? after.dispatch_state !== "dispatched" && after.dispatch_state
+            : after.check_run_dirty === 1 && "not_created";
+        if (problem) span.fail(problem);
+      },
+      SPAN_CLIENT,
+    );
+  }
+
+  async #deliverNotificationOutsideLock(
+    row: ApprovalRow,
+    span: Span | undefined,
+  ): Promise<void> {
     try {
       let webhookUrl: string | undefined;
       try {
@@ -956,10 +1076,20 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         draftReleaseUrl: row.draft_release_url,
         releaseNotes: row.release_notes,
       });
-      const result = await sendApprovalNotification(
-        webhookUrl,
-        payload,
-        AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
+      const url = webhookUrl;
+      const result = await traced(
+        span,
+        "notification.send",
+        async (sending) => {
+          const sent = await sendApprovalNotification(
+            url,
+            payload,
+            AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
+          );
+          if (sent.outcome !== "sent") sending?.fail(sent.outcome);
+          return sent;
+        },
+        SPAN_CLIENT,
       );
       const attempts = row.notification_attempts + 1;
 
@@ -1027,6 +1157,15 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
   }
 
   async alarm(): Promise<void> {
+    // One span for each release this alarm works on, in the release's trace.
+    const spans = new Map<string, Span>();
+    const spanOf = async (row: ApprovalRow): Promise<Span | undefined> => {
+      const span =
+        spans.get(row.release) ?? (await this.#startSpan(row, "do.alarm"));
+      if (span) spans.set(row.release, span);
+      return span;
+    };
+
     const dueNotifications = await this.#serially(async () => {
       // 1. Recover any row interrupted while `dispatch_state = 'sending'`
       // without auto-retrying the dispatch.
@@ -1054,7 +1193,12 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         )
         .toArray();
       for (const row of dueDispatches) {
-        await this.#processDispatch(row);
+        await this.#tracedWork(
+          await spanOf(row),
+          "github.workflow_dispatch",
+          row,
+          () => this.#processDispatch(row),
+        );
       }
 
       // 3. Publish completed check runs for all dirty rows (including deferred
@@ -1070,7 +1214,12 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         )
         .toArray();
       for (const row of dirtyChecks) {
-        await this.#syncCheckRun(row);
+        await this.#tracedWork(
+          await spanOf(row),
+          "github.create_check_run",
+          row,
+          () => this.#syncCheckRun(row),
+        );
       }
 
       // 4. Claim due approval-wait notifications so their outbound HTTP POST
@@ -1097,7 +1246,15 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
     });
 
     for (const row of dueNotifications) {
-      this.ctx.waitUntil(this.#deliverNotificationOutsideLock(row));
+      const span = await spanOf(row);
+      // Exported once the notification is sent.
+      spans.delete(row.release);
+      this.ctx.waitUntil(
+        this.#deliverNotificationOutsideLock(row, span).finally(() =>
+          exportSpan(this.env, this.ctx, span),
+        ),
+      );
     }
+    for (const span of spans.values()) exportSpan(this.env, this.ctx, span);
   }
 }

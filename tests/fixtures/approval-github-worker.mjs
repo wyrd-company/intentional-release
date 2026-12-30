@@ -13,7 +13,8 @@ function installTestFetch(baseUrl) {
     if (
       url.origin === "https://api.github.com" ||
       url.origin === "https://token.actions.githubusercontent.com" ||
-      url.origin === "https://notify.example.test"
+      url.origin === "https://notify.example.test" ||
+      url.origin === "https://otel.example.test"
     ) {
       const target = new URL(url.pathname + url.search, baseUrl);
       const headers = new Headers(request.headers);
