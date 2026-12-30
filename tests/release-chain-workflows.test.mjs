@@ -2075,7 +2075,7 @@ const reviewedTemplate = {
   "template/.github/workflows/build.yml":
     "a1db68c3c0e58bf7a30f3a4d0f405d2291e516265e53ffdbb43fe584ecb9bef8",
   "template/.github/workflows/release.yml":
-    "06c5d894fadc9c2669895c67e86a30c84b9f42eea23492d8495ebf8da7f45826",
+    "6491038ffc89118184ad727565b9b5160f5405a4aa0c27a0d4a9509d816a2cbc",
   "template/.github/workflows/version.yml":
     "d81fa74cb9b7662be00ef90235e7eb9d7060b5ae1c309ff61da088e1e314e397",
   "template/.github/workflows/{% if 'chocolatey' in targets %}publish-chocolatey.yml{% endif %}":
