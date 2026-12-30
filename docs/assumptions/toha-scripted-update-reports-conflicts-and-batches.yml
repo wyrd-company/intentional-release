@@ -1,0 +1,15 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - template-updates
+    - run-toha-updates-in-actions-with-service-interview-ui
+description: >-
+  `wyrd-company/toha` implements the scripted update contract required by `update-template.yml` and `release.intentional.foo`: (1) `toha apply <TEMPLATE> <PATH> --update` exits with a dedicated non-zero status code (`6`) whenever `merge.conflicted` is non-empty (`wyrd-company/toha#150`) while still emitting the structured JSON result document on stdout; (2) non-interactive probing (`--update --dry-run --answers` or `--check-answers`) replays `.toha.json` answers and parts plus default contract documents (`.intentional/release-model.json`) without mutating disk, returning `already-current` (exit `0`), `planned` (exit `0`), or `questions` (exit `4`) with a valid JSON Schema 2020-12 `schema` for only the next unanswered batch; and (3) submitting delta answers in `answers-document` overlays them onto `.toha.json`'s replayed answers across multiple conditional rounds.
+end-descendant-type: spike
+evidence:
+  - >-
+    Toha 0.6.2 (`docs/specifications/interview-protocol.schema.yml` and `docs/technical-designs/project-updates.yml`) already implements applied-record line 2, JSON Schema 2020-12 `questions` batches (exit `4`), `already-current` / `planned` / `applied` JSON result documents, and `UpdateSession` answer-override replay on top of recorded answers.
+  - >-
+    `wyrd-company/toha#150` is open: Toha 0.6.1/0.6.2 currently exits `0` with `applied` when three-way merge produces conflict markers in workflow files.
+  - >-
+    Not yet tested live: `toha` release containing the `#150` non-zero conflict exit fix and multi-round delta answer-sheet accumulation against a real `release-chain` template update that adds both a standalone question and a conditional follow-up question.

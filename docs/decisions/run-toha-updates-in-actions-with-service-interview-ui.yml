@@ -1,0 +1,35 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Run Toha template updates in GitHub Actions with service-hosted Interview UI
+relationships:
+  contextualizes:
+    - template-updates
+    - release-orchestration
+    - repository-trust
+description: >-
+  Adopter repositories need automated pull requests when a new `release-chain` version introduces zero new required interview questions (Path A) and an interactive web UI on `release.intentional.foo` when a new version introduces new interview questions (Path B). Executing `toha` and pushing `.github/workflows/` changes requires running the native Rust `toha` binary against a Git checkout and authenticating with `contents: write`, `workflows: write`, and `pull_requests: write`, while `release.intentional.foo` runs as a `no_nodejs_compat` Cloudflare Worker whose GitHub App (`intentional-release[bot]`) intentionally holds zero `contents` or `workflows` permissions.
+considered-options:
+  1: >-
+    Execute `toha` inside a template-rendered GitHub Actions workflow (`update-template.yml`) in each adopter repository using a repository-scoped PR-creation token (`contents: write`, `workflows: write`, `pull_requests: write`), and use `release.intentional.foo` strictly as the opt-in Interview UI and `workflow_dispatch` control plane over the existing `Actions: write`, `Checks: write`, `Metadata: read` GitHub App permissions.
+  2: >-
+    Run `toha` and `git` inside a new container or VM backend behind `release.intentional.foo`, and expand the Intentional Release GitHub App to hold `contents: write`, `workflows: write`, and `pull_requests: write` across every installed repository so the service clones repositories, merges templates, and opens pull requests directly.
+  3: >-
+    Delegate template updates exclusively to Renovate with a custom regex manager and drop interactive interview support, requiring maintainers to run `toha apply --update` locally whenever any template file or question changes.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Option 2 violates `repository-trust`'s foundational `separate-dispatch-from-contents` invariant by granting the approval service's GitHub App write access to code and workflows across every repository, and introduces new stateful container/VM hosting outside Cloudflare Workers. Option 3 cannot render Jinja templates, perform Toha three-way merges, or collect answers to newly added interview questions. Option 1 keeps `release.intentional.foo` on a single `no_nodejs_compat` Cloudflare Worker with zero repository code permissions, makes Path A 100% standalone for every adopter repository without installing any service App, and cleanly layers Path B's interactive multi-round Interview UI on top of `toha`'s existing JSON Schema 2020-12 interview protocol and `workflow_dispatch`.
+expected-outcomes:
+  positive:
+    - >-
+      Preserves `intentional-release[bot]`'s least-privilege permission set (`Actions: write`, `Checks: write`, `Metadata: read`) with zero `contents`, `workflows`, or `pull_requests` access on `release.intentional.foo`.
+    - >-
+      Path A works standalone on public and private repositories with zero dependency on `release.intentional.foo`.
+    - >-
+      `release.intentional.foo` remains a single `no_nodejs_compat` Cloudflare Worker with SQLite Durable Objects and zero container/VM infrastructure.
+    - >-
+      Reuses `toha`'s native three-way merge, applied-record line 2, and JSON Schema 2020-12 interview protocol directly without duplicating Jinja rendering or merge logic.
+  negative:
+    - >-
+      Adopter repositories opting into automated PR creation must configure a workflow-write-capable credential (such as a dedicated Template Updater GitHub App token) for `update-template.yml` because GitHub's built-in `GITHUB_TOKEN` cannot push `.github/workflows/` changes.
+    - >-
+      Each interactive interview round on Path B incurs one GitHub Actions `update-template.yml` run (~20–45 seconds) to evaluate conditional follow-up questions or render the final pull request.
