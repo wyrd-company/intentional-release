@@ -148,3 +148,17 @@ rules:
           - given: The repository is public, and a release has published its GitHub Release.
           - when: A user downloads an archive from the GitHub Release and runs `gh attestation verify` on it for the repository.
           - then: The verification names the release workflow and the tagged commit, with the build workflow as the signer.
+      verify-signed-windows-release:
+        steps:
+          - given: >-
+              The repository enables `windows_signing: azure-trusted-signing` for its Windows build leg.
+          - when: A release runs through `build.yml` and `smoke.yml`.
+          - then: >-
+              `sign-windows` signs the Windows executables via Azure Trusted Signing OIDC before `SHA256SUMS` and downstream Windows manifests are computed, and `smoke.yml` verifies valid, timestamped Authenticode signatures on Windows before anything publishes.
+      trace-export-fails-open:
+        steps:
+          - given: >-
+              The repository enables `otel_tracing: true` and the configured OTLP collector is unreachable.
+          - when: A release completes `release.yml` and triggers `otel-trace.yml`.
+          - then: >-
+              `otel-trace.yml` runs outside the `intentional-release` concurrency group, logs a non-fatal warning, and exits without failing the release or holding `intentional-release/in-flight`.

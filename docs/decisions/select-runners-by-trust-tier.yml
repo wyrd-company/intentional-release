@@ -1,0 +1,38 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Select release-chain Linux runners by trust tier with GitHub-hosted defaults
+relationships:
+  contextualizes:
+    - release-workflow-templates
+    - repository-trust
+description: >-
+  `release-chain` hardcodes `runs-on: ubuntu-latest` across orchestration, packaging, smoke-testing, deployment, and publish workflows, and matches Linux x86-64 smoke runners against a fixed list of GitHub-hosted runner names. Adopters using third-party GitHub Actions runners such as Blacksmith want faster, lower-cost Linux compute for build, packaging, and smoke jobs without duplicating workflow files, while preserving GitHub-hosted runners as the default, keeping write-permission and secret-holding jobs isolated from the compute tier, and respecting npm Trusted Publishing's documented exclusion of self-hosted runners.
+considered-options:
+  1: >-
+    Parameterize Linux runner selection in the `release-chain` Toha interview through two strict privilege-tiered answers that both default to `ubuntu-latest`: (a) `linux_runner` replacing the template's hardcoded `ubuntu-latest` strictly on read-only compute jobs with zero write permissions, zero publish/deploy secrets, and zero OIDC tokens (`build.yml`'s `build-worker`, `build-github-pages`, `collect-archives`, `build-npm`, and `Prepare`; `smoke.yml`'s non-matrix Linux test jobs after `download`, the template-owned default `ubuntu-latest` entry in `smoke-npm`'s matrix for standalone and mixed-target fallback while preserving declared per-leg `github_release_builds` smoke runners, and the x86-64 Homebrew Linux smoke leg only when `linux_runner` is itself a recognized x86-64 label—keeping `ubuntu-latest` when `linux_runner` is ARM—where `smoke-ghcr` and `smoke-devcontainer-feature` hold `packages: read` to pull candidate digests and all other smoke jobs hold `contents: read` alone; and `rehearse.yml`'s non-matrix Linux build and smoke jobs); and (b) `control_plane_runner` for every job holding write permissions, OIDC tokens, build attestations, or publish/deploy secrets (`version.yml`, `release.yml`, `promote.yml`, `abandon.yml`, `build.yml`'s `describe`, `build-image` with `packages: write`, `build-devcontainer-feature` with `packages: write`, and `Stage`, `smoke.yml`'s `download` job with `contents: write`, `publish-*.yml` Linux jobs except `publish-npm.yml`'s `publish` job, `deploy-*.yml`, `announce.yml`, `release-contents.yml`, and `cargo-config.yml`). Keep `publish-npm.yml`'s `publish` job permanently pinned to GitHub-hosted `ubuntu-latest` regardless of `control_plane_runner` because npm Trusted Publishing explicitly excludes self-hosted runners. Render the selected label directly into each job's `runs-on:` with zero duplicate workflow paths, validate custom runner labels against `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, and recognize Blacksmith Ubuntu x86-64/arm64 labels alongside standard GitHub-hosted labels and recognized custom x86-64 aliases in `linux_x64_smoke_runners` and OS-family detection.
+  2: >-
+    Add a single global `linux_runner` answer that replaces every `runs-on: ubuntu-latest` across all chain workflows, including write-credentialed, OIDC-authenticated publish, attestation, and deployment jobs.
+  3: >-
+    Keep `runs-on: ubuntu-latest` hardcoded in `release-chain` and rely on adopters maintaining forked or hand-edited workflow files for Blacksmith runners.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Option 3 breaks Toha template updates and forces every adopter to maintain divergent workflow forks. Option 2 forces every adopter who wants Blacksmith's faster CPUs for builds and smoke tests to also route `packages: write`, `contents: write`, OIDC-authenticated publish jobs (breaking npm Trusted Publishing, which explicitly rejects self-hosted runners), `actions/attest-build-provenance`, and production deploy secrets through third-party runners whose GitHub Actions OIDC tokens emit `runner_environment: self-hosted`. Option 1 preserves standard GitHub-hosted runners (`ubuntu-latest`, `windows-latest`, `macos-latest`) as the zero-change default, strictly restricts `linux_runner` to read-only compute jobs, keeps all write-permission/OIDC/secret-holding jobs on `control_plane_runner` (`ubuntu-latest` default), permanently pins `publish-npm.yml`'s `publish` job to `ubuntu-latest` to honor npm's hard platform policy, and still lets organizations that have vetted Blacksmith's ephemeral VM isolation override `control_plane_runner` for non-npm control-plane jobs.
+expected-outcomes:
+  positive:
+    - >-
+      Zero duplicate workflow paths: every rendered workflow remains identical in structure whether running on GitHub-hosted or Blacksmith runners.
+    - >-
+      Existing repositories keep `ubuntu-latest` by default with zero diff on template upgrade.
+    - >-
+      Enabling `linux_runner` alone never sends `contents: write`, `packages: write`, OIDC tokens, or publish/deploy secrets to third-party runners.
+    - >-
+      `publish-npm.yml`'s `publish` job remains compatible with npm Trusted Publishing even when `control_plane_runner` is overridden.
+    - >-
+      Blacksmith runner labels work cleanly in `github_release_builds`, `pypi_builds`, and `linux_runner` without tripping `linux_x64_smoke_runners` classification.
+  negative:
+    - >-
+      `actionlint` warns on custom runner labels such as `blacksmith-4vcpu-ubuntu-2404` unless the repository declares them in `.github/actionlint.yml` (`self-hosted-runner.labels`), so `adoption-setup` instructs adopters to list custom labels there.
+    - >-
+      Container image (`build-image`) and Dev Container Feature (`build-devcontainer-feature`) builds stay on `control_plane_runner` (`ubuntu-latest` default) unless the owner explicitly opts `control_plane_runner` into Blacksmith, because those jobs hold `packages: write` and log in to GHCR.
+    - >-
+      Live verification on Blacksmith runners is required to confirm preinstalled CLI tools (`jq`, `python3`, `gh`, `docker`), privileged systemd container support for `linux-packages` smoke tests, and `runner_environment: self-hosted` OIDC compatibility for non-npm consumers when `control_plane_runner` is overridden (`blacksmith-runners-execute-chain-jobs-cleanly`).

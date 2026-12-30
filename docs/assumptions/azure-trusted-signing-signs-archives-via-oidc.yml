@@ -1,0 +1,16 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - repository-trust
+    - sign-windows-binaries-with-azure-trusted-signing
+description: >-
+  On `windows-latest`, `build.yml`'s template-owned `sign-windows` job (`contents: read`, `id-token: write`, bound to the tag-restricted non-reviewer `windows_signing_environment` GitHub environment, zero static secrets) authenticates to Microsoft Entra ID via OIDC (`azure/login`) using a Flexible Federated Identity Credential matching the repository's environment-qualified `sub` (`repo:<owner>/<repo>:environment:<windows_signing_environment>` or its immutable-subject equivalent), immutable `repository_id`, and tagged `job_workflow_ref` (`<owner>/<repo>/.github/workflows/build.yml@refs/tags/*`) that admits `sign-windows` and rejects `Stage` (which enters no environment), signs both standalone PE/installer files and inner executables extracted from `.zip`, `.tar.gz`, and `.tgz` archives using SHA-pinned `azure/artifact-signing-action` (`endpoint`, `signing-account-name`, `certificate-profile-name`, `file-digest: SHA256`, `timestamp-rfc3161: http://timestamp.acs.microsoft.com`, `timestamp-digest: SHA256`), deterministically repacks archives without invalidating Authenticode signatures, records non-empty expected paths and digests in the separate `windows-signing-manifest` artifact, and passes `smoke.yml`'s dedicated `verify-windows-signatures` job (`if: needs.download.outputs.target == 'github-release'`, reading `smoke-files-github-release` and `windows-signing-manifest`, `Get-AuthenticodeSignature` with `Status == Valid` and timestamp, plus `signtool verify /pa`) for every expected file of every leg in `windows_signing_builds` on a clean Windows runner.
+end-descendant-type: spike
+evidence:
+  - >-
+    Microsoft's `azure/artifact-signing-action` (formerly `azure/trusted-signing-action`) accepts `endpoint`, `signing-account-name`, `certificate-profile-name`, `file-digest`, `timestamp-rfc3161`, and `timestamp-digest`, authenticates via `DefaultAzureCredential` / GitHub Actions OIDC (`azure/login`) under the `Trusted Signing Certificate Profile Signer` RBAC role, and timestamps signatures with `http://timestamp.acs.microsoft.com`.
+  - >-
+    Microsoft Entra ID's GitHub Flexible Federated Identity Credential claim set supports `sub`, `repository_id`, `repository_owner_id`, and `job_workflow_ref` (excluding a standalone `environment` predicate); GitHub Actions emits an environment-qualified `sub` when a job declares `environment:`, so matching that `sub` alongside `repository_id` and tagged `job_workflow_ref` admits `sign-windows` while rejecting `Stage`.
+  - >-
+    Not yet tested live: Entra ID Flexible FIC (`sub`, `repository_id`, tagged `job_workflow_ref`) admitting `sign-windows` and rejecting `Stage` on `build.yml@refs/tags/*`, end-to-end `azure/artifact-signing-action` invocation on `windows-latest`, archive extract/sign/repack preserving valid Authenticode signatures across `.zip` and `.tar.gz`/`.tgz`, `windows-signing-manifest` handoff without colliding in `collect.sh`, `build-npm` ordering after `sign-windows`, and `smoke.yml`'s dedicated `verify-windows-signatures` job (`Get-AuthenticodeSignature` + `signtool verify /pa`) on a Windows CLI release pilot before cutting `release-chain@0.10.0`.

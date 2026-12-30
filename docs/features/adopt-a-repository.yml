@@ -86,6 +86,24 @@ rules:
               The version workflow lands each version commit through a release pull request instead of committing directly.
           - and: >-
               The setup list tells the maintainer to let GitHub Actions create pull requests.
+      adopt-with-windows-signing-and-blacksmith:
+        steps:
+          - given: The maintainer runs the release template on a repository shipping Windows and Linux GitHub Release archives.
+          - when: >-
+              The maintainer enables `windows_signing: azure-trusted-signing` for its Windows build leg and sets `linux_runner: blacksmith-4vcpu-ubuntu-2404` while leaving `control_plane_runner` at `ubuntu-latest`.
+          - then: >-
+              The template writes a template-owned `sign-windows` job (`contents: read`, `id-token: write`, bound to the tag-restricted `windows-signing` environment) in `build.yml` between `build` and archive consumers, adds a dedicated `verify-windows-signatures` job on `windows-latest` in `smoke.yml`, routes read-only Linux compute jobs to `blacksmith-4vcpu-ubuntu-2404`, and keeps write-permission, attestation, and publish jobs on `ubuntu-latest`.
+          - and: >-
+              The setup list names the tag-restricted `windows-signing` environment, Entra ID Flexible FIC (`sub`, `repository_id`, tagged `job_workflow_ref`) admitting `sign-windows` and excluding `Stage`, Azure signing variables, and `.github/actionlint.yml` custom runner label declaration, with zero static signing certificates.
+      adopt-with-mergify-and-otel:
+        steps:
+          - given: The maintainer runs the release template on a repository using a merge queue (Mergify or GitHub Merge Queue) and OpenTelemetry.
+          - when: >-
+              The maintainer enables `requires_pull_requests: true`, `release_pr_labels`, pull-request mode with independent per-target `merge_mode: none` and labels on Homebrew/Scoop, and `otel_tracing: true`.
+          - then: >-
+              The template applies `release_pr_labels` to `intentional-release/next`, skips `gh pr merge --auto` on tap/bucket pull requests configured with `merge_mode: none`, passes explicit non-secret trace context inputs (`trace_id` to `build.yml`/`smoke.yml` to derive current-attempt `TRACEPARENT` fresh per attempt, and `traceparent` to opt-in hooks from their actual caller, `release.yml` or `promote.yml`, with `otel-trace.yml` re-parenting any stale earlier-attempt parent on retries), uploads attempt-invariant `otel-trace-context`, and renders the standalone `workflow_run: completed` observer `otel-trace.yml` watching `[Release, Promote release, Abandon release]` (`actions: read`, `contents: read`, `persist-credentials: false`, `continue-on-error: true`, outside the `intentional-release` concurrency group).
+          - and: >-
+              The setup list documents excluding `intentional-release/next` from Mergify or GitHub Merge Queue rules (letting the queue manage pre-release feature pull requests) and setting `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_HEADERS` for `otel-trace.yml`.
       choose-targets:
         steps:
           - given: The maintainer runs the release template.
