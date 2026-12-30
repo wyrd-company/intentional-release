@@ -5,6 +5,9 @@
 #
 # Usage: scoop-pull-request.sh <blob of the checked manifest>
 # Reads BUCKET, MANIFEST, RELEASE, VERSION, GITHUB_REPOSITORY and GH_TOKEN.
+# LABELS, a JSON array, names labels to add to the pull request. MERGE_MODE is
+# github-auto-merge, or none to leave the merge to the bucket's own automation,
+# such as a merge queue that takes pull requests by label.
 set -euo pipefail
 
 checked="${1:?the blob of the checked manifest is required}"
@@ -82,6 +85,15 @@ else
 fi
 echo "The Scoop manifest pull request is $url."
 printf 'Scoop pull request: %s\n\n' "$url" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+# Labels come before auto-merge, so a rule that reads them sees them first.
+if [[ -n "${LABELS:-}" ]] && ! jq '{labels: .}' <<<"$LABELS" | gh api --silent --method POST "repos/$BUCKET/issues/$number/labels" --input -; then
+  echo "::warning::Could not add the labels $(jq -r 'join(", ")' <<<"$LABELS") to $url. Create each label in $BUCKET and add it to the pull request, or a merge queue that takes pull requests by label does not merge it."
+fi
+if [[ "${MERGE_MODE:-github-auto-merge}" == none ]]; then
+  echo "This release does not ask GitHub to merge $url. The bucket's own automation or a person merges it."
+  exit 0
+fi
 
 settings="$(gh api "repos/$BUCKET")"
 if ! jq -e '.allow_auto_merge == true' <<<"$settings" >/dev/null; then

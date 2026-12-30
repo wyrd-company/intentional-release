@@ -647,6 +647,26 @@ interview:
         description: >-
           Answer Yes when the tap's rules refuse a direct push to its default branch, such as a required status check or review. publish-homebrew.yml then pushes the formula to a branch of its own, opens a pull request and asks GitHub to merge it once the tap's requirements are met, when the tap allows auto-merge. Otherwise someone merges it. The release does not wait for the merge, so it can end, and announce itself, before the tap serves the formula. Answer No to push the formula straight to the tap's default branch.
         default: false
+      - id: homebrew_pull_request_labels
+        type: text
+        prompt: Which labels does the formula's pull request get? (empty for none)
+        description: >-
+          Label names separated by commas, such as release,automerge. Create each label in the tap first. A merge queue that takes pull requests by label, such as Mergify's, can match them.
+        default: ""
+        when: homebrew_pull_request
+        validate:
+          regex: &pull-request-labels '^(?:[^,\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}]{1,50}(?:,[^,\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}]{1,50})*)?$'
+      - id: homebrew_pull_request_label_names
+        computed: homebrew_pull_request_labels | default('', true) | split(',') | map('trim') | reject('eq', '') | list
+      - id: homebrew_pull_request_merge_mode
+        type: select
+        prompt: Who merges the formula's pull request?
+        description: >-
+          Choose github-auto-merge to have the release ask GitHub to merge it once the tap's requirements are met. With GitHub's merge queue on the tap, that puts it in the queue. Both need Allow auto-merge in the tap's settings; without it, someone merges each one. Choose none when the tap's own automation merges it, such as Mergify, or a person does.
+        options: [github-auto-merge, none]
+        default: github-auto-merge
+        required: true
+        when: homebrew_pull_request
       - id: homebrew_formula
         type: text
         prompt: Where is the formula in the tap?
@@ -719,6 +739,26 @@ interview:
         description: >-
           Answer Yes when the bucket's rules refuse a direct push to its default branch, such as a required status check or review. publish-scoop.yml then pushes the manifest to a branch of its own, opens a pull request and asks GitHub to merge it once the bucket's requirements are met, when the bucket allows auto-merge. The release does not wait for the merge. Answer No to push the manifest straight to the bucket's default branch.
         default: false
+      - id: scoop_pull_request_labels
+        type: text
+        prompt: Which labels does the manifest's pull request get? (empty for none)
+        description: >-
+          Label names separated by commas, such as release,automerge. Create each label in the bucket first. A merge queue that takes pull requests by label, such as Mergify's, can match them.
+        default: ""
+        when: scoop_pull_request
+        validate:
+          regex: *pull-request-labels
+      - id: scoop_pull_request_label_names
+        computed: scoop_pull_request_labels | default('', true) | split(',') | map('trim') | reject('eq', '') | list
+      - id: scoop_pull_request_merge_mode
+        type: select
+        prompt: Who merges the manifest's pull request?
+        description: >-
+          Choose github-auto-merge to have the release ask GitHub to merge it once the bucket's requirements are met. With GitHub's merge queue on the bucket, that puts it in the queue. Both need Allow auto-merge in the bucket's settings; without it, someone merges each one. Choose none when the bucket's own automation merges it, such as Mergify, or a person does.
+        options: [github-auto-merge, none]
+        default: github-auto-merge
+        required: true
+        when: scoop_pull_request
       - id: scoop_manifest
         type: text
         prompt: Where is the Scoop manifest in the bucket?
@@ -1474,6 +1514,18 @@ interview:
       If it does, version.yml lands each version commit through a release pull request from the branch intentional-release/next, and you merge that pull request when you want to release. If it does not, version.yml commits the version to the default branch itself.
     default: false
 
+  - id: release_pr_labels
+    type: text
+    prompt: Which labels does the release pull request get? (empty for none)
+    description: >-
+      Label names separated by commas, such as release. version.yml adds them each time it updates the release pull request. Create each label in this repository first. A merge queue's rules can then leave the release pull request out by label as well as by its branch, intentional-release/next.
+    default: ""
+    when: requires_pull_requests
+    validate:
+      regex: *pull-request-labels
+  - id: release_pr_label_names
+    computed: release_pr_labels | default('', true) | split(',') | map('trim') | reject('eq', '') | list
+
   - id: release_contents_check
     type: confirm
     prompt: Should the release pull request wait until it is up to date before it merges?
@@ -1607,8 +1659,14 @@ messages:
     {%- if requires_pull_requests %}
     - In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request. In an organization, the organization's setting of the same name, under its settings, Actions, General, must allow it first: while the organization turns it off, the repository cannot turn it on, and version.yml cannot open the release pull request.
     {%- endif %}
+    {%- if release_pr_label_names %}
+    - Create the label{{ 's' if release_pr_label_names | length > 1 else '' }} {{ release_pr_label_names | join(', ') }} in this repository. version.yml adds {{ 'them' if release_pr_label_names | length > 1 else 'it' }} to the release pull request.
+    {%- endif %}
     {%- if release_contents_check %}
     - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
+    {%- endif %}
+    {%- if requires_pull_requests %}
+    - If a merge queue merges pull requests into the default branch, leave the release pull request out of it, as https://intentional.foo/docs/release/merge-queues/ describes: version.yml rebuilds intentional-release/next on each push, and a person merges it. With Mergify, add head != intentional-release/next to queue_conditions, auto_merge_conditions and any other rule that merges or updates pull requests{% if release_contents_check %}, and set max_parallel_checks and batch_size to 1 so it checks pull requests in place, because the default branch requires them to be up to date{% endif %}. With GitHub's merge queue, let the people who release bypass the ruleset that requires the queue, so they can merge the release pull request directly.
     {%- endif %}
     {%- if approval and approval_path == 'github-environment' %}
     - Before merging or enabling release workflows, create the GitHub environment {{ effective_approval_environment }} under Settings, Environments, add at least one required reviewer, uncheck Allow administrators to bypass configured protection rules (can_admins_bypass: false), and leave its deployment branch and tag policy allowing version tags (all branches and tags, or a tag rule matching your release tags). version.yml and release.yml refuse to tag or proceed if {{ effective_approval_environment }} is missing or lacks required reviewers.{% if 'npm' in targets or 'crates-io' in targets or 'pypi' in targets or 'nuget' in targets or 'chocolatey' in targets %} First-wave publish jobs enter {{ effective_approval_environment }} simultaneously after pre-approval staging so one review approves them together; any environment-bound registry or Chocolatey target sequenced after another publish target or a deployment enters {{ effective_approval_environment }} once its prerequisite finishes and requires its own review.{% endif %}
@@ -1676,7 +1734,14 @@ messages:
     {%- if 'homebrew' in targets %}
     {%- if homebrew_pull_request %}
     - Let publish-homebrew.yml open pull requests on {{ homebrew_tap }}: the step needs a token with write access to that repository's contents and pull requests, such as a fine-grained personal access token limited to it, saved as the Actions secret FORMULAE_PUBLISH_TOKEN. This repository's GITHUB_TOKEN cannot take its place: GitHub holds the workflows of a pull request it opens until someone approves them, so required checks would not run.
+    {%- if homebrew_pull_request_merge_mode == "none" %}
+    - Have {{ homebrew_tap }} merge each formula's pull request, which comes from a branch under intentional-release/. The release does not ask GitHub to merge it. With Mergify, a rule can match {{ 'the label ' ~ homebrew_pull_request_label_names[0] if homebrew_pull_request_label_names else 'head ~= ^intentional-release/' }}.
+    {%- else %}
     - Turn on Allow auto-merge in the settings of {{ homebrew_tap }} to have each formula's pull request merge itself once the tap's requirements are met. Without it, someone merges each one.
+    {%- endif %}
+    {%- if homebrew_pull_request_label_names %}
+    - Create the label{{ 's' if homebrew_pull_request_label_names | length > 1 else '' }} {{ homebrew_pull_request_label_names | join(', ') }} in {{ homebrew_tap }}.
+    {%- endif %}
     - In the branch rules of {{ homebrew_tap }}, let the token's owner create and force-push branches under intentional-release/, where publish-homebrew.yml keeps one branch for the formula.
     {%- else %}
     - Let publish-homebrew.yml push to {{ homebrew_tap }}: the step needs an SSH key with write access to that repository, saved as the Actions secret FORMULAE_PUBLISH_KEY. It can be an organization secret shared by every product that publishes to the tap.
@@ -1685,7 +1750,7 @@ messages:
     {%- if 'scoop' in targets %}
     - Add the action {{ scoop_manifest_recipe }}, which writes the Scoop JSON manifest: given release, version, files-directory, and output, it writes a valid UTF-8 JSON manifest whose version equals version and whose download URLs and SHA-256 hashes match the collected GitHub Release archives in files-directory (SHA256SUMS).
     {%- if scoop_pull_request %}
-    - Let publish-scoop.yml open pull requests on {{ scoop_bucket }}: save a bucket-scoped token with write access to contents and pull requests as the Actions secret SCOOP_PUBLISH_TOKEN. Turn on Allow auto-merge on {{ scoop_bucket }} if you want pull requests to merge automatically, and allow the token's owner to create and force-push branches under intentional-release/. Keep '*.json -text' in the bucket's .gitattributes if its rules normalize line endings.
+    - Let publish-scoop.yml open pull requests on {{ scoop_bucket }}: save a bucket-scoped token with write access to contents and pull requests as the Actions secret SCOOP_PUBLISH_TOKEN. {% if scoop_pull_request_merge_mode == "none" %}The release does not ask GitHub to merge them, so have {{ scoop_bucket }} merge them itself. With Mergify, a rule can match {{ 'the label ' ~ scoop_pull_request_label_names[0] if scoop_pull_request_label_names else 'head ~= ^intentional-release/' }}. Allow{% else %}Turn on Allow auto-merge on {{ scoop_bucket }} if you want pull requests to merge automatically, and allow{% endif %} the token's owner to create and force-push branches under intentional-release/.{% if scoop_pull_request_label_names %} Create the label{{ 's' if scoop_pull_request_label_names | length > 1 else '' }} {{ scoop_pull_request_label_names | join(', ') }} in {{ scoop_bucket }}.{% endif %} Keep '*.json -text' in the bucket's .gitattributes if its rules normalize line endings.
     {%- else %}
     - Let publish-scoop.yml push to {{ scoop_bucket }}: save an SSH key with write access to that repository as the Actions secret SCOOP_PUBLISH_KEY. Keep '*.json -text' in the bucket's .gitattributes if its rules normalize line endings.
     {%- endif %}

@@ -3,6 +3,10 @@ name: Cargo config
 
 on:
   pull_request:
+{%- if requires_pull_requests %}
+  # The check is required, so it must report on GitHub's merge queue too.
+  merge_group:
+{%- endif %}
 
 permissions:
   contents: read

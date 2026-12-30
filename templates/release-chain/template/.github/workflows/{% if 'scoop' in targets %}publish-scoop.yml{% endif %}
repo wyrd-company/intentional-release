@@ -141,6 +141,12 @@ jobs:
 {%- if scoop_pull_request %}{% raw %}
           GH_TOKEN: ${{ secrets.SCOOP_PUBLISH_TOKEN }}
           BUCKET: ${{ needs.download.outputs.bucket }}{% endraw %}
+{%- if scoop_pull_request_label_names %}
+          LABELS: {{ scoop_pull_request_label_names | tojson | tojson }}
+{%- endif %}
+{%- if scoop_pull_request_merge_mode == "none" %}
+          MERGE_MODE: none
+{%- endif %}
 {%- endif %}{% raw %}
           MANIFEST: ${{ needs.download.outputs.manifest }}
           RELEASE: ${{ inputs.release }}

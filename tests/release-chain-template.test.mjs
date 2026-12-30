@@ -630,6 +630,9 @@ describe("release chain template", () => {
           npm_unit: null,
           homebrew_unit: null,
           github_action_unit: null,
+          // Toha asks the questions after a yes or no answer that is missing
+          // in a later stage, where it refuses a null for one it skips.
+          homebrew_pull_request: false,
         },
         model,
       ),
@@ -1146,6 +1149,8 @@ describe("release chain template", () => {
       "- In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request. In an organization, the organization's setting of the same name, under its settings, Actions, General, must allow it first: while the organization turns it off, the repository cannot turn it on, and version.yml cannot open the release pull request.";
     const stricterItem =
       "- In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.";
+    const queueItem = (inPlace) =>
+      `- If a merge queue merges pull requests into the default branch, leave the release pull request out of it, as https://intentional.foo/docs/release/merge-queues/ describes: version.yml rebuilds intentional-release/next on each push, and a person merges it. With Mergify, add head != intentional-release/next to queue_conditions, auto_merge_conditions and any other rule that merges or updates pull requests${inPlace}. With GitHub's merge queue, let the people who release bypass the ruleset that requires the queue, so they can merge the release pull request directly.`;
     const branchesItem =
       "- Reserve intentional-release/ for the release chain. In your branch protection rules and rulesets, allow GitHub Actions to create, force-push and delete intentional-release/in-flight, intentional-release/next and intentional-release/candidate. A rule blocking creation of intentional-release/in-flight also refuses the release tags pushed with it.";
     const candidateItem =
@@ -1184,10 +1189,17 @@ describe("release chain template", () => {
         item === optionalCargoConfig ? requiredCargoConfig : item,
       ),
     ];
-    assert.deepEqual(setupList(route.result), [...head, ...tail]);
+    assert.deepEqual(setupList(route.result), [
+      ...head,
+      queueItem(""),
+      ...tail,
+    ]);
     assert.deepEqual(setupList(stricter.result), [
       ...head,
       stricterItem,
+      queueItem(
+        ", and set max_parallel_checks and batch_size to 1 so it checks pull requests in place, because the default branch requires them to be up to date",
+      ),
       ...tail,
     ]);
     for (const run of [route, stricter]) {
