@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Takes the Windows builds' programs out of their archives to be signed, puts
+the signed ones back, and matches staged files with what was signed.
+
+Usage:
+  windows-signing.py extract UNSIGNED WORK
+      UNSIGNED/<build> holds a build's files. Copies each program to WORK,
+      and writes WORK/catalog.txt, which the signing action reads, and
+      WORK/check.json, which check-signatures.ps1 reads.
+  windows-signing.py repack UNSIGNED WORK SIGNED MANIFEST
+      Writes each build's files to SIGNED/<build>, with the signed programs in
+      place of the ones it was given, and writes the manifest of what is signed.
+  windows-signing.py match STAGED MANIFEST WORK
+      STAGED holds the GitHub Release's staged files. Checks them against the
+      manifest and against the digests in the environment variable STAGED,
+      then writes the programs and WORK/check.json, as extract does.
+
+The environment variable BUILDS is a JSON array of the builds to sign.
+"""
+
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import stat
+import sys
+import tarfile
+import zipfile
+import zlib
+from pathlib import Path
+
+PROGRAMS = (".exe", ".dll", ".msi", ".msix", ".cab")
+ZIP = (".zip",)
+TAR = (".tar.gz", ".tgz")
+# Formats that can hold programs and that this script does not open or sign.
+UNSUPPORTED = (
+    ".7z", ".rar", ".tar", ".gz", ".xz", ".txz", ".bz2", ".tbz2", ".zst",
+    ".tzst", ".appx", ".appxbundle", ".msixbundle",
+)  # fmt: skip
+CHECKSUM_FILE_LIMIT = 1024 * 1024
+
+
+def fail(message: str) -> "NoReturn":
+    print(f"::error::{message}")
+    sys.exit(1)
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def is_program(name: str) -> bool:
+    return name.lower().endswith(PROGRAMS)
+
+
+def is_archive(name: str) -> bool:
+    return name.lower().endswith(ZIP + TAR)
+
+
+def check_name(archive: str, name: str) -> None:
+    parts = re.split(r"[/\\]", name)
+    if (
+        name.startswith(("/", "\\"))
+        or ".." in parts
+        or re.search(r'[\x00-\x1f\x7f<>:"|?*]', name)
+    ):
+        fail(f"{archive} holds a path that leaves the archive or that Windows cannot hold: {name!r}.")
+
+
+class Entry:
+    """One entry of an archive, with what writing it again needs."""
+
+    def __init__(self, name: str, info, data: bytes | None):
+        self.name, self.info, self.data = name, info, data
+
+
+def read_archive(name: str, data: bytes) -> list[Entry]:
+    """The entries of a .zip, .tar.gz or .tgz, in order. Data is None for a
+    folder. An archive with a link, a device, an encrypted entry or a path
+    given twice is refused."""
+    entries = []
+    try:
+        if name.lower().endswith(ZIP):
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                for info in archive.infolist():
+                    if info.flag_bits & 0x1:
+                        fail(f"{name} is encrypted at {info.filename!r}.")
+                    if stat.S_ISLNK(info.external_attr >> 16):
+                        fail(f"{name} holds a link at {info.filename!r}. Archives to sign must hold files and folders only.")
+                    entries.append(Entry(info.filename, info, None if info.is_dir() else archive.read(info)))
+        else:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+                for info in archive:
+                    if not (info.isreg() or info.isdir()) or info.issparse():
+                        fail(f"{name} holds a link or a special file at {info.name!r}. Archives to sign must hold files and folders only.")
+                    entries.append(Entry(info.name, info, None if info.isdir() else archive.extractfile(info).read()))
+    except (OSError, EOFError, RuntimeError, NotImplementedError, tarfile.TarError, zipfile.BadZipFile, zlib.error) as error:
+        fail(f"Could not read {name}: {error}.")
+    seen = set()
+    for entry in entries:
+        check_name(name, entry.name)
+        path = entry.name.replace("\\", "/").rstrip("/").lower()
+        if path in seen:
+            fail(f"{name} holds {entry.name!r} more than once.")
+        seen.add(path)
+    return entries
+
+
+def write_archive(name: str, entries: list[Entry], comment: bytes) -> bytes:
+    """The archive again, with the same entries, order, times and modes. The
+    same entries always give the same bytes."""
+    out = io.BytesIO()
+    if name.lower().endswith(ZIP):
+        with zipfile.ZipFile(out, "w") as archive:
+            archive.comment = comment
+            for entry in entries:
+                info = zipfile.ZipInfo(entry.info.filename, entry.info.date_time)
+                info.compress_type = entry.info.compress_type
+                info.create_system = entry.info.create_system
+                info.external_attr = entry.info.external_attr
+                info.comment = entry.info.comment
+                archive.writestr(info, entry.data or b"")
+    else:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=out, mtime=0) as packed:
+            with tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+                for entry in entries:
+                    entry.info.pax_headers.pop("size", None)
+                    entry.info.size = len(entry.data or b"")
+                    archive.addfile(entry.info, io.BytesIO(entry.data or b""))
+    return out.getvalue()
+
+
+def files_of(folder: Path) -> list[Path]:
+    return sorted(path for path in folder.rglob("*") if path.is_file())
+
+
+def programs_of(name: str, data: bytes) -> list[tuple[str, bytes]]:
+    """The programs in a file: itself, or those an archive holds."""
+    if is_program(name):
+        return [(name, data)]
+    if is_archive(name):
+        return [(entry.name, entry.data) for entry in read_archive(name, data) if entry.data is not None and is_program(entry.name)]
+    return []
+
+
+def put(work: Path, index: int, name: str, data: bytes) -> str:
+    # A folder for each program, because two can share a name.
+    path = Path("programs") / str(index) / re.split(r"[/\\]", name)[-1]
+    (work / path).parent.mkdir(parents=True)
+    (work / path).write_bytes(data)
+    return path.as_posix()
+
+
+def write_checks(work: Path, checks: list[dict]) -> None:
+    (work / "check.json").write_text(json.dumps(checks, indent=2) + "\n", encoding="utf-8")
+
+
+def extract(builds: list[str], unsigned: Path, work: Path) -> None:
+    checks = []
+    for build in builds:
+        found = 0
+        for path in files_of(unsigned / build):
+            if path.name.lower().endswith(UNSUPPORTED) and not is_archive(path.name):
+                fail(f"The build {build} wrote {path.name}, a format the release cannot open or sign. Write a .zip, .tar.gz or .tgz, or leave {build} out of windows_signing_builds.")
+            for name, data in programs_of(path.name, path.read_bytes()):
+                file = put(work, len(checks), name, data)
+                checks.append({"file": file, "program": f"{build}: {name}" if name == path.name else f"{build}: {path.name}: {name}"})
+                found += 1
+        if not found:
+            fail(f"The build {build} wrote no program to sign ({', '.join(PROGRAMS)}). Leave it out of windows_signing_builds if it has none.")
+    (work / "catalog.txt").write_text("".join(f"./{check['file']}\n" for check in checks), encoding="utf-8")
+    write_checks(work, checks)
+    print(f"{len(checks)} programs to sign:")
+    for check in checks:
+        print(f"  {check['program']}")
+
+
+def repack(builds: list[str], unsigned: Path, work: Path, signed: Path, manifest_path: Path) -> None:
+    checks = iter(json.loads((work / "check.json").read_text(encoding="utf-8")))
+    manifest = {}
+    for build in builds:
+        manifest[build] = {}
+        stale = {}
+        others = []
+        for path in files_of(unsigned / build):
+            before = path.read_bytes()
+            after, programs = before, []
+            if is_program(path.name):
+                after = (work / next(checks)["file"]).read_bytes()
+                programs = [{"path": path.name, "sha256": digest(after)}]
+            elif is_archive(path.name):
+                entries = read_archive(path.name, before)
+                for entry in entries:
+                    if entry.data is not None and is_program(entry.name):
+                        entry.data = (work / next(checks)["file"]).read_bytes()
+                        programs.append({"path": entry.name, "sha256": digest(entry.data)})
+                if programs:
+                    comment = b""
+                    if path.name.lower().endswith(ZIP):
+                        with zipfile.ZipFile(io.BytesIO(before)) as archive:
+                            comment = archive.comment
+                    after = write_archive(path.name, entries, comment)
+            if programs:
+                manifest[build][path.name] = {"sha256": digest(after), "files": programs}
+                stale[path.name] = [digest(before), hashlib.sha512(before).hexdigest()]
+            elif len(before) <= CHECKSUM_FILE_LIMIT:
+                others.append((path.name, before.lower()))
+            target = signed / build / path.relative_to(unsigned / build)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(after)
+        for name, digests in stale.items():
+            for other, text in others:
+                if any(value.encode() in text for value in digests):
+                    fail(f"The build {build} wrote {other}, which gives a checksum of {name} from before it was signed. Leave checksums to the release's SHA256SUMS.")
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(manifest_path.read_text(encoding="utf-8"))
+
+
+def match(builds: list[str], staged: Path, manifest_path: Path, work: Path) -> None:
+    if not manifest_path.is_file():
+        fail("The build left no manifest of its signed programs.")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if sorted(manifest) != sorted(builds):
+        fail(f"The manifest lists the builds {', '.join(sorted(manifest)) or 'none'}, not {', '.join(sorted(builds))}.")
+    release = json.loads(os.environ["STAGED"])["targets"]["github-release"]["files"]
+    recorded = {file["name"]: file["sha256"] for file in release}
+    checks = []
+    for build, files in manifest.items():
+        if not files:
+            fail(f"The manifest lists no signed file for the build {build}.")
+        for name, entry in files.items():
+            path = staged / name
+            if not path.is_file():
+                fail(f"{name}, which the build {build} signed, is not staged.")
+            data = path.read_bytes()
+            if not digest(data) == entry["sha256"] == recorded.get(name):
+                fail(f"{name} is not the file the build {build} signed.")
+            programs = programs_of(name, data)
+            found = [{"path": program, "sha256": digest(content)} for program, content in programs]
+            if not found or found != entry["files"]:
+                fail(f"{name} does not hold the programs the build {build} signed.")
+            for program, content in programs:
+                checks.append({"file": put(work, len(checks), program, content), "program": f"{build}: {name}: {program}"})
+    write_checks(work, checks)
+    print(f"The staged files hold the {len(checks)} programs the release signed.")
+
+
+def main() -> None:
+    # Windows gives a pipe the system's code page, which cannot hold every name.
+    sys.stdout.reconfigure(encoding="utf-8")
+    commands = {"extract": (extract, 2), "repack": (repack, 4), "match": (match, 3)}
+    command, arguments = sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:]
+    if command not in commands or len(arguments) != commands[command][1]:
+        fail("Usage: windows-signing.py extract|repack|match FOLDER...")
+    builds = json.loads(os.environ["BUILDS"])
+    if not builds:
+        fail("No build is named to sign.")
+    paths = [Path(argument) for argument in arguments]
+    work = paths[2] if command == "match" else paths[1]
+    work.mkdir(parents=True, exist_ok=True)
+    commands[command][0](builds, *paths)
+
+
+if __name__ == "__main__":
+    main()

@@ -21,7 +21,7 @@ defaults:
 jobs:
   announce:
     name: Announce
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:

@@ -39,7 +39,7 @@ jobs:
   # public and download needs only contents: read.
   download:
     name: Download the staged Scoop manifest
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     outputs:{% raw %}
@@ -87,7 +87,7 @@ jobs:
   publish:
     name: Publish Scoop manifest
     needs: download
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -141,6 +141,12 @@ jobs:
 {%- if scoop_pull_request %}{% raw %}
           GH_TOKEN: ${{ secrets.SCOOP_PUBLISH_TOKEN }}
           BUCKET: ${{ needs.download.outputs.bucket }}{% endraw %}
+{%- if scoop_pull_request_label_names %}
+          LABELS: {{ scoop_pull_request_label_names | tojson | tojson }}
+{%- endif %}
+{%- if scoop_pull_request_merge_mode == "none" %}
+          MERGE_MODE: none
+{%- endif %}
 {%- endif %}{% raw %}
           MANIFEST: ${{ needs.download.outputs.manifest }}
           RELEASE: ${{ inputs.release }}

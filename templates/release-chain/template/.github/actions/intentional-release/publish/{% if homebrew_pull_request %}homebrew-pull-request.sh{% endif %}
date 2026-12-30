@@ -9,7 +9,10 @@
 # requirements are met, and does not wait for it.
 #
 # Usage: homebrew-pull-request.sh <blob of the checked formula>
-# Reads TAP, FORMULA, RELEASE, GITHUB_REPOSITORY and GH_TOKEN.
+# Reads TAP, FORMULA, RELEASE, GITHUB_REPOSITORY and GH_TOKEN. LABELS, a JSON
+# array, names labels to add to the pull request. MERGE_MODE is
+# github-auto-merge, or none to leave the merge to the tap's own automation,
+# such as a merge queue that takes pull requests by label.
 set -euo pipefail
 
 checked="${1:?the blob of the checked formula is required}"
@@ -79,6 +82,15 @@ else
   gh api --silent --method PATCH "repos/$TAP/pulls/$number" --raw-field title="$title" --field body=@"$body"
 fi
 echo "The formula's pull request is $url."
+
+# Labels come before auto-merge, so a rule that reads them sees them first.
+if [[ -n "${LABELS:-}" ]] && ! jq '{labels: .}' <<<"$LABELS" | gh api --silent --method POST "repos/$TAP/issues/$number/labels" --input -; then
+  echo "::warning::Could not add the labels $(jq -r 'join(", ")' <<<"$LABELS") to $url. Create each label in $TAP and add it to the pull request, or a merge queue that takes pull requests by label does not merge it."
+fi
+if [[ "${MERGE_MODE:-github-auto-merge}" == none ]]; then
+  echo "This release does not ask GitHub to merge $url. The tap's own automation or a person merges it."
+  exit 0
+fi
 
 settings="$(gh api "repos/$TAP")"
 if ! jq -e '.allow_auto_merge == true' <<<"$settings" >/dev/null; then

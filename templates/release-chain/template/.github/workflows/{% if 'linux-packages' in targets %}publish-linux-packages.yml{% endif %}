@@ -26,7 +26,7 @@ permissions: {}
 jobs:
   download:
     name: Download and verify the release files
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     outputs:{% raw %}
@@ -82,7 +82,7 @@ jobs:
   submit:
     name: Submit and wait for the downloads
     needs: download
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:{{ release_files() }}
@@ -143,7 +143,7 @@ jobs:
   served-aur:
     name: Install published AUR packages
     needs: [download, submit]
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:{{ release_files() }}

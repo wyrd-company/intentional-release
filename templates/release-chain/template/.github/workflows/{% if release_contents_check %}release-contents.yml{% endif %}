@@ -4,12 +4,15 @@
 # `intentional status` on GitHub's merge preview whenever the pull request's
 # branch changes. It checks that no intent would be left pending and the
 # candidate marker holds the merge preview's workflow files. Every other
-# pull request passes it. Make the check required and require branches to
-# be up to date before they merge.
+# pull request passes it, and so does every group of GitHub's merge queue,
+# which a required check must report on. The release pull request does not go
+# through a merge queue. Make the check required and require branches to be
+# up to date before they merge.
 name: Release contents
 
 on:
   pull_request:
+  merge_group:
 
 permissions:
   contents: read
@@ -17,7 +20,7 @@ permissions:
 jobs:
   release-contents:
     name: Release contents
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     steps:
       - name: Pass a pull request that is not the release pull request
         if: github.head_ref != 'intentional-release/next' || github.event.pull_request.head.repo.full_name != github.repository

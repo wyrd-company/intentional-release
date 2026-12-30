@@ -35,7 +35,7 @@ permissions: {}
 jobs:
   claim:
     name: Claim the release
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write # creates and deletes the release's claim, a custom ref
 {%- if approval and approval_path == 'github-environment' %}
@@ -44,6 +44,10 @@ jobs:
     outputs:{% raw %}
       claimed: ${{ steps.claim.outputs.claimed }}
       tags: ${{ steps.claim.outputs.tags }}{% endraw %}
+{%- if otel_tracing %}{% raw %}
+      trace-id: ${{ steps.trace.outputs.trace-id }}
+      traceparent: ${{ steps.trace.outputs.traceparent }}{% endraw %}
+{%- endif %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -55,6 +59,16 @@ jobs:
           RELEASE: ${{ inputs.release }}
           PLAN: ${{ inputs.plan }}{% endraw %}
         run: bash .github/actions/intentional-release/release/claim.sh "$RELEASE" "$PLAN"
+{%- if otel_tracing %}
+      - id: trace
+        name: Save the release's trace context
+        if: steps.claim.outputs.claimed == 'true'
+        continue-on-error: true
+        uses: ./.github/actions/intentional-release/otel
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          commit: ${{ github.sha }}{% endraw %}
+{%- endif %}
 {%- if approval and approval_path == 'github-environment' %}
       - name: Check the approval environment
         if: steps.claim.outputs.claimed == 'true'
@@ -69,7 +83,7 @@ jobs:
     if: needs.claim.outputs.claimed == 'true'
     permissions:
       contents: write # stages the files on the draft GitHub Release
-      id-token: write # attests the staged files' build provenance in a public repository
+      id-token: write # attests the staged files' build provenance in a public repository{{ ", and signs the Windows programs" if signs_windows else "" }}
       attestations: write
 {%- if 'devcontainer-feature' in targets %}
       packages: write # pushes candidate artifacts and OCI build provenance to GHCR
@@ -79,6 +93,9 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:{% raw %}
       release: ${{ inputs.release }}{% endraw %}
+{%- if otel_tracing %}{% raw %}
+      trace-id: ${{ needs.claim.outputs.trace-id }}{% endraw %}
+{%- endif %}
 {#- The calling jobs of the smoke tests and publishers, one of each for each
     publish target, in the plan's order. #}
 {%- set jobs = namespace(smoke=[], publish=[], hook=[]) %}
@@ -110,6 +127,9 @@ jobs:
       release: ${{ inputs.release }}{% endraw %}
       step: {{ ("smoked:" ~ name) | tojson }}{% raw %}
       staged: ${{ needs.build.outputs.staged }}{% endraw %}
+{%- if otel_tracing %}{% raw %}
+      trace-id: ${{ needs.claim.outputs.trace-id }}{% endraw %}
+{%- endif %}
 {%- endfor %}
 {%- set service = approval and approval_path == 'service' %}
 {%- if is_github_pages_deploy and github_pages_smoke %}
@@ -127,6 +147,9 @@ jobs:
       release: ${{ inputs.release }}
       step: "smoked:github-pages"
       staged: ${{ needs.build.outputs.staged }}{% endraw %}
+{%- if otel_tracing %}{% raw %}
+      trace-id: ${{ needs.claim.outputs.trace-id }}{% endraw %}
+{%- endif %}
 {%- endif %}
 {%- set previous = namespace(job="") %}
 {%- if is_cloudflare_deploy %}
@@ -139,7 +162,7 @@ jobs:
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       fromJSON(inputs.plan).deploy.kind == 'cloudflare-worker'{% if previous.job %} && needs.{{ previous.job }}.result == 'success'{% endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -179,7 +202,7 @@ jobs:
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       fromJSON(inputs.plan).deploy.kind == 'github-pages'{% endraw %}{% if github_pages_smoke %} && needs.smoke-github-pages.result == 'success'{% endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -220,7 +243,7 @@ jobs:
 {%- elif is_github_pages_deploy and github_pages_smoke %} &&
       (!fromJSON(inputs.plan).deploy || needs.smoke-github-pages.result == 'success')
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       id-token: write # authenticates this workflow run to the Intentional Release approval service
     steps:
@@ -232,8 +255,14 @@ jobs:
           STAGED: ${{ needs.build.outputs.staged }}
           DRAFT_RELEASE_URL: ${{ needs.build.outputs.draft-url }}
           RELEASE_NOTES: ${{ needs.build.outputs.release-notes }}{% endraw %}
+{%- if otel_tracing %}{% raw %}
+          TRACE_ID: ${{ needs.claim.outputs.trace-id }}{% endraw %}
+{%- endif %}
         run: |{% raw %}
-          node --input-type=module <<'EOF'
+          node --input-type=module <<'EOF'{% endraw %}
+{%- if otel_tracing %}
+          import { createHash } from "node:crypto";
+{%- endif %}{% raw %}
           import { appendFileSync } from "node:fs";
 
           const SERVICE = "https://release.intentional.foo";
@@ -316,7 +345,22 @@ jobs:
             }
             return data.value;
           };
-
+{% endraw %}{%- if otel_tracing %}{% raw %}
+          // This job's span, whose ID otel-trace.yml works out from the job's
+          // name, so the service's spans hang from it. Without a trace the
+          // request goes as it is.
+          const traceHeaders = () => {
+            const { TRACE_ID, GITHUB_REPOSITORY_ID, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+            if (!/^[0-9a-f]{32}$/.test(TRACE_ID ?? "")) {
+              return {};
+            }
+            const span = createHash("sha256")
+              .update(`intentional-release:span:job:v1:${GITHUB_REPOSITORY_ID}:${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}:Request production approval`)
+              .digest("hex")
+              .slice(0, 16);
+            return { traceparent: `00-${TRACE_ID}-${/[1-9a-f]/.test(span) ? span : "0000000000000001"}-01` };
+          };
+{% endraw %}{%- endif %}{% raw %}
           const main = async () => {
             const release = process.env.RELEASE ?? "";
             const commit = process.env.COMMIT ?? "";
@@ -395,7 +439,10 @@ jobs:
                   headers: {
                     Authorization: `Bearer ${token}`,
                     "Content-Type": "application/json",
-                    Accept: "application/json",
+                    Accept: "application/json",{% endraw %}
+{%- if otel_tracing %}
+                    ...traceHeaders(),
+{%- endif %}{% raw %}
                   },
                   body: payload,
                   signal: AbortSignal.timeout(30_000),
@@ -534,7 +581,7 @@ jobs:
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       ({% endraw %}{% for t in pre_download_targets %}{% if not loop.first %} || {% endif %}fromJSON(inputs.plan).targets[{{ t | tojson | replace('"', "'") }}]{% endfor %})
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
 {%- if 'npm' in targets or 'pypi' in targets or 'nuget' in targets or homebrew_direct_env %}
       contents: write
@@ -738,7 +785,7 @@ jobs:
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{% if has_deploy %} && !fromJSON(inputs.plan).deploy{% elif not gate_info.approve_always %} && ({{ gate_info.approve_clauses | join(" || ") }}){% endif %}
     environment: {{ effective_approval_environment | tojson }}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions: {}
     steps:
       - name: Record approval
@@ -846,6 +893,7 @@ jobs:
 {%- endfor %}
 {%- endfor %}
 {%- set tag_input = ((parts | select("startingwith", "tag-input=") | first) or "tag-input=")[10:] %}
+{%- set trace_input = ((parts | select("startingwith", "traceparent-input=") | first) or "traceparent-input=")[18:] if otel_tracing else "" %}
 {%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | split(",") | list %}
 {%- set hook_secrets = ((parts | select("startingwith", "secrets=") | first) or "secrets=")[8:] | split(",") | reject("eq", "") | map("upper") | list %}
 
@@ -859,9 +907,14 @@ jobs:
       {{ permission | split(":") | first }}: {{ permission | split(":") | last }}
 {%- endfor %}
     uses: ./.github/workflows/{{ parts[1] }}
-{%- if tag_input %}
+{%- if tag_input or trace_input %}
     with:
+{%- if tag_input %}
       {{ tag_input | tojson }}: {% raw %}${{ fromJSON(needs.claim.outputs.tags)[{% endraw %}{{ parts[2] | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+{%- endif %}
+{%- if trace_input %}
+      {{ trace_input | tojson }}: {% raw %}${{ needs.claim.outputs.traceparent }}{% endraw %}
+{%- endif %}
 {%- endif %}
 {%- if hook_secrets %}
     secrets:
@@ -879,7 +932,7 @@ jobs:
 {%- if 'github-release' in targets %} &&
       !fromJSON(inputs.plan).targets['github-release']
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write # publishes the GitHub Release and removes staged files by default
     steps:
@@ -916,7 +969,7 @@ jobs:
     needs: [{{ (["claim", "build"] + jobs.smoke + pre_publish + gate + jobs.publish + jobs.hook + ["publish-notes"] + (["announce"] if announce else [])) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write # deletes the in-flight mark and the release's claim
       actions: write # starts version.yml for the next release

@@ -4,6 +4,7 @@ import { createGitHubApp } from "./github/app.ts";
 import { readSecret } from "./github/secrets.ts";
 import type { RegistrationChange } from "./registrations.ts";
 import { readLimitedBody } from "./request-body.ts";
+import { SPAN_CLIENT, type Span, traced } from "./telemetry.ts";
 import type { ApprovalServiceEnv, ButtonAction } from "./types.ts";
 
 // GitHub caps its webhook deliveries at 25 MiB.
@@ -111,7 +112,8 @@ async function acceptButton(
   payload: Record<string, unknown>,
   deliveryId: string,
   env: ApprovalServiceEnv,
-  githubFetch?: typeof fetch,
+  githubFetch: typeof fetch | undefined,
+  span: Span | undefined,
 ): Promise<Response> {
   const action = buttonAction(record(payload.requested_action)?.identifier);
   if (!action) return reply(204);
@@ -165,20 +167,43 @@ async function acceptButton(
     const inspection = await approvals.inspectCheckRun(checkRunId, deliveryId);
     if (inspection.status === "duplicate") return reply(202);
     if (inspection.status === "unknown") return reply(204);
+    if (span) {
+      span.concernsApproval = true;
+      // GitHub sends no trace, so the delivery has one of its own, with a link
+      // to the release's. A link must name a span, so a delivery for an
+      // approval stored before the service traced joins the release's trace.
+      const { traceId, spanId } = inspection.trace ?? {};
+      if (traceId && spanId) span.link({ traceId, spanId });
+      else if (traceId) span.context = { traceId };
+      span.set({
+        "repository.id": repositoryId,
+        "release.tag": inspection.release,
+        "release.commit": inspection.commit,
+        "approval.state": inspection.state,
+        "dispatch.state": inspection.dispatchState,
+      });
+    }
 
     step = "collaborator permission";
     const github = createGitHubApp(env, githubFetch);
-    if (!(await github.hasWriteAccess(registration, actor))) {
+    const permitted = await traced(
+      span,
+      "webhook.check_permission",
+      () => github.hasWriteAccess(registration, actor),
+      SPAN_CLIENT,
+    );
+    if (!permitted) {
       return reply(403);
     }
 
     step = "approval transition";
-    const result = await approvals.applyButtonAction({
-      deliveryId,
-      checkRunId,
-      action,
-      actor,
-    });
+    const result = await traced(
+      span,
+      "do.handle_action",
+      () =>
+        approvals.applyButtonAction({ deliveryId, checkRunId, action, actor }),
+      SPAN_CLIENT,
+    );
     return result.outcome === "ignored" ? reply(204) : reply(202);
   } catch (error) {
     logDependencyFailure("GitHub webhook failed", step, error);
@@ -190,6 +215,7 @@ export async function handleWebhook(
   request: Request,
   env: ApprovalServiceEnv,
   githubFetch?: typeof fetch,
+  span?: Span,
 ): Promise<Response> {
   const body = await readLimitedBody(request, MAX_WEBHOOK_BYTES);
   if (body === undefined) return reply(413);
@@ -200,8 +226,10 @@ export async function handleWebhook(
 
   let step = "signature";
   try {
-    const secret = await readSecret(env.GITHUB_WEBHOOK_SECRET);
-    if (!(await verified(digest, secret, body))) return reply(401);
+    const signed = await traced(span, "webhook.verify_hmac", async () =>
+      verified(digest, await readSecret(env.GITHUB_WEBHOOK_SECRET), body),
+    );
+    if (!signed) return reply(401);
 
     const event = request.headers.get("x-github-event");
     const deliveryId = request.headers.get("x-github-delivery");
@@ -231,7 +259,7 @@ export async function handleWebhook(
 
     if (event === "check_run") {
       if (payload.action !== "requested_action") return reply(204);
-      return acceptButton(payload, deliveryId, env, githubFetch);
+      return acceptButton(payload, deliveryId, env, githubFetch, span);
     }
 
     step = "registration";

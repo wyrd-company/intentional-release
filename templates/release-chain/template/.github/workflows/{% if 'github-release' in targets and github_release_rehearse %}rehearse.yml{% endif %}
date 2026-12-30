@@ -64,7 +64,7 @@ jobs:
     # code would run on the build runners, which may be the same hosts that
     # build releases. The jobs that need this one are skipped with it.{% raw %}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository{% endraw %}
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner_yaml }}
     outputs:{% raw %}
       version: ${{ steps.version.outputs.version }}{% endraw %}
 {%- if 'linux-packages' in targets %}{% raw %}
@@ -182,7 +182,7 @@ jobs:
   collect:
     name: Collect the files and write SHA256SUMS
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner_yaml }}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -201,6 +201,10 @@ jobs:
           BUILDS: {{ github_release_builds | map('split', ' ') | map('first') | join(' ') | tojson }}{% raw %}
           STAGED: ${{ runner.temp }}/staged{% endraw %}
         run: bash .github/actions/intentional-release/builds/collect.sh
+{%- if signs_windows %}
+      - name: Say that a rehearsal signs nothing
+        run: echo "::notice::A rehearsal runs a pull request's code, so it cannot sign the Windows programs, and it does not check their signatures. The release does both."
+{%- endif %}
       - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
         with:
           name: rehearsal-staged-files{% raw %}
@@ -286,7 +290,7 @@ jobs:
   formula:
     name: Write the Homebrew formula
     needs: [version, collect]
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner_yaml }}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -323,7 +327,7 @@ jobs:
       matrix:
         runner:
 {%- if github_release_has_linux_x64 %}
-          - ubuntu-latest
+          - {{ homebrew_linux_smoke_runner }}
 {%- endif %}
 {%- for runner in github_release_smoke_runners if runner | lower | split("-") | first == "macos" %}
 {%- if loop.first %}
@@ -359,7 +363,7 @@ jobs:
     name: Write and validate the Scoop manifest
     needs: [version, collect]
     if: needs.version.outputs.is-prerelease != 'true'
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner_yaml }}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -433,7 +437,7 @@ jobs:
     name: Write and validate the WinGet manifests
     needs: [version, collect]
     if: needs.version.outputs.is-prerelease != 'true'
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner_yaml }}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:

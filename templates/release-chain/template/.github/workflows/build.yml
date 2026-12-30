@@ -135,7 +135,7 @@
         if: contains(fromJSON({{ active }}), 'github-release')
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:
-          name: release-files-{{ name }}
+          name: {{ "signed-" if name in signed_builds else "" }}release-files-{{ name }}
           path: {% raw %}${{ runner.temp }}{% endraw %}/builds/{{ name }}
 {%- endfor %}
       - name: Collect the GitHub Release's files and write SHA256SUMS
@@ -144,11 +144,22 @@
           BUILDS: {{ github_release_builds | map('split', ' ') | map('first') | join(' ') | tojson }}
         run: bash .github/actions/intentional-release/builds/collect.sh
 {%- endmacro %}
+{#- Gives the steps after it TRACEPARENT, with this attempt's run as parent. #}
+{%- macro trace_context() %}
+{%- if otel_tracing %}
+      - name: Set TRACEPARENT
+        continue-on-error: true
+        shell: bash
+        env:{% raw %}
+          TRACE_ID: ${{ inputs.trace-id }}{% endraw %}
+        run: bash .github/actions/intentional-release/otel/context.sh job "$TRACE_ID"
+{%- endif %}
+{%- endmacro %}
 {#- The jobs that build the files or artifacts prepare stages. #}
 {%- set builds = namespace(jobs=[]) %}
 {%- if is_cloudflare_deploy %}{% set builds.jobs = builds.jobs + ["build-worker"] %}{% endif %}
 {%- if is_github_pages_deploy %}{% set builds.jobs = builds.jobs + ["build-github-pages"] %}{% endif %}
-{%- if 'github-release' in targets %}{% set builds.jobs = builds.jobs + ["build"] %}{% endif %}
+{%- if 'github-release' in targets %}{% set builds.jobs = builds.jobs + ["build"] + (["sign-windows"] if signs_windows else []) %}{% endif %}
 {%- if 'chocolatey' in targets %}{% set builds.jobs = builds.jobs + ["collect-archives", "build-chocolatey"] %}{% endif %}
 {%- if npm_handoff %}{% set builds.jobs = builds.jobs + ["build-npm"] %}{% endif %}
 {%- if 'pypi' in targets and pypi_build_recipe %}{% set builds.jobs = builds.jobs + ["build-pypi"] %}{% endif %}
@@ -173,6 +184,13 @@ on:
         description: The release's version tag, at which the release's run runs.
         required: true
         type: string
+{%- if otel_tracing %}
+      trace-id:
+        description: The release's trace ID, from which jobs set TRACEPARENT for the repository's own actions.
+        required: false
+        default: ""
+        type: string
+{%- endif %}
     outputs:
       commit:
         description: The commit the release's version tag names, which this workflow built.
@@ -192,7 +210,7 @@ permissions: {}
 jobs:
   describe:
     name: Verify the release
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     outputs:{% raw %}
@@ -234,7 +252,7 @@ jobs:
       fail-fast: false
       matrix:
         environment: {{ destinations | tojson }}
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
     env:
@@ -247,6 +265,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
       - uses: actions/setup-node@{{ actions["setup-node"] }}
         with:
           node-version: {{ node_version | tojson }}
@@ -288,13 +307,14 @@ jobs:
     name: Build the GitHub Pages site
     needs: describe
     if: needs.describe.outputs.pages-tag != ''
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
       - name: Create the GitHub Pages output directory
         run: mkdir -- "$RUNNER_TEMP/github-pages-site"
       - name: Build the static site
@@ -334,6 +354,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
       - name: Build
         uses: {{ github_release_recipe | tojson }}
         with:{% raw %}
@@ -348,13 +369,103 @@ jobs:
           # prepare job downloads them again when failed jobs are re-run.
           overwrite: true
           retention-days: 30
+{%- if signs_windows %}
+
+  sign-windows:
+    # Signs the Windows builds' programs before any job reads their files, so
+    # every checksum, manifest and package is made from the signed bytes. The
+    # job's OIDC token can sign as the publisher, so it runs no code of the
+    # repository's own, and Azure takes the token only from the job's
+    # environment, which no other job of the chain enters.
+    name: Sign the Windows programs
+    needs: [describe, build]
+    if: contains(fromJSON(needs.describe.outputs.targets), 'github-release')
+    runs-on: windows-latest
+    environment: {{ windows_signing_environment | tojson }}
+    permissions:
+      contents: read
+      id-token: write # signs in to Azure, which holds the signing certificate
+    env:
+      BUILDS: {{ signed_builds | tojson | tojson }}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+{%- for name in signed_builds %}
+      - name: Download the {{ name }} build
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: release-files-{{ name }}
+          path: {% raw %}${{ runner.temp }}{% endraw %}/unsigned/{{ name }}
+{%- endfor %}
+      - name: Find the programs to sign
+        shell: bash
+        run: python .github/actions/intentional-release/builds/windows-signing.py extract "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/signing"
+      - name: Sign in to Azure
+        uses: azure/login@{{ actions["azure-login"] }}
+        with:{% raw %}
+          client-id: ${{ vars.AZURE_SIGNING_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_SIGNING_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SIGNING_SUBSCRIPTION_ID }}{% endraw %}
+      - name: Sign the programs
+        uses: azure/artifact-signing-action@{{ actions["artifact-signing"] }}
+        with:
+          endpoint: {{ windows_signing_endpoint | tojson }}
+          signing-account-name: {{ windows_signing_account | tojson }}
+          certificate-profile-name: {{ windows_signing_certificate_profile | tojson }}{% raw %}
+          files-catalog: ${{ runner.temp }}/signing/catalog.txt{% endraw %}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          # A cache can hold what another workflow of the repository wrote, and
+          # this job must run only the tools it downloads itself.
+          cache-dependencies: "false"
+      - name: Check each signature
+        shell: pwsh
+        env:
+          PUBLISHER: {{ windows_signing_publisher_cn | default("", true) | tojson }}
+        run: ./.github/actions/intentional-release/builds/check-signatures.ps1 -Folder "$env:RUNNER_TEMP/signing" -Publisher $env:PUBLISHER
+      - name: Put the signed programs back in the builds' files
+        shell: bash
+        run: >-
+          python .github/actions/intentional-release/builds/windows-signing.py repack
+          "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/signing" "$RUNNER_TEMP/signed" "$RUNNER_TEMP/manifest/signed-manifest.json"
+{%- for name in signed_builds %}
+      - name: Save the signed {{ name }} build
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:
+          name: signed-release-files-{{ name }}
+          path: {% raw %}${{ runner.temp }}{% endraw %}/signed/{{ name }}/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+{%- endfor %}
+      # Apart from the builds' files, which the GitHub Release carries.
+      - name: Save the list of what was signed
+        uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+        with:{% raw %}
+          name: windows-signing-manifest
+          path: ${{ runner.temp }}/manifest/signed-manifest.json{% endraw %}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+{%- endif %}
 {%- if 'chocolatey' in targets %}
 
   collect-archives:
     name: Collect GitHub Release archives
+{%- if signs_windows %}
+    needs: [describe, build, sign-windows]
+    if: >-{% raw %}
+      !cancelled() && needs.describe.result == 'success' && needs.build.result == 'success' &&
+      (needs.sign-windows.result == 'success' || needs.sign-windows.result == 'skipped') &&
+      contains(fromJSON(needs.describe.outputs.targets), 'github-release'){% endraw %}
+{%- else %}
     needs: [describe, build]
     if: contains(fromJSON(needs.describe.outputs.targets), 'github-release')
-    runs-on: ubuntu-latest
+{%- endif %}
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -390,6 +501,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
       - name: Download the collected GitHub Release archives
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:{% raw %}
@@ -436,16 +548,19 @@ jobs:
     # same tarballs.
     name: Pack the npm packages
 {%- if npm_from_builds %}
-    needs: [describe, build]
+    needs: [describe, build{{ ", sign-windows" if signs_windows else "" }}]
     if: >-{% raw %}
       !cancelled() && needs.describe.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&{% endraw %}
+{%- if signs_windows %}
+      (needs.sign-windows.result == 'success' || needs.sign-windows.result == 'skipped') &&
+{%- endif %}
       ({{ npm_in_release('needs.describe.outputs.targets') }})
 {%- else %}
     needs: describe
     if: {{ npm_in_release('needs.describe.outputs.targets') }}
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -453,6 +568,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+{{- trace_context() }}
       - name: Create the staging folder
         run: |
           mkdir -- "$RUNNER_TEMP/packed"
@@ -498,6 +614,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
       - id: setup-python
         uses: actions/setup-python@{{ actions["setup-python"] }}
         with:
@@ -536,7 +653,7 @@ jobs:
     # an OIDC token; stage attests its digest afterwards.
     name: Build candidate container image
 {{- build_when("ghcr", ghcr_from_npm and 'npm' in targets) }}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
       packages: write
@@ -544,6 +661,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
 {%- if ghcr_from_npm and 'npm' in targets %}
 {{- download_npm() }}
 {%- endif %}
@@ -582,7 +700,7 @@ jobs:
     # digests afterwards.
     name: Build candidate Dev Container Feature
 {{- build_when("devcontainer-feature", devcontainer_feature_from_npm and 'npm' in targets) }}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
       packages: write
@@ -590,6 +708,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
 {%- if devcontainer_feature_from_npm and 'npm' in targets %}
 {{- download_npm() }}
 {%- endif %}
@@ -640,7 +759,7 @@ jobs:
 {%- else %}
     needs: describe
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
     outputs:{% raw %}
@@ -652,6 +771,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+{{- trace_context() }}
       - id: describe
         uses: ./.github/actions/intentional-release/describe
         with:{% raw %}
@@ -954,7 +1074,7 @@ jobs:
     if: >-{% raw %}
       !cancelled() && needs.prepare.result == 'success'{% endraw %}
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write
       # For the build provenance of a public repository's staged files. The

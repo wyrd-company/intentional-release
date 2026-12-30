@@ -1,0 +1,65 @@
+# Checks the Authenticode signature of each program windows-signing.py lists:
+# Windows trusts it, it is timestamped, so it stays valid after the signing
+# certificate expires, and signtool accepts it.
+#
+# Usage: check-signatures.ps1 -Folder WORK [-Publisher NAME]
+#
+# WORK holds check.json and the programs it lists. Publisher is the common name
+# the signing certificate must have.
+param(
+  [Parameter(Mandatory = $true)][string]$Folder,
+  [string]$Publisher = "",
+  [string]$SignTool = ""
+)
+$ErrorActionPreference = "Stop"
+
+if (-not $SignTool) {
+  # The Windows SDK keeps a folder for each version, and signtool is not on PATH.
+  $SignTool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+    Sort-Object { [version]$_.Directory.Parent.Name } |
+    Select-Object -Last 1 -ExpandProperty FullName
+}
+if (-not $SignTool) {
+  Write-Output "::error::This runner has no signtool.exe from the Windows SDK, which checks the signatures."
+  exit 1
+}
+
+$programs = ConvertFrom-Json (Get-Content -Raw -LiteralPath (Join-Path $Folder "check.json"))
+if (@($programs).Count -eq 0) {
+  Write-Output "::error::There is no signed program to check."
+  exit 1
+}
+$refused = 0
+foreach ($program in $programs) {
+  $path = Join-Path $Folder $program.file
+  $problems = @()
+  $signature = Get-AuthenticodeSignature -LiteralPath $path
+  if ($signature.Status -ne "Valid") {
+    $problems += "its signature is $($signature.Status)"
+  }
+  if ($null -eq $signature.TimeStamperCertificate) {
+    $problems += "it has no timestamp"
+  }
+  if ($Publisher) {
+    $name = ""
+    if ($null -ne $signature.SignerCertificate) {
+      $name = $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+    }
+    if ($name -cne $Publisher) {
+      $problems += "its publisher is '$name', not '$Publisher'"
+    }
+  }
+  $output = & $SignTool verify /pa $path 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) {
+    $problems += "signtool refuses it"
+    Write-Output $output
+  }
+  if ($problems.Count -gt 0) {
+    $refused += 1
+    Write-Output "::error::$($program.program): $($problems -join ', ')."
+  } else {
+    Write-Output "Signed: $($program.program)"
+  }
+}
+if ($refused -gt 0) { exit 1 }
+exit 0

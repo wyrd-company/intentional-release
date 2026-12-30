@@ -20,7 +20,7 @@ permissions: {}
 
 jobs:
   abandon:
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write # deletes the in-flight mark and the release's claim
       actions: write # starts version.yml for the next release
@@ -32,7 +32,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/actions/intentional-release
-      -{% if approval and approval_path == 'service' %} id: abandon
+      -{% if (approval and approval_path == 'service') or otel_tracing %} id: abandon
         env:{% else %} env:{% endif %}{% raw %}
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.release }}
@@ -43,11 +43,24 @@ jobs:
           INFRA_ENVIRONMENTS: {{ destinations | join(" ") | tojson }}
 {%- endif %}
         run: bash .github/actions/intentional-release/release/end.sh "$RELEASE" "$DEFAULT_BRANCH" abandon
+{%- if otel_tracing %}
+      - id: trace
+        name: Save the release's trace context
+        if: steps.abandon.outputs.commit != ''
+        continue-on-error: true
+        uses: ./.github/actions/intentional-release/otel
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          commit: ${{ steps.abandon.outputs.commit }}{% endraw %}
+{%- endif %}
 {%- if approval and approval_path == 'service' %}
       - name: Notify approval service of abandonment
         env:{% raw %}
           RELEASE: ${{ inputs.release }}
           COMMIT: ${{ steps.abandon.outputs.commit }}{% endraw %}
+{%- if otel_tracing %}{% raw %}
+          TRACEPARENT: ${{ steps.trace.outputs.traceparent }}{% endraw %}
+{%- endif %}
         run: |{% raw %}
           node --input-type=module <<'EOF'
           import { appendFileSync } from "node:fs";
@@ -147,7 +160,10 @@ jobs:
                   headers: {
                     Authorization: `Bearer ${token}`,
                     "Content-Type": "application/json",
-                    Accept: "application/json",
+                    Accept: "application/json",{% endraw %}
+{%- if otel_tracing %}
+                    ...(process.env.TRACEPARENT ? { traceparent: process.env.TRACEPARENT } : {}),
+{%- endif %}{% raw %}
                   },
                   body: payload,
                   signal: AbortSignal.timeout(30_000),
