@@ -1611,6 +1611,37 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
           continue;
         }
 
+        // Re-read the current registration after async prepareDispatch and
+        // re-check subscription, token binding, installation/owner match, and
+        // allowlist immediately before claiming `sending` so a removal +
+        // re-subscribe during preparation cannot send an obsolete fan-out even
+        // if an earlier best-effort cancellation RPC failed.
+        const currentRegistration = await regs.getRegistration(
+          fanout.repository_id,
+        );
+        if (
+          !currentRegistration?.templateUpdatesSubscribed ||
+          currentRegistration.installationId !== registration.installationId ||
+          currentRegistration.repositoryOwnerId !==
+            registration.repositoryOwnerId ||
+          (fanout.subscription_token !== null &&
+            currentRegistration.subscriptionToken !==
+              fanout.subscription_token) ||
+          !isAccountAllowed(
+            this.env.ALLOWED_GITHUB_ACCOUNT_IDS,
+            currentRegistration.repositoryOwnerId,
+          )
+        ) {
+          this.sql.exec(
+            `UPDATE fanout_dispatches
+             SET dispatch_state = 'unsubscribed', next_attempt_at = NULL, updated_at = ?
+             WHERE version = ? AND dispatch_state = 'pending'`,
+            Date.now(),
+            fanout.version,
+          );
+          continue;
+        }
+
         // Atomically claim ONLY a still-pending row after async prepareDispatch
         // so a concurrent unsubscribe cannot be reversed.
         const claimed = this.sql.exec(

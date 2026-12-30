@@ -100,6 +100,7 @@ async function startMockUpstream() {
     oauthUser: { id: 501, login: "alice" },
     dispatchStatus: 200,
     nextRunId: 77001,
+    onRepositoryGet: null,
   };
 
   const server = createServer(async (req, res) => {
@@ -128,6 +129,11 @@ async function startMockUpstream() {
     }
 
     if (url.pathname === `/repositories/${repositoryId}`) {
+      if (state.onRepositoryGet) {
+        const hook = state.onRepositoryGet;
+        state.onRepositoryGet = null;
+        await hook();
+      }
       return json(200, {
         id: repositoryId,
         owner: { id: ownerId },
@@ -896,6 +902,102 @@ test("newer active interview is not superseded by older target, and installation
     );
     // Confirm no premature workflow-run polling happened immediately after dispatch
     assert.equal(upstream.state.runPolls.length, 0);
+  } finally {
+    await harness.close();
+    await upstream.close();
+  }
+});
+
+test("removal and re-subscription during prepareDispatch blocks obsolete fan-out via post-prepare token check", async () => {
+  const upstream = await startMockUpstream();
+  const harness = await startWorker(upstream.origin);
+  const dispatchFetch = (url, init) => harness.fetch(url, init);
+
+  try {
+    const installRes = await dispatchFetch(
+      `${origin}/webhooks/github`,
+      signedWebhook("installation", installed, webhookSecret),
+    );
+    assert.equal(installRes.status, 204);
+
+    const sub1 = await dispatchFetch(
+      `${origin}/v1/template-updates/subscriptions`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await signOidc()}`,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      },
+    );
+    assert.equal(sub1.status, 200);
+
+    // While prepareDispatch fetches /repositories/<id>, remove the repo,
+    // re-add it, and resubscribe (rotating subscription_token mid-prepare).
+    let raced = false;
+    upstream.state.onRepositoryGet = async () => {
+      raced = true;
+      await dispatchFetch(
+        `${origin}/webhooks/github`,
+        signedWebhook(
+          "installation_repositories",
+          {
+            action: "removed",
+            installation: installed.installation,
+            repositories_removed: installed.repositories,
+          },
+          webhookSecret,
+        ),
+      );
+      await dispatchFetch(
+        `${origin}/webhooks/github`,
+        signedWebhook(
+          "installation_repositories",
+          {
+            action: "added",
+            installation: installed.installation,
+            repositories_added: installed.repositories,
+          },
+          webhookSecret,
+        ),
+      );
+      await dispatchFetch(`${origin}/v1/template-updates/subscriptions`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await signOidc()}`,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      });
+    };
+
+    const releaseRes = await dispatchFetch(
+      `${origin}/webhooks/template-releases`,
+      signedWebhook(
+        "release",
+        {
+          action: "published",
+          repository: { id: sourceRepositoryId },
+          release: {
+            tag_name: "release-chain@0.14.0",
+            draft: false,
+            prerelease: false,
+            published_at: new Date(Date.now() - 10_000).toISOString(),
+          },
+        },
+        templateReleaseSecret,
+      ),
+    );
+    assert.equal(releaseRes.status, 202);
+    await until(() => raced, "prepareDispatch race hook");
+    await setTimeout(400);
+    assert.equal(
+      upstream.state.dispatches.some(
+        (d) => d.inputs?.target_version === "0.14.0",
+      ),
+      false,
+    );
   } finally {
     await harness.close();
     await upstream.close();
