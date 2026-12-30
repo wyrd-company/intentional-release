@@ -192,7 +192,7 @@ permissions: {}
 jobs:
   describe:
     name: Verify the release
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
     outputs:{% raw %}
@@ -234,7 +234,7 @@ jobs:
       fail-fast: false
       matrix:
         environment: {{ destinations | tojson }}
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
     env:
@@ -288,7 +288,7 @@ jobs:
     name: Build the GitHub Pages site
     needs: describe
     if: needs.describe.outputs.pages-tag != ''
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
     steps:
@@ -354,7 +354,7 @@ jobs:
     name: Collect GitHub Release archives
     needs: [describe, build]
     if: contains(fromJSON(needs.describe.outputs.targets), 'github-release')
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
     steps:
@@ -445,7 +445,7 @@ jobs:
     needs: describe
     if: {{ npm_in_release('needs.describe.outputs.targets') }}
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
     steps:
@@ -536,7 +536,7 @@ jobs:
     # an OIDC token; stage attests its digest afterwards.
     name: Build candidate container image
 {{- build_when("ghcr", ghcr_from_npm and 'npm' in targets) }}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
       packages: write
@@ -582,7 +582,7 @@ jobs:
     # digests afterwards.
     name: Build candidate Dev Container Feature
 {{- build_when("devcontainer-feature", devcontainer_feature_from_npm and 'npm' in targets) }}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
       packages: write
@@ -640,7 +640,7 @@ jobs:
 {%- else %}
     needs: describe
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
     outputs:{% raw %}
@@ -954,7 +954,7 @@ jobs:
     if: >-{% raw %}
       !cancelled() && needs.prepare.result == 'success'{% endraw %}
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: write
       # For the build provenance of a public repository's staged files. The

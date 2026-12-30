@@ -31,7 +31,7 @@ jobs:
 {%- if approval and approval_path == 'github-environment' %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
       # crates.io exchanges the run's OIDC token for a publish token through
@@ -87,7 +87,7 @@ jobs:
   served:
     name: Wait for crates.io to serve the crates
     needs: publish
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
     steps:

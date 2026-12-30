@@ -37,7 +37,7 @@ jobs:
   # internal descriptor from the public GitHub Release.
   download:
     name: Resolve the staged Feature descriptor
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
       packages: read
@@ -90,7 +90,7 @@ jobs:
 {%- else %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
       packages: write

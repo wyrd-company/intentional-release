@@ -26,7 +26,7 @@ jobs:
   # public and download needs only contents: read.
   download:
     name: Download the staged Chocolatey packages
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
     outputs:{% raw %}

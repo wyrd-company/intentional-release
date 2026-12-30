@@ -43,7 +43,7 @@ permissions: {}
 jobs:
   claim:
     name: Claim the promotion
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: write # creates and deletes the promotion claim, a custom ref
     outputs:{% raw %}
@@ -73,7 +73,7 @@ jobs:
     needs: claim
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && fromJSON(inputs.plan).deploy.kind == 'cloudflare-worker'
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
     steps:
@@ -111,7 +111,7 @@ jobs:
     needs: claim
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && fromJSON(inputs.plan).deploy.kind == 'github-pages'
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
     steps:
@@ -261,7 +261,7 @@ jobs:
 {%- if 'github-release' in targets %} &&
       !fromJSON(inputs.plan).targets['github-release']
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: write # publishes the GitHub Release and removes staged files by default
     steps:
@@ -298,7 +298,7 @@ jobs:
     needs: [{{ (["claim"] + gate + jobs.publish + jobs.hook + ["publish-notes"] + (["announce"] if announce else [])) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true'{% endraw %}{{ ready }}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: write # deletes the in-flight mark, claim and promotion claim
       actions: write # starts version.yml for the next release

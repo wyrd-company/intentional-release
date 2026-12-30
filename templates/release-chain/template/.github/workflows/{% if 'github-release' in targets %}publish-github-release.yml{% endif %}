@@ -28,7 +28,7 @@ jobs:
 {%- if github_release_direct_env %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: write
     steps:

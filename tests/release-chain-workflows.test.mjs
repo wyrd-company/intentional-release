@@ -1652,9 +1652,11 @@ const pinsIn = (data) =>
 // The values template.yml declares that are not pins.
 const notPins = new Set([
   "chain_workflows[]",
+  "github_hosted_linux_runners[]",
   "intentional.line",
   "intentional.minimum",
   "intentional.repository",
+  "linux_arm64_smoke_runners[]",
   "linux_x64_smoke_runners[]",
 ]);
 
@@ -1883,7 +1885,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "ed8d7ad2aa2ed34505b6a801cc68151aec41edbebe87c5af1d9f16cd5083d5e7",
+    "304560644902180f46214f8a4a6c73a656776fc2b8337e003455baedcb9d5f2e",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -2069,55 +2071,55 @@ const reviewedTemplate = {
   "template/.github/intentional/{% if is_cloudflare_deploy %}wrangler{% endif %}/package.json":
     "2b65a209d9db6a141632b80dbe82a51ac2be63bf64fd86cc24a13f246a5f8f33",
   "template/.github/workflows/abandon.yml":
-    "d0822b9fe59059c130f82f6a66a0739b5437fe61e1daa6dcf76c9d1b6371b42c",
+    "243851b6f62b42b8ebc31568cbcb74ab2de7897f56a3cbebbed7f09ad95f530b",
   "template/.github/workflows/build.yml":
-    "d31a63e8089ebbd7d1a4c3bbc02648406c5283572a7e318e4e6cd9ce88d356b7",
+    "0fa912f618de2a60acf9e0af5dfd4ae0d4a73ab22be47082f19bb7dcc506f98f",
   "template/.github/workflows/release.yml":
-    "96ce48e858ce0e59f85f68ec0c0cc383f30fa56973987a7e16a9ba62d648df29",
+    "fb577201d2ac3a5fdde90b0c8e9d81774cf80ca2002e8e4d03d9aa040cd75a85",
   "template/.github/workflows/version.yml":
-    "3a2558b632d90cc0f5b21d2de3f9fa38e6084dae203492f06d67ad30db69adb2",
+    "8dcd4224141035a11dd8cb6630955fae67c82c8f73233d30fe664c703ceef84d",
   "template/.github/workflows/{% if 'chocolatey' in targets %}publish-chocolatey.yml{% endif %}":
-    "fafcacdd136c41eded5cc3c6b0995210ce13758493e9c294d87b82283bcd2ea6",
+    "458d2b13f605be35e2f0160ee6d995ddcefdc91834c5d3079123147a5bab9591",
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
-    "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
+    "8edbcfb552df007f3169b5138c8e7bf785caa88ac101552064089c4f02dacb79",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
-    "17b3aaf72990dd1597221328e2e45a19c1f2a8cc843dbc6bd9603a8920c1d081",
+    "3e37e5abed5ee7926e562bc146f1c7b654e7722939cb4073616e0b7686e4158b",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
-    "7afc498227b4d850388cd8a8289554dec06afeadb44990207744179e9715222e",
+    "101d09caea52853d66bc34dc904c62838a217bf9507109327dafd20052e978c9",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
-    "707d4b6445626b572baa13343248cd1674925463c620b360954316d521ba2ed3",
+    "f8cace481d7927611e1fb4930e40f4a0017be40bbd53d562fd21acdda6de228c",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
-    "09448ad05c694ce19a685e48ffd13f2e4e69cf7d692e70173e1e8f1d0169e96e",
+    "f6a9e1845cec745b531285b12481974d093f12724c2e425c3af47886956faa2a",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
-    "9aacfb4e0dd90a770f68a854598a02e8e0b236183dbd305b0e27403bcae53722",
+    "4ba2678bf320e7787cb3bbef662f9776f00e19c7491521bdc288bbb46a74410b",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "23b0e721ac04da1fdf13edd8f3d919f06ca3f1794746b56629848b126ba3002e",
+    "6956b7652f2f458f2ad2c8c103142f8fa74d504f344f9ce31aedbf982aefc15b",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "be7f112392de98d55719dab999928065f82f187d119e8cfb2757abbe873e0b5e",
+    "6beb75078470c03f51946cb288ed5079ae85cb6d1fe3b6f9f9f8322011135c49",
   "template/.github/workflows/{% if 'linux-packages' in targets %}publish-linux-packages.yml{% endif %}":
-    "be412ac1722e7ff47826eab5b47371b331db95a0a5a2c5c5b0d771cd01540805",
+    "4c68cb9c3bcb9491b7def1ea50ced4c09c7db156bb08ece25a0d6b8ee020bceb",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "d85b09a9d751f00503b5203df6244f69acc1f116ed8fc85461112856ba11f171",
+    "53dc44d7d788916dee23151119ffe3860b2e7f65bd484d94944c591fd0326e27",
   "template/.github/workflows/{% if 'nuget' in targets %}publish-nuget.yml{% endif %}":
-    "a22c8dd0a64437cbefffa9fade30f9965e6d7f6017b7d0616e34e955ad0f9bcd",
+    "0c1ba3bc80740e15a072f13c2596f5d5b3f1c3c20207830bd2edc7d5b46e1bbc",
   "template/.github/workflows/{% if 'pypi' in targets %}publish-pypi.yml{% endif %}":
-    "c8e7a8bddda30c1f5b8bca1a1cfdd0518924ebff22115f3bf6ac2ae04bd35ece",
+    "2d01c9ae03f29a297ad7abe80e6e6bdc9ba9db00a51af7175aa63b432f973f66",
   "template/.github/workflows/{% if 'scoop' in targets %}publish-scoop.yml{% endif %}":
-    "c2ae1bf21cdb8e320f1f3e2b6cd54b0a037c24566b0af39d7b5b6bc99522f2ac",
+    "08568db936d819e30c8500cc360a9fc498380847d8898e37946ededa55861af3",
   "template/.github/workflows/{% if 'winget' in targets %}publish-winget.yml{% endif %}":
-    "0be57c403f0e3b231d656aee9ff634746c50d3f2d398f0d6b996ceadc98831ea",
+    "74ce43aeec810e0098851dd0dcf0615c405a64eba40abf8bbc8ddfda5f992075",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
-    "6e7133408b11680dbb2ad9e3a90d452fcf2066c0088394c8e52bfb23cfb748ba",
+    "e52f8ea3755cfd6c05020194cf82b8a116cac6d4382e43af397b8d2f2d5506ce",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "a487d97c5c1b637bd93ac68a6e8765868e25223fcab3612757a0e0440ae49660",
+    "b6fb069f13b5878229f298b83e354e709e5a023ea0ef1336745bf2cef1f0b0e6",
   "template/.github/workflows/{% if has_smoke %}smoke.yml{% endif %}":
-    "c47c880565d37ca8849d72059eb693a8011094c8f25633d745ee23120dfa4cff",
+    "f9b3241bc2e899254413d5038517690835cb1192d4e0fe69436aa513b37d371b",
   "template/.github/workflows/{% if is_cloudflare_deploy %}deploy-cloudflare-worker.yml{% endif %}":
-    "a2e8acb83d1e5f5dfdc842139ebce39daa3310d4947a0c5dd11f5f55e69cb13a",
+    "a06836be49ef3f62999d7063bb921ec2660d249d55b347a2d5582021b05f6f87",
   "template/.github/workflows/{% if is_github_pages_deploy %}deploy-github-pages.yml{% endif %}":
-    "e602946926751c45f7abf5bbd6d4422479c11d46b78978cdb1230737348dc062",
+    "240d91fab2d31110a4416a1e829e46cb27e450f32ab00b9b661ece09a6197dfd",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
-    "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
+    "826bf77abb27d461bdbe3fb5c19070f4d26a09612e04e41e15438e2a7b29f56c",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");

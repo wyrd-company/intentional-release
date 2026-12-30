@@ -20,7 +20,7 @@ permissions: {}
 
 jobs:
   abandon:
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: write # deletes the in-flight mark and the release's claim
       actions: write # starts version.yml for the next release

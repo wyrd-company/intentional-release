@@ -42,7 +42,7 @@ jobs:
   # bytes cross into the publisher.
   download:
     name: Download the staged files
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: write
     outputs:{% raw %}
@@ -96,6 +96,8 @@ jobs:
 {%- else %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
+{#- npm's trusted publishing refuses self-hosted runners, which is what a
+    third-party runner is to GitHub, so this job stays on GitHub's. #}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -138,7 +140,7 @@ jobs:
   served:
     name: Wait for npm to serve the packages
     needs: {{ 'publish' if github_env_approval else '[download, publish]' }}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
       contents: read
     steps:

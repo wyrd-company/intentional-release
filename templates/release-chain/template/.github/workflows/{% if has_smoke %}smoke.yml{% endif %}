@@ -54,7 +54,7 @@ permissions: {}
 jobs:
   download:
     name: Download the staged files
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner }}
     permissions:
 {%- if (targets | reject('eq', 'github-action-major-tag') | list) or (is_github_pages_deploy and github_pages_smoke) %}
       contents: write # GitHub lists draft releases only to callers with push access.
@@ -324,7 +324,7 @@ jobs:
     name: Smoke test the staged GitHub Pages archive
     needs: download
     if: needs.download.outputs.target == 'github-pages'
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
     steps:
@@ -364,7 +364,7 @@ jobs:
     if: needs.download.outputs.kind == 'linux-packages'
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     steps:{{ smoke_files("linux-packages") }}
       - name: Dry-run the submit action
         uses: {{ linux_packages_submit_recipe | tojson }}
@@ -421,7 +421,7 @@ jobs:
     name: Test the staged crates
     needs: download
     if: needs.download.outputs.target == 'crates-io'
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
     steps:
@@ -449,14 +449,14 @@ jobs:
       fail-fast: false
       matrix:
 {%- if npm_from_builds and not npm_from_release and npm_groups | length > 1 %}
-        runner: {% raw %}${{ fromJSON(needs.download.outputs.target == '{% endraw %}{{ npm_builds_target }}' && '{{ github_release_smoke_runners | tojson }}' || '["ubuntu-latest"]') }}
+        runner: {% raw %}${{ fromJSON(needs.download.outputs.target == '{% endraw %}{{ npm_builds_target }}' && '{{ github_release_smoke_runners | tojson }}' || '{{ [linux_runner] | tojson }}') }}
 {%- elif 'github-release' in targets and (npm_from_release or npm_from_builds) %}
         runner:
 {%- for runner in github_release_smoke_runners %}
           - {{ runner | tojson }}
 {%- endfor %}
 {%- else %}
-        runner: [ubuntu-latest]
+        runner: [{{ linux_runner }}]
 {%- endif %}{% raw %}
     runs-on: ${{ matrix.runner }}{% endraw %}
     steps:
@@ -508,7 +508,7 @@ jobs:
     if: "!cancelled() && needs.download.outputs.kind == 'npm'"
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     steps:
 {{ smoke_files("${{ needs.download.outputs.target }}") }}
       - name: Gather the tested platform packages
@@ -532,7 +532,7 @@ jobs:
     name: Test staged PyPI source distributions
     needs: download
     if: needs.download.outputs.target == 'pypi' && needs.download.outputs.has-sdists == 'true'
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
     steps:
@@ -638,7 +638,7 @@ jobs:
     if: "!cancelled() && needs.download.outputs.target == 'pypi' && needs.download.outputs.has-wheels == 'true' && needs.pypi-wheel.result == 'success'"
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
 {%- if pypi_smoke_recipe %}
     outputs:{% raw %}
       has-extra-variants: ${{ steps.coverage.outputs.has-extra-variants }}
@@ -722,7 +722,7 @@ jobs:
     name: Test staged NuGet packages
     needs: download
     if: needs.download.outputs.target == 'nuget'
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
     steps:
@@ -793,7 +793,7 @@ jobs:
 {%- if 'github-release' in targets and homebrew_from_release %}
         runner:
 {%- if github_release_has_linux_x64 %}
-          - ubuntu-latest
+          - {{ homebrew_linux_smoke_runner }}
 {%- endif %}
 {%- for runner in github_release_smoke_runners if runner | lower | split("-") | first == "macos" %}
 {%- if loop.first %}
@@ -801,7 +801,7 @@ jobs:
 {%- endif %}
 {%- endfor %}
 {%- else %}
-        runner: [ubuntu-latest, macos-latest]
+        runner: [{{ homebrew_linux_smoke_runner }}, macos-latest]
 {%- endif %}{% raw %}
     runs-on: ${{ matrix.runner }}{% endraw %}
     permissions:
@@ -919,7 +919,7 @@ jobs:
     name: Test the tagged GitHub Action
     needs: download
     if: needs.download.outputs.target == 'github-action-major-tag'
-    runs-on: {{ (github_action_smoke_runner if github_action_from_release else 'ubuntu-latest') | tojson }}
+    runs-on: {{ (github_action_smoke_runner if github_action_from_release else linux_runner) | tojson }}
     permissions:
       contents: read
     steps:
@@ -961,7 +961,7 @@ jobs:
     name: Test the candidate container image
     needs: download
     if: needs.download.outputs.target == 'ghcr'
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
       packages: read
@@ -1000,7 +1000,7 @@ jobs:
     name: Test the candidate Dev Container Feature
     needs: download
     if: needs.download.outputs.target == 'devcontainer-feature'
-    runs-on: ubuntu-latest
+    runs-on: {{ linux_runner }}
     permissions:
       contents: read
       packages: read

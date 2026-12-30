@@ -54,8 +54,13 @@ data:
   # The Scoop commit SHA bootstrapped during Windows Scoop smoke tests.
   scoop:
     commit: "fdd8f6a77e42e9650a53b0a6f033b92f263e6dc5"
-  # Build smoke runners that identify a native x86-64 Linux archive.
+  # Build smoke runners that identify a native x86-64 or ARM64 Linux archive.
+  # Blacksmith's Ubuntu runners, blacksmith-<n>vcpu-ubuntu-<version>[-arm],
+  # count as well; the interview recognizes them by that form.
   linux_x64_smoke_runners: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, ubuntu-slim, linux-x64, linux-x86_64]
+  linux_arm64_smoke_runners: [ubuntu-22.04-arm, ubuntu-24.04-arm, ubuntu-26.04-arm, linux-arm64, linux-aarch64]
+  # GitHub's own Linux runners, which need no setup in the repository.
+  github_hosted_linux_runners: [ubuntu-latest, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, ubuntu-slim, ubuntu-22.04-arm, ubuntu-24.04-arm, ubuntu-26.04-arm]
   # The actions the workflows use, pinned to a commit.
   actions:
     checkout: "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
@@ -167,9 +172,26 @@ interview:
         when: github_release_builds | map('split', ' ') | map('first') | unique | list | length != github_release_builds | length
       - id: github_release_smoke_runners
         computed: github_release_builds | map('split', ' ') | map('last') | unique | list
+      # The Linux smoke runners, in lower case, each after its architecture.
+      - id: github_release_linux_runners_text
+        type: text
+        prompt: Linux smoke runners
+        when: "false"
+        default: |-
+          {%- set rows = namespace(list=[]) -%}
+          {%- for runner in github_release_smoke_runners | default([], true) | map('lower') -%}
+            {%- set blacksmith = runner is startingwith('blacksmith-') and 'vcpu-ubuntu-' in runner -%}
+            {%- if runner in linux_x64_smoke_runners or (blacksmith and '-arm' not in runner) -%}
+              {%- set rows.list = rows.list + ['x64 ' ~ runner] -%}
+            {%- elif runner in linux_arm64_smoke_runners or blacksmith -%}
+              {%- set rows.list = rows.list + ['arm64 ' ~ runner] -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{- rows.list | join('\n') -}}
+      - id: github_release_linux_runners
+        computed: github_release_linux_runners_text | split('\n') | reject('eq', '') | map('split', ' ') | list
       - id: github_release_has_linux_x64
-        computed: >-
-          github_release_smoke_runners | map('lower') | select('in', linux_x64_smoke_runners) | list | length > 0
+        computed: github_release_linux_runners | selectattr(0, 'eq', 'x64') | list | length > 0
       - id: github_release_smoke_systems
         computed: github_release_smoke_runners | map('lower') | map('split', '-') | map('first') | list
       - id: github_release_build_systems
@@ -645,14 +667,14 @@ interview:
         type: confirm
         prompt: Does the formula download its files from the GitHub Release?
         description: >-
-          If it does, the formula is updated only once the GitHub Release is public. Use a native smoke runner for each archive. The formula is tested on ubuntu-latest when a build names an x86-64 Linux smoke runner ({{ linux_x64_smoke_runners | join(', ') }}). It is also tested on the first macos smoke runner if a build names one.
+          If it does, the formula is updated only once the GitHub Release is public. Use a native smoke runner for each archive. The formula is tested on an x86-64 Linux runner when a build names an x86-64 Linux smoke runner ({{ linux_x64_smoke_runners | join(', ') }}, or a Blacksmith Ubuntu runner without -arm). It is also tested on the first macos smoke runner if a build names one.
         default: true
         when: "'github-release' in targets"
       - id: homebrew_from_npm
         type: confirm
         prompt: Does the formula install an npm package this release publishes?
         description: >-
-          If it does, build.yml packs the npm packages first and gives the formula action the input npm-directory, and the formula is updated only once npm serves the packages. npm-directory is a folder with the exact tarballs npm will publish and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity (sha512-<base64>), so the formula can name a package's npm URL and sha256 before npm serves it. The smoke test installs the formula from the staged tarball on ubuntu-latest and macos-latest. rehearse.yml does not write or test this formula.
+          If it does, build.yml packs the npm packages first and gives the formula action the input npm-directory, and the formula is updated only once npm serves the packages. npm-directory is a folder with the exact tarballs npm will publish and intentional-release-npm.json, which lists each package's name, version, file, sha256 and integrity (sha512-<base64>), so the formula can name a package's npm URL and sha256 before npm serves it. The smoke test installs the formula from the staged tarball on an x86-64 Linux runner and macos-latest. rehearse.yml does not write or test this formula.
         default: false
         when: "'npm' in targets and not ('github-release' in targets and homebrew_from_release)"
       - id: homebrew_installs_npm
@@ -844,7 +866,7 @@ interview:
         when: github_action_from_release and github_action_unit != github_release_unit
       - id: github_action_smoke_runner
         computed: >-
-          github_release_smoke_runners | default([], true) | map('lower') | select('in', linux_x64_smoke_runners + ['ubuntu-22.04-arm', 'ubuntu-24.04-arm', 'ubuntu-26.04-arm', 'linux-arm64', 'linux-aarch64']) | first | default('')
+          github_release_linux_runners | default([], true) | map(attribute=1) | first | default('')
       - flow: stop
         label: Configure a Linux smoke runner for a GitHub Release build that supplies the Action's staged files.
         when: github_action_from_release and not github_action_smoke_runner
@@ -1414,6 +1436,37 @@ interview:
     validate:
       max: 512
 
+  # Two runners, by what a job holds, so that choosing a third-party runner for
+  # compute never sends it a credential.
+  - id: linux_runner
+    type: text
+    prompt: Which Linux runner builds, packages and tests, with read-only access?
+    description: >-
+      A runner label such as ubuntu-latest, or a third-party one such as blacksmith-4vcpu-ubuntu-2404. It runs the chain's Linux jobs that only read this repository: preparing the staged files, testing them, and rehearsing builds. None of them holds a write token, an OIDC token or a publish or deploy secret. The runners you name for each GitHub Release and PyPI build stay as you name them. The runner needs bash, git, jq, Python 3, gh and Docker, as GitHub's Ubuntu runners have.
+    default: ubuntu-latest
+    required: true
+    validate:
+      regex: &runner-label '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+  - id: control_plane_runner
+    type: text
+    prompt: Which Linux runner runs the jobs that hold write tokens, OIDC tokens or secrets?
+    description: >-
+      Keep ubuntu-latest unless you have reviewed the third-party runner's isolation. This runner receives the tokens that push tags and publish packages, the OIDC tokens registries trust, build provenance and your deploy secrets, and builds the container image and Dev Container Feature. A third-party runner's OIDC tokens say runner_environment self-hosted. The job that publishes to npm always stays on ubuntu-latest, because npm trusted publishing refuses self-hosted runners.
+    default: ubuntu-latest
+    required: true
+    validate:
+      regex: *runner-label
+  # The Homebrew test needs an x86-64 runner that has Homebrew, which
+  # ubuntu-slim does not.
+  - id: linux_runner_label
+    computed: linux_runner | lower
+  - id: homebrew_linux_smoke_runner
+    computed: >-
+      linux_runner if linux_runner_label != 'ubuntu-slim' and (linux_runner_label in linux_x64_smoke_runners or (linux_runner_label is startingwith('blacksmith-') and 'vcpu-ubuntu-' in linux_runner_label and '-arm' not in linux_runner_label)) else 'ubuntu-latest'
+  - id: custom_runners
+    computed: >-
+      [linux_runner, control_plane_runner] | unique | reject('in', github_hosted_linux_runners) | list
+
   - id: requires_pull_requests
     type: confirm
     prompt: Does the default branch require a pull request for every change?
@@ -1566,6 +1619,9 @@ messages:
     - Reserve intentional-release/ for the release chain. In your branch protection rules and rulesets, allow GitHub Actions to create, force-push and delete intentional-release/in-flight{% if requires_pull_requests %}, intentional-release/next and intentional-release/candidate{% endif %}. A rule blocking creation of intentional-release/in-flight also refuses the release tags pushed with it.
     {%- if requires_pull_requests %}
     - You can delete intentional-release/candidate once no release pull request is open and the latest release on the default branch is tagged.
+    {%- endif %}
+    {%- if custom_runners %}
+    - Give this repository access to the runner{{ 's' if custom_runners | length > 1 else '' }} {{ custom_runners | join(', ') }}, and if you lint workflows with actionlint, list {{ 'them' if custom_runners | length > 1 else 'it' }} under self-hosted-runner.labels in .github/actionlint.yml so it does not report an unknown label.{% if control_plane_runner in custom_runners %} {{ control_plane_runner }} receives this chain's write tokens, OIDC tokens and secrets. Check that each registry you publish to accepts OIDC tokens from self-hosted runners; npm does not, so its publish job stays on ubuntu-latest.{% endif %}
     {%- endif %}
     - Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.
     {%- if 'crates-io' in targets %}
