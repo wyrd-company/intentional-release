@@ -14,6 +14,11 @@ import {
   startSpan,
   traced,
 } from "./telemetry.ts";
+import {
+  handleTemplateReleaseWebhook,
+  handleTemplateUpdateApi,
+  handleTemplateUpdateBrowser,
+} from "./template-updates-routes.ts";
 import type { ApprovalServiceEnv, RefusalError } from "./types.ts";
 import {
   isRepositoryReleaseUrl,
@@ -28,6 +33,7 @@ import { handleWebhook } from "./webhook.ts";
 const APPROVALS_PATH = "/v1/approvals";
 const ABANDON_PATH = "/v1/approvals/abandon";
 const WEBHOOK_PATH = "/webhooks/github";
+const TEMPLATE_RELEASE_WEBHOOK_PATH = "/webhooks/template-releases";
 
 const refusalStatus: Record<RefusalError, number> = {
   "invalid-message": 400,
@@ -364,6 +370,53 @@ export function createWorker(
           { status: "ok", version: env.VERSION.id, tag: env.VERSION.tag },
           { headers: { "Cache-Control": "no-store" } },
         );
+      }
+      if (path === TEMPLATE_RELEASE_WEBHOOK_PATH) {
+        const span =
+          ctx &&
+          startSpan(env, `http.server ${request.method} ${path}`, SPAN_SERVER);
+        const response = await handleTemplateReleaseWebhook(request, env, span);
+        if (span && ctx && response.status !== 401 && response.status !== 413) {
+          span.set({ "http.response.status_code": response.status });
+          if (response.status >= 500) span.fail(String(response.status));
+          exportSpan(env, ctx, span, fetchGitHub);
+        }
+        return response;
+      }
+      if (path.startsWith("/v1/template-updates/")) {
+        const span =
+          ctx &&
+          startSpan(env, `http.server ${request.method} ${path}`, SPAN_SERVER);
+        const response = await handleTemplateUpdateApi(
+          request,
+          env,
+          verifyOidc,
+          fetchGitHub,
+          span,
+        );
+        if (span && ctx && response.status !== 401 && response.status !== 413) {
+          span.set({ "http.response.status_code": response.status });
+          if (response.status >= 500) span.fail(String(response.status));
+          exportSpan(env, ctx, span, fetchGitHub);
+        }
+        return response;
+      }
+      if (path.startsWith("/updates/") || path.startsWith("/auth/")) {
+        const span =
+          ctx &&
+          startSpan(env, `http.server ${request.method} ${path}`, SPAN_SERVER);
+        const response = await handleTemplateUpdateBrowser(
+          request,
+          env,
+          fetchGitHub,
+          span,
+        );
+        if (span && ctx && response.status !== 401 && response.status !== 413) {
+          span.set({ "http.response.status_code": response.status });
+          if (response.status >= 500) span.fail(String(response.status));
+          exportSpan(env, ctx, span, fetchGitHub);
+        }
+        return response;
       }
       if (
         path !== APPROVALS_PATH &&

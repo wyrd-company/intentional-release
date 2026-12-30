@@ -30,6 +30,10 @@ export type SpanAttributes = Partial<{
   "release.commit": string;
   "approval.state": string;
   "dispatch.state": string;
+  "template.target_version": string;
+  "template.session_state": string;
+  "template.dispatch_state": string;
+  "template.round": number;
   "http.response.status_code": number;
   "error.type": string;
 }>;

@@ -45,6 +45,10 @@
           {
             "name": "REPOSITORY_APPROVALS",
             "class_name": "RepositoryApprovals"
+          },
+          {
+            "name": "REPOSITORY_TEMPLATE_UPDATES",
+            "class_name": "RepositoryTemplateUpdates"
           }
         ]
       },
@@ -55,6 +59,10 @@
             "RepositoryRegistrations",
             "RepositoryApprovals"
           ]
+        },
+        {
+          "tag": "v2",
+          "new_sqlite_classes": ["RepositoryTemplateUpdates"]
         }
       ]
     },
@@ -93,6 +101,10 @@
           {
             "name": "REPOSITORY_APPROVALS",
             "class_name": "RepositoryApprovals"
+          },
+          {
+            "name": "REPOSITORY_TEMPLATE_UPDATES",
+            "class_name": "RepositoryTemplateUpdates"
           }
         ]
       },
@@ -103,6 +115,10 @@
             "RepositoryRegistrations",
             "RepositoryApprovals"
           ]
+        },
+        {
+          "tag": "v2",
+          "new_sqlite_classes": ["RepositoryTemplateUpdates"]
         }
       ]
     }

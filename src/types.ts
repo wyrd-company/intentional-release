@@ -1,6 +1,7 @@
 import type { RepositoryApprovals } from "./approvals.ts";
 import type { Secret } from "./github/secrets.ts";
 import type { RepositoryRegistrations } from "./registrations.ts";
+import type { RepositoryTemplateUpdates } from "./template-updates.ts";
 
 export interface ReleaseUnit {
   id: string;
@@ -91,6 +92,79 @@ export interface AbandonDispatchInputs {
   release: string;
 }
 
+export type TemplateUpdateDispatchInputs =
+  { target_version: string } | { session_id: string; dispatch_nonce: string };
+
+export type TemplateUpdateSessionState =
+  | "waiting_for_answers"
+  | "dispatching"
+  | "dispatched"
+  | "dispatch_failed"
+  | "pr_opened"
+  | "conflicted"
+  | "stale"
+  | "superseded"
+  | "failed"
+  | "expired";
+
+export type FanoutDispatchState =
+  | "pending"
+  | "sending"
+  | "dispatched"
+  | "failed"
+  | "unconfirmed"
+  | "unsubscribed"
+  | "superseded";
+
+export interface TemplateUpdateBatch {
+  context?: Record<string, unknown>;
+  schema: Record<string, unknown>;
+  messages?: Array<string | { text?: string }>;
+  errors?: Record<string, string>;
+}
+
+export interface TemplateUpdateSessionView {
+  sessionId: string;
+  repositoryId: number;
+  repositoryFullName: string;
+  repositoryOwnerId: number;
+  targetVersion: string;
+  targetCommit: string;
+  installedVersion: string;
+  formalTemplate: string;
+  baseSha: string;
+  tohaRecordSha256: string;
+  round: number;
+  state: TemplateUpdateSessionState;
+  dispatchState: DispatchState;
+  dispatchRunId: number | null;
+  dispatchRunUrl: string | null;
+  dispatchError: string | null;
+  currentBatch: TemplateUpdateBatch;
+  accumulatedAnswers: Record<string, unknown>;
+  lastSubmittedAnswers: Record<string, unknown>;
+  answeredByLogin: string | null;
+  answeredById: number | null;
+  prUrl: string | null;
+  prNumber: number | null;
+  issueUrl: string | null;
+  changes: unknown;
+  conflictedFiles: unknown[];
+  detail: string | null;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number;
+}
+
+export interface FanoutDispatchView {
+  version: string;
+  tagName: string;
+  dispatchState: FanoutDispatchState;
+  dispatchAttempts: number;
+  dispatchError: string | null;
+  updatedAt: number;
+}
+
 export interface WorkflowProvenance {
   workflow_ref: string;
   ref: string;
@@ -160,6 +234,13 @@ export interface ApprovalServiceEnv {
   APPROVAL_NOTIFICATION_WEBHOOK_URL?: Secret;
   OTEL_EXPORTER_OTLP_ENDPOINT?: string;
   OTEL_EXPORTER_OTLP_HEADERS?: Secret;
+  GITHUB_APP_CLIENT_ID?: string;
+  GITHUB_APP_CLIENT_SECRET?: Secret;
+  SESSION_SIGNING_KEY?: Secret;
+  TEMPLATE_RELEASE_WEBHOOK_SECRET?: Secret;
+  TEMPLATE_SOURCE_REPOSITORY_ID?: string;
+  TEMPLATE_RELEASE_COOLDOWN_SECONDS?: string;
   REPOSITORY_REGISTRATIONS: DurableObjectNamespace<RepositoryRegistrations>;
   REPOSITORY_APPROVALS: DurableObjectNamespace<RepositoryApprovals>;
+  REPOSITORY_TEMPLATE_UPDATES?: DurableObjectNamespace<RepositoryTemplateUpdates>;
 }
