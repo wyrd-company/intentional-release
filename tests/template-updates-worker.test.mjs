@@ -1256,19 +1256,45 @@ test("GET /updates/subscriptions/<id> caches unauthorized refusals to bound inst
     assert.equal(createRes.status, 201);
     const { session_id: sessionId } = await createRes.json();
 
-    // Outsider already has a cached refusal for this repo -> 0 additional GitHub API calls
+    // Sign in a distinct read-only user who ONLY visits /updates/<session_id>
+    // (never the subscription page) so this directly tests interview-route refusal caching.
+    upstream.state.oauthUser = { id: 911, login: "interview-outsider" };
+    upstream.state.permission = "read";
+    const iLogin = await dispatchFetch(
+      `${origin}/auth/github/login?return_to=${encodeURIComponent(`/updates/${sessionId}`)}`,
+      { redirect: "manual" },
+    );
+    const iOauthCookie = (iLogin.headers.get("set-cookie") ?? "").split(";")[0];
+    const iState = new URL(
+      iLogin.headers.get("location") ?? "",
+    ).searchParams.get("state");
+    const iCb = await dispatchFetch(
+      `${origin}/auth/github/callback?code=i-code&state=${encodeURIComponent(iState ?? "")}`,
+      { headers: { cookie: iOauthCookie }, redirect: "manual" },
+    );
+    const iCookie = iCb.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .find((c) => c.startsWith("__Host-ir_session="));
+    assert.ok(iCookie);
+
+    const checksBeforeInterviewDenied = upstream.state.permissionChecks;
     for (let i = 0; i < 5; i++) {
       const uiDenied = await dispatchFetch(`${origin}/updates/${sessionId}`, {
-        headers: { cookie: sessionCookie },
+        headers: { cookie: iCookie },
       });
       assert.equal(uiDenied.status, 403);
       const statusDenied = await dispatchFetch(
         `${origin}/updates/${sessionId}/status`,
-        { headers: { cookie: sessionCookie } },
+        { headers: { cookie: iCookie } },
       );
       assert.equal(statusDenied.status, 403);
     }
-    assert.equal(upstream.state.permissionChecks, 1);
+    assert.equal(
+      upstream.state.permissionChecks,
+      checksBeforeInterviewDenied + 1,
+      "interview route must cache refusal after the first permission check",
+    );
 
     // Sign in as a permitted maintainer and verify 429 rate limits on both subscription (15/min) and interview (45/min)
     upstream.state.oauthUser = { id: 910, login: "maintainer" };

@@ -2139,7 +2139,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if otel_tracing %}otel-trace.yml{% endif %}":
     "16613b2266c9fdc9709ed749a0209c815d0df552485149cceabd4afcc3d8a983",
   "template/.github/actions/intentional-release/{% if template_updates %}template-update{% endif %}/update.mjs":
-    "cd6236bd7bb5968911585bf5a952de192224b5641f7a6d475235b3a88b42820f",
+    "568f3f49e3355284d4de344146f5342a19ce407d31c56d7645cd074983ac5397",
   "template/.github/workflows/{% if template_updates %}update-template.yml{% endif %}":
     "1302b4cbe74b5240d8a1e0c8d3b65c1d2aad6c76e179523e9eeb599ec03a4fef",
 };

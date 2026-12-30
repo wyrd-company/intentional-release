@@ -216,15 +216,18 @@ export function reconcileRollingPr({
     }
 
     // Case 2: Prior updater push succeeded, then POST /pulls failed before a PR
-    // was created. Recognize the updater's own commit trailer + bot author +
-    // corroborated .toha.json so retries recover automatically.
+    // was created. Recognize the updater's own commit trailer + bot author and
+    // committer + corroborated .toha.json so retries recover automatically
+    // without mistaking a maintainer's `git commit --amend` for a bot commit.
     if (branchTipCommit && prBranchTohaRecord) {
       const trailer = parseCommitTrailer(branchTipCommit.message);
       const authorEmail = branchTipCommit.author?.email ?? "";
+      const committerEmail = branchTipCommit.committer?.email ?? "";
       if (
         trailer &&
         parseSemver(trailer.version) &&
         authorEmail === UPDATER_AUTHOR_EMAIL &&
+        committerEmail === UPDATER_AUTHOR_EMAIL &&
         prBranchTohaRecord.installedVersion === trailer.version &&
         prBranchTohaRecord.commit === trailer.commit
       ) {
@@ -246,7 +249,9 @@ export function reconcileRollingPr({
 
   // Check whether the branch tip itself is a corroborated updater commit
   // (for example, when a prior push succeeded and PATCH /pulls/<number> failed
-  // before updating the PR title/body/marker).
+  // before updating the PR title/body/marker). Require BOTH author and
+  // committer to be the bot so `git commit --amend` by a maintainer is never
+  // treated as an updater commit.
   const tipTrailer = branchTipCommit
     ? parseCommitTrailer(branchTipCommit.message)
     : null;
@@ -254,6 +259,7 @@ export function reconcileRollingPr({
     tipTrailer &&
       parseSemver(tipTrailer.version) &&
       (branchTipCommit?.author?.email ?? "") === UPDATER_AUTHOR_EMAIL &&
+      (branchTipCommit?.committer?.email ?? "") === UPDATER_AUTHOR_EMAIL &&
       prBranchTohaRecord &&
       prBranchTohaRecord.installedVersion === tipTrailer.version &&
       prBranchTohaRecord.commit === tipTrailer.commit,

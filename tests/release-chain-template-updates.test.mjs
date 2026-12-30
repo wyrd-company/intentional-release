@@ -1015,6 +1015,9 @@ describe("runUpdater orchestration with stubbed toha", () => {
       branchTipCommit: {
         message: `chore(release-chain): update template to 0.9.2\n\n${trailer}`,
         author: { email: "intentional-release[bot]@users.noreply.github.com" },
+        committer: {
+          email: "intentional-release[bot]@users.noreply.github.com",
+        },
       },
       openPr: null,
       latestClosedPr: null,
@@ -1025,6 +1028,25 @@ describe("runUpdater orchestration with stubbed toha", () => {
     });
     assert.equal(orphanedPush.action, "proceed");
     assert.equal(orphanedPush.recoveredFrom, "orphaned-updater-push");
+
+    // 2b. Amended commit (bot author + trailer preserved, but maintainer committer) must NOT recover
+    const amendedOrphan = reconcileRollingPr({
+      branchExists: true,
+      branchTipSha: humanTipSha,
+      branchTipCommit: {
+        message: `chore(release-chain): update template to 0.9.2\n\n${trailer}`,
+        author: { email: "intentional-release[bot]@users.noreply.github.com" },
+        committer: { email: "maintainer@example.com" },
+      },
+      openPr: null,
+      latestClosedPr: null,
+      prBranchTohaRecord: branchRecord,
+      targetVersion: "0.9.3",
+      defaultRecordSha256: "d".repeat(64),
+      defaultAnswers: {},
+    });
+    assert.equal(amendedOrphan.action, "refuse");
+    assert.equal(amendedOrphan.reason, "non-updater-branch");
 
     // 3. Human commit pushed on top of open updater PR -> refuse (never overwrite)
     const humanCommits = reconcileRollingPr({
@@ -1146,6 +1168,9 @@ describe("runUpdater orchestration with stubbed toha", () => {
       branchTipCommit: {
         message: `chore(release-chain): update template to 0.8.0\n\n${trailer08}`,
         author: { email: "intentional-release[bot]@users.noreply.github.com" },
+        committer: {
+          email: "intentional-release[bot]@users.noreply.github.com",
+        },
       },
       openPr: {
         number: 20,
@@ -1181,6 +1206,9 @@ describe("runUpdater orchestration with stubbed toha", () => {
       branchTipCommit: {
         message: `chore(release-chain): update template to 0.8.0\n\n${trailerSame}`,
         author: { email: "intentional-release[bot]@users.noreply.github.com" },
+        committer: {
+          email: "intentional-release[bot]@users.noreply.github.com",
+        },
       },
       openPr: {
         number: 20,
@@ -1204,6 +1232,68 @@ describe("runUpdater orchestration with stubbed toha", () => {
     assert.equal(recSame.action, "proceed");
     assert.equal(recSame.recoveredFrom, "failed-pr-patch");
 
+    // 2b. Maintainer ran `git commit --amend` on open PR (bot author + trailer kept, committer changed)
+    //     Must be treated as human-commits-on-pr on newer target and equal-pr-current on same target.
+    const amendedOnPrNewer = reconcileRollingPr({
+      branchExists: true,
+      branchTipSha: newHead,
+      branchTipCommit: {
+        message: `chore(release-chain): update template to 0.8.0\n\n${trailerSame}`,
+        author: { email: "intentional-release[bot]@users.noreply.github.com" },
+        committer: { email: "maintainer@example.com" },
+      },
+      openPr: {
+        number: 20,
+        body: buildPrMarker({
+          version: "0.8.0",
+          commit: newCommit,
+          baseRecordSha256: baseHash1,
+          headSha: oldHead,
+        }),
+      },
+      prBranchTohaRecord: {
+        installedVersion: "0.8.0",
+        commit: newCommit,
+        answers: {},
+        recordSha256: "e".repeat(64),
+      },
+      targetVersion: "0.9.0",
+      defaultRecordSha256: baseHash1,
+      defaultAnswers: {},
+    });
+    assert.equal(amendedOnPrNewer.action, "refuse");
+    assert.equal(amendedOnPrNewer.reason, "human-commits-on-pr");
+
+    const amendedOnPrSame = reconcileRollingPr({
+      branchExists: true,
+      branchTipSha: newHead,
+      branchTipCommit: {
+        message: `chore(release-chain): update template to 0.8.0\n\n${trailerSame}`,
+        author: { email: "intentional-release[bot]@users.noreply.github.com" },
+        committer: { email: "maintainer@example.com" },
+      },
+      openPr: {
+        number: 20,
+        body: buildPrMarker({
+          version: "0.8.0",
+          commit: newCommit,
+          baseRecordSha256: baseHash1,
+          headSha: oldHead,
+        }),
+      },
+      prBranchTohaRecord: {
+        installedVersion: "0.8.0",
+        commit: newCommit,
+        answers: {},
+        recordSha256: "e".repeat(64),
+      },
+      targetVersion: "0.8.0",
+      defaultRecordSha256: baseHash1,
+      defaultAnswers: {},
+    });
+    assert.equal(amendedOnPrSame.action, "skip");
+    assert.equal(amendedOnPrSame.reason, "equal-pr-current");
+
     // 3. Strictly newer trailer version (0.9.0) on branch is protected against older target (0.8.0)
     const trailer09 = buildCommitTrailer({
       version: "0.9.0",
@@ -1216,6 +1306,9 @@ describe("runUpdater orchestration with stubbed toha", () => {
       branchTipCommit: {
         message: `chore(release-chain): update template to 0.9.0\n\n${trailer09}`,
         author: { email: "intentional-release[bot]@users.noreply.github.com" },
+        committer: {
+          email: "intentional-release[bot]@users.noreply.github.com",
+        },
       },
       openPr: {
         number: 20,
@@ -1301,6 +1394,7 @@ describe("runUpdater orchestration with stubbed toha", () => {
       let pullPostStatus = 403;
       let createdPrBody = null;
       let openPr = null;
+      let onRefRead = null;
       const createdIssues = [];
 
       const readBareTip = () => {
@@ -1317,6 +1411,11 @@ describe("runUpdater orchestration with stubbed toha", () => {
         const tip = readBareTip();
         if (u.includes("/git/ref/heads/")) {
           if (!tip) return new Response(null, { status: 404 });
+          if (onRefRead) {
+            const hook = onRefRead;
+            onRefRead = null;
+            hook();
+          }
           return Response.json({ object: { sha: tip } });
         }
         if (u.includes("/pulls?state=open")) {
@@ -1334,7 +1433,11 @@ describe("runUpdater orchestration with stubbed toha", () => {
             tip === commitSha
               ? "intentional-release[bot]@users.noreply.github.com"
               : "maintainer@example.com";
-          return Response.json({ message: msg, author: { email } });
+          return Response.json({
+            message: msg,
+            author: { email },
+            committer: { email },
+          });
         }
         if (u.includes("/contents/.toha.json") && tip) {
           const raw = spawnSync("git", ["show", `${tip}:.toha.json`], {
@@ -1410,7 +1513,9 @@ describe("runUpdater orchestration with stubbed toha", () => {
       assert.equal(retryRes.prNumber, 77);
       assert.equal(parsePrMarker(createdPrBody)?.headSha, commitSha);
 
-      // 3. Maintainer pushes an extra human commit onto intentional-release/template-update
+      // 3. Concurrent maintainer commit pushed to remote AFTER ref is read ->
+      //    --force-with-lease=refs/heads/intentional-release/template-update:<commitSha>
+      //    MUST reject the push and preserve the concurrent commit in the bare repo.
       writeFileSync(join(workDir, "HUMAN.md"), "maintainer fix\n", "utf8");
       spawnSync("git", ["add", "HUMAN.md"], { cwd: workDir });
       const humanTree = spawnSync("git", ["write-tree"], {
@@ -1432,18 +1537,39 @@ describe("runUpdater orchestration with stubbed toha", () => {
           },
         },
       ).stdout.trim();
-      const pushHuman = spawnSync(
-        "git",
-        [
-          "push",
-          "origin",
-          `${humanCommit}:refs/heads/intentional-release/template-update`,
-        ],
-        { cwd: workDir, encoding: "utf8" },
-      );
-      assert.equal(pushHuman.status, 0, pushHuman.stderr);
 
-      // Next publishUpdater attempt for 0.11.0 must refuse without overwriting HUMAN.md
+      // Advance the bare repo right after fetchRollingPrState reads commitSha,
+      // while workDir HEAD stays on commitSha (so a plain --force would overwrite it).
+      onRefRead = () => {
+        const pushHuman = spawnSync(
+          "git",
+          [
+            "push",
+            "origin",
+            `${humanCommit}:refs/heads/intentional-release/template-update`,
+          ],
+          { cwd: workDir, encoding: "utf8" },
+        );
+        assert.equal(pushHuman.status, 0, pushHuman.stderr);
+      };
+      await assert.rejects(
+        () =>
+          publishUpdater({
+            plan: { ...plan, targetVersion: "0.11.0" },
+            cwd: workDir,
+            fetchImpl: fetchMock,
+            env: { GH_TOKEN: "ghs_ro", WORKFLOW_WRITE_TOKEN: "ghs_rw" },
+          }),
+        /stale info|rejected|Command failed: git/,
+      );
+      assert.equal(
+        readBareTip(),
+        humanCommit,
+        "explicit --force-with-lease must preserve concurrent maintainer commit",
+      );
+
+      // 4. Subsequent publishUpdater attempt sees humanCommit during pre-push check
+      //    and refuses cleanly with human-commits-on-pr + tracking issue.
       const refused = await publishUpdater({
         plan: { ...plan, targetVersion: "0.11.0" },
         cwd: workDir,

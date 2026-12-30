@@ -345,7 +345,7 @@ export function renderGenericErrorPage({
         : "Interview session not found";
   const detail =
     status === 429
-      ? "Too many subscription lookup requests. Please wait a minute and try again."
+      ? "Too many requests in a short period. This page will reload automatically in 60 seconds, or you can retry once the limit resets."
       : status === 403
         ? "Your GitHub account does not have write or admin permission for this repository, or the repository is not enabled on this service."
         : "This template update session does not exist or has expired and been pruned. Open your repository's Actions tab to run Update release-chain template again if an update is still needed.";
@@ -360,7 +360,15 @@ export function renderGenericErrorPage({
       </form>
     </div>
   `;
-  return htmlResponse(layout({ title: heading, body, signedInLogin }), status);
+  return htmlResponse(
+    layout({
+      title: heading,
+      body,
+      metaRefreshSeconds: status === 429 ? 60 : undefined,
+      signedInLogin,
+    }),
+    status,
+  );
 }
 
 function renderControl(
