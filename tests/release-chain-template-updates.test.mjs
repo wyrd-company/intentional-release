@@ -760,4 +760,183 @@ describe("runUpdater orchestration with stubbed toha", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("stageAndVerifyChanges rejects missing reported paths and handles literal pathspecs", () => {
+    const { dir } = makeFixtureRepo("process.exit(0);");
+    try {
+      // Unchanged file reported in merge.changes produces no staged diff entry -> rejected
+      assert.throws(
+        () => stageAndVerifyChanges([".toha.json"], { cwd: dir }),
+        /Reported merge\.changes paths missing from Git index: \.toha\.json/,
+      );
+      // Missing pathspec is rejected by git --literal-pathspecs add
+      writeFileSync(join(dir, ".toha.json"), '{"template":{"changed":true}}\n');
+      assert.throws(
+        () =>
+          stageAndVerifyChanges([".toha.json", "missing-file.yml"], {
+            cwd: dir,
+          }),
+        /did not match any files|Failed to stage expected template-update files|Refusing to commit/,
+      );
+      // Unexpected extra file staged ahead of time is rejected
+      writeFileSync(join(dir, "extra.txt"), "x\n");
+      spawnSync("git", ["add", "extra.txt"], { cwd: dir });
+      assert.throws(
+        () => stageAndVerifyChanges([".toha.json"], { cwd: dir }),
+        /Unexpected staged files outside/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Path B session creation 409 superseded skips tracking issue overwrite", async () => {
+    const { dir, tohaBin } = makeFixtureRepo(`
+      process.stdout.write(JSON.stringify({
+        status: "questions",
+        context: {},
+        schema: { type: "object", properties: { q: { type: "boolean", title: "Q?" } }, required: ["q"], additionalProperties: false },
+        messages: []
+      }));
+      process.exit(4);
+    `);
+    const createdIssues = [];
+    const targetCommit = "e".repeat(40);
+    const fetchMock = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("/oidc")) {
+        return Response.json({ value: "oidc_jwt" });
+      }
+      if (u.includes("/v1/template-updates/sessions")) {
+        return Response.json(
+          {
+            error: "superseded",
+            detail:
+              "A newer template update session (0.12.0) is already active.",
+            newer_session_id: "tu_newer12345678",
+            newer_version: "0.12.0",
+          },
+          { status: 409 },
+        );
+      }
+      if (u.endsWith("/repos/acme/app")) {
+        return Response.json({ default_branch: "main" });
+      }
+      if (u.includes("/git/ref/tags/release-chain%400.11.0")) {
+        return Response.json({ object: { type: "commit", sha: targetCommit } });
+      }
+      if (u.includes("/git/ref/heads/"))
+        return new Response(null, { status: 404 });
+      if (u.includes("/pulls?state=open")) return Response.json([]);
+      if (u.includes("/issues?state=open")) return Response.json([]);
+      if (u.endsWith("/issues") && init.method === "POST") {
+        createdIssues.push(JSON.parse(init.body));
+        return Response.json(
+          { html_url: "https://github.com/acme/app/issues/99" },
+          { status: 201 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const prevOidcUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+    const prevOidcTok = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+    process.env.ACTIONS_ID_TOKEN_REQUEST_URL = "https://oidc.example/oidc";
+    process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "req_token";
+    try {
+      const result = await prepareUpdater({
+        cwd: dir,
+        tohaBin,
+        fetchImpl: fetchMock,
+        env: {
+          GITHUB_REPOSITORY: "acme/app",
+          GH_TOKEN: "ghs_test",
+          TARGET_VERSION: "0.11.0",
+          TEMPLATE_UPDATE_UI: "true",
+          DISPATCH_SOURCE: "fanout",
+        },
+      });
+      assert.equal(result.outcome, "skipped");
+      assert.equal(result.reason, "newer-session");
+      assert.equal(createdIssues.length, 0);
+    } finally {
+      if (prevOidcUrl === undefined) {
+        delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+      } else {
+        process.env.ACTIONS_ID_TOKEN_REQUEST_URL = prevOidcUrl;
+      }
+      if (prevOidcTok === undefined) {
+        delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+      } else {
+        process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = prevOidcTok;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("manual dispatch retries subscription registration on 503 and writes step summary notice", async () => {
+    const { dir, tohaBin } = makeFixtureRepo(`
+      process.stdout.write(JSON.stringify({ status: "already-current" }));
+      process.exit(0);
+    `);
+    const summaryPath = join(dir, "step-summary.md");
+    let subAttempts = 0;
+    const targetCommit = "e".repeat(40);
+    const fetchMock = async (url) => {
+      const u = String(url);
+      if (u.includes("/oidc")) return Response.json({ value: "oidc_jwt" });
+      if (u.includes("/v1/template-updates/subscriptions")) {
+        subAttempts += 1;
+        return new Response("service unavailable", { status: 503 });
+      }
+      if (u.endsWith("/repos/acme/app")) {
+        return Response.json({ default_branch: "main" });
+      }
+      if (u.includes("/git/ref/tags/release-chain%400.11.0")) {
+        return Response.json({ object: { type: "commit", sha: targetCommit } });
+      }
+      if (u.includes("/git/ref/heads/"))
+        return new Response(null, { status: 404 });
+      if (u.includes("/pulls?state=open")) return Response.json([]);
+      if (u.includes("/issues?state=open")) return Response.json([]);
+      return new Response(null, { status: 404 });
+    };
+
+    const prevOidcUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+    const prevOidcTok = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+    process.env.ACTIONS_ID_TOKEN_REQUEST_URL = "https://oidc.example/oidc";
+    process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "req_token";
+    try {
+      const result = await prepareUpdater({
+        cwd: dir,
+        tohaBin,
+        fetchImpl: fetchMock,
+        env: {
+          GITHUB_REPOSITORY: "acme/app",
+          GH_TOKEN: "ghs_test",
+          TARGET_VERSION: "0.11.0",
+          TEMPLATE_UPDATE_UI: "true",
+          DISPATCH_SOURCE: "manual",
+          GITHUB_STEP_SUMMARY: summaryPath,
+        },
+      });
+      assert.equal(result.outcome, "already-current");
+      assert.equal(subAttempts, 3);
+      const summary = readFileSync(summaryPath, "utf8");
+      assert.match(summary, /503/);
+      assert.match(summary, /subscription not active/i);
+    } finally {
+      if (prevOidcUrl === undefined) {
+        delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+      } else {
+        process.env.ACTIONS_ID_TOKEN_REQUEST_URL = prevOidcUrl;
+      }
+      if (prevOidcTok === undefined) {
+        delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+      } else {
+        process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = prevOidcTok;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

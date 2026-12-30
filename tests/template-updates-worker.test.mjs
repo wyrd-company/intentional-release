@@ -20,7 +20,7 @@ import {
   parseBatchFormData,
   validateBatchSubmission,
 } from "../src/template-updates-schema.ts";
-import { renderSessionPage } from "../src/template-updates-ui.ts";
+import { renderSessionPage, UI_JS } from "../src/template-updates-ui.ts";
 import { installed } from "./fixtures/github-webhooks.mjs";
 
 const wranglerConfig = JSON.parse(
@@ -95,6 +95,7 @@ async function until(check, what, timeoutMs = 15_000) {
 async function startMockUpstream() {
   const state = {
     dispatches: [],
+    runPolls: [],
     permission: "write",
     oauthUser: { id: 501, login: "alice" },
     dispatchStatus: 200,
@@ -158,6 +159,15 @@ async function startMockUpstream() {
       return json(200, {
         workflow_run_id: runId,
         html_url: `https://github.com/${fullName}/actions/runs/${runId}`,
+      });
+    }
+
+    if (url.pathname.startsWith(`/repos/${fullName}/actions/runs/`)) {
+      state.runPolls.push(url.pathname);
+      return json(200, {
+        status: "in_progress",
+        conclusion: null,
+        html_url: `https://github.com/${fullName}/actions/runs/77001`,
       });
     }
 
@@ -527,6 +537,10 @@ test("end-to-end Path B Interview UI, OAuth PKCE, CSRF, run_id binding, and subs
     const dispatchNonce = round1Dispatch.inputs.dispatch_nonce;
     const expectedRunId = String(upstream.state.nextRunId - 1);
 
+    // Confirmed dispatch must wait the full 5-minute initial delay before polling getWorkflowRun
+    await setTimeout(250);
+    assert.equal(upstream.state.runPolls.length, 0);
+
     // 10. Workflow fetches answers over OIDC bound to dispatch_nonce + run_id
     const wrongNonceRes = await dispatchFetch(
       `${origin}/v1/template-updates/sessions/${sessionId}?dispatch_nonce=wrong`,
@@ -808,10 +822,28 @@ test("newer active interview is not superseded by older target, and installation
         body: JSON.stringify(makeCreate("0.11.0", "b")),
       },
     );
-    assert.equal(res11.status, 200);
-    assert.equal((await res11.json()).session_id, id12);
+    assert.equal(res11.status, 409);
+    const body11 = await res11.json();
+    assert.equal(body11.error, "superseded");
+    assert.equal(body11.newer_session_id, id12);
+    assert.equal(body11.newer_version, "0.12.0");
+
+    // Verify UI_JS parses cleanly as valid JavaScript (no literal newline regex syntax error)
+    assert.doesNotThrow(() => new Function(UI_JS));
+    const uiJsRes = await dispatchFetch(`${origin}/updates/assets/ui.js`);
+    assert.equal(uiJsRes.status, 200);
+    assert.doesNotThrow(() => new Function(uiJsRes.text ? "" : ""));
+    const servedJs = await uiJsRes.text();
+    assert.doesNotThrow(() => new Function(servedJs));
+
+    // Verify production wrangler.json declares GITHUB_APP_CLIENT_ID
+    assert.equal(
+      wranglerConfig.env.production.vars.GITHUB_APP_CLIENT_ID,
+      "Iv23liiOpsq1rleeVbsY",
+    );
 
     // Replace installation with a new installation ID -> resets template_updates_subscribed = 0
+    // and cancels any pending fan-out dispatches.
     const replacedPayload = structuredClone(installed);
     replacedPayload.installation.id = installed.installation.id + 99;
     const replaceRes = await dispatchFetch(
@@ -846,6 +878,8 @@ test("newer active interview is not superseded by older target, and installation
       ),
       false,
     );
+    // Confirm no premature workflow-run polling happened immediately after dispatch
+    assert.equal(upstream.state.runPolls.length, 0);
   } finally {
     await harness.close();
     await upstream.close();

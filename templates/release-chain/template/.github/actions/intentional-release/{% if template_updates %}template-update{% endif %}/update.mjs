@@ -774,17 +774,31 @@ export function stageAndVerifyChanges(
   { cwd = process.cwd() } = {},
 ) {
   const allowed = new Set(changedPaths);
-  git(["add", "-A", "--", ...changedPaths], { cwd });
+  git(["--literal-pathspecs", "add", "-A", "--", ...changedPaths], { cwd });
 
   const cachedRaw = gitRaw(
-    ["diff", "--cached", "--name-only", "-z", "--no-renames"],
+    [
+      "--literal-pathspecs",
+      "diff",
+      "--cached",
+      "--name-only",
+      "-z",
+      "--no-renames",
+    ],
     { cwd },
   );
   const stagedPaths = cachedRaw.split("\0").filter(Boolean);
+  const stagedSet = new Set(stagedPaths);
   const unexpectedStaged = stagedPaths.filter((p) => !allowed.has(p));
   if (unexpectedStaged.length > 0) {
     throw new Error(
       `Unexpected staged files outside merge.changes + .toha.json: ${unexpectedStaged.join(", ")}`,
+    );
+  }
+  const missingStaged = [...allowed].filter((p) => !stagedSet.has(p));
+  if (missingStaged.length > 0) {
+    throw new Error(
+      `Reported merge.changes paths missing from Git index: ${missingStaged.join(", ")}`,
     );
   }
 
@@ -893,20 +907,25 @@ export async function prepareUpdater({
 
   // Idempotent subscription registration ONLY on manual workflow_dispatch runs
   // (never on automated fan-out dispatches, so a queued fan-out cannot reverse
-  // an unsubscribe).
+  // an unsubscribe). Retries transient 503/network failures and writes a visible
+  // step summary notice on any unsuccessful registration.
   if (templateUpdateUi && !sessionId && dispatchSource !== "fanout") {
     const subRes = await postServiceWithRetry(
       `${serviceOrigin}/v1/template-updates/subscriptions`,
       {},
-      { getOidcToken, fetchImpl, maxAttempts: 1 },
+      { getOidcToken, fetchImpl, maxAttempts: 3 },
     );
-    if (
-      subRes.status === 403 &&
-      (subRes.json?.error === "unregistered-repository" ||
-        subRes.json?.error === "account-not-allowed")
-    ) {
+    if (!subRes?.ok) {
+      const code = subRes?.status ?? 0;
+      const errCode = subRes?.json?.error || subRes?.error || "request-failed";
+      const guidance =
+        code === 403 &&
+        (errCode === "unregistered-repository" ||
+          errCode === "account-not-allowed")
+          ? "Install or restore the Intentional Release GitHub App on an allowlisted owner account, then re-run **Update release-chain template** via `workflow_dispatch` on the default branch to activate push-based fan-out."
+          : "Re-run **Update release-chain template** via `workflow_dispatch` on the default branch once `release.intentional.foo` is healthy to activate push-based fan-out.";
       writeStepSummary(
-        `## Template update subscription not active\n\n\`release.intentional.foo\` returned \`403 ${subRes.json.error}\`. Install or restore the Intentional Release GitHub App and re-run this workflow on the default branch to activate push-based fan-out.`,
+        `## Template update subscription not active\n\n\`release.intentional.foo\` returned \`HTTP ${code} (${errCode})\`. ${guidance}`,
         env.GITHUB_STEP_SUMMARY,
       );
     }
@@ -1175,6 +1194,18 @@ export async function prepareUpdater({
         },
         { getOidcToken, fetchImpl },
       );
+      if (createRes?.status === 409 && createRes.json?.error === "superseded") {
+        console.log(
+          `Skipping older target ${targetVersion}; a newer interview session (${createRes.json.newer_version ?? "newer"}) is already active.`,
+        );
+        writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
+        return {
+          outcome: "skipped",
+          reason: "newer-session",
+          newerSessionId: createRes.json.newer_session_id ?? null,
+          newerVersion: createRes.json.newer_version ?? null,
+        };
+      }
       if (createRes?.ok && createRes.json?.interview_url) {
         interviewUrl = createRes.json.interview_url;
       } else {

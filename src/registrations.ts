@@ -333,7 +333,9 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
       .toArray();
   }
 
-  apply(deliveryId: string, change: RegistrationChange): void {
+  async apply(deliveryId: string, change: RegistrationChange): Promise<void> {
+    const invalidatedRepoIds: number[] = [];
+
     this.ctx.storage.transactionSync(() => {
       const delivery = this.sql.exec(
         "INSERT OR IGNORE INTO registration_deliveries (id) VALUES (?)",
@@ -342,6 +344,13 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
       if (delivery.rowsWritten === 0) return;
 
       if (change.action === "uninstall") {
+        const affected = this.sql
+          .exec<{ repository_id: number }>(
+            "SELECT repository_id FROM registrations WHERE installation_id = ?",
+            change.installationId,
+          )
+          .toArray();
+        for (const row of affected) invalidatedRepoIds.push(row.repository_id);
         this.sql.exec(
           "INSERT OR IGNORE INTO uninstalled_installations (id) VALUES (?)",
           change.installationId,
@@ -365,6 +374,19 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
 
       for (const repositoryId of change.repositoryIds) {
         if (change.action === "register") {
+          const prev = this.sql
+            .exec<{ installation_id: number; repository_owner_id: number }>(
+              "SELECT installation_id, repository_owner_id FROM registrations WHERE repository_id = ?",
+              repositoryId,
+            )
+            .toArray()[0];
+          if (
+            prev &&
+            (prev.installation_id !== change.installationId ||
+              prev.repository_owner_id !== change.repositoryOwnerId)
+          ) {
+            invalidatedRepoIds.push(repositoryId);
+          }
           this.sql.exec(
             `INSERT INTO registrations (repository_id, installation_id, repository_owner_id, template_updates_subscribed, template_updates_subscribed_at)
              VALUES (?, ?, ?, 0, NULL)
@@ -388,14 +410,30 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
             change.repositoryOwnerId,
           );
         } else {
-          this.sql.exec(
+          const res = this.sql.exec(
             "DELETE FROM registrations WHERE repository_id = ? AND installation_id = ?",
             repositoryId,
             change.installationId,
           );
+          if (res.rowsWritten > 0) invalidatedRepoIds.push(repositoryId);
         }
       }
     });
+
+    // Cancel any pending fan-out dispatches in RepositoryTemplateUpdates for
+    // removed, uninstalled, or replaced repositories so a subsequent
+    // re-registration cannot revive an old pending delivery.
+    if (this.env.REPOSITORY_TEMPLATE_UPDATES) {
+      for (const repositoryId of invalidatedRepoIds) {
+        try {
+          await this.env.REPOSITORY_TEMPLATE_UPDATES.getByName(
+            String(repositoryId),
+          ).markFanoutsUnsubscribed();
+        } catch {
+          // Best-effort cancellation; alarm() also checks registration state.
+        }
+      }
+    }
   }
 
   private async sendOptionalWebhookAlert(
@@ -443,14 +481,16 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
     const candidates: number[] = [];
     if (typeof targetAt === "number") candidates.push(targetAt);
 
-    const nextCooling = this.sql
+    // Include both cooling_down and in-progress fanning_out deadlines so an
+    // unrelated upsertSessionLookup never displaces an active fan-out alarm.
+    const nextFanout = this.sql
       .exec<{ fanoutAfter: number }>(
         `SELECT MIN(fanout_after) AS fanoutAfter
          FROM template_release_fanouts
-         WHERE state = 'cooling_down'`,
+         WHERE state IN ('cooling_down', 'fanning_out')`,
       )
       .toArray()[0]?.fanoutAfter;
-    if (typeof nextCooling === "number") candidates.push(nextCooling);
+    if (typeof nextFanout === "number") candidates.push(nextFanout);
 
     const nextExpiry = this.sql
       .exec<{ expiresAt: number }>(
@@ -592,27 +632,29 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
             });
             cursor = recipient.repositoryId;
             failedAttempts = 0;
+            nextAlarmAt = Date.now() + FANOUT_CONTINUATION_DELAY_MS;
             this.sql.exec(
               `UPDATE template_release_fanouts
-               SET cursor_repository_id = ?, failed_recipient_attempts = 0
+               SET cursor_repository_id = ?, failed_recipient_attempts = 0, fanout_after = ?
                WHERE version = ?`,
               cursor,
+              nextAlarmAt,
               fanout.version,
             );
-            nextAlarmAt = Date.now() + FANOUT_CONTINUATION_DELAY_MS;
           } else {
-            this.sql.exec(
-              `UPDATE template_release_fanouts
-               SET failed_recipient_attempts = ?
-               WHERE version = ?`,
-              failedAttempts,
-              fanout.version,
-            );
             const delayMs =
               FANOUT_RETRY_BACKOFF_MS[
                 Math.min(failedAttempts - 1, FANOUT_RETRY_BACKOFF_MS.length - 1)
               ];
             nextAlarmAt = Date.now() + delayMs;
+            this.sql.exec(
+              `UPDATE template_release_fanouts
+               SET failed_recipient_attempts = ?, fanout_after = ?
+               WHERE version = ?`,
+              failedAttempts,
+              nextAlarmAt,
+              fanout.version,
+            );
           }
           abortedOnError = true;
           break;
@@ -630,6 +672,11 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
           .toArray()[0]?.count;
         if (remaining && remaining > 0) {
           nextAlarmAt = Date.now() + FANOUT_CONTINUATION_DELAY_MS;
+          this.sql.exec(
+            "UPDATE template_release_fanouts SET fanout_after = ? WHERE version = ?",
+            nextAlarmAt,
+            fanout.version,
+          );
         } else {
           this.sql.exec(
             "UPDATE template_release_fanouts SET state = 'completed' WHERE version = ?",

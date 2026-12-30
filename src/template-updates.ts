@@ -220,19 +220,34 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     tohaRecordSha256: string;
     seedAnswersJson: string;
     batchJson: string;
-  }): Promise<{
-    sessionId: string;
-    state: TemplateUpdateSessionState;
-    expiresAt: number;
-    reused: boolean;
-  }> {
+  }): Promise<
+    | {
+        outcome: "created" | "reused";
+        sessionId: string;
+        state: TemplateUpdateSessionState;
+        expiresAt: number;
+      }
+    | {
+        outcome: "superseded";
+        newerSessionId: string;
+        newerVersion: string;
+        state: TemplateUpdateSessionState;
+      }
+  > {
     const now = Date.now();
-    let result!: {
-      sessionId: string;
-      state: TemplateUpdateSessionState;
-      expiresAt: number;
-      reused: boolean;
-    };
+    let result!:
+      | {
+          outcome: "created" | "reused";
+          sessionId: string;
+          state: TemplateUpdateSessionState;
+          expiresAt: number;
+        }
+      | {
+          outcome: "superseded";
+          newerSessionId: string;
+          newerVersion: string;
+          state: TemplateUpdateSessionState;
+        };
 
     this.ctx.storage.transactionSync(() => {
       // Mark any already-expired active sessions as expired first and clear
@@ -277,10 +292,10 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
           );
         }
         result = {
+          outcome: "reused",
           sessionId: existing.session_id,
           state: existing.state,
           expiresAt: existing.expires_at,
-          reused: true,
         };
         return;
       }
@@ -298,10 +313,10 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       );
       if (strictlyNewer) {
         result = {
-          sessionId: strictlyNewer.session_id,
+          outcome: "superseded",
+          newerSessionId: strictlyNewer.session_id,
+          newerVersion: strictlyNewer.target_version,
           state: strictlyNewer.state,
-          expiresAt: strictlyNewer.expires_at,
-          reused: true,
         };
         return;
       }
@@ -353,10 +368,10 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
         expiresAt,
       );
       result = {
+        outcome: "created",
         sessionId,
         state: "waiting_for_answers",
         expiresAt,
-        reused: false,
       };
     });
 
@@ -678,7 +693,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
                dispatch_state = 'dispatched',
                state = 'dispatched',
                dispatched_at = COALESCE(dispatched_at, ?),
-               next_attempt_at = COALESCE(next_attempt_at, ?),
+               next_attempt_at = ?,
                updated_at = ?
            WHERE session_id = ?`,
           runId,
@@ -1346,7 +1361,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
                  dispatch_run_id = COALESCE(dispatch_run_id, ?),
                  dispatch_run_url = COALESCE(dispatch_run_url, ?),
                  dispatched_at = COALESCE(dispatched_at, ?),
-                 next_attempt_at = COALESCE(next_attempt_at, ?),
+                 next_attempt_at = ?,
                  updated_at = ?
              WHERE session_id = ? AND round = ? AND dispatch_nonce = ? AND dispatch_state = 'sending'`,
             outcome.runId,
@@ -1656,22 +1671,24 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
         const doneAt = Date.now();
         const message = error instanceof Error ? error.message : String(error);
         if (attempts >= MAX_DISPATCH_ATTEMPTS) {
-          this.sql.exec(
+          const updated = this.sql.exec(
             `UPDATE fanout_dispatches
              SET dispatch_state = 'failed', dispatch_attempts = ?, dispatch_error = ?, next_attempt_at = NULL, updated_at = ?
-             WHERE version = ?`,
+             WHERE version = ? AND dispatch_state IN ('pending', 'sending')`,
             attempts,
             message,
             doneAt,
             fanout.version,
           );
-          await this.recordFanoutFailureSignals({
-            event: "template-update.fanout-failed",
-            repositoryId: fanout.repository_id,
-            version: fanout.version,
-            state: "failed",
-            error: message,
-          });
+          if (updated.rowsWritten > 0) {
+            await this.recordFanoutFailureSignals({
+              event: "template-update.fanout-failed",
+              repositoryId: fanout.repository_id,
+              version: fanout.version,
+              state: "failed",
+              error: message,
+            });
+          }
         } else {
           const delayMs =
             error instanceof GitHubRateLimit
@@ -1680,7 +1697,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
           this.sql.exec(
             `UPDATE fanout_dispatches
              SET dispatch_state = 'pending', dispatch_attempts = ?, dispatch_error = ?, next_attempt_at = ?, updated_at = ?
-             WHERE version = ?`,
+             WHERE version = ? AND dispatch_state IN ('pending', 'sending')`,
             attempts,
             message,
             doneAt + delayMs,

@@ -94,6 +94,7 @@
       ],
       "vars": {
         "GITHUB_APP_ID": "6078318",
+        "GITHUB_APP_CLIENT_ID": "Iv23liiOpsq1rleeVbsY",
         "TEMPLATE_SOURCE_REPOSITORY_ID": "1469812157"
       },
       "version_metadata": {

@@ -252,7 +252,7 @@ export const UI_JS = `(() => {
     if (!textarea || !fieldName) continue;
 
     const existing = textarea.value
-      .split(/\r?\n/)
+      .split(/\\r?\\n/)
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
     const list = document.createElement("div");

@@ -400,6 +400,18 @@ export async function handleTemplateUpdateApi(
         batchJson: JSON.stringify(payload.batch),
       });
 
+      if (created.outcome === "superseded") {
+        return Response.json(
+          {
+            error: "superseded",
+            detail: `A newer template update session (${created.newerVersion}) is already active.`,
+            newer_session_id: created.newerSessionId,
+            newer_version: created.newerVersion,
+          },
+          { status: 409 },
+        );
+      }
+
       // 2. Idempotently register reverse lookup with 7-day grace window past 30-day TTL
       await regs.upsertSessionLookup(
         created.sessionId,
@@ -419,7 +431,7 @@ export async function handleTemplateUpdateApi(
           interview_url: `${url.origin}/updates/${created.sessionId}`,
           state: created.state,
         },
-        { status: created.reused ? 200 : 201 },
+        { status: created.outcome === "reused" ? 200 : 201 },
       );
     }
 
