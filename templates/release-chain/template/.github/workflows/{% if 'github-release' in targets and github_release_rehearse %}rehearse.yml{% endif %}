@@ -201,6 +201,10 @@ jobs:
           BUILDS: {{ github_release_builds | map('split', ' ') | map('first') | join(' ') | tojson }}{% raw %}
           STAGED: ${{ runner.temp }}/staged{% endraw %}
         run: bash .github/actions/intentional-release/builds/collect.sh
+{%- if signs_windows %}
+      - name: Say that a rehearsal signs nothing
+        run: echo "::notice::A rehearsal runs a pull request's code, so it cannot sign the Windows programs, and it does not check their signatures. The release does both."
+{%- endif %}
       - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
         with:
           name: rehearsal-staged-files{% raw %}

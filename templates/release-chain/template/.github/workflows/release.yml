@@ -69,7 +69,7 @@ jobs:
     if: needs.claim.outputs.claimed == 'true'
     permissions:
       contents: write # stages the files on the draft GitHub Release
-      id-token: write # attests the staged files' build provenance in a public repository
+      id-token: write # attests the staged files' build provenance in a public repository{{ ", and signs the Windows programs" if signs_windows else "" }}
       attestations: write
 {%- if 'devcontainer-feature' in targets %}
       packages: write # pushes candidate artifacts and OCI build provenance to GHCR

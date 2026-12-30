@@ -1885,7 +1885,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "d6c07c2561458761757b4bc0fc3e2a6f36819cfca335a5b7aebf4ef055cac1b0",
+    "767915b67d44716f8ccdbab730fb2a4f3f93d6e26b118b854d2d234ee7f805c9",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -2073,9 +2073,9 @@ const reviewedTemplate = {
   "template/.github/workflows/abandon.yml":
     "243851b6f62b42b8ebc31568cbcb74ab2de7897f56a3cbebbed7f09ad95f530b",
   "template/.github/workflows/build.yml":
-    "0fa912f618de2a60acf9e0af5dfd4ae0d4a73ab22be47082f19bb7dcc506f98f",
+    "66c356cd796a6bde70f8f922f1665d6590cb3fd6996079b39cc1e77251b31053",
   "template/.github/workflows/release.yml":
-    "fb577201d2ac3a5fdde90b0c8e9d81774cf80ca2002e8e4d03d9aa040cd75a85",
+    "741f72ff533e893e2992b2cb95e246d94139443e6b5379d64f0729a6454643f6",
   "template/.github/workflows/version.yml":
     "d81fa74cb9b7662be00ef90235e7eb9d7060b5ae1c309ff61da088e1e314e397",
   "template/.github/workflows/{% if 'chocolatey' in targets %}publish-chocolatey.yml{% endif %}":
@@ -2093,7 +2093,7 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
     "4ba2678bf320e7787cb3bbef662f9776f00e19c7491521bdc288bbb46a74410b",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "6956b7652f2f458f2ad2c8c103142f8fa74d504f344f9ce31aedbf982aefc15b",
+    "6364e4e38fe8a8e4965da909ac35288e71e97b389b6de45e4926cee48bed77f3",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
     "34aba20220bf76ffed002db446b82e2cc2b230516ddb4111cee45b8a14cb043d",
   "template/.github/workflows/{% if 'linux-packages' in targets %}publish-linux-packages.yml{% endif %}":
@@ -2113,13 +2113,17 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
     "b6fb069f13b5878229f298b83e354e709e5a023ea0ef1336745bf2cef1f0b0e6",
   "template/.github/workflows/{% if has_smoke %}smoke.yml{% endif %}":
-    "f9b3241bc2e899254413d5038517690835cb1192d4e0fe69436aa513b37d371b",
+    "0c897f5af99c72769fd63013f4451bf3b8ad5b3788a8b0bd549f384b6aac396b",
   "template/.github/workflows/{% if is_cloudflare_deploy %}deploy-cloudflare-worker.yml{% endif %}":
     "a06836be49ef3f62999d7063bb921ec2660d249d55b347a2d5582021b05f6f87",
   "template/.github/workflows/{% if is_github_pages_deploy %}deploy-github-pages.yml{% endif %}":
     "240d91fab2d31110a4416a1e829e46cb27e450f32ab00b9b661ece09a6197dfd",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
     "e400e2c1598f035d32749f86e640c5dd2c824cb8898d5eb2ce56547e348a1f8f",
+  "template/.github/actions/intentional-release/builds/{% if signs_windows %}check-signatures.ps1{% endif %}":
+    "1455fd5160d0a024730030c19dfed545fd0537422519da7de0f802eb63c6825b",
+  "template/.github/actions/intentional-release/builds/{% if signs_windows %}windows-signing.py{% endif %}":
+    "5c96796b1de9ac48c3354224b384c8eebbe1ab6a2689da51f6105597fae1ee6a",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -2281,6 +2285,24 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
       npm_node_version: "26.14.0",
     });
     assert.deepEqual(tokenInventory(rendered), listedInventory);
+  });
+
+  test("add only the signing job when the release signs its Windows programs", () => {
+    assert.deepEqual(
+      tokenInventory(
+        renderIntentional({
+          ...everyWorkflowAnswers,
+          windows_signing: "azure-trusted-signing",
+          windows_signing_endpoint: "https://eus.codesigning.azure.net/",
+          windows_signing_account: "wyrd-signing",
+          windows_signing_certificate_profile: "wyrd-public",
+        }),
+      ),
+      {
+        jobs: [...standaloneTokenJobs, "build.yml sign-windows"].sort(),
+        outside: {},
+      },
+    );
   });
 
   test("isolate OIDC grants to template-owned code on both approval paths", () => {

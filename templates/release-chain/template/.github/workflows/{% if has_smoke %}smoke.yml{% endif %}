@@ -415,6 +415,45 @@ jobs:
           archive-directory: ${{ matrix.archive != '' && format('{0}/archive', runner.temp) || '' }}{% endraw %}
 {%- endif %}
 {%- endif %}
+{%- if signs_windows %}
+
+  verify-windows-signatures:
+    # Checks every build the release signs, on Windows, whatever runner its own
+    # smoke test uses.
+    name: Check the Windows signatures
+    needs: download
+    if: needs.download.outputs.target == 'github-release'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: smoke-files-github-release{% raw %}
+          path: ${{ runner.temp }}/staged{% endraw %}
+      - name: Download the list of what was signed
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:
+          name: windows-signing-manifest{% raw %}
+          path: ${{ runner.temp }}/manifest{% endraw %}
+      - name: Match the staged files with what was signed
+        shell: bash
+        env:
+          BUILDS: {{ signed_builds | tojson | tojson }}{% raw %}
+          STAGED: ${{ inputs.staged }}{% endraw %}
+        run: >-
+          python .github/actions/intentional-release/builds/windows-signing.py match
+          "$RUNNER_TEMP/staged/github-release" "$RUNNER_TEMP/manifest/signed-manifest.json" "$RUNNER_TEMP/signing"
+      - name: Check each signature
+        shell: pwsh
+        env:
+          PUBLISHER: {{ windows_signing_publisher_cn | default("", true) | tojson }}
+        run: ./.github/actions/intentional-release/builds/check-signatures.ps1 -Folder "$env:RUNNER_TEMP/signing" -Publisher $env:PUBLISHER
+{%- endif %}
 {%- if 'crates-io' in targets %}
 
   crates:

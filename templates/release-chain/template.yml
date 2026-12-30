@@ -75,6 +75,8 @@ data:
     rust-toolchain: "df2a88e9fe4098bad09cb42c3dec7187f15861fc # master on 2026-11-15"
     attest-build-provenance: "4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2"
     upload-pages-artifact: "184611a949513b20f61dfa428290541c8711cfdf # v5.0.1"
+    azure-login: "dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1"
+    artifact-signing: "c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0"
     deploy-pages: "368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1"
   # The yq that version.yml reads workflow files with when it checks the
   # release hooks before it tags, and that WinGet smoke/rehearsal jobs parse
@@ -1195,6 +1197,104 @@ interview:
             "rpm": {"repository_file": linux_packages_rpm_repository} if linux_packages_rpm_repository else none,
             "aur": {"packages": linux_aur_names} if linux_aur_names else none}}
 
+  # The builds with a Windows build runner or smoke runner.
+  - id: github_release_windows_builds_text
+    type: text
+    prompt: Windows builds
+    when: "false"
+    default: |-
+      {%- set rows = namespace(list=[]) -%}
+      {%- for build in (github_release_builds | default([], true) if 'github-release' in targets else []) -%}
+        {%- set parts = build | split(' ') | list -%}
+        {%- if parts[1:] | map('lower') | select('startingwith', 'windows') | list | length > 0 -%}
+          {%- set rows.list = rows.list + [parts[0]] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{- rows.list | join('\n') -}}
+  - id: github_release_windows_builds
+    computed: github_release_windows_builds_text | split('\n') | reject('eq', '') | list
+
+  - group: windows_programs
+    when: github_release_windows_builds
+    nodes:
+      - id: windows_signing
+        type: select
+        prompt: How are the Windows programs in the GitHub Release signed?
+        description: >-
+          Windows warns people about a program that no known publisher signed. Choose azure-trusted-signing to have build.yml sign the .exe, .dll, .msi, .msix and .cab files of your Windows builds, on their own or inside a .zip, .tar.gz or .tgz, with Azure Artifact Signing, which was called Trusted Signing. The repository stores no certificate or key. Every checksum and package is made from the signed files, and smoke.yml checks each signature on Windows before anything is published. Choose none to publish the programs as your build action writes them.
+        options: [none, azure-trusted-signing]
+        default: none
+        required: true
+      - id: windows_signing_builds
+        type: text
+        when: windows_signing == 'azure-trusted-signing'
+        prompt: Name a build whose programs are signed (empty to finish)
+        description: >-
+          The default lists each build with a Windows build runner or smoke runner. Leave out a build whose programs should stay unsigned.
+        loop:
+          min: 0
+        default: github_release_windows_builds
+        validate:
+          regex: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          max: 128
+      - flow: stop
+        label: No build is named for signing. Start the interview again and name at least one Windows build, or choose none for windows_signing.
+        when: windows_signing == 'azure-trusted-signing' and windows_signing_builds | length == 0
+      - flow: stop
+        label: A build named for signing is not a Windows build of the GitHub Release, or is named more than once. Start the interview again and name each Windows build once.
+        when: >-
+          windows_signing == 'azure-trusted-signing' and (windows_signing_builds | reject('in', github_release_windows_builds) | list | length > 0 or windows_signing_builds | unique(case_sensitive=true) | list | length != windows_signing_builds | length)
+      - id: windows_signing_environment
+        type: text
+        when: windows_signing == 'azure-trusted-signing'
+        prompt: Which GitHub environment does the signing job enter?
+        description: >-
+          Azure signs only for a job in this environment, so give it to nothing else, let only release tags deploy to it, and give it no required reviewers.
+        default: windows-signing
+        required: true
+        validate:
+          # The name is part of the subject Azure compares, so it holds no
+          # character GitHub or Azure would write differently there.
+          regex: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          max: 100
+      - id: windows_signing_endpoint
+        type: text
+        when: windows_signing == 'azure-trusted-signing'
+        prompt: What is the signing account's endpoint?
+        description: >-
+          The Account URI on the signing account's overview in the Azure portal, which names its region, such as https://eus.codesigning.azure.net/.
+        required: true
+        validate:
+          regex: '^https://[a-z0-9-]+\.codesigning\.azure\.net/?$'
+      - id: windows_signing_account
+        type: text
+        when: windows_signing == 'azure-trusted-signing'
+        prompt: What is the signing account's name?
+        required: true
+        validate:
+          regex: '^[A-Za-z][A-Za-z0-9-]{1,22}[A-Za-z0-9]$'
+      - id: windows_signing_certificate_profile
+        type: text
+        when: windows_signing == 'azure-trusted-signing'
+        prompt: Which certificate profile signs?
+        required: true
+        validate:
+          regex: '^[A-Za-z][A-Za-z0-9-]{3,98}[A-Za-z0-9]$'
+      - id: windows_signing_publisher_cn
+        type: text
+        when: windows_signing == 'azure-trusted-signing'
+        prompt: Which publisher name must the signatures carry? (empty to accept the profile's)
+        description: >-
+          The common name of the profile's certificate, as Windows shows it, such as Example Company LLC. The release then refuses a program signed under any other name.
+        default: ""
+        validate:
+          regex: '^[^\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\x{fffe}\x{ffff}]*$'
+          max: 256
+  - id: signs_windows
+    computed: github_release_windows_builds | length > 0 and (windows_signing | default('none', true)) == 'azure-trusted-signing'
+  - id: signed_builds
+    computed: windows_signing_builds if signs_windows else []
+
   # The plan's publish targets, in chain order.
   - id: plan_target_settings
     computed: >-
@@ -1580,6 +1680,10 @@ interview:
     computed: >-
       ((npm_target_names if 'npm' in targets else []) + (['pypi'] if 'pypi' in targets else []) + (['nuget'] if 'nuget' in targets else []) + (['homebrew'] if homebrew_direct_env else []) + (['ghcr'] if ghcr_direct_env else []) + (['devcontainer-feature'] if devcontainer_feature_direct_env else [])) if github_env_approval else []
   - flow: stop
+    label: The signing job needs an environment that no deployment or approval uses, so that no other job can sign and no review holds the build. Start the interview again and give windows_signing_environment a name of its own.
+    when: >-
+      signs_windows and windows_signing_environment | lower in (destinations + [effective_approval_environment]) | map('lower') | list
+  - flow: stop
     label: crates.io trusted publishing refuses environment names containing ', ", `, ,, ; or \. Start the interview again and choose an environment name without those characters.
     when: >-
       approval and approval_path == 'github-environment' and not has_deploy and 'crates-io' in targets and ("'" in approval_environment or '"' in approval_environment or '`' in approval_environment or ',' in approval_environment or ';' in approval_environment or '\\' in approval_environment)
@@ -1623,6 +1727,12 @@ messages:
     {%- if github_release_archives | default([], true) %}
     - Have {{ github_release_smoke_recipe }} take the input archive-directory: the folder the chain extracted the build's archive into, for each build you named an archive for ({{ github_release_archives | map('split', ' ') | map('first') | join(', ') }}), and empty for the others. Test the extracted files there instead of extracting the archive again.
     {%- endif %}
+    {%- endif %}
+    {%- if signs_windows %}
+    - In Azure, create an Artifact Signing account (called Trusted Signing before) at {{ windows_signing_endpoint }} named {{ windows_signing_account }}, with the certificate profile {{ windows_signing_certificate_profile }}. Give one Entra app registration or managed identity the role Artifact Signing Certificate Profile Signer, which some tenants still list as Trusted Signing Certificate Profile Signer, on that certificate profile only.
+    - In this repository, create the GitHub environment {{ windows_signing_environment }} for the signing job alone. Give it no required reviewers. Under Deployment branches and tags, choose Selected branches and tags and add a tag rule that matches your release tags, and no branch rule. Set its variables AZURE_SIGNING_CLIENT_ID, AZURE_SIGNING_TENANT_ID and AZURE_SIGNING_SUBSCRIPTION_ID. They are not secrets.
+    - On the Azure identity, add a flexible federated credential for GitHub Actions that compares three claims: sub, this repository's subject for the environment, such as repo:OWNER/REPO:environment:{{ windows_signing_environment }}; repository_id, this repository's numeric ID; and job_workflow_ref, matching OWNER/REPO/.github/workflows/build.yml@refs/tags/*. No other job of this chain can then sign. https://intentional.foo/docs/release/sign-windows/ gives the expression. If your organization allows only selected actions, allow azure/login@* and azure/artifact-signing-action@*.
+    - Have {{ github_release_recipe }} write no checksum of its own for {{ signed_builds | join(', ') }}: signing changes the files, and the release refuses a checksum from before.
     {%- endif %}
     {%- if 'github-action-major-tag' in targets and github_action_from_release %}
     - Have {{ github_release_smoke_recipe }} add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.
