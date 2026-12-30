@@ -159,6 +159,6 @@ rules:
         steps:
           - given: >-
               The repository enables `otel_tracing: true` and the configured OTLP collector is unreachable.
-          - when: A release runs through `release.yml`.
+          - when: A release completes `release.yml` and triggers `otel-trace.yml`.
           - then: >-
-              `emit-trace` logs a non-fatal warning and exits without failing the release or holding `intentional-release/in-flight`.
+              `otel-trace.yml` runs outside the `intentional-release` concurrency group, logs a non-fatal warning, and exits without failing the release or holding `intentional-release/in-flight`.

@@ -97,13 +97,13 @@ rules:
               The setup list names the tag-restricted `windows-signing` environment, Entra ID Flexible FIC (`sub`, `repository_id`, tagged `job_workflow_ref`) admitting `sign-windows` and excluding `Stage`, Azure signing variables, and `.github/actionlint.yml` custom runner label declaration, with zero static signing certificates.
       adopt-with-mergify-and-otel:
         steps:
-          - given: The maintainer runs the release template on a repository using Mergify and OpenTelemetry.
+          - given: The maintainer runs the release template on a repository using a merge queue (Mergify or GitHub Merge Queue) and OpenTelemetry.
           - when: >-
-              The maintainer enables `requires_pull_requests: true`, `release_contents_check: true`, `release_pr_labels`, pull-request mode with `merge_mode: none` and labels on Homebrew/Scoop, and `otel_tracing: true`.
+              The maintainer enables `requires_pull_requests: true`, `release_pr_labels`, pull-request mode with independent per-target `merge_mode: none` and labels on Homebrew/Scoop, and `otel_tracing: true`.
           - then: >-
-              The template renders `release-contents.yml` to check `intentional-release/next`, same-repository `mergify/merge-queue/` pull requests, and `merge_group` commits carrying an untagged release commit, skips `gh pr merge --auto` on tap/bucket pull requests, and renders an isolated, execution-bounded `emit-trace` job (`actions: read`, `contents: read`, `persist-credentials: false`, `continue-on-error: true`, `timeout-minutes: 2`).
+              The template applies `release_pr_labels` to `intentional-release/next`, skips `gh pr merge --auto` on tap/bucket pull requests configured with `merge_mode: none`, exposes non-secret `TRACEPARENT` and `otel-trace-context` in release workflows, and renders the standalone `workflow_run: completed` observer `otel-trace.yml` (`actions: read`, `contents: read`, `persist-credentials: false`, `continue-on-error: true`, outside the `intentional-release` concurrency group).
           - and: >-
-              The setup list names enabling Draft PRs for Batches on the base branch, disabling GitHub's native strict up-to-date rule and restricting merges to Mergify (whether `release_contents_check` is `false` or `true`), requiring `Release contents` on the base branch and queue candidates under serial queue ordering when `release_contents_check: true`, `.mergify.yml` rules (`head!=intentional-release/next` on update and direct `merge` rules, `batch_size: 1`, and distinct two-step `queue_conditions` vs `merge_conditions` for release pull requests), and `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_HEADERS`.
+              The setup list documents excluding `intentional-release/next` from Mergify or GitHub Merge Queue rules (letting the queue manage pre-release feature pull requests) and setting `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_HEADERS` for `otel-trace.yml`.
       choose-targets:
         steps:
           - given: The maintainer runs the release template.
