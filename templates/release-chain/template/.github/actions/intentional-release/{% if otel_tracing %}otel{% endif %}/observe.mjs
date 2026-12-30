@@ -377,8 +377,19 @@ const allJobs = async (run) => {
   }
 };
 
+const ARTIFACT_FOLDER = /^otel-spans-(\d+)-/;
+
 const uploadedDocuments = (folder, attempt) => {
   if (!existsSync(folder)) return [];
+  // The downloader gives each of several artifacts a folder of its name. It
+  // puts the files of a lone one straight here, under names the recipe chose,
+  // which say nothing about the attempt.
+  const entries = readdirSync(folder, { withFileTypes: true });
+  const several =
+    entries.length > 1 &&
+    entries.every(
+      (entry) => entry.isDirectory() && ARTIFACT_FOLDER.test(entry.name),
+    );
   const files = readdirSync(folder, { recursive: true, withFileTypes: true })
     // Neither links nor other special files.
     .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
@@ -389,15 +400,14 @@ const uploadedDocuments = (folder, attempt) => {
       `Only the first ${LIMITS.files} of ${files.length} uploaded span files are read.`,
     );
   return files.slice(0, LIMITS.files).flatMap((file) => {
-    // The downloader gives each artifact a folder of its name, or puts the
-    // files of a lone one straight here. It is asked for this attempt's only.
-    const [top] = relative(folder, file).split(sep);
-    const named = top.startsWith("otel-spans-");
-    if (named && !top.startsWith(`otel-spans-${attempt}-`)) {
-      warn(`Left out a span file of ${top}, which is from another attempt.`);
+    const source = several
+      ? relative(folder, file).split(sep)[0]
+      : "otel-spans";
+    // The download asks for this attempt's artifacts only.
+    if (several && ARTIFACT_FOLDER.exec(source)[1] !== String(attempt)) {
+      warn(`Left out a span file of ${source}, which is from another attempt.`);
       return [];
     }
-    const source = named ? top : "otel-spans";
     try {
       if (statSync(file).size > LIMITS.fileBytes) throw new Error("too large");
       return [

@@ -890,6 +890,44 @@ describe("observe.mjs", () => {
     }
   });
 
+  test("keeps a lone artifact's files, whatever the recipe names them", async () => {
+    for (const paths of [
+      ["otel-spans-compile.json"],
+      ["otel-spans-1-compile.json"],
+      ["otel-spans-compile/spans.json"],
+      ["otel-spans-1-compile/spans.json"],
+      ["otel-spans-1-compile/spans.json", "otel-spans-compile.json"],
+      ["otel-spans-1-compile/spans.json", "test/spans.json"],
+    ]) {
+      const { uploaded, scopes, output } = await collect({
+        spans: Object.fromEntries(
+          paths.map((path, index) => [
+            `otel-spans-2-linux/${path}`,
+            [mine("ab"[index])],
+          ]),
+        ),
+      });
+      assert.equal(uploaded.length, paths.length, `${paths}: ${output}`);
+      assert.deepEqual(scopes, ["release-chain", "otel-spans"]);
+      assert.doesNotMatch(output, /::warning::/);
+    }
+    // Beside another artifact each has its folder, so the names are inside it.
+    const { uploaded, scopes, output } = await collect({
+      spans: {
+        "otel-spans-2-linux/otel-spans-compile.json": [mine("a")],
+        "otel-spans-2-linux/otel-spans-1-compile/spans.json": [mine("b")],
+        "otel-spans-2-macos/otel-spans-compile.json": [mine("c")],
+      },
+    });
+    assert.equal(uploaded.length, 3);
+    assert.deepEqual(scopes, [
+      "release-chain",
+      "otel-spans-2-linux",
+      "otel-spans-2-macos",
+    ]);
+    assert.doesNotMatch(output, /::warning::/);
+  });
+
   test("leaves out another attempt's artifact, should one be downloaded", async () => {
     const { uploaded, output } = await collect({
       files: [
