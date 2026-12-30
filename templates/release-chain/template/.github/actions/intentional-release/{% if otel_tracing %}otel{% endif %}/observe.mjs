@@ -266,16 +266,28 @@ export const uploadedSpans = (documents, { traceId, root, spans }) => {
       kept.set(clean.spanId, { source, span: clean });
     }
   }
-  const reachesRun = (start) => {
-    const seen = new Set();
-    for (let at = start; !taken.has(at); at = kept.get(at).span.parentSpanId) {
-      if (seen.has(at) || !kept.has(at)) return false;
-      seen.add(at);
-    }
-    return true;
-  };
+  // First the spans whose parent is in no upload, so that the spans under them
+  // keep their place whatever order they came in.
   for (const { span: item } of kept.values()) {
-    if (!reachesRun(item.parentSpanId)) item.parentSpanId = root;
+    if (!taken.has(item.parentSpanId) && !kept.has(item.parentSpanId))
+      item.parentSpanId = root;
+  }
+  // What still reaches no run hangs from spans that name each other in a ring.
+  // One span of the ring, the same in any order, moves under the run.
+  const placed = new Set(taken);
+  for (const start of kept.keys()) {
+    const walked = new Set();
+    let at = start;
+    while (!placed.has(at) && !walked.has(at)) {
+      walked.add(at);
+      at = kept.get(at).span.parentSpanId;
+    }
+    if (!placed.has(at)) {
+      const path = [...walked];
+      const [first] = path.slice(path.indexOf(at)).sort();
+      kept.get(first).span.parentSpanId = root;
+    }
+    for (const id of walked) placed.add(id);
   }
   return { kept: [...kept.values()], dropped };
 };

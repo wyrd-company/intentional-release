@@ -874,6 +874,48 @@ describe("observe.mjs", () => {
     assert.ok(uploaded.every((span) => span.traceId === traceId));
   });
 
+  test("keeps a retried hook's spans together, whatever order they arrive in", async () => {
+    const stale = runSpan(77, 1);
+    const tree = [
+      mine("a", { parentSpanId: stale }),
+      mine("b", { parentSpanId: "a".repeat(16) }),
+      mine("c", { parentSpanId: "b".repeat(16) }),
+      // A ring of two, and a span that hangs from it.
+      mine("d", { parentSpanId: "e".repeat(16) }),
+      mine("e", { parentSpanId: "d".repeat(16) }),
+      mine("f", { parentSpanId: "d".repeat(16) }),
+      // A span that names itself.
+      mine("9", { parentSpanId: "9".repeat(16) }),
+    ];
+    const orders = [
+      tree,
+      tree.toReversed(),
+      [...tree.slice(3), ...tree.slice(0, 3)],
+    ];
+    for (const spans of orders) {
+      const { uploaded } = await collect({
+        spans: { "otel-spans-2-hook/spans.json": spans },
+      });
+      assert.deepEqual(
+        Object.fromEntries(
+          uploaded
+            .map((span) => [span.name.at(-1), span.parentSpanId])
+            .sort(([one], [two]) => one.localeCompare(two)),
+        ),
+        {
+          9: root,
+          a: root,
+          b: "a".repeat(16),
+          c: "b".repeat(16),
+          d: root,
+          e: "d".repeat(16),
+          f: "d".repeat(16),
+        },
+        spans.map(({ name }) => name.at(-1)).join(" "),
+      );
+    }
+  });
+
   test("reads uploaded spans as data that can hold anything", async () => {
     const long = "x".repeat(5000);
     const { uploaded, own, output } = await collect({
@@ -959,12 +1001,18 @@ describe("observe.mjs", () => {
         "otel-spans-2-a/spans.json": Array.from({ length: 2100 }, (_, index) =>
           mine("a", {
             spanId: (index + 1).toString(16).padStart(16, "0"),
+            // One chain, as deep as the limit.
+            parentSpanId: index ? index.toString(16).padStart(16, "0") : root,
             attributes: [],
           }),
         ),
       },
     });
     assert.equal(uploaded.length, 2000);
+    assert.equal(
+      uploaded.at(-1).parentSpanId,
+      (1999).toString(16).padStart(16, "0"),
+    );
     assert.match(output, /Left out 100 uploaded spans/);
   });
 
