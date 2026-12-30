@@ -1,0 +1,577 @@
+// Tests for release-chain automated template updates (update-template.yml and
+// template-update/update.mjs) in both standalone and service-driven modes.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const updaterModuleUrl = pathToFileURL(
+  join(
+    dirname(fileURLToPath(import.meta.url)),
+    "../templates/release-chain/template/.github/actions/intentional-release/{% if template_updates %}template-update{% endif %}/update.mjs",
+  ),
+).href;
+const {
+  buildFormalTemplate,
+  buildPrMarker,
+  collectChangedPaths,
+  compareSemver,
+  extractAbsentKeySeeds,
+  parsePrMarker,
+  peelReleaseTag,
+  readTohaRecord,
+  reconcileRollingPr,
+  runUpdater,
+  selectLatestRelease,
+  sha256Hex,
+  TEMPLATE_SOURCE,
+  upsertTrackingIssue,
+} = await import(updaterModuleUrl);
+
+import {
+  addRepositoryActions,
+  everyTargetAnswers,
+  renderedWorkflows,
+} from "./fixtures/release-chain/platform.mjs";
+import {
+  actionlint,
+  intentionalAnswers,
+  intentionalModel,
+  render,
+  setupList,
+} from "./fixtures/release-chain/render.mjs";
+
+const hasActionlint =
+  spawnSync("actionlint", ["-version"], { encoding: "utf8" }).status === 0;
+
+function runActionlintIfAvailable(target) {
+  if (process.env.CI || hasActionlint) {
+    actionlint(target);
+  }
+}
+
+const baseAnswers = {
+  release_model: intentionalModel,
+  ...intentionalAnswers,
+};
+
+function readAllFiles(dir, prefix = "") {
+  const result = {};
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  )) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      Object.assign(result, readAllFiles(full, rel));
+    } else if (entry.name !== ".toha.json") {
+      result[rel] = readFileSync(full, "utf8");
+    }
+  }
+  return result;
+}
+
+describe("release-chain template_updates rendering", () => {
+  test("default template_updates=false produces byte-identical files and omits update-template.yml", () => {
+    const omitted = renderedWorkflows(baseAnswers);
+    const explicitFalse = renderedWorkflows({
+      ...baseAnswers,
+      template_updates: false,
+    });
+
+    assert.equal(omitted.workflows["update-template.yml"], undefined);
+    assert.equal(explicitFalse.workflows["update-template.yml"], undefined);
+    assert.ok(
+      !existsSync(
+        join(
+          omitted.target,
+          ".github/actions/intentional-release/template-update",
+        ),
+      ),
+    );
+    assert.deepEqual(
+      readAllFiles(omitted.target),
+      readAllFiles(explicitFalse.target),
+    );
+    assert.deepEqual(
+      setupList(omitted.result),
+      setupList(explicitFalse.result),
+    );
+  });
+
+  test("standalone mode (template_update_ui=false) renders schedule + workflow_dispatch with zero service dependency and passes actionlint", () => {
+    const run = renderedWorkflows({
+      ...baseAnswers,
+      template_updates: true,
+      template_update_ui: false,
+    });
+    const wf = run.workflows["update-template.yml"];
+    assert.ok(wf, "update-template.yml should be rendered");
+    assert.ok(Array.isArray(wf.on.schedule), "standalone mode has schedule");
+    assert.ok(wf.on.workflow_dispatch, "standalone mode has workflow_dispatch");
+    assert.equal(wf.on.push, undefined, "standalone mode has no push trigger");
+    assert.equal(wf.jobs["register-subscription"], undefined);
+    assert.equal(wf.jobs.unsubscribe, undefined);
+    assert.ok(wf.jobs.update);
+    assert.equal(wf.jobs.update.permissions["id-token"], undefined);
+    assert.equal(wf.jobs.update.permissions.issues, "write");
+    assert.equal(wf.jobs.update.permissions.contents, "read");
+
+    const raw = readFileSync(
+      join(run.target, ".github/workflows/update-template.yml"),
+      "utf8",
+    );
+    assert.doesNotMatch(raw, /release\.intentional\.foo/);
+    assert.ok(
+      existsSync(
+        join(
+          run.target,
+          ".github/actions/intentional-release/template-update/update.mjs",
+        ),
+      ),
+    );
+
+    addRepositoryActions(run);
+    runActionlintIfAvailable(run.target);
+  });
+
+  test("service-driven mode (template_update_ui=true) omits schedule, adds push register-subscription + exclusive unsubscribe, and passes actionlint", () => {
+    const run = renderedWorkflows({
+      ...baseAnswers,
+      template_updates: true,
+      template_update_ui: true,
+    });
+    const wf = run.workflows["update-template.yml"];
+    assert.ok(wf, "update-template.yml should be rendered");
+    assert.equal(wf.on.schedule, undefined, "service mode omits schedule");
+    assert.ok(wf.on.push, "service mode has push trigger");
+    assert.deepEqual(wf.on.push.paths, [
+      ".github/workflows/update-template.yml",
+      ".toha.json",
+    ]);
+    assert.ok(wf.on.workflow_dispatch.inputs.action);
+    assert.ok(wf.on.workflow_dispatch.inputs.session_id);
+    assert.ok(wf.on.workflow_dispatch.inputs.dispatch_nonce);
+
+    // Zero-checkout, id-token-only register-subscription job
+    assert.deepEqual(wf.jobs["register-subscription"].permissions, {
+      "id-token": "write",
+    });
+    assert.equal(
+      wf.jobs["register-subscription"].steps.some((s) =>
+        String(s.uses ?? "").includes("checkout"),
+      ),
+      false,
+    );
+
+    // Exclusive unsubscribe job
+    assert.deepEqual(wf.jobs.unsubscribe.permissions, {
+      "id-token": "write",
+    });
+    assert.match(wf.jobs.unsubscribe.if, /inputs\.action == 'unsubscribe'/);
+    assert.match(wf.jobs.update.if, /inputs\.action != 'unsubscribe'/);
+
+    addRepositoryActions(run);
+    runActionlintIfAvailable(run.target);
+  });
+
+  test("reserves update-template.yml in hooks and infra_workflow checks only when enabled", () => {
+    const hookCollision = render({
+      ...baseAnswers,
+      template_updates: true,
+      hooks: ["bad update-template.yml intentional"],
+    });
+    assert.equal(hookCollision.result.status, "ended");
+    assert.match(
+      JSON.stringify(hookCollision.result),
+      /workflow the template writes/i,
+    );
+
+    const hookAllowedWhenDisabled = render({
+      ...baseAnswers,
+      template_updates: false,
+      hooks: ["custom update-template.yml intentional"],
+    });
+    assert.equal(hookAllowedWhenDisabled.exit, 0);
+    assert.equal(hookAllowedWhenDisabled.result.status, "applied");
+
+    const infraCollision = render({
+      ...everyTargetAnswers,
+      deploy_target: "github-pages",
+      github_pages_unit: "intentional",
+      github_pages_build: "./.github/actions/build-pages",
+      infra_gate: true,
+      infra_path: "infra",
+      infra_workflow: "update-template.yml",
+      template_updates: true,
+    });
+    assert.equal(infraCollision.result.status, "ended");
+    assert.match(
+      JSON.stringify(infraCollision.result),
+      /infrastructure workflow collides/i,
+    );
+  });
+});
+
+describe("template-update/update.mjs helper logic", () => {
+  test("peelReleaseTag peels annotated tags to 40-hex commit SHA", async () => {
+    const tagSha = "1".repeat(40);
+    const commitSha = "a".repeat(40);
+    const calls = [];
+    const sha = await peelReleaseTag("release-chain@0.11.0", async (path) => {
+      calls.push(path);
+      if (path.includes("/git/ref/tags/")) {
+        return { object: { type: "tag", sha: tagSha } };
+      }
+      if (path.includes(`/git/tags/${tagSha}`)) {
+        return { object: { type: "commit", sha: commitSha } };
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+    assert.equal(sha, commitSha);
+    assert.equal(calls.length, 2);
+  });
+
+  test("selectLatestRelease filters drafts, prereleases, non-matching tags, and respects cooldown", () => {
+    const now = Date.parse("2026-12-30T12:00:00Z");
+    const releases = [
+      {
+        tag_name: "release-chain@0.12.0",
+        draft: true,
+        prerelease: false,
+        published_at: "2026-12-20T00:00:00Z",
+      },
+      {
+        tag_name: "release-chain@0.11.1-rc.1",
+        draft: false,
+        prerelease: true,
+        published_at: "2026-12-20T00:00:00Z",
+      },
+      {
+        tag_name: "service@0.9.0",
+        draft: false,
+        prerelease: false,
+        published_at: "2026-12-20T00:00:00Z",
+      },
+      {
+        tag_name: "release-chain@0.11.0",
+        draft: false,
+        prerelease: false,
+        published_at: "2026-12-30T10:00:00Z", // only 2h old (<24h)
+      },
+      {
+        tag_name: "release-chain@0.10.0",
+        draft: false,
+        prerelease: false,
+        published_at: "2026-12-28T00:00:00Z",
+      },
+    ];
+    const selected = selectLatestRelease(releases, { nowMs: now });
+    assert.equal(selected?.version, "0.10.0");
+  });
+
+  test("reconcileRollingPr protects strictly newer PR unconditionally, skips equal current PR, and extracts absent-key seeds only", () => {
+    const defaultDigest = sha256Hex("default");
+    const otherDigest = sha256Hex("other");
+    const commit = "b".repeat(40);
+
+    // Strictly newer PR protected even with mismatched base_record_sha256
+    const newer = reconcileRollingPr({
+      branchExists: true,
+      openPr: {
+        number: 10,
+        body: buildPrMarker({
+          version: "0.12.0",
+          commit,
+          baseRecordSha256: otherDigest,
+        }),
+      },
+      prBranchTohaRecord: { installedVersion: "0.12.0", answers: {} },
+      targetVersion: "0.11.0",
+      defaultRecordSha256: defaultDigest,
+      defaultAnswers: { ci_workflow: "CI" },
+    });
+    assert.deepEqual(newer.action, "skip");
+    assert.equal(newer.reason, "newer-pr");
+
+    // Equal PR with matching base_record_sha256 skipped
+    const equalCurrent = reconcileRollingPr({
+      branchExists: true,
+      openPr: {
+        number: 11,
+        body: buildPrMarker({
+          version: "0.11.0",
+          commit,
+          baseRecordSha256: defaultDigest,
+        }),
+      },
+      prBranchTohaRecord: { installedVersion: "0.11.0", answers: {} },
+      targetVersion: "0.11.0",
+      defaultRecordSha256: defaultDigest,
+      defaultAnswers: { ci_workflow: "CI" },
+    });
+    assert.equal(equalCurrent.action, "skip");
+    assert.equal(equalCurrent.reason, "equal-pr-current");
+
+    // Older PR extracts only absent keys, never overwriting default keys
+    const older = reconcileRollingPr({
+      branchExists: true,
+      openPr: {
+        number: 12,
+        body: buildPrMarker({
+          version: "0.10.0",
+          commit,
+          baseRecordSha256: otherDigest,
+        }),
+      },
+      prBranchTohaRecord: {
+        installedVersion: "0.10.0",
+        answers: {
+          ci_workflow: "OldCI",
+          new_question: "answered-in-pr",
+        },
+      },
+      targetVersion: "0.11.0",
+      defaultRecordSha256: defaultDigest,
+      defaultAnswers: { ci_workflow: "RenamedCI" },
+    });
+    assert.equal(older.action, "proceed");
+    assert.deepEqual(older.candidateSeeds, { new_question: "answered-in-pr" });
+
+    // Non-updater branch refused
+    const nonUpdater = reconcileRollingPr({
+      branchExists: true,
+      openPr: null,
+      prBranchTohaRecord: null,
+      targetVersion: "0.11.0",
+      defaultRecordSha256: defaultDigest,
+      defaultAnswers: {},
+    });
+    assert.equal(nonUpdater.action, "refuse");
+    assert.equal(nonUpdater.reason, "non-updater-branch");
+  });
+
+  test("extractAbsentKeySeeds, parsePrMarker, collectChangedPaths, and compareSemver", () => {
+    assert.deepEqual(extractAbsentKeySeeds({ a: 1 }, { a: 2, b: 3 }), { b: 3 });
+    const marker = buildPrMarker({
+      version: "0.11.0",
+      commit: "c".repeat(40),
+      baseRecordSha256: "d".repeat(64),
+    });
+    assert.deepEqual(parsePrMarker(marker), {
+      version: "0.11.0",
+      commit: "c".repeat(40),
+      baseRecordSha256: "d".repeat(64),
+    });
+    assert.deepEqual(
+      collectChangedPaths({
+        added: [".github/workflows/new.yml"],
+        updated: [".github/workflows/release.yml"],
+        deleted: [".github/workflows/old.yml"],
+      }),
+      [
+        ".github/workflows/new.yml",
+        ".github/workflows/old.yml",
+        ".github/workflows/release.yml",
+        ".toha.json",
+      ],
+    );
+    assert.ok(compareSemver("0.11.0", "0.9.0") > 0);
+    assert.equal(
+      buildFormalTemplate("a".repeat(40)),
+      `gh:wyrd-company/intentional-release@${"a".repeat(40)}#templates/release-chain`,
+    );
+  });
+
+  test("upsertTrackingIssue falls back to GITHUB_STEP_SUMMARY on HTTP 410", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "updater-summary-"));
+    const summaryPath = join(dir, "summary.md");
+    try {
+      const res = await upsertTrackingIssue({
+        repo: "acme/app",
+        title: "Update required",
+        body: "Run toha locally.",
+        summaryPath,
+        ghClient: {
+          async request() {
+            return {
+              status: 410,
+              ok: false,
+              json: null,
+              text: "Issues disabled",
+            };
+          },
+        },
+      });
+      assert.equal(res.fallback, "step-summary");
+      assert.equal(res.issueUrl, null);
+      const written = readFileSync(summaryPath, "utf8");
+      assert.match(written, /Update required/);
+      assert.match(written, /Run toha locally/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("runUpdater orchestration with stubbed toha", () => {
+  function makeFixtureRepo(tohaScript) {
+    const dir = mkdtempSync(join(tmpdir(), "updater-e2e-"));
+    const tohaBin = join(dir, "fake-toha");
+    writeFileSync(tohaBin, `#!/usr/bin/env node\n${tohaScript}\n`, "utf8");
+    chmodSync(tohaBin, 0o755);
+    const tohaJson = JSON.stringify({
+      version: 2,
+      applications: [
+        {
+          source: TEMPLATE_SOURCE,
+          target: ".",
+          template_version: "0.9.0",
+          resolved_revision: "1".repeat(40),
+          answers: { ci_workflow: "CI" },
+        },
+      ],
+    });
+    writeFileSync(join(dir, ".toha.json"), tohaJson, "utf8");
+    return { dir, tohaBin, tohaJson, record: readTohaRecord(tohaJson) };
+  }
+
+  test("Path A standalone questions (exit 4) makes zero service calls and opens tracking issue", async () => {
+    const { dir, tohaBin } = makeFixtureRepo(`
+      process.stdout.write(JSON.stringify({
+        status: "questions",
+        context: {},
+        schema: { type: "object", properties: { new_opt: { type: "boolean", title: "Enable new feature?" } }, required: ["new_opt"], additionalProperties: false },
+        messages: []
+      }));
+      process.exit(4);
+    `);
+    const createdIssues = [];
+    const targetCommit = "f".repeat(40);
+    const fetchMock = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("release.intentional.foo")) {
+        throw new Error(
+          "Standalone mode must not call release.intentional.foo",
+        );
+      }
+      if (u.endsWith("/repos/acme/app")) {
+        return Response.json({ default_branch: "main" });
+      }
+      if (u.includes("/git/ref/tags/release-chain%400.11.0")) {
+        return Response.json({ object: { type: "commit", sha: targetCommit } });
+      }
+      if (u.includes("/git/ref/heads/")) {
+        return new Response(null, { status: 404 });
+      }
+      if (u.includes("/pulls?state=open")) {
+        return Response.json([]);
+      }
+      if (u.includes("/issues?state=open")) {
+        return Response.json([]);
+      }
+      if (u.endsWith("/labels") && init.method === "POST") {
+        return Response.json({}, { status: 201 });
+      }
+      if (u.endsWith("/issues") && init.method === "POST") {
+        const body = JSON.parse(init.body);
+        createdIssues.push(body);
+        return Response.json(
+          { html_url: "https://github.com/acme/app/issues/42" },
+          { status: 201 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    try {
+      const result = await runUpdater({
+        cwd: dir,
+        tohaBin,
+        fetchImpl: fetchMock,
+        env: {
+          GITHUB_REPOSITORY: "acme/app",
+          GITHUB_SHA: "2".repeat(40),
+          GH_TOKEN: "ghs_test",
+          TARGET_VERSION: "0.11.0",
+          TEMPLATE_UPDATE_UI: "false",
+        },
+      });
+      assert.equal(result.outcome, "questions");
+      assert.equal(result.interviewUrl, null);
+      assert.equal(createdIssues.length, 1);
+      assert.match(createdIssues[0].body, /Enable new feature\?/);
+      assert.match(createdIssues[0].body, new RegExp(targetCommit));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Path A merge conflict (exit 6) opens conflict tracking issue without committing", async () => {
+    const { dir, tohaBin } = makeFixtureRepo(`
+      process.stdout.write(JSON.stringify({
+        status: "conflicted",
+        merge: { conflicted: [{ path: ".github/workflows/release.yml", conflict: "content" }] }
+      }));
+      process.exit(6);
+    `);
+    const createdIssues = [];
+    const targetCommit = "e".repeat(40);
+    const fetchMock = async (url, init = {}) => {
+      const u = String(url);
+      if (u.endsWith("/repos/acme/app")) {
+        return Response.json({ default_branch: "main" });
+      }
+      if (u.includes("/git/ref/tags/release-chain%400.11.0")) {
+        return Response.json({ object: { type: "commit", sha: targetCommit } });
+      }
+      if (u.includes("/git/ref/heads/")) {
+        return new Response(null, { status: 404 });
+      }
+      if (u.includes("/pulls?state=open")) return Response.json([]);
+      if (u.includes("/issues?state=open")) return Response.json([]);
+      if (u.endsWith("/labels")) return Response.json({}, { status: 201 });
+      if (u.endsWith("/issues") && init.method === "POST") {
+        createdIssues.push(JSON.parse(init.body));
+        return Response.json(
+          { html_url: "https://github.com/acme/app/issues/43" },
+          { status: 201 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    try {
+      const result = await runUpdater({
+        cwd: dir,
+        tohaBin,
+        fetchImpl: fetchMock,
+        env: {
+          GITHUB_REPOSITORY: "acme/app",
+          GITHUB_SHA: "2".repeat(40),
+          GH_TOKEN: "ghs_test",
+          TARGET_VERSION: "0.11.0",
+          TEMPLATE_UPDATE_UI: "false",
+        },
+      });
+      assert.equal(result.outcome, "conflicted");
+      assert.equal(createdIssues.length, 1);
+      assert.match(createdIssues[0].body, /\.github\/workflows\/release\.yml/);
+      assert.match(createdIssues[0].body, /content/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
