@@ -336,6 +336,7 @@ describe("the signing interview", () => {
     for (const part of [
       /certificate profile wyrd-public/,
       /GitHub environment windows-signing for the signing job alone/,
+      /private or internal one needs GitHub Pro, Team or Enterprise/,
       /AZURE_SIGNING_CLIENT_ID, AZURE_SIGNING_TENANT_ID and AZURE_SIGNING_SUBSCRIPTION_ID/,
       /repo:OWNER\/REPO:environment:windows-signing; repository_id/,
       /build\.yml@refs\/tags\/\*/,
