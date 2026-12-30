@@ -1885,7 +1885,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "767915b67d44716f8ccdbab730fb2a4f3f93d6e26b118b854d2d234ee7f805c9",
+    "27dab5bc2b2acc96038aac2213050286016c97a1f471f2e0d6c6f08fa47bb65a",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1921,7 +1921,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/cut/cut.sh":
     "feeecbbb242632e15b392547b16a2dee63b1c9f828b02ebd683ab361e786d41c",
   "template/.github/actions/intentional-release/cut/hooks.sh":
-    "9a1f68118f9232511d89ce83b03623fe7fae1a61c23cb67c58657f5f214fb1e2",
+    "c5d6a6daabb2c71faf20be640158ebec17970641d7f0b7639b69d7e310ad9e15",
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/actions/intentional-release/describe/action.yml":
@@ -2071,11 +2071,11 @@ const reviewedTemplate = {
   "template/.github/intentional/{% if is_cloudflare_deploy %}wrangler{% endif %}/package.json":
     "2b65a209d9db6a141632b80dbe82a51ac2be63bf64fd86cc24a13f246a5f8f33",
   "template/.github/workflows/abandon.yml":
-    "243851b6f62b42b8ebc31568cbcb74ab2de7897f56a3cbebbed7f09ad95f530b",
+    "75b3c033cdbb3b75c0f089997b405a8919c59225ee3842629e33813a439e8986",
   "template/.github/workflows/build.yml":
-    "66c356cd796a6bde70f8f922f1665d6590cb3fd6996079b39cc1e77251b31053",
+    "a1db68c3c0e58bf7a30f3a4d0f405d2291e516265e53ffdbb43fe584ecb9bef8",
   "template/.github/workflows/release.yml":
-    "741f72ff533e893e2992b2cb95e246d94139443e6b5379d64f0729a6454643f6",
+    "06c5d894fadc9c2669895c67e86a30c84b9f42eea23492d8495ebf8da7f45826",
   "template/.github/workflows/version.yml":
     "d81fa74cb9b7662be00ef90235e7eb9d7060b5ae1c309ff61da088e1e314e397",
   "template/.github/workflows/{% if 'chocolatey' in targets %}publish-chocolatey.yml{% endif %}":
@@ -2111,9 +2111,9 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
     "e52f8ea3755cfd6c05020194cf82b8a116cac6d4382e43af397b8d2f2d5506ce",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "b6fb069f13b5878229f298b83e354e709e5a023ea0ef1336745bf2cef1f0b0e6",
+    "c2f920b52faf81dabe307d960a312aadda0f2e13bce83308ba5d18b42f73eb66",
   "template/.github/workflows/{% if has_smoke %}smoke.yml{% endif %}":
-    "0c897f5af99c72769fd63013f4451bf3b8ad5b3788a8b0bd549f384b6aac396b",
+    "b6c7769de4510108b64afa301775f708553b4d172245a841ac55d8100493b924",
   "template/.github/workflows/{% if is_cloudflare_deploy %}deploy-cloudflare-worker.yml{% endif %}":
     "a06836be49ef3f62999d7063bb921ec2660d249d55b347a2d5582021b05f6f87",
   "template/.github/workflows/{% if is_github_pages_deploy %}deploy-github-pages.yml{% endif %}":
@@ -2124,6 +2124,14 @@ const reviewedTemplate = {
     "1455fd5160d0a024730030c19dfed545fd0537422519da7de0f802eb63c6825b",
   "template/.github/actions/intentional-release/builds/{% if signs_windows %}windows-signing.py{% endif %}":
     "5c96796b1de9ac48c3354224b384c8eebbe1ab6a2689da51f6105597fae1ee6a",
+  "template/.github/actions/intentional-release/{% if otel_tracing %}otel{% endif %}/action.yml":
+    "3af610218cdd6aac0c9c421950f8c9ae6682f94fb662032c639aa84df2a17030",
+  "template/.github/actions/intentional-release/{% if otel_tracing %}otel{% endif %}/context.sh":
+    "1c05b1906bd4737af2b961d7530a6251f80f068594687c6e0cf5033c96f6e019",
+  "template/.github/actions/intentional-release/{% if otel_tracing %}otel{% endif %}/observe.mjs":
+    "1c0de7037bd7afe011592c89da8e41a41253feb0c3a0dd92db0c34c78f99ff5d",
+  "template/.github/workflows/{% if otel_tracing %}otel-trace.yml{% endif %}":
+    "8df8d2aeb9dfc3eeb8a5381cffcc35a42c3ed6dffff21bc05908a7a89587b736",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");

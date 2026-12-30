@@ -144,6 +144,17 @@
           BUILDS: {{ github_release_builds | map('split', ' ') | map('first') | join(' ') | tojson }}
         run: bash .github/actions/intentional-release/builds/collect.sh
 {%- endmacro %}
+{#- Gives the steps after it TRACEPARENT, with this attempt's run as parent. #}
+{%- macro trace_context() %}
+{%- if otel_tracing %}
+      - name: Set TRACEPARENT
+        continue-on-error: true
+        shell: bash
+        env:{% raw %}
+          TRACE_ID: ${{ inputs.trace-id }}{% endraw %}
+        run: bash .github/actions/intentional-release/otel/context.sh job "$TRACE_ID"
+{%- endif %}
+{%- endmacro %}
 {#- The jobs that build the files or artifacts prepare stages. #}
 {%- set builds = namespace(jobs=[]) %}
 {%- if is_cloudflare_deploy %}{% set builds.jobs = builds.jobs + ["build-worker"] %}{% endif %}
@@ -173,6 +184,13 @@ on:
         description: The release's version tag, at which the release's run runs.
         required: true
         type: string
+{%- if otel_tracing %}
+      trace-id:
+        description: The release's trace ID, from which jobs set TRACEPARENT for the repository's own actions.
+        required: false
+        default: ""
+        type: string
+{%- endif %}
     outputs:
       commit:
         description: The commit the release's version tag names, which this workflow built.
@@ -247,6 +265,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
       - uses: actions/setup-node@{{ actions["setup-node"] }}
         with:
           node-version: {{ node_version | tojson }}
@@ -295,6 +314,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
       - name: Create the GitHub Pages output directory
         run: mkdir -- "$RUNNER_TEMP/github-pages-site"
       - name: Build the static site
@@ -334,6 +354,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
       - name: Build
         uses: {{ github_release_recipe | tojson }}
         with:{% raw %}
@@ -480,6 +501,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
       - name: Download the collected GitHub Release archives
         uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:{% raw %}
@@ -546,6 +568,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+{{- trace_context() }}
       - name: Create the staging folder
         run: |
           mkdir -- "$RUNNER_TEMP/packed"
@@ -591,6 +614,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
       - id: setup-python
         uses: actions/setup-python@{{ actions["setup-python"] }}
         with:
@@ -637,6 +661,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
 {%- if ghcr_from_npm and 'npm' in targets %}
 {{- download_npm() }}
 {%- endif %}
@@ -683,6 +708,7 @@ jobs:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
           persist-credentials: false
+{{- trace_context() }}
 {%- if devcontainer_feature_from_npm and 'npm' in targets %}
 {{- download_npm() }}
 {%- endif %}
@@ -745,6 +771,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+{{- trace_context() }}
       - id: describe
         uses: ./.github/actions/intentional-release/describe
         with:{% raw %}

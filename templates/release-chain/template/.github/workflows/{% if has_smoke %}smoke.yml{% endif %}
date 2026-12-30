@@ -10,6 +10,14 @@
 {%- if full_history %}
           fetch-depth: 0
 {%- endif %}
+{%- if otel_tracing %}
+      - name: Set TRACEPARENT
+        continue-on-error: true
+        shell: bash
+        env:{% raw %}
+          TRACE_ID: ${{ inputs.trace-id }}{% endraw %}
+        run: bash .github/actions/intentional-release/otel/context.sh job "$TRACE_ID"
+{%- endif %}
 {%- if download %}
       - uses: actions/download-artifact@{{ actions["download-artifact"] }}
         with:
@@ -48,6 +56,13 @@ on:
         description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
         required: true
         type: string
+{%- if otel_tracing %}
+      trace-id:
+        description: The release's trace ID, from which jobs set TRACEPARENT for the repository's own actions.
+        required: false
+        default: ""
+        type: string
+{%- endif %}
 
 permissions: {}
 

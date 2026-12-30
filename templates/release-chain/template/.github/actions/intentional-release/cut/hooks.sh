@@ -15,7 +15,8 @@
 # declares any input it takes for its release unit's tag as a string. It
 # starts on no tag push, tag creation or GitHub Release. The check walks
 # local reusable-workflow calls to check GitHub's count and depth limits.
-# The hook call must pass each required secret and use declared names.
+# The hook call must pass each required secret and use declared names, and
+# with tracing on, no job may pass the collector's credential on.
 # A refusal writes an error and exits 1.
 # When HOOKS_REFUSALS names a file, it also writes each problem there as a
 # line of Markdown. For every other workflow that starts on a tag push, a
@@ -152,6 +153,16 @@ else
   exit 1
 fi
 
+# otel-trace.yml alone reads the collector's credential. GitHub reads secret
+# names in any case.
+if [[ -f "$workflows/otel-trace.yml" ]]; then
+  while IFS= read -r job; do
+    [[ -n "$job" ]] || continue
+    refuse "$caller_path" "The release job $job passes the secret OTEL_EXPORTER_OTLP_HEADERS, which only otel-trace.yml may read. Remove it from the answers that name secrets and apply the release chain template again."
+  done < <(jq --raw-output '
+    to_entries[] | select(.value.secrets // {} | tostring | ascii_upcase | contains("OTEL_EXPORTER_OTLP_HEADERS")) | .key' <<<"$release_jobs")
+fi
+
 while IFS= read -r name; do
   [[ -n "$name" ]] || continue
   file="$(jq --raw-output --arg step "ran:$name" '.workflows[$step] // ""' <<<"$plan")"
@@ -184,6 +195,13 @@ while IFS= read -r name; do
   # that call. Different hooks can call the same workflow with different keys.
   job="hook-${name//_/__}"
   job="${job//./_d}"
+  # Only a call that passes the trace context, when releases are traced.
+  while IFS= read -r input; do
+    [[ -n "$input" ]] || continue
+    refuse "$path" "The release hook $name passes its trace context to $input. Declare that input as an optional string under on.workflow_call.inputs in $path."
+  done < <(jq --raw-output --argjson jobs "$release_jobs" --arg job "$job" '
+    .inputs as $inputs | ($jobs[$job].with // {}) | to_entries[]
+    | select((.value | tostring | contains("needs.claim.outputs.traceparent")) and $inputs[.key].type != "string") | .key' <<<"$on")
   mismatch="$(jq --raw-output --argjson jobs "$release_jobs" --arg job "$job" '
     ($jobs[$job].secrets // {} | keys | map(ascii_upcase)) as $passed
     | (.secrets | keys | map(ascii_upcase)) as $declared

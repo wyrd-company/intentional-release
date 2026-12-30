@@ -15,6 +15,7 @@ static:
   - .github/actions/*/standalone-refs.sh
   - ".github/actions/intentional-release/builds/*.jq[{]% endif %[}]"
   - .github/actions/*/*/index.mjs
+  - .github/actions/*/*/observe.mjs
   - .github/actions/*/*/*.sh
   # A script only some targets render, whose file name holds the condition.
   - ".github/actions/*/*/*.sh[{]% endif %[}]"
@@ -96,6 +97,7 @@ data:
     - abandon.yml
     - smoke.yml
     - announce.yml
+    - otel-trace.yml
     - release-contents.yml
     - cargo-config.yml
     - publish-github-release.yml
@@ -1483,16 +1485,23 @@ interview:
     validate:
       regex: *action-reference
 
+  - id: otel_tracing
+    type: confirm
+    prompt: Send a trace of each release to an OpenTelemetry collector?
+    description: >-
+      otel-trace.yml then runs after each release, promotion or abandonment completes and sends its jobs and steps to your collector as one trace, joined with the approval service's when you use it. Your build, smoke and hook code can add spans of its own. It runs apart from the release, so a collector that is slow or down never holds or fails one, and no release job receives the collector's credential.
+    default: false
+
   - id: hooks
     type: text
     prompt: Name a workflow of this repository's own to run in each release as a release hook (empty to finish)
     description: >-
-      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes. Name it here, and release.yml calls it during each release that carries its release unit. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; tag-input= and the optional workflow input that takes the hook's own unit tag; and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, each scope once, contents:read when you name none. id-token takes write or none, and models read or none. Then, optionally, secrets= and the repository or organization secrets its workflow reads, separated by commas, each once. release.yml passes it those secrets by name and no others, and none when you name none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read secrets=DOCS_DEPLOY_KEY. The setup list then says what to change in each workflow.
+      A workflow that starts on a push of a version tag, or when a GitHub Release is published, does not start for the tags and GitHub Releases the release chain makes. Name it here, and release.yml calls it during each release that carries its release unit. Write one line for each hook: its name; the workflow file under .github/workflows/; the release unit whose releases it runs in; then, optionally, follows= and the publish targets it waits for, separated by commas; tag-input= and the optional workflow input that takes the hook's own unit tag; traceparent-input= and the optional workflow input that takes the release's trace context, which it receives only when releases are traced; and permissions= and the GITHUB_TOKEN permissions its workflow needs, as scope:level separated by commas, each scope once, contents:read when you name none. id-token takes write or none, and models read or none. Then, optionally, secrets= and the repository or organization secrets its workflow reads, separated by commas, each once. release.yml passes it those secrets by name and no others, and none when you name none. For example: docs publish-docs.yml intentional-docs follows=github-release permissions=contents:read secrets=DOCS_DEPLOY_KEY. The setup list then says what to change in each workflow.
     loop:
       min: 0
     default: []
     validate:
-      regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
+      regex: '^[a-z0-9][a-z0-9._-]* [A-Za-z0-9._-]+\.ya?ml [a-z0-9][a-z0-9._-]*(?: follows=[a-z0-9][a-z0-9._-]*(?:,[a-z0-9][a-z0-9._-]*)*)?(?: tag-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: traceparent-input=[A-Za-z_][A-Za-z0-9_-]*)?(?: permissions=(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none))(?:,(?:(?:actions|artifact-metadata|attestations|checks|contents|deployments|discussions|issues|packages|pages|pull-requests|repository-projects|security-events|statuses):(?:read|write|none)|id-token:(?:write|none)|models:(?:read|none)))*)?(?: secrets=[A-Za-z_][A-Za-z0-9_]*(?:,[A-Za-z_][A-Za-z0-9_]*)*)?$'
       max: 512
   - flow: stop
     label: The release chain allows at most 33 release hooks with a deploy target. The deploy workflow uses one of GitHub's 50 reusable workflow slots.
@@ -1543,6 +1552,28 @@ interview:
   - flow: stop
     label: A release hook names a secret in secrets= more than once, in any case. Start the interview again and name each secret once.
     when: (hook_secret_lists | map('length') | list) != (hook_secret_lists | map('unique') | map('list') | map('length') | list)
+  - flow: stop
+    label: A release hook or the Linux package submit action names the secret OTEL_EXPORTER_OTLP_HEADERS, which holds your collector's credential and which only otel-trace.yml may read. Start the interview again and leave it out. A workflow adds spans to the trace without it.
+    when: otel_tracing and 'OTEL_EXPORTER_OTLP_HEADERS' in hook_secrets + (linux_submit_secrets | default([], true))
+  # The hooks that would take their tag and their trace context in one input.
+  - id: hook_input_clashes
+    type: text
+    prompt: Release hooks with one input for two values
+    when: "false"
+    default: |-
+      {%- set clash = namespace(names=[]) -%}
+      {%- for hook in hooks | default([], true) -%}
+        {%- set parts = hook | split(' ') | list -%}
+        {%- set tag = (parts | select('startingwith', 'tag-input=') | first) or '' -%}
+        {%- set trace = (parts | select('startingwith', 'traceparent-input=') | first) or '' -%}
+        {%- if tag and trace and tag[10:] | lower == trace[18:] | lower -%}
+          {%- set clash.names = clash.names + [parts[0]] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{- clash.names | join(', ') -}}
+  - flow: stop
+    label: A release hook takes its tag and its trace context in the same input. Start the interview again and name a different input for each.
+    when: hook_input_clashes != ''
   - flow: stop
     label: A release hook names a secret whose name starts with GITHUB_, which GitHub reserves. Start the interview again and name the repository or organization secrets its workflow reads.
     when: hook_secrets | select('startingwith', 'GITHUB_') | list | length > 0
@@ -1889,8 +1920,12 @@ messages:
     {%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | replace(",", ", ") %}
     {%- set hook_secrets = ((parts | select("startingwith", "secrets=") | first) or "secrets=")[8:] | replace(",", ", ") %}
     {%- set tag_input = ((parts | select("startingwith", "tag-input=") | first) or "tag-input=")[10:] %}
-    - Add workflow_call to .github/workflows/{{ parts[1] }} with no required inputs.{% if tag_input %} Declare {{ tag_input }} as an optional string input and read it for the tag of {{ parts[2] }}.{% endif %} Remove triggers for tag pushes, tag creation and GitHub Releases. Make its event checks and payload reads work when {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} calls it in a workflow_dispatch run. Use github.ref_name for the run's dispatch tag and github.sha for the release commit. The call grants {{ permissions }}.{% if hook_secrets %} Declare {{ hook_secrets }} under workflow_call.secrets so {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} can pass them by name.{% endif %}
+    {%- set trace_input = ((parts | select("startingwith", "traceparent-input=") | first) or "traceparent-input=")[18:] if otel_tracing else "" %}
+    - Add workflow_call to .github/workflows/{{ parts[1] }} with no required inputs.{% if tag_input %} Declare {{ tag_input }} as an optional string input and read it for the tag of {{ parts[2] }}.{% endif %}{% if trace_input %} Declare {{ trace_input }} as an optional string input, and set TRACEPARENT from it in the env of the jobs that add spans.{% endif %} Remove triggers for tag pushes, tag creation and GitHub Releases. Make its event checks and payload reads work when {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} calls it in a workflow_dispatch run. Use github.ref_name for the run's dispatch tag and github.sha for the release commit. The call grants {{ permissions }}.{% if hook_secrets %} Declare {{ hook_secrets }} under workflow_call.secrets so {{ 'promote.yml' if approval and approval_path == 'service' else 'release.yml' }} can pass them by name.{% endif %}
     {%- endfor %}
+    {%- if otel_tracing %}
+    - Set the Actions variable OTEL_EXPORTER_OTLP_ENDPOINT, on the repository or its organization, to your collector's full OTLP/HTTP traces URL, such as https://collector.example.com/v1/traces. Until you do, nothing is traced. If the collector needs a credential, set the Actions secret OTEL_EXPORTER_OTLP_HEADERS to name=value pairs separated by commas, with each value percent-encoded, such as authorization=Bearer%20TOKEN. Only otel-trace.yml reads it, from the default branch. https://intentional.foo/docs/release/trace-releases/ describes the trace and how your own code adds to it.
+    {%- endif %}
     {%- if announce %}
     - Add the action {{ announce_recipe }}. It takes release (the release's tag), release-url (the public GitHub Release URL), and notes (the Markdown release notes). The dispatch tag in release can name a different release unit from the GitHub Release unit that supplies release-url and notes. If the action needs a credential, set the Actions secret INTENTIONAL_ANNOUNCEMENT_SECRET. The action receives it as an environment variable of that name. If the destination needs several values, store them together in that secret, for example as JSON.
     {%- endif %}

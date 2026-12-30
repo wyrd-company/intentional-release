@@ -49,6 +49,9 @@ jobs:
     outputs:{% raw %}
       claimed: ${{ steps.claim.outputs.claimed }}
       tags: ${{ steps.claim.outputs.tags }}{% endraw %}
+{%- if otel_tracing %}{% raw %}
+      traceparent: ${{ steps.trace.outputs.traceparent }}{% endraw %}
+{%- endif %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -61,6 +64,16 @@ jobs:
           PLAN: ${{ inputs.plan }}
           COMMIT: ${{ inputs.commit }}{% endraw %}
         run: bash .github/actions/intentional-release/release/claim.sh "$RELEASE" "$PLAN" promote
+{%- if otel_tracing %}
+      - id: trace
+        name: Save the release's trace context
+        if: steps.claim.outputs.claimed == 'true'
+        continue-on-error: true
+        uses: ./.github/actions/intentional-release/otel
+        with:{% raw %}
+          release: ${{ inputs.release }}
+          commit: ${{ inputs.commit }}{% endraw %}
+{%- endif %}
 {%- set ready = "" %}
 {%- set gate = [] %}
 {%- if is_cloudflare_deploy %}
@@ -228,6 +241,7 @@ jobs:
 {%- endfor %}
 {%- endfor %}
 {%- set tag_input = ((parts | select("startingwith", "tag-input=") | first) or "tag-input=")[10:] %}
+{%- set trace_input = ((parts | select("startingwith", "traceparent-input=") | first) or "traceparent-input=")[18:] if otel_tracing else "" %}
 {%- set permissions = ((parts | select("startingwith", "permissions=") | first) or "permissions=contents:read")[12:] | split(",") | list %}
 {%- set hook_secrets = ((parts | select("startingwith", "secrets=") | first) or "secrets=")[8:] | split(",") | reject("eq", "") | map("upper") | list %}
 
@@ -241,9 +255,14 @@ jobs:
       {{ permission | split(":") | first }}: {{ permission | split(":") | last }}
 {%- endfor %}
     uses: ./.github/workflows/{{ parts[1] }}
-{%- if tag_input %}
+{%- if tag_input or trace_input %}
     with:
+{%- if tag_input %}
       {{ tag_input | tojson }}: {% raw %}${{ fromJSON(needs.claim.outputs.tags)[{% endraw %}{{ parts[2] | tojson | replace('"', "'") }}{% raw %}] }}{% endraw %}
+{%- endif %}
+{%- if trace_input %}
+      {{ trace_input | tojson }}: {% raw %}${{ needs.claim.outputs.traceparent }}{% endraw %}
+{%- endif %}
 {%- endif %}
 {%- if hook_secrets %}
     secrets:
