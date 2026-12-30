@@ -2,6 +2,15 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.9.0
+
+### Breaking
+
+- Sign the Windows programs in the GitHub Release with Azure Artifact Signing (Trusted Signing). Set windows_signing to azure-trusted-signing. No certificate or key is stored, checksums and packages are made from the signed files, and every signature is checked on Windows before anything is published.
+- Choose the Linux runners. linux_runner runs the jobs that only read the repository, such as a Blacksmith runner, and control_plane_runner runs the jobs that hold write tokens, OIDC tokens or secrets. Both default to ubuntu-latest.
+- Trace releases with OpenTelemetry. With otel_tracing, otel-trace.yml sends each completed release, promotion and abandonment to your collector as one trace, and your build, smoke and hook code can add spans. A collector that is down never holds or fails a release.
+- Work beside Mergify and GitHub's merge queue. The release pull request and the Homebrew and Scoop pull requests take labels, homebrew_pull_request_merge_mode and scoop_pull_request_merge_mode can leave the merge to your own automation, and the required checks Release contents and Cargo config report on merge groups.
+
 ## 0.8.0
 
 ### Breaking

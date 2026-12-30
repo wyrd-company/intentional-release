@@ -2,6 +2,12 @@
 
 This changelog covers the Intentional Release service, the Cloudflare Workers in `src/` that run at release.intentional.foo. The release chain template has its own, in [`templates/CHANGELOG.md`](templates/CHANGELOG.md).
 
+## 0.3.6
+
+### Features
+
+- Trace approval requests, waits, decisions and dispatches with OpenTelemetry, in the same trace as the release's workflows. Set OTEL_EXPORTER_OTLP_ENDPOINT to turn it on.
+
 ## 0.3.5
 
 ### Features
