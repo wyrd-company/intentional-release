@@ -55,16 +55,16 @@ rules:
               `update-template.yml` discards the working tree without committing conflict markers and opens or updates a tracking issue via `GITHUB_TOKEN` `issues: write` (or writes `$GITHUB_STEP_SUMMARY` if Issues are disabled) naming the conflicted files and the commit-resolved local `toha apply --update` command.
   - rule: Path B collects answers to new questions in the Interview UI on `release.intentional.foo`
     description: >-
-      When a newer `release-chain` version introduces new or changed interview questions and the repository has opted into the Interview UI, `release.intentional.foo` routes the opaque session ID via its expiring reverse lookup, authenticates an authorized maintainer via GitHub OAuth, renders only the pending unanswered questions, enforces single-submission per round, and dispatches `update-template.yml` with `{ session_id }` to advance conditional batches or open the pull request.
+      When a newer `release-chain` version introduces new or changed interview questions and the repository has opted into the Interview UI (with the Intentional Release service GitHub App installed), `release.intentional.foo` routes the opaque session ID via its expiring reverse lookup, authenticates an authorized maintainer via GitHub OAuth, renders only the pending unanswered questions, accepts only keys declared in the current batch, enforces single-submission per round, and dispatches `update-template.yml` with `{ session_id, dispatch_nonce }` to advance conditional batches or open the pull request.
     scenarios:
       answer-single-batch-and-open-pr:
         steps:
           - given: A repository opted into the Interview UI is on `release-chain` `0.10.0` and `release-chain@0.11.0` adds one new required confirm question.
           - when: >-
-              `update-template.yml` probes `0.11.0` at its resolved commit SHA, receives `questions` (exit 4) containing only the new question, creates a session on `release.intentional.foo`, and opens a tracking issue linking to `/updates/<session_id>`.
+              `update-template.yml` peels `release-chain@0.11.0` to its 40-hex commit SHA, probes `toha`, receives `questions` (exit 4) containing only the new question, creates a session on `release.intentional.foo`, and opens a tracking issue linking to `/updates/<session_id>`.
           - and: A maintainer with write access opens the link, signs in with GitHub, answers the new question, and submits the form.
           - then: >-
-              `release.intentional.foo` validates the answer against the batch schema, atomically transitions the round, dispatches `update-template.yml` with `{ session_id }`, and `update-template.yml` fetches the delta answers over OIDC, applies the update, stages all `merge.changes` plus `.toha.json`, opens the pull request crediting the maintainer, and reports `pr_opened` so the browser shows the pull request link.
+              `release.intentional.foo` validates the answer against the closed batch schema, atomically transitions the round, dispatches `update-template.yml` with `{ session_id, dispatch_nonce }`, and `update-template.yml` fetches the delta answers over OIDC bound to `dispatch_nonce` and `run_id`, applies the update, stages all `merge.changes` plus `.toha.json`, opens the pull request crediting the maintainer, and reports `pr_opened` so the browser shows the pull request link.
       answer-multi-round-conditional-questions:
         steps:
           - given: Answering a new select question in round 1 unlocks a conditional follow-up text question in round 2.
