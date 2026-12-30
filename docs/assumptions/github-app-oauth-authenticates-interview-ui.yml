@@ -1,0 +1,16 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - template-updates
+    - repository-trust
+    - release-orchestration
+description: >-
+  The Intentional Release GitHub App (`intentional-release[bot]`) supports user-to-server GitHub OAuth with PKCE (`S256`) at `https://release.intentional.foo/auth/github/callback` using `GITHUB_APP_CLIENT_ID` and Secrets Store `GITHUB_APP_CLIENT_SECRET`, returning the signed-in user's numeric `id` and `login` from `GET /user` without requesting `repo` or `workflow` user OAuth scopes, and the `no_nodejs_compat` Cloudflare Worker can verify HMAC-SHA256 session cookies, validate submitted answers against Toha's JSON Schema 2020-12 batches without `eval` or `new Function`, check live collaborator `write`/`admin` permissions via the App's Metadata-read installation token, and dispatch `update-template.yml` via `workflow_dispatch` on the repository's default branch.
+end-descendant-type: spike
+evidence:
+  - >-
+    GitHub Apps natively support user-to-server OAuth authorization code flow (PKCE supported) with no extra repository write permissions required beyond identifying the user (`GET /user`), while collaborator write permission checks (`GET /repos/{owner}/{repo}/collaborators/{login}/permission`) are already proven in production on `release.intentional.foo` (`app-can-read-a-collaborators-permission`).
+  - >-
+    Cloudflare Workers (`no_nodejs_compat`) natively supports Web Crypto HMAC-SHA256 signing/verification (`crypto.subtle.sign`/`verify`) and SHA-256 PKCE challenges without Node.js APIs.
+  - >-
+    Not yet tested live: end-to-end GitHub App OAuth PKCE callback, `__Host-ir_session` cookie handling, pure-TypeScript closed-object JSON Schema 2020-12 form validation in V8 (including real `release-chain` patterns containing `\x{2028}` such as `approval_environment` and `release_pr_labels`), run-bound `{ session_id, dispatch_nonce }` multi-round `update-template.yml` dispatch, `RepositoryRegistrations` reverse-lookup expiry grace window, and source-repository `POST /webhooks/template-releases` cooldown + bounded per-repo fan-out (including OIDC subscription opt-in and HTTP `404` auto-unsubscribe) on `staging.release.intentional.foo`.
