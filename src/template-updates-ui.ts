@@ -334,14 +334,21 @@ export function renderGenericErrorPage({
   status,
   signedInLogin,
 }: {
-  status: 403 | 404;
+  status: 403 | 404 | 429;
   signedInLogin?: string;
 }): Response {
-  const isForbidden = status === 403;
-  const heading = isForbidden ? "Access denied" : "Interview session not found";
-  const detail = isForbidden
-    ? "Your GitHub account does not have write or admin permission for this repository, or the repository is not enabled on this service."
-    : "This template update session does not exist or has expired and been pruned. Open your repository's Actions tab to run Update release-chain template again if an update is still needed.";
+  const heading =
+    status === 429
+      ? "Too many requests"
+      : status === 403
+        ? "Access denied"
+        : "Interview session not found";
+  const detail =
+    status === 429
+      ? "Too many subscription lookup requests. Please wait a minute and try again."
+      : status === 403
+        ? "Your GitHub account does not have write or admin permission for this repository, or the repository is not enabled on this service."
+        : "This template update session does not exist or has expired and been pruned. Open your repository's Actions tab to run Update release-chain template again if an update is still needed.";
   const body = `
     <header class="meta">
       <h1>${escapeHtml(heading)}</h1>

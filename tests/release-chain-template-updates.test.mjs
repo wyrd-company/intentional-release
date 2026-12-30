@@ -24,6 +24,7 @@ const updaterModuleUrl = pathToFileURL(
   ),
 ).href;
 const {
+  buildCommitTrailer,
   buildFormalTemplate,
   buildPrMarker,
   collectChangedPaths,
@@ -31,10 +32,11 @@ const {
   extractAbsentKeySeeds,
   extractConflictedDetails,
   fetchRollingPrState,
+  formatPrBody,
+  parseCommitTrailer,
   parsePrMarker,
   peelReleaseTag,
   prepareUpdater,
-  publishUpdater,
   readTohaRecord,
   reconcileRollingPr,
   runUpdater,
@@ -442,6 +444,7 @@ describe("template-update/update.mjs helper logic", () => {
       version: "0.11.0",
       commit: "c".repeat(40),
       baseRecordSha256: "d".repeat(64),
+      headSha: null,
     });
     assert.deepEqual(
       collectChangedPaths({
@@ -955,6 +958,169 @@ describe("runUpdater orchestration with stubbed toha", () => {
       } else {
         process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = prevOidcTok;
       }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reconcileRollingPr recovers merged-and-kept updater branch and orphaned push, refuses human commits, and collapses setup notes", () => {
+    const prevCommit = "a".repeat(40);
+    const tipSha = "1".repeat(40);
+    const humanTipSha = "2".repeat(40);
+    const baseHash = "b".repeat(64);
+    const branchRecord = {
+      installedVersion: "0.9.2",
+      commit: prevCommit,
+      answers: {},
+      recordSha256: "c".repeat(64),
+    };
+
+    // 1. Leftover updater branch after merged/closed PR (GitHub default)
+    const mergedKept = reconcileRollingPr({
+      branchExists: true,
+      branchTipSha: tipSha,
+      openPr: null,
+      latestClosedPr: {
+        number: 10,
+        head: { sha: tipSha },
+        body: buildPrMarker({
+          version: "0.9.2",
+          commit: prevCommit,
+          baseRecordSha256: baseHash,
+          headSha: tipSha,
+        }),
+      },
+      prBranchTohaRecord: branchRecord,
+      targetVersion: "0.9.3",
+      defaultRecordSha256: "d".repeat(64),
+      defaultAnswers: {},
+    });
+    assert.equal(mergedKept.action, "proceed");
+    assert.equal(mergedKept.recoveredFrom, "closed-updater-pr");
+
+    // 2. Orphaned push where POST /pulls failed before creating any PR
+    const trailer = buildCommitTrailer({
+      version: "0.9.2",
+      commit: prevCommit,
+      baseRecordSha256: baseHash,
+    });
+    assert.deepEqual(parseCommitTrailer(`chore: update\n\n${trailer}`), {
+      version: "0.9.2",
+      commit: prevCommit,
+      baseRecordSha256: baseHash,
+    });
+    const orphanedPush = reconcileRollingPr({
+      branchExists: true,
+      branchTipSha: tipSha,
+      branchTipCommit: {
+        message: `chore(release-chain): update template to 0.9.2\n\n${trailer}`,
+        author: { email: "intentional-release[bot]@users.noreply.github.com" },
+      },
+      openPr: null,
+      latestClosedPr: null,
+      prBranchTohaRecord: branchRecord,
+      targetVersion: "0.9.3",
+      defaultRecordSha256: "d".repeat(64),
+      defaultAnswers: {},
+    });
+    assert.equal(orphanedPush.action, "proceed");
+    assert.equal(orphanedPush.recoveredFrom, "orphaned-updater-push");
+
+    // 3. Human commit pushed on top of open updater PR -> refuse (never overwrite)
+    const humanCommits = reconcileRollingPr({
+      branchExists: true,
+      branchTipSha: humanTipSha,
+      openPr: {
+        number: 11,
+        html_url: "https://github.com/acme/app/pull/11",
+        body: buildPrMarker({
+          version: "0.9.2",
+          commit: prevCommit,
+          baseRecordSha256: baseHash,
+          headSha: tipSha,
+        }),
+      },
+      prBranchTohaRecord: branchRecord,
+      targetVersion: "0.9.3",
+      defaultRecordSha256: "d".repeat(64),
+      defaultAnswers: {},
+    });
+    assert.equal(humanCommits.action, "refuse");
+    assert.equal(humanCommits.reason, "human-commits-on-pr");
+
+    // 4. formatPrBody records head_sha in marker and collapses setup/migration notes
+    const prBody = formatPrBody({
+      installedVersion: "0.9.2",
+      targetVersion: "0.9.3",
+      targetCommit: prevCommit,
+      baseRecordSha256: baseHash,
+      headSha: tipSha,
+      mergeChanges: [{ path: ".toha.json", action: "updated" }],
+      messages: ["Commit the rendered files. Then set up, once:"],
+    });
+    assert.equal(parsePrMarker(prBody)?.headSha, tipSha);
+    assert.match(
+      prBody,
+      /<details>\n<summary>Template setup and migration notes<\/summary>/,
+    );
+    assert.doesNotMatch(prBody, /### Migration notes/);
+  });
+
+  test("foreign branch refusal opens a visible tracking issue", async () => {
+    const { dir, tohaBin } = makeFixtureRepo("process.exit(0);");
+    const createdIssues = [];
+    const targetCommit = "e".repeat(40);
+    const foreignTip = "9".repeat(40);
+    const fetchMock = async (url, init = {}) => {
+      const u = String(url);
+      if (u.endsWith("/repos/acme/app")) {
+        return Response.json({ default_branch: "main" });
+      }
+      if (u.includes("/git/ref/tags/release-chain%400.11.0")) {
+        return Response.json({ object: { type: "commit", sha: targetCommit } });
+      }
+      if (u.includes("/git/ref/heads/")) {
+        return Response.json({ object: { sha: foreignTip } });
+      }
+      if (u.includes("/pulls?state=open")) return Response.json([]);
+      if (u.includes("/pulls?state=closed")) return Response.json([]);
+      if (u.includes(`/git/commits/${foreignTip}`)) {
+        return Response.json({
+          message: "manual human branch commit",
+          author: { email: "human@example.com" },
+        });
+      }
+      if (u.includes("/contents/.toha.json")) {
+        return new Response(null, { status: 404 });
+      }
+      if (u.includes("/issues?state=open")) return Response.json([]);
+      if (u.endsWith("/labels")) return Response.json({}, { status: 201 });
+      if (u.endsWith("/issues") && init.method === "POST") {
+        createdIssues.push(JSON.parse(init.body));
+        return Response.json(
+          { html_url: "https://github.com/acme/app/issues/55" },
+          { status: 201 },
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    try {
+      const result = await prepareUpdater({
+        cwd: dir,
+        tohaBin,
+        fetchImpl: fetchMock,
+        env: {
+          GITHUB_REPOSITORY: "acme/app",
+          GH_TOKEN: "ghs_test",
+          TARGET_VERSION: "0.11.0",
+          TEMPLATE_UPDATE_UI: "false",
+        },
+      });
+      assert.equal(result.outcome, "refused");
+      assert.equal(result.reason, "non-updater-branch");
+      assert.equal(createdIssues.length, 1);
+      assert.match(createdIssues[0].body, /cannot be safely replaced/);
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

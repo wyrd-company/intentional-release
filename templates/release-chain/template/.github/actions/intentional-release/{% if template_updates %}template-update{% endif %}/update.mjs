@@ -31,7 +31,11 @@ export const DEFAULT_COOLDOWN_SECONDS = 86_400;
 
 const STABLE_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const PR_MARKER_RE =
-  /<!--\s*intentional-release:template-update\s+version=([^\s]+)\s+commit=([0-9a-f]{40})\s+base_record_sha256=([0-9a-f]{64})\s*-->/;
+  /<!--\s*intentional-release:template-update\s+version=([^\s]+)\s+commit=([0-9a-f]{40})\s+base_record_sha256=([0-9a-f]{64})(?:\s+head_sha=([0-9a-f]{40}))?\s*-->/;
+const COMMIT_TRAILER_RE =
+  /^Intentional-Release-Template-Update:\s+version=([^\s]+)\s+commit=([0-9a-f]{40})\s+base_record_sha256=([0-9a-f]{64})\s*$/m;
+const UPDATER_AUTHOR_EMAIL =
+  "intentional-release[bot]@users.noreply.github.com";
 const ISSUE_MARKER = "<!-- intentional-release:template-update-tracking -->";
 const ALLOWED_MERGE_ACTIONS = new Set([
   "added",
@@ -69,12 +73,34 @@ export function buildFormalTemplate(targetCommit) {
   return `gh:${SOURCE_REPOSITORY}@${targetCommit}#templates/release-chain`;
 }
 
-export function buildPrMarker({ version, commit, baseRecordSha256 }) {
-  return `<!-- intentional-release:template-update version=${version} commit=${commit} base_record_sha256=${baseRecordSha256} -->`;
+export function buildPrMarker({
+  version,
+  commit,
+  baseRecordSha256,
+  headSha = null,
+}) {
+  const headPart =
+    headSha && /^[0-9a-f]{40}$/.test(headSha) ? ` head_sha=${headSha}` : "";
+  return `<!-- intentional-release:template-update version=${version} commit=${commit} base_record_sha256=${baseRecordSha256}${headPart} -->`;
 }
 
 export function parsePrMarker(body) {
   const match = PR_MARKER_RE.exec(String(body ?? ""));
+  if (!match) return null;
+  return {
+    version: match[1],
+    commit: match[2],
+    baseRecordSha256: match[3],
+    headSha: match[4] ?? null,
+  };
+}
+
+export function buildCommitTrailer({ version, commit, baseRecordSha256 }) {
+  return `Intentional-Release-Template-Update: version=${version} commit=${commit} base_record_sha256=${baseRecordSha256}`;
+}
+
+export function parseCommitTrailer(message) {
+  const match = COMMIT_TRAILER_RE.exec(String(message ?? ""));
   if (!match) return null;
   return {
     version: match[1],
@@ -149,13 +175,16 @@ export function extractAbsentKeySeeds(defaultAnswers, prAnswers) {
  * Reconciles any existing branch/PR on `intentional-release/template-update`.
  *
  * Returns one of:
- * - { action: "proceed", candidateSeeds: Record<string, unknown>, existingPr }
+ * - { action: "proceed", candidateSeeds: Record<string, unknown>, existingPr, recoveredFrom? }
  * - { action: "skip", reason: "newer-pr" | "equal-pr-current", existingPr }
- * - { action: "refuse", reason: "non-updater-branch" | "uncorroborated-branch" }
+ * - { action: "refuse", reason: "non-updater-branch" | "uncorroborated-branch" | "human-commits-on-pr", existingPr? }
  */
 export function reconcileRollingPr({
   branchExists,
+  branchTipSha = null,
+  branchTipCommit = null,
   openPr,
+  latestClosedPr = null,
   prBranchTohaRecord,
   targetVersion,
   defaultRecordSha256,
@@ -165,6 +194,49 @@ export function reconcileRollingPr({
     return { action: "proceed", candidateSeeds: {}, existingPr: null };
   }
   if (!openPr) {
+    // Case 1: Leftover updater branch after its rolling PR was merged/closed
+    // on a repository that keeps merged branches (GitHub's default).
+    if (latestClosedPr && branchTipSha) {
+      const closedMarker = parsePrMarker(latestClosedPr.body);
+      if (
+        closedMarker &&
+        parseSemver(closedMarker.version) &&
+        latestClosedPr.head?.sha === branchTipSha &&
+        prBranchTohaRecord &&
+        prBranchTohaRecord.installedVersion === closedMarker.version &&
+        prBranchTohaRecord.commit === closedMarker.commit
+      ) {
+        return {
+          action: "proceed",
+          candidateSeeds: {},
+          existingPr: null,
+          recoveredFrom: "closed-updater-pr",
+        };
+      }
+    }
+
+    // Case 2: Prior updater push succeeded, then POST /pulls failed before a PR
+    // was created. Recognize the updater's own commit trailer + bot author +
+    // corroborated .toha.json so retries recover automatically.
+    if (branchTipCommit && prBranchTohaRecord) {
+      const trailer = parseCommitTrailer(branchTipCommit.message);
+      const authorEmail = branchTipCommit.author?.email ?? "";
+      if (
+        trailer &&
+        parseSemver(trailer.version) &&
+        authorEmail === UPDATER_AUTHOR_EMAIL &&
+        prBranchTohaRecord.installedVersion === trailer.version &&
+        prBranchTohaRecord.commit === trailer.commit
+      ) {
+        return {
+          action: "proceed",
+          candidateSeeds: {},
+          existingPr: null,
+          recoveredFrom: "orphaned-updater-push",
+        };
+      }
+    }
+
     return { action: "refuse", reason: "non-updater-branch" };
   }
   const marker = parsePrMarker(openPr.body);
@@ -192,6 +264,29 @@ export function reconcileRollingPr({
 
   if (cmp === 0 && marker.baseRecordSha256 === defaultRecordSha256) {
     return { action: "skip", reason: "equal-pr-current", existingPr: openPr };
+  }
+
+  // Protect maintainer commits pushed on top of the open update PR: refuse to
+  // force-push when the branch tip is no longer the updater's own commit.
+  if (branchTipSha) {
+    if (marker.headSha && branchTipSha !== marker.headSha) {
+      return {
+        action: "refuse",
+        reason: "human-commits-on-pr",
+        existingPr: openPr,
+      };
+    }
+    if (!marker.headSha && branchTipCommit) {
+      const trailer = parseCommitTrailer(branchTipCommit.message);
+      const authorEmail = branchTipCommit.author?.email ?? "";
+      if (!trailer || authorEmail !== UPDATER_AUTHOR_EMAIL) {
+        return {
+          action: "refuse",
+          reason: "human-commits-on-pr",
+          existingPr: openPr,
+        };
+      }
+    }
   }
 
   const candidateSeeds = extractAbsentKeySeeds(
@@ -409,6 +504,7 @@ export function formatPrBody({
   targetVersion,
   targetCommit,
   baseRecordSha256,
+  headSha = null,
   mergeChanges,
   messages = [],
   answeredByLogin = null,
@@ -417,6 +513,7 @@ export function formatPrBody({
     version: targetVersion,
     commit: targetCommit,
     baseRecordSha256,
+    headSha,
   });
   const releaseUrl = `https://github.com/${SOURCE_REPOSITORY}/releases/tag/${encodeURIComponent(`${TAG_PREFIX}${targetVersion}`)}`;
   const sections = [
@@ -431,12 +528,20 @@ export function formatPrBody({
     );
   }
   sections.push("", "### Changes", "", formatChangesSummary(mergeChanges));
-  if (Array.isArray(messages) && messages.length > 0) {
-    sections.push("", "### Migration notes", "");
-    for (const msg of messages) {
-      const text = typeof msg === "string" ? msg : msg?.text;
-      if (text) sections.push(`- ${text}`);
+  const renderedMessages = (Array.isArray(messages) ? messages : [])
+    .map((msg) => (typeof msg === "string" ? msg : msg?.text))
+    .filter(Boolean);
+  if (renderedMessages.length > 0) {
+    sections.push(
+      "",
+      "<details>",
+      "<summary>Template setup and migration notes</summary>",
+      "",
+    );
+    for (const text of renderedMessages) {
+      sections.push(`- ${text}`);
     }
+    sections.push("", "</details>");
   }
   return sections.join("\n");
 }
@@ -861,6 +966,9 @@ export async function fetchRollingPrState({ repo, ghClient }) {
     );
   }
   const branchExists = branchRes.ok;
+  const branchTipSha = branchExists
+    ? (branchRes.json?.object?.sha ?? null)
+    : null;
 
   const prsRes = await ghClient.request(
     `/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${UPDATE_BRANCH}`)}`,
@@ -871,6 +979,30 @@ export async function fetchRollingPrState({ repo, ghClient }) {
     );
   }
   const openPr = prsRes.json.length > 0 ? prsRes.json[0] : null;
+
+  let latestClosedPr = null;
+  if (branchExists && !openPr) {
+    const closedRes = await ghClient.request(
+      `/repos/${repo}/pulls?state=closed&head=${encodeURIComponent(`${owner}:${UPDATE_BRANCH}`)}&sort=updated&direction=desc&per_page=1`,
+    );
+    if (
+      closedRes.ok &&
+      Array.isArray(closedRes.json) &&
+      closedRes.json.length > 0
+    ) {
+      latestClosedPr = closedRes.json[0];
+    }
+  }
+
+  let branchTipCommit = null;
+  if (branchExists && branchTipSha) {
+    const commitRes = await ghClient.request(
+      `/repos/${repo}/git/commits/${encodeURIComponent(branchTipSha)}`,
+    );
+    if (commitRes.ok && commitRes.json) {
+      branchTipCommit = commitRes.json;
+    }
+  }
 
   let prBranchTohaRecord = null;
   if (branchExists) {
@@ -894,7 +1026,14 @@ export async function fetchRollingPrState({ repo, ghClient }) {
     }
   }
 
-  return { branchExists, openPr, prBranchTohaRecord };
+  return {
+    branchExists,
+    branchTipSha,
+    branchTipCommit,
+    openPr,
+    latestClosedPr,
+    prBranchTohaRecord,
+  };
 }
 
 /**
@@ -1044,11 +1183,25 @@ export async function prepareUpdater({
   });
 
   if (recon.action === "refuse") {
-    const notice = `Branch \`${UPDATE_BRANCH}\` cannot be safely replaced (${recon.reason}). Inspect or remove that branch before automated template updates can proceed.`;
+    const notice =
+      recon.reason === "human-commits-on-pr"
+        ? `Branch \`${UPDATE_BRANCH}\`${recon.existingPr?.html_url ? ` (${recon.existingPr.html_url})` : ""} has additional commits not authored by the template updater. Refusing to force-push over maintainer commits. Merge, close, or delete \`${UPDATE_BRANCH}\` before automated template updates can resume.`
+        : `Branch \`${UPDATE_BRANCH}\` cannot be safely replaced (${recon.reason}). Inspect or remove that branch before automated template updates can proceed.`;
+    const issueTitle =
+      recon.reason === "human-commits-on-pr"
+        ? `release-chain template update paused: maintainer commits on ${UPDATE_BRANCH}`
+        : `release-chain template update blocked: inspect ${UPDATE_BRANCH}`;
     writeStepSummary(
       `## Manual intervention required\n\n${notice}`,
       env.GITHUB_STEP_SUMMARY,
     );
+    await upsertTrackingIssue({
+      repo,
+      title: issueTitle,
+      body: notice,
+      ghClient,
+      summaryPath: env.GITHUB_STEP_SUMMARY,
+    });
     if (sessionContext) {
       await reportCompletionOrThrow({
         serviceOrigin,
@@ -1359,18 +1512,24 @@ export async function prepareUpdater({
   const changedPaths = collectChangedPaths(applied.json?.merge?.changes);
   stageAndVerifyChanges(changedPaths, { cwd });
 
+  const commitTrailer = buildCommitTrailer({
+    version: targetVersion,
+    commit: targetCommit,
+    baseRecordSha256: record.recordSha256,
+  });
   git(
     [
       "-c",
       "user.name=intentional-release[bot]",
       "-c",
-      "user.email=intentional-release[bot]@users.noreply.github.com",
+      `user.email=${UPDATER_AUTHOR_EMAIL}`,
       "commit",
       "-m",
-      `chore(release-chain): update template to ${targetVersion}`,
+      `chore(release-chain): update template to ${targetVersion}\n\n${commitTrailer}`,
     ],
     { cwd },
   );
+  const pushedSha = git(["rev-parse", "HEAD"], { cwd });
 
   const plan = {
     repo,
@@ -1379,6 +1538,7 @@ export async function prepareUpdater({
     targetVersion,
     targetCommit,
     baseRecordSha256: record.recordSha256,
+    pushedSha,
     defaultAnswers: record.answers,
     mergeChanges: applied.json?.merge?.changes ?? [],
     messages: applied.json?.messages ?? [],
@@ -1427,6 +1587,7 @@ export async function publishUpdater({
     targetVersion,
     targetCommit,
     baseRecordSha256,
+    pushedSha = null,
     defaultAnswers,
     mergeChanges,
     messages,
@@ -1472,6 +1633,26 @@ export async function publishUpdater({
     defaultAnswers,
   });
   if (prePushRecon.action !== "proceed") {
+    if (prePushRecon.action === "refuse") {
+      const notice =
+        prePushRecon.reason === "human-commits-on-pr"
+          ? `Branch \`${UPDATE_BRANCH}\`${prePushRecon.existingPr?.html_url ? ` (${prePushRecon.existingPr.html_url})` : ""} has additional commits not authored by the template updater. Refusing to force-push over maintainer commits. Merge, close, or delete \`${UPDATE_BRANCH}\` before automated template updates can resume.`
+          : `Branch \`${UPDATE_BRANCH}\` cannot be safely replaced (${prePushRecon.reason}). Inspect or remove that branch before automated template updates can proceed.`;
+      writeStepSummary(
+        `## Manual intervention required\n\n${notice}`,
+        env.GITHUB_STEP_SUMMARY,
+      );
+      await upsertTrackingIssue({
+        repo,
+        title:
+          prePushRecon.reason === "human-commits-on-pr"
+            ? `release-chain template update paused: maintainer commits on ${UPDATE_BRANCH}`
+            : `release-chain template update blocked: inspect ${UPDATE_BRANCH}`,
+        body: notice,
+        ghClient,
+        summaryPath: env.GITHUB_STEP_SUMMARY,
+      });
+    }
     if (sessionContext) {
       await reportCompletionOrThrow({
         serviceOrigin,
@@ -1487,9 +1668,16 @@ export async function publishUpdater({
         summaryContext: `Rolling PR reconciliation stopped push (${prePushRecon.reason}).`,
       });
     }
-    return { outcome: "skipped", reason: prePushRecon.reason };
+    return {
+      outcome: prePushRecon.action === "refuse" ? "refused" : "skipped",
+      reason: prePushRecon.reason,
+    };
   }
 
+  const headSha = pushedSha || git(["rev-parse", "HEAD"], { cwd });
+  const leaseArg = prePushPrState.branchTipSha
+    ? `--force-with-lease=refs/heads/${UPDATE_BRANCH}:${prePushPrState.branchTipSha}`
+    : "--force-with-lease";
   const authHeader = Buffer.from(
     `x-access-token:${writeToken}`,
     "utf8",
@@ -1499,7 +1687,7 @@ export async function publishUpdater({
       "-c",
       `http.https://github.com/.extraheader=AUTHORIZATION: basic ${authHeader}`,
       "push",
-      "--force-with-lease",
+      leaseArg,
       "origin",
       `HEAD:refs/heads/${UPDATE_BRANCH}`,
     ],
@@ -1512,6 +1700,7 @@ export async function publishUpdater({
     targetVersion,
     targetCommit,
     baseRecordSha256,
+    headSha,
     mergeChanges,
     messages,
     answeredByLogin: sessionContext?.answeredByLogin ?? null,

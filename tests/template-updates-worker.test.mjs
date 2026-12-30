@@ -98,6 +98,7 @@ async function startMockUpstream() {
   const state = {
     dispatches: [],
     runPolls: [],
+    permissionChecks: 0,
     permission: "write",
     oauthUser: { id: 501, login: "alice" },
     dispatchStatus: 200,
@@ -148,6 +149,7 @@ async function startMockUpstream() {
       url.pathname.startsWith(`/repos/${fullName}/collaborators/`) &&
       url.pathname.endsWith("/permission")
     ) {
+      state.permissionChecks += 1;
       return json(200, {
         permission: state.permission,
         user: { id: state.oauthUser.id, login: state.oauthUser.login },
@@ -1145,5 +1147,63 @@ test("removal with failed cancellation and re-subscription during prepareDispatc
       updStore.db.close();
       await upstream.close();
     }
+  }
+});
+
+test("GET /updates/subscriptions/<id> caches unauthorized refusals to bound installation API quota", async () => {
+  const upstream = await startMockUpstream();
+  const harness = await startWorker(upstream.origin);
+  const dispatchFetch = (url, init) => harness.fetch(url, init);
+
+  try {
+    const installRes = await dispatchFetch(
+      `${origin}/webhooks/github`,
+      signedWebhook("installation", installed, webhookSecret),
+    );
+    assert.equal(installRes.status, 204);
+
+    // Sign in as a non-write user via OAuth callback
+    upstream.state.oauthUser = { id: 909, login: "outsider" };
+    upstream.state.permission = "read";
+    const loginRes = await dispatchFetch(
+      `${origin}/auth/github/login?return_to=${encodeURIComponent(`/updates/subscriptions/${repositoryId}`)}`,
+      { redirect: "manual" },
+    );
+    assert.equal(loginRes.status, 302);
+    const oauthCookie = (loginRes.headers.get("set-cookie") ?? "").split(
+      ";",
+    )[0];
+    const authUrl = new URL(loginRes.headers.get("location") ?? "");
+    const cbRes = await dispatchFetch(
+      `${origin}/auth/github/callback?code=test-code&state=${encodeURIComponent(authUrl.searchParams.get("state") ?? "")}`,
+      { headers: { cookie: oauthCookie }, redirect: "manual" },
+    );
+    assert.equal(cbRes.status, 302);
+    const setCookies = cbRes.headers.getSetCookie();
+    const sessionCookie = setCookies
+      .map((c) => c.split(";")[0])
+      .find((c) => c.startsWith("__Host-ir_session="));
+    assert.ok(sessionCookie);
+
+    // First unauthorized request checks GitHub permission once and returns 403
+    const first = await dispatchFetch(
+      `${origin}/updates/subscriptions/${repositoryId}`,
+      { headers: { cookie: sessionCookie } },
+    );
+    assert.equal(first.status, 403);
+    assert.equal(upstream.state.permissionChecks, 1);
+
+    // Repeated requests within TTL return 403 from refusal cache with ZERO extra GitHub API calls
+    for (let i = 0; i < 5; i++) {
+      const cached = await dispatchFetch(
+        `${origin}/updates/subscriptions/${repositoryId}`,
+        { headers: { cookie: sessionCookie } },
+      );
+      assert.equal(cached.status, 403);
+    }
+    assert.equal(upstream.state.permissionChecks, 1);
+  } finally {
+    await harness.close();
+    await upstream.close();
   }
 });
