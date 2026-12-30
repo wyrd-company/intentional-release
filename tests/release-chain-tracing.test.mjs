@@ -583,7 +583,9 @@ describe("observe.mjs", () => {
   ];
 
   const servers = [];
-  after(() => servers.forEach((server) => server.close()));
+  after(() => {
+    for (const server of servers) server.close();
+  });
   const listen = async (server) => {
     servers.push(server);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
