@@ -1,0 +1,35 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+name: Save the release's trace context
+description: >-
+  Works out the trace context of a release and saves what the run released as the artifact otel-trace-context, from which otel-trace.yml traces the run once it completes. Call it with continue-on-error, because a release never fails over its trace.
+inputs:
+  release:
+    description: The release's version tag.
+    required: true
+  commit:
+    description: The release's commit.
+    required: true
+outputs:{% raw %}
+  trace-id:
+    description: The release's trace ID.
+    value: ${{ steps.context.outputs.trace-id }}
+  traceparent:
+    description: The W3C traceparent of the release's trace and this run's span.
+    value: ${{ steps.context.outputs.traceparent }}{% endraw %}
+runs:
+  using: composite
+  steps:
+    - id: context
+      shell: bash
+      env:{% raw %}
+        RELEASE: ${{ inputs.release }}
+        COMMIT: ${{ inputs.commit }}
+      run: bash "$GITHUB_ACTION_PATH/context.sh" release "$RELEASE" "$COMMIT"{% endraw %}
+    - uses: actions/upload-artifact@{{ actions["upload-artifact"] }}
+      with:{% raw %}
+        name: otel-trace-context
+        path: ${{ runner.temp }}/otel-trace-context/{% endraw %}
+        if-no-files-found: error
+        overwrite: true
+        # As long as GitHub lets failed jobs be re-run.
+        retention-days: 30

@@ -1652,9 +1652,11 @@ const pinsIn = (data) =>
 // The values template.yml declares that are not pins.
 const notPins = new Set([
   "chain_workflows[]",
+  "github_hosted_linux_runners[]",
   "intentional.line",
   "intentional.minimum",
   "intentional.repository",
+  "linux_arm64_smoke_runners[]",
   "linux_x64_smoke_runners[]",
 ]);
 
@@ -1883,7 +1885,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "ed8d7ad2aa2ed34505b6a801cc68151aec41edbebe87c5af1d9f16cd5083d5e7",
+    "da5194c309ff6e5df721c821ea8882fa8358582c176521389246a625c7f6d971",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -1919,7 +1921,7 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/cut/cut.sh":
     "feeecbbb242632e15b392547b16a2dee63b1c9f828b02ebd683ab361e786d41c",
   "template/.github/actions/intentional-release/cut/hooks.sh":
-    "9a1f68118f9232511d89ce83b03623fe7fae1a61c23cb67c58657f5f214fb1e2",
+    "c5d6a6daabb2c71faf20be640158ebec17970641d7f0b7639b69d7e310ad9e15",
   "template/.github/actions/intentional-release/cut/release-contents.sh":
     "4502c6e043452765ba2f92a091d106bf38e1154109d817efe63e5be4d94932eb",
   "template/.github/actions/intentional-release/describe/action.yml":
@@ -2001,11 +2003,11 @@ const reviewedTemplate = {
   "template/.github/actions/intentional-release/publish/{% if 'pypi' in targets %}pypi.sh{% endif %}":
     "f1a2ee6a8d548302293005f7c11a04499de235f96193b139919f6a71874eae0b",
   "template/.github/actions/intentional-release/publish/{% if 'scoop' in targets and scoop_pull_request %}scoop-pull-request.sh{% endif %}":
-    "2845b9ba6beb008ce3e1ef61cb99525e6c097d0df65ced726d0fb1738f301e42",
+    "3387aebc5c54b935acf6fd22757cc5c6d9594fddc0d13de5f6e43394544c1b8a",
   "template/.github/actions/intentional-release/publish/{% if 'winget' in targets %}winget.sh{% endif %}":
     "2406a67bb7e0262ae44ea6c2d95aea332b78e8385616d4f180b9a20259b911bc",
   "template/.github/actions/intentional-release/publish/{% if homebrew_pull_request %}homebrew-pull-request.sh{% endif %}":
-    "45b3ed58d0b67dfe8a325b043a4dc6b42fddb8071d71c48b3b9803236722fd03",
+    "f078cea87fe8f1f1c026de9fa8d849c7bc1c0a132ae6498cf2d9ab4236feecb9",
   "template/.github/actions/intentional-release/release-targets.jq":
     "4cc7d17517e940f6aa8ce79acf8c4341ccb05e483abb951fa54a6891c8999f58",
   "template/.github/actions/intentional-release/release/claim.sh":
@@ -2069,55 +2071,67 @@ const reviewedTemplate = {
   "template/.github/intentional/{% if is_cloudflare_deploy %}wrangler{% endif %}/package.json":
     "2b65a209d9db6a141632b80dbe82a51ac2be63bf64fd86cc24a13f246a5f8f33",
   "template/.github/workflows/abandon.yml":
-    "d0822b9fe59059c130f82f6a66a0739b5437fe61e1daa6dcf76c9d1b6371b42c",
+    "0cb6abc6e5953d4b2926b1ad4fcccf08a153e0557c084de81bafd20fa0fc9e92",
   "template/.github/workflows/build.yml":
-    "d31a63e8089ebbd7d1a4c3bbc02648406c5283572a7e318e4e6cd9ce88d356b7",
+    "bc7a4289835e9404dc803b4aaaf85f94796c9369895939b3221f2b39e4e8507c",
   "template/.github/workflows/release.yml":
-    "96ce48e858ce0e59f85f68ec0c0cc383f30fa56973987a7e16a9ba62d648df29",
+    "b1ca50869d493815ef06d1331857552c992a5f0a061606170e968f0e384b3b1c",
   "template/.github/workflows/version.yml":
-    "3a2558b632d90cc0f5b21d2de3f9fa38e6084dae203492f06d67ad30db69adb2",
+    "00b14e0357de95356655bca9d9ca810e30ab539cbeeef31ac67313dd5fd64d24",
   "template/.github/workflows/{% if 'chocolatey' in targets %}publish-chocolatey.yml{% endif %}":
-    "fafcacdd136c41eded5cc3c6b0995210ce13758493e9c294d87b82283bcd2ea6",
+    "a756616ee65fe524a836c7bba36449401ac16f210056a8a0a0e771d6c908bf80",
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
-    "bcdb1d8994b8fdcbe28c2a743e408b4601e356962232c2fc48ce1a93ddbd3071",
+    "db58a3cbd285bad5fb592c44f4dd4c7fc13d1158ad62f06abe4f95b8403bce6d",
   "template/.github/workflows/{% if 'crates-io' in targets %}publish-crates-io.yml{% endif %}":
-    "17b3aaf72990dd1597221328e2e45a19c1f2a8cc843dbc6bd9603a8920c1d081",
+    "a5e98223be870a36651b16035ac4014f2904f130a3d348ac5f18a2ff8664e080",
   "template/.github/workflows/{% if 'devcontainer-feature' in targets %}publish-devcontainer-feature.yml{% endif %}":
-    "7afc498227b4d850388cd8a8289554dec06afeadb44990207744179e9715222e",
+    "c0f5f3633856688c162feb97b2bda63ef4bb97978ba1af65d80f43b8e57c157e",
   "template/.github/workflows/{% if 'ghcr' in targets %}publish-ghcr.yml{% endif %}":
-    "707d4b6445626b572baa13343248cd1674925463c620b360954316d521ba2ed3",
+    "9bd7fa5e8a79108c73cc767ce11f488096b0eb7cc4d047731fcac5f3264d2228",
   "template/.github/workflows/{% if 'github-action-major-tag' in targets %}publish-github-action-major-tag.yml{% endif %}":
-    "09448ad05c694ce19a685e48ffd13f2e4e69cf7d692e70173e1e8f1d0169e96e",
+    "7cea6ad24a530d44477874839373ccebd890d340e17cc000de7fc66e222164be",
   "template/.github/workflows/{% if 'github-release' in targets %}publish-github-release.yml{% endif %}":
-    "9aacfb4e0dd90a770f68a854598a02e8e0b236183dbd305b0e27403bcae53722",
+    "daf848bf695fdb2bd76eb9bab7bf6c8c3a555c330a38d5a9cc03095c858be319",
   "template/.github/workflows/{% if 'github-release' in targets and github_release_rehearse %}rehearse.yml{% endif %}":
-    "23b0e721ac04da1fdf13edd8f3d919f06ca3f1794746b56629848b126ba3002e",
+    "edd5f09f4cb6276e910463fe79282cf921481eca385782833685e561a5ace410",
   "template/.github/workflows/{% if 'homebrew' in targets %}publish-homebrew.yml{% endif %}":
-    "be7f112392de98d55719dab999928065f82f187d119e8cfb2757abbe873e0b5e",
+    "80b669e11ed55d03bd8a7db45509c0ff70a08f50de5aadfa90160b0bb9944aa8",
   "template/.github/workflows/{% if 'linux-packages' in targets %}publish-linux-packages.yml{% endif %}":
-    "be412ac1722e7ff47826eab5b47371b331db95a0a5a2c5c5b0d771cd01540805",
+    "f7f50f39b93ebf903ca90f31d6edfbd497b1e9c617a9f410970b1e20f1777b52",
   "template/.github/workflows/{% if 'npm' in targets %}publish-npm.yml{% endif %}":
-    "d85b09a9d751f00503b5203df6244f69acc1f116ed8fc85461112856ba11f171",
+    "7cca89ec0dced081b6045cb1ca6ee70b3823730476c5a9031f59f61ef75c849e",
   "template/.github/workflows/{% if 'nuget' in targets %}publish-nuget.yml{% endif %}":
-    "a22c8dd0a64437cbefffa9fade30f9965e6d7f6017b7d0616e34e955ad0f9bcd",
+    "8a698f4184365357a73ecac66ae38178a3b52f81abfb250bc83ee5687de55b2a",
   "template/.github/workflows/{% if 'pypi' in targets %}publish-pypi.yml{% endif %}":
-    "c8e7a8bddda30c1f5b8bca1a1cfdd0518924ebff22115f3bf6ac2ae04bd35ece",
+    "c8aa8daa9500c4be4d93046f9548711cfe0f5fadc73763caa2a439f5898c026a",
   "template/.github/workflows/{% if 'scoop' in targets %}publish-scoop.yml{% endif %}":
-    "c2ae1bf21cdb8e320f1f3e2b6cd54b0a037c24566b0af39d7b5b6bc99522f2ac",
+    "ead04a1cf6646d9fee892d6d76d3853729c0a2f51e3a7829888f7308937a2829",
   "template/.github/workflows/{% if 'winget' in targets %}publish-winget.yml{% endif %}":
-    "0be57c403f0e3b231d656aee9ff634746c50d3f2d398f0d6b996ceadc98831ea",
+    "a8045699c4bc498eb9175388cf7d99606832bccd6893c9ced4a67392f22c2908",
   "template/.github/workflows/{% if announce %}announce.yml{% endif %}":
-    "6e7133408b11680dbb2ad9e3a90d452fcf2066c0088394c8e52bfb23cfb748ba",
+    "dba3a71ffd048f897d9ae232734c241ba07d5d3f7b0c4e63c7dc1bed2141638c",
   "template/.github/workflows/{% if approval and approval_path == 'service' %}promote.yml{% endif %}":
-    "a487d97c5c1b637bd93ac68a6e8765868e25223fcab3612757a0e0440ae49660",
+    "123d62bcc2e929253b4d5b638b91a271a7dfb6a8a224ca69b6d62458c40e41f0",
   "template/.github/workflows/{% if has_smoke %}smoke.yml{% endif %}":
-    "c47c880565d37ca8849d72059eb693a8011094c8f25633d745ee23120dfa4cff",
+    "537ebcae4ba0bec94554e58859182fab66ab802b24f01e1a0b0630ba129e4dfa",
   "template/.github/workflows/{% if is_cloudflare_deploy %}deploy-cloudflare-worker.yml{% endif %}":
-    "a2e8acb83d1e5f5dfdc842139ebce39daa3310d4947a0c5dd11f5f55e69cb13a",
+    "8e46919dc314cd1762667a399b665ae3f8da1d4e29c3072d8fb750756e2b5d8a",
   "template/.github/workflows/{% if is_github_pages_deploy %}deploy-github-pages.yml{% endif %}":
-    "e602946926751c45f7abf5bbd6d4422479c11d46b78978cdb1230737348dc062",
+    "f2703607885a45672cab4c7f06155e5843c4116037aab7e63e67c8298c009d99",
   "template/.github/workflows/{% if release_contents_check %}release-contents.yml{% endif %}":
-    "3efa67c4a9a06567d61ba7c9e3766246d51e293b4088b98210efe6c2fe421779",
+    "39276ad84f2711fe99022bf9b1b95930707f49aebc533ee65e9ba39456b666cc",
+  "template/.github/actions/intentional-release/builds/{% if signs_windows %}check-signatures.ps1{% endif %}":
+    "1455fd5160d0a024730030c19dfed545fd0537422519da7de0f802eb63c6825b",
+  "template/.github/actions/intentional-release/builds/{% if signs_windows %}windows-signing.py{% endif %}":
+    "5c96796b1de9ac48c3354224b384c8eebbe1ab6a2689da51f6105597fae1ee6a",
+  "template/.github/actions/intentional-release/{% if otel_tracing %}otel{% endif %}/action.yml":
+    "3af610218cdd6aac0c9c421950f8c9ae6682f94fb662032c639aa84df2a17030",
+  "template/.github/actions/intentional-release/{% if otel_tracing %}otel{% endif %}/context.sh":
+    "1c05b1906bd4737af2b961d7530a6251f80f068594687c6e0cf5033c96f6e019",
+  "template/.github/actions/intentional-release/{% if otel_tracing %}otel{% endif %}/observe.mjs":
+    "4cb512c5c0fb6985eba9db84eb646e73b85e4263ab24f7c76aa5ec8728b66698",
+  "template/.github/workflows/{% if otel_tracing %}otel-trace.yml{% endif %}":
+    "16613b2266c9fdc9709ed749a0209c815d0df552485149cceabd4afcc3d8a983",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -2279,6 +2293,24 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
       npm_node_version: "26.14.0",
     });
     assert.deepEqual(tokenInventory(rendered), listedInventory);
+  });
+
+  test("add only the signing job when the release signs its Windows programs", () => {
+    assert.deepEqual(
+      tokenInventory(
+        renderIntentional({
+          ...everyWorkflowAnswers,
+          windows_signing: "azure-trusted-signing",
+          windows_signing_endpoint: "https://eus.codesigning.azure.net/",
+          windows_signing_account: "wyrd-signing",
+          windows_signing_certificate_profile: "wyrd-public",
+        }),
+      ),
+      {
+        jobs: [...standaloneTokenJobs, "build.yml sign-windows"].sort(),
+        outside: {},
+      },
+    );
   });
 
   test("isolate OIDC grants to template-owned code on both approval paths", () => {

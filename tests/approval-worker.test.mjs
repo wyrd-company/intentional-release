@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  generateKeyPairSync,
+  randomUUID,
+} from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { test } from "node:test";
@@ -99,6 +104,8 @@ async function startUpstreamMock() {
     dispatches: [],
     checkRuns: [],
     notifications: [],
+    exports: [],
+    exportResponder: null,
     nextCheckRunId: 5001,
     nextDispatchRunId: 9001,
     dispatchResponder: null,
@@ -207,6 +214,13 @@ async function startUpstreamMock() {
         }
       }
       sendJson(204, {});
+      return;
+    }
+
+    if (req.method === "POST" && path === "/v1/traces") {
+      state.exports.push({ headers: req.headers, body: jsonBody, rawBody });
+      const custom = await state.exportResponder?.();
+      sendJson(custom?.status ?? 200, custom?.body ?? {});
       return;
     }
 
@@ -1773,4 +1787,451 @@ test("transient 503 notification arms its retry alarm and delivers automatically
     await harness.close();
     await upstream.close();
   }
+});
+
+const collector = {
+  OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.example.test/v1/traces",
+  OTEL_EXPORTER_OTLP_HEADERS: "authorization=Bearer%20collector%2Dtoken",
+};
+
+// A Worker with a registered repository, a mock of what it calls, and the
+// spans it exported so far, each with its attributes as an object.
+async function startTraced(t, extraSecrets = collector) {
+  const upstream = await startUpstreamMock();
+  const harness = await startWorker(
+    upstream.baseUrl,
+    String(ownerId),
+    extraSecrets,
+  );
+  t.after(async () => {
+    await harness.close();
+    await upstream.close();
+  });
+  const worker = harness.getWorker("intentional-release");
+  const storage = await worker.getDurableObjectStorage("REPOSITORY_APPROVALS", {
+    name: String(repositoryId),
+  });
+  const post = async (path, body, { claims, traceparent, token } = {}) =>
+    worker.fetch(path, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token ?? (await signOidc(claims))}`,
+        "Content-Type": "application/json",
+        ...(traceparent && { traceparent }),
+      },
+      body: JSON.stringify(body),
+    });
+  const installation = await worker.fetch(
+    "/webhooks/github",
+    webhookInit("installation", installed),
+  );
+  assert.equal(installation.status, 204);
+  return {
+    worker,
+    post,
+    upstream,
+    spans: () =>
+      upstream.state.exports.flatMap(({ body }) =>
+        body.resourceSpans[0].scopeSpans[0].spans.map((span) => ({
+          ...span,
+          attributes: Object.fromEntries(
+            span.attributes.map(({ key, value }) => [
+              key,
+              Object.values(value)[0],
+            ]),
+          ),
+        })),
+      ),
+    // Makes a row what the service stored before it traced.
+    forgetTrace: (release = approvalBase.release) =>
+      storage.exec(
+        "UPDATE approvals SET traceparent = NULL WHERE release = ?",
+        release,
+      ),
+    row: async (release = approvalBase.release) =>
+      (
+        await storage.exec("SELECT * FROM approvals WHERE release = ?", release)
+      )[0],
+  };
+}
+const named = (spans, name) => spans.filter((span) => span.name === name);
+const canonicalTrace = (release, commit = approvalBase.commit) =>
+  createHash("sha256")
+    .update(`intentional-release:trace:v1:${repositoryId}:${commit}:${release}`)
+    .digest("hex")
+    .slice(0, 32);
+
+test("traces an approval from the job that asked to the promotion, without a secret in any span", {
+  timeout: 60_000,
+}, async (t) => {
+  const { worker, post, upstream, spans, row } = await startTraced(t);
+  const trace = canonicalTrace(approvalBase.release);
+  const job = "a1".repeat(8);
+  const notes = "Release notes that stay out of the trace.";
+  const response = await post(
+    "/v1/approvals",
+    { ...approvalBase, release_notes: notes },
+    { traceparent: `00-${trace}-${job}-01` },
+  );
+  assert.equal(response.status, 202);
+  const waiting = await until(async () => {
+    const found = await row();
+    return found?.check_run_id && found.check_run_dirty === 0 && found;
+  }, "waiting check run");
+  assert.equal(waiting.traceparent, `00-${trace}-${job}-01`);
+
+  const [request] = await until(() => {
+    const found = named(spans(), "http.server POST /v1/approvals");
+    return found.length > 0 && found;
+  }, "the request's span");
+  assert.equal(request.traceId, trace);
+  assert.equal(request.parentSpanId, job);
+  assert.equal(request.kind, 2);
+  assert.deepEqual(request.attributes, {
+    "repository.id": String(repositoryId),
+    "repository.full_name": fullName,
+    "release.tag": approvalBase.release,
+    "release.commit": approvalBase.commit,
+    "http.response.status_code": "202",
+  });
+  assert.deepEqual(
+    spans()
+      .filter(({ parentSpanId }) => parentSpanId === request.spanId)
+      .map(({ name }) => name),
+    [
+      "oidc.verify",
+      "allowlist.check",
+      "registration.lookup",
+      "payload.validate",
+      "github.get_repository",
+      "do.request_approval",
+    ],
+  );
+
+  const approved = await worker.fetch(
+    "/webhooks/github",
+    webhookInit("check_run", {
+      ...approvePressed,
+      check_run: { ...approvePressed.check_run, id: waiting.check_run_id },
+    }),
+  );
+  assert.equal(approved.status, 202);
+  const all = await until(() => {
+    const found = spans();
+    return (
+      named(found, "github.workflow_dispatch").length > 0 &&
+      named(found, "http.server POST /webhooks/github").length > 0 &&
+      named(found, "approval.wait").length > 0 &&
+      found
+    );
+  }, "the promotion's spans");
+
+  const [wait] = named(all, "approval.wait");
+  const decided = await row();
+  assert.equal(wait.traceId, trace);
+  assert.equal(wait.parentSpanId, job);
+  assert.equal(
+    wait.startTimeUnixNano,
+    `${Date.parse(waiting.requested_at)}000000`,
+  );
+  assert.equal(wait.endTimeUnixNano, `${Date.parse(decided.decided_at)}000000`);
+  assert.equal(wait.attributes["approval.state"], "approved");
+
+  // GitHub's delivery has a trace of its own, which links to the release's.
+  const [webhook] = named(all, "http.server POST /webhooks/github");
+  assert.notEqual(webhook.traceId, trace);
+  assert.deepEqual(webhook.links, [{ traceId: trace, spanId: job }]);
+  assert.deepEqual(
+    all
+      .filter(({ parentSpanId }) => parentSpanId === webhook.spanId)
+      .map(({ name }) => name),
+    ["webhook.verify_hmac", "webhook.check_permission", "do.handle_action"],
+  );
+
+  const [dispatch] = named(all, "github.workflow_dispatch");
+  const alarm = all.find(({ spanId }) => spanId === dispatch.parentSpanId);
+  assert.equal(alarm.name, "do.alarm");
+  assert.equal(alarm.parentSpanId, job);
+  assert.equal(dispatch.traceId, trace);
+  assert.equal(dispatch.attributes["dispatch.state"], "dispatched");
+  assert.equal(dispatch.status.code, 0);
+  assert.ok(
+    named(all, "github.create_check_run").every(
+      (span) => span.traceId === trace && span.status.code === 0,
+    ),
+  );
+  assert.equal(new Set(all.map(({ spanId }) => spanId)).size, all.length);
+
+  // The dispatch's inputs are the contract's, with nothing of the trace.
+  assert.deepEqual(Object.keys(upstream.state.dispatches[0].body.inputs), [
+    "release",
+    "plan",
+    "commit",
+    "staged",
+  ]);
+  const known = new Set([
+    "repository.id",
+    "repository.full_name",
+    "release.tag",
+    "release.commit",
+    "approval.state",
+    "dispatch.state",
+    "http.response.status_code",
+    "error.type",
+  ]);
+  for (const { headers, body, rawBody } of upstream.state.exports) {
+    assert.equal(headers.authorization, "Bearer collector-token");
+    assert.equal(headers["content-type"], "application/json");
+    const { attributes } = body.resourceSpans[0].resource;
+    assert.deepEqual(attributes[0], {
+      key: "service.name",
+      value: { stringValue: "intentional-release" },
+    });
+    assert.equal(attributes[1].key, "service.version");
+    for (const secret of [
+      notes,
+      webhookSecret,
+      "collector-token",
+      "scoped-installation-token",
+      "eyJ",
+    ])
+      assert.ok(!rawBody.includes(secret), secret);
+    for (const span of body.resourceSpans[0].scopeSpans[0].spans)
+      for (const { key } of span.attributes) assert.ok(known.has(key), key);
+  }
+});
+
+test("works out the release's trace when a request sends none, and links an abandonment by another tag", {
+  timeout: 60_000,
+}, async (t) => {
+  const { post, spans, row } = await startTraced(t);
+  const multiUnit = structuredClone(approvalBase);
+  multiUnit.release = "app@0.6.0";
+  multiUnit.plan.units = [
+    { id: "truename", version: "0.6.0", tag: "app@0.6.0" },
+    { id: "docs", version: "0.2.0", tag: "docs@0.2.0" },
+  ];
+  const claims = {
+    workflow_ref: `${fullName}/.github/workflows/release.yml@refs/tags/app@0.6.0`,
+    ref: "refs/tags/app@0.6.0",
+  };
+  const trace = canonicalTrace("app@0.6.0");
+  // A header W3C Trace Context refuses counts as none.
+  const sent = await post("/v1/approvals", multiUnit, {
+    claims,
+    traceparent: `00-${"0".repeat(32)}-${"b".repeat(16)}-01`,
+  });
+  assert.equal(sent.status, 202);
+  const [request] = await until(() => {
+    const found = named(spans(), "http.server POST /v1/approvals");
+    return found.length > 0 && found;
+  }, "the request's span");
+  assert.equal(request.traceId, trace);
+  assert.equal(request.parentSpanId, undefined);
+  assert.equal(
+    (await row("app@0.6.0")).traceparent,
+    `00-${trace}-${request.spanId}-01`,
+  );
+
+  const other = canonicalTrace("docs@0.2.0");
+  const abandonJob = "c".repeat(16);
+  const abandoned = await post(
+    "/v1/approvals/abandon",
+    { release: "docs@0.2.0", commit: multiUnit.commit },
+    {
+      claims: {
+        workflow_ref: `${fullName}/.github/workflows/abandon.yml@refs/heads/main`,
+        ref: "refs/heads/main",
+        sha: "9".repeat(40),
+      },
+      traceparent: `00-${other}-${abandonJob}-01`,
+    },
+  );
+  assert.equal(abandoned.status, 202);
+  const all = await until(() => {
+    const found = spans();
+    return (
+      named(found, "do.abandon_from_workflow").length > 0 &&
+      named(found, "approval.wait").length > 0 &&
+      found
+    );
+  }, "the abandonment's spans");
+  const [call] = named(all, "http.server POST /v1/approvals/abandon");
+  assert.equal(call.traceId, other);
+  assert.equal(call.parentSpanId, abandonJob);
+  const [abandonment] = named(all, "do.abandon_from_workflow");
+  assert.equal(abandonment.traceId, trace);
+  assert.equal(abandonment.parentSpanId, request.spanId);
+  assert.deepEqual(abandonment.links, [{ traceId: other, spanId: abandonJob }]);
+  const [wait] = named(all, "approval.wait");
+  assert.equal(wait.traceId, trace);
+  assert.equal(wait.attributes["approval.state"], "abandoned");
+});
+
+// Asks for an approval, waits for its check run, and leaves its row as the
+// service stored it before it traced.
+async function storedBeforeTracing({ post, row, forgetTrace }, body, claims) {
+  assert.equal((await post("/v1/approvals", body, { claims })).status, 202);
+  const waiting = await until(async () => {
+    const found = await row(body.release);
+    return found?.check_run_id && found.check_run_dirty === 0 && found;
+  }, "waiting check run");
+  await forgetTrace(body.release);
+  return waiting;
+}
+
+test("traces the webhook that decides an approval stored before tracing", {
+  timeout: 60_000,
+}, async (t) => {
+  const service = await startTraced(t);
+  const { worker, spans, row } = service;
+  const trace = canonicalTrace(approvalBase.release);
+  const waiting = await storedBeforeTracing(service, approvalBase);
+  const approved = await worker.fetch(
+    "/webhooks/github",
+    webhookInit("check_run", {
+      ...approvePressed,
+      check_run: { ...approvePressed.check_run, id: waiting.check_run_id },
+    }),
+  );
+  assert.equal(approved.status, 202);
+  assert.equal((await row()).state, "approved");
+  const [webhook] = await until(
+    () => {
+      const found = named(spans(), "http.server POST /webhooks/github");
+      return found.length > 0 && found;
+    },
+    "the webhook's span",
+    5_000,
+  );
+  // There is no span to link to, so the delivery joins the release's trace.
+  assert.equal(webhook.traceId, trace);
+  assert.equal(webhook.parentSpanId, undefined);
+  assert.equal(webhook.links, undefined);
+  assert.equal(webhook.attributes["release.tag"], approvalBase.release);
+  assert.deepEqual(
+    spans()
+      .filter(({ parentSpanId }) => parentSpanId === webhook.spanId)
+      .map(({ traceId, name }) => [traceId, name]),
+    ["webhook.verify_hmac", "webhook.check_permission", "do.handle_action"].map(
+      (name) => [trace, name],
+    ),
+  );
+  const [wait] = await until(() => {
+    const found = named(spans(), "approval.wait");
+    return found.length > 0 && found;
+  }, "the wait's span");
+  assert.equal(wait.traceId, trace);
+});
+
+test("keeps the abandonment of an approval stored before tracing in the release's trace", {
+  timeout: 60_000,
+}, async (t) => {
+  const service = await startTraced(t);
+  const { post, spans } = service;
+  const multiUnit = structuredClone(approvalBase);
+  multiUnit.release = "app@0.6.0";
+  multiUnit.plan.units = [
+    { id: "truename", version: "0.6.0", tag: "app@0.6.0" },
+    { id: "docs", version: "0.2.0", tag: "docs@0.2.0" },
+  ];
+  await storedBeforeTracing(service, multiUnit, {
+    workflow_ref: `${fullName}/.github/workflows/release.yml@refs/tags/app@0.6.0`,
+    ref: "refs/tags/app@0.6.0",
+  });
+  const primary = canonicalTrace("app@0.6.0");
+  const secondary = canonicalTrace("docs@0.2.0");
+  const job = "c".repeat(16);
+  const abandoned = await post(
+    "/v1/approvals/abandon",
+    { release: "docs@0.2.0", commit: multiUnit.commit },
+    {
+      claims: {
+        workflow_ref: `${fullName}/.github/workflows/abandon.yml@refs/heads/main`,
+        ref: "refs/heads/main",
+        sha: "9".repeat(40),
+      },
+      traceparent: `00-${secondary}-${job}-01`,
+    },
+  );
+  assert.equal(abandoned.status, 202);
+  const all = await until(() => {
+    const found = spans();
+    return (
+      named(found, "do.abandon_from_workflow").length > 0 &&
+      named(found, "approval.wait").length > 0 &&
+      found
+    );
+  }, "the abandonment's spans");
+  const [abandonment] = named(all, "do.abandon_from_workflow");
+  assert.equal(abandonment.traceId, primary);
+  assert.equal(abandonment.parentSpanId, undefined);
+  assert.deepEqual(abandonment.links, [{ traceId: secondary, spanId: job }]);
+  assert.equal(named(all, "approval.wait")[0].traceId, primary);
+});
+
+test("an unreachable or slow collector changes no answer and no approval", {
+  timeout: 60_000,
+}, async (t) => {
+  const { post, upstream, row, worker } = await startTraced(t);
+  // Longer than the export waits.
+  upstream.state.exportResponder = async () => {
+    await setTimeout(5_000);
+    return { status: 503 };
+  };
+  const started = Date.now();
+  const response = await post("/v1/approvals", approvalBase);
+  assert.equal(response.status, 202);
+  const waiting = await until(async () => {
+    const found = await row();
+    return found?.check_run_id && found.check_run_dirty === 0 && found;
+  }, "waiting check run");
+  const approved = await worker.fetch(
+    "/webhooks/github",
+    webhookInit("check_run", {
+      ...approvePressed,
+      check_run: { ...approvePressed.check_run, id: waiting.check_run_id },
+    }),
+  );
+  assert.equal(approved.status, 202);
+  await until(() => upstream.state.dispatches.length > 0, "the dispatch");
+  assert.ok(Date.now() - started < 5_000, "nothing waited for the collector");
+  assert.ok(upstream.state.exports.length > 0);
+});
+
+test("traces nothing without a collector, and nothing for a caller it does not know", {
+  timeout: 60_000,
+}, async (t) => {
+  const off = await startTraced(t, {});
+  const traceparent = `00-${"a".repeat(32)}-${"b".repeat(16)}-01`;
+  assert.equal(
+    (await off.post("/v1/approvals", approvalBase, { traceparent })).status,
+    202,
+  );
+  await until(async () => (await off.row())?.check_run_id, "the check run");
+  assert.deepEqual(off.upstream.state.exports, []);
+  // Kept for a release that waits while tracing is turned on.
+  assert.equal((await off.row()).traceparent, traceparent);
+
+  const on = await startTraced(t);
+  const stranger = await on.post("/v1/approvals", approvalBase, {
+    token: "not-a-token",
+    traceparent,
+  });
+  assert.equal(stranger.status, 401);
+  const unsigned = await on.worker.fetch("/webhooks/github", {
+    method: "POST",
+    body: "{}",
+    headers: { "x-hub-signature-256": `sha256=${"0".repeat(64)}` },
+  });
+  assert.equal(unsigned.status, 401);
+  // A later, known caller is exported, so an earlier export would show.
+  assert.equal((await on.post("/v1/approvals", {})).status, 400);
+  const spans = await until(
+    () => on.spans().length > 0 && on.spans(),
+    "the known caller's span",
+  );
+  assert.equal(on.upstream.state.exports.length, 1);
+  assert.equal(spans[0].attributes["http.response.status_code"], "400");
+  assert.equal(spans[0].status.code, 0);
 });

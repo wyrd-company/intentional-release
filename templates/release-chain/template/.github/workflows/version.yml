@@ -39,7 +39,7 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'workflow_dispatch' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)){% endraw %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       actions: read
       contents: write
@@ -85,6 +85,9 @@ jobs:
           BASE_SHA: ${{ steps.cut.outputs.base }}
           TITLE: ${{ steps.cut.outputs.title }}
           BODY_FILE: ${{ steps.cut.outputs.pull-request-body }}{% endraw %}
+{%- if release_pr_label_names %}
+          LABELS: {{ release_pr_label_names | tojson | tojson }}
+{%- endif %}
         run: |
           # The default branch must still be intentional-release/next's base, or the run
           # for its newer commit opens or updates the pull request instead.
@@ -97,8 +100,21 @@ jobs:
           if [[ -n "$number" ]]; then
             gh pr edit "$number" --title "$TITLE" --body-file "$BODY_FILE"
           else
+{%- if release_pr_label_names %}
+            url="$(gh pr create --head intentional-release/next --base "$BASE" --title "$TITLE" --body-file "$BODY_FILE")"
+            echo "$url"
+            number="${url##*/}"
+{%- else %}
             gh pr create --head intentional-release/next --base "$BASE" --title "$TITLE" --body-file "$BODY_FILE"
+{%- endif %}
           fi
+{%- if release_pr_label_names %}
+          # Adding a label the pull request has changes nothing.
+          if ! jq '{labels: .}' <<<"$LABELS" | gh api --silent --method POST "repos/$GITHUB_REPOSITORY/issues/$number/labels" --input -; then
+            echo "::error::Could not add the labels $(jq -r 'join(", ")' <<<"$LABELS") to the release pull request #$number. Create each label in this repository, then re-run the failed jobs of this run. Whatever its labels, a merge queue must leave the release pull request out by its branch, intentional-release/next."
+            exit 1
+          fi
+{%- endif %}
       # After the release pull request shows the problem, the run fails, so a
       # refused release hook shows on the default branch too.
       - name: Fail while a release hook is refused
@@ -113,7 +129,7 @@ jobs:
     needs: cut
     # Once the cut tagged a release or recovered one, including on rerun.
     if: always() && needs.cut.outputs.release != ''
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       actions: write
       contents: write

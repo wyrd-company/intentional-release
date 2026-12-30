@@ -1,7 +1,7 @@
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
 # The release's run calls this to submit the staged WinGet multi-file YAML
 # manifests to microsoft/winget-pkgs (or the configured rehearsal repository)
-# via an idempotent cross-fork pull request on ubuntu-latest once the GitHub
+# via an idempotent cross-fork pull request on {{ control_plane_runner }} once the GitHub
 # Release is public.
 name: Publish WinGet manifests
 
@@ -32,7 +32,7 @@ jobs:
   # public and download needs only contents: read.
   download:
     name: Download the staged WinGet manifests
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     outputs:{% raw %}
@@ -82,7 +82,7 @@ jobs:
   publish:
     name: Submit WinGet pull request
     needs: download
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:

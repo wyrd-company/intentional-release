@@ -1,0 +1,66 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+#
+# Traces each release run once it completes, and sends the trace to an
+# OpenTelemetry collector. It is a run of its own, so it never holds the
+# release's turn, a collector that is down never fails a release, and only
+# this workflow holds the collector's credential. It runs from the default
+# branch and runs none of the repository's own code.
+name: Release telemetry
+
+on:
+  workflow_run:
+    workflows: [Release, Promote release, Abandon release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  export:
+    name: Export the release's trace
+    # Without a collector's address there is nothing to do.{% raw %}
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.name != 'Release telemetry' &&
+      vars.OTEL_EXPORTER_OTLP_ENDPOINT != ''{% endraw %}
+    runs-on: {{ control_plane_runner_yaml }}
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read # reads the completed run's jobs and artifacts
+      contents: read
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - name: Download what the run released
+        # A run that claimed no release saved none.
+        continue-on-error: true
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          name: otel-trace-context
+          path: ${{ runner.temp }}/otel-trace-context
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}{% endraw %}
+      - name: Download the spans its recipes uploaded in this attempt
+        continue-on-error: true
+        uses: actions/download-artifact@{{ actions["download-artifact"] }}
+        with:{% raw %}
+          pattern: otel-spans-${{ github.event.workflow_run.run_attempt }}-*
+          path: ${{ runner.temp }}/otel-spans
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}{% endraw %}
+      - id: collect
+        name: Trace the run
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}{% endraw %}
+        run: >-
+          node .github/actions/intentional-release/otel/observe.mjs collect
+          "$RUNNER_TEMP/otel-trace-context" "$RUNNER_TEMP/otel-spans" "$RUNNER_TEMP/otel-trace.json"
+      - name: Send the trace to the collector
+        if: steps.collect.outputs.payload != ''
+        env:{% raw %}
+          OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.OTEL_EXPORTER_OTLP_ENDPOINT }}
+          OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
+          PAYLOAD: ${{ steps.collect.outputs.payload }}{% endraw %}
+        run: node .github/actions/intentional-release/otel/observe.mjs export "$PAYLOAD"

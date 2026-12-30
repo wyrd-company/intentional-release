@@ -1,0 +1,17 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships:
+  references:
+    - release-workflow-templates
+    - release-orchestration
+    - repository-trust
+    - trace-releases-with-deterministic-w3c-context
+description: >-
+  The `no_nodejs_compat` Cloudflare Worker (`release.intentional.foo`) exports OTLP/HTTP JSON (`Content-Type: application/json`, `/v1/traces`) spans reliably inside `ctx.waitUntil(...)` with a 3-second deadline without delaying HTTP responses or Durable Object alarms, preserves W3C `traceparent` correlation across SQLite Durable Object waits, alarms, and secondary-tag multi-unit abandonments (linking mismatched incoming trace IDs to the matched row's canonical trace), and `release-chain`'s standalone `workflow_run: completed` observer workflow (`otel-trace.yml`, matching `[Release, Promote release, Abandon release]`, running outside the `intentional-release` concurrency group with `actions: read`, `contents: read`, and `persist-credentials: false`) downloads attempt-invariant `otel-trace-context` and current-attempt `otel-spans-<run_attempt>-*` artifacts from completed runs, validates `otel-trace-context` against `github.event.workflow_run` (requiring exact equality with `head_branch` and `head_sha` on tag-dispatched `Release` and `Promote release`, and verifying `refs/tags/<release>` resolves to `commit` on default-branch `Abandon release`, failing open without exporting on any mismatch), recomputes `trace_id` and current-attempt `span_id`s from `github.event.workflow_run.run_attempt`, validates and caps `otel-spans-<run_attempt>-*` as untrusted JSON (pinning every span's `traceId` to the run's canonical `trace_id` and re-parenting any missing or stale `parentSpanId` to the current attempt's `root_span_id`), paginates `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{run_attempt}/jobs?per_page=100`, merges valid sub-spans into the run/job/step span tree (matching `"Request production approval"` sent by `request-approval`), and exports cleanly without leaking secrets or failing releases when the collector is unreachable.
+end-descendant-type: spike
+evidence:
+  - >-
+    Cloudflare Workers (`no_nodejs_compat`) supports Web Crypto (`crypto.subtle.digest("SHA-256", ...)`), `fetch` with `AbortSignal.timeout(...)`, and `ctx.waitUntil(...)` for non-blocking background HTTP exports after returning responses.
+  - >-
+    GitHub's `workflow_run: [completed]` event fires on the default branch after `Release`, `Promote release`, or `Abandon release` completes without holding the observed workflow's concurrency group, and `GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{run_attempt}/jobs?per_page=100` (with `actions: read`) returns paginated jobs and steps for the specific workflow run attempt including rendered `name` (`"Request production approval"` for `release.yml`'s `request-approval` job).
+  - >-
+    Not yet tested live: end-to-end OTLP/HTTP JSON ingestion from both the staging `release.intentional.foo` Worker and the standalone `otel-trace.yml` observer watching live `release.yml` -> `promote.yml` / `abandon.yml` runs (including private-repo sparse checkout, `otel-trace-context` and untrusted `otel-spans-*` artifact download/validation/merge, multi-page >30-job runs, re-run attempts, secondary-tag multi-unit abandonment, and exact `"Request production approval"` parent `span_id` linkage) into an OTLP collector, plus fail-open behavior under an unreachable collector endpoint, before cutting `release-chain@0.10.0` and the companion `service` release.

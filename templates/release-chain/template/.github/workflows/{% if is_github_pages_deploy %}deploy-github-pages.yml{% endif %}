@@ -19,7 +19,7 @@ permissions: {}
 jobs:
   download:
     name: Download and verify the GitHub Pages archive
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write # draft release access
     steps:
@@ -48,7 +48,7 @@ jobs:
   deploy:
     name: Deploy to GitHub Pages
     needs: download
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     environment:
       name: github-pages
       url: {% raw %}${{ steps.deploy.outputs.page_url }}{% endraw %}
@@ -78,7 +78,7 @@ jobs:
   verify:
     name: Verify the live GitHub Pages site
     needs: deploy
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:

@@ -1,0 +1,33 @@
+$schema: https://refinery.systems/ontology/decision-record
+name: Integrate merge queues through standard GitHub primitives while excluding release pull requests
+relationships:
+  contextualizes:
+    - release-workflow-templates
+description: >-
+  Repositories using a merge queue (Mergify or GitHub Merge Queue) to land pre-release feature pull requests onto the default branch encounter two concrete friction points with `release-chain`: (1) merge-queue automation (auto-update, auto-rebase, auto-merge, or queue rules) races with `version.yml`'s leased rebuilds of `intentional-release/next` when applied to release pull requests; and (2) `publish-homebrew.yml` and `publish-scoop.yml` in pull-request mode unconditionally attempt `gh pr merge --auto`, which emits warnings or conflicts when a tap or bucket repository disables GitHub native auto-merge in favor of Mergify or another merge queue and triggers queueing via pull-request labels.
+considered-options:
+  1: >-
+    Keep `release-chain` free of Mergify API calls, `.mergify.yml` rendering, and queue-branch prefix detection inside `release-contents.yml`, and support both Mergify and GitHub Merge Queue through standard GitHub primitives and clear configuration guidance: (a) merge queues manage pre-release feature pull requests landing on the default branch, while `intentional-release/next` release pull requests are excluded from merge-queue auto-update, auto-rebase, auto-merge, and queue rules (by `head!=intentional-release/next`, merged directly by a maintainer, bypassing the merge queue; optional `release_pr_labels` on `version.yml` are supplemental, because `version.yml` can add a label only once the pull request is open and a queue could take it before then); (b) when `release_contents_check: true`, `release-contents.yml` triggers on both `pull_request` (running full validation strictly on `intentional-release/next` with zero queue-branch detection) and `merge_group` (returning a fast no-op pass for queued GitHub Merge Queue feature batches so required `Release contents` never blocks feature PRs); (c) on repositories combining `release_contents_check: true` (which keeps GitHub's native strict up-to-date branch rule on directly merged `intentional-release/next`) with Mergify for feature PRs, configure Mergify to use in-place checks (or, if an organization opts into batched fast-forward merging on a `requires_pull_requests: true` base branch, grant Mergify and any configured merge bot the `exempt` required-pull-request bypass on that base branch); (d) PR-based publish targets expose independent, per-target pull-request label lists and merge-automation modes (`homebrew_pull_request_labels` + `homebrew_pull_request_merge_mode`, and `scoop_pull_request_labels` + `scoop_pull_request_merge_mode`, each defaulting to empty labels and `github-auto-merge`—which performs publisher-driven enrollment on GitHub Merge Queue when **Allow auto-merge** is enabled on the target tap or bucket repository—while `none` skips `gh pr merge --auto` cleanly without warnings for Mergify label-triggered queues, for GitHub Merge Queue targets that keep Allow auto-merge disabled, or when a maintainer or repository-owned automation explicitly enqueues the PR); and (e) document concrete configuration recipes for both Mergify and GitHub Merge Queue in `adoption-setup` and `intentional.foo`.
+  2: >-
+    Route `intentional-release/next` through Mergify's two-step Draft PR merge queue and GitHub Merge Queue `merge_group` events by adding queue-branch prefix detection (`mergify/merge-queue/`) to `release-contents.yml` and disabling GitHub's native strict up-to-date rule.
+  3: >-
+    Render a `.mergify.yml` file directly from `release-chain` and call Mergify's REST API from `version.yml`, `publish-homebrew.yml`, and `publish-scoop.yml`.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Option 2 adds fragile merge-queue branch-prefix heuristics to `release-contents.yml` and couples `release-chain` to Mergify's internal serial-vs-isolated and in-place-check semantics even though `intentional-release/next` is already rebuilt from the default branch on every push by `version.yml` and does not benefit from speculative merge-queue batching. Option 3 couples a public, general-purpose template to one vendor's proprietary configuration and API tokens. Option 1 keeps the boundary clean for both Mergify and GitHub Merge Queue: the merge queue manages feature pull requests landing on `main`, `intentional-release/next` stays excluded from merge-queue rules and is merged directly by a maintainer (with optional `release_pr_labels`), and PR-based Homebrew taps and Scoop buckets each independently configure their own PR labels and `merge_mode` (`github-auto-merge` or `none`).
+expected-outcomes:
+  positive:
+    - >-
+      Works uniformly with both Mergify and GitHub Merge Queue without vendor-specific APIs, credentials, or queue-branch heuristics in `release-contents.yml`.
+    - >-
+      Excluding `intentional-release/next` from merge-queue auto-update, auto-rebase, auto-merge, and queue rules eliminates races against `cut.sh`'s leased pushes.
+    - >-
+      PR-based Homebrew tap and Scoop bucket updates each independently configure their own PR labels and `merge_mode` (`github-auto-merge` default vs `none`), avoiding warnings and auto-merge races on queue-managed taps and buckets.
+    - >-
+      Zero behavior change for repositories not using a merge queue (`merge_mode: github-auto-merge` and empty label lists remain the defaults).
+  negative:
+    - >-
+      Repositories using a merge queue with `requires_pull_requests: true` must exclude `intentional-release/next` from merge-queue rules (and on GitHub Merge Queue, grant maintainers or a release bypass role permission to merge `intentional-release/next` directly without entering the queue).
+    - >-
+      Live verification on repositories using Mergify and GitHub Merge Queue is required before cutting `release-chain@0.10.0` (`mergify-queues-release-and-index-pull-requests`).

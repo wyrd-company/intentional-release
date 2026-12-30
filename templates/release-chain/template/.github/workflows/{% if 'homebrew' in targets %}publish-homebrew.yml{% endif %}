@@ -55,7 +55,7 @@ jobs:
   # cross into the publisher.
   download:
     name: Download the staged files
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write
     outputs:{% raw %}
@@ -106,7 +106,7 @@ jobs:
 {%- else %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
-    runs-on: ubuntu-latest
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -163,6 +163,12 @@ jobs:
 {%- if homebrew_pull_request %}{% raw %}
           GH_TOKEN: ${{ secrets.FORMULAE_PUBLISH_TOKEN }}{% endraw %}
           TAP: {% raw %}${{ {% endraw %}{{ hb_src }}.tap{% raw %} }}{% endraw %}
+{%- if homebrew_pull_request_label_names %}
+          LABELS: {{ homebrew_pull_request_label_names | tojson | tojson }}
+{%- endif %}
+{%- if homebrew_pull_request_merge_mode == "none" %}
+          MERGE_MODE: none
+{%- endif %}
 {%- endif %}
           FORMULA: {% raw %}${{ {% endraw %}{{ hb_src }}.formula{% raw %} }}
           RELEASE: ${{ inputs.release }}{% endraw %}

@@ -158,6 +158,8 @@ export interface ApprovalServiceEnv {
   GITHUB_WEBHOOK_SECRET: Secret;
   ALLOWED_GITHUB_ACCOUNT_IDS?: string;
   APPROVAL_NOTIFICATION_WEBHOOK_URL?: Secret;
+  OTEL_EXPORTER_OTLP_ENDPOINT?: string;
+  OTEL_EXPORTER_OTLP_HEADERS?: Secret;
   REPOSITORY_REGISTRATIONS: DurableObjectNamespace<RepositoryRegistrations>;
   REPOSITORY_APPROVALS: DurableObjectNamespace<RepositoryApprovals>;
 }
