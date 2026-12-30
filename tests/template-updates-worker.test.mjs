@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { registerHooks } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -908,98 +910,240 @@ test("newer active interview is not superseded by older target, and installation
   }
 });
 
-test("removal and re-subscription during prepareDispatch blocks obsolete fan-out via post-prepare token check", async () => {
-  const upstream = await startMockUpstream();
-  const harness = await startWorker(upstream.origin);
-  const dispatchFetch = (url, init) => harness.fetch(url, init);
+test("removal with failed cancellation and re-subscription during prepareDispatch blocks obsolete fan-out on initial attempt and retry", async () => {
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "cloudflare:workers") {
+        return {
+          shortCircuit: true,
+          url: "data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }",
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
 
-  try {
-    const installRes = await dispatchFetch(
-      `${origin}/webhooks/github`,
-      signedWebhook("installation", installed, webhookSecret),
-    );
-    assert.equal(installRes.status, 204);
+  const { RepositoryRegistrations } = await import("../src/registrations.ts");
+  const { RepositoryTemplateUpdates } = await import(
+    "../src/template-updates.ts"
+  );
 
-    const sub1 = await dispatchFetch(
-      `${origin}/v1/template-updates/subscriptions`,
-      {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${await signOidc()}`,
-          "content-type": "application/json",
-        },
-        body: "{}",
+  function createSqliteCtx() {
+    const db = new DatabaseSync(":memory:");
+    let alarmAt = null;
+    const sql = {
+      exec(query, ...params) {
+        const trimmed = query.trim();
+        const isMulti =
+          trimmed.includes(";") &&
+          trimmed.split(";").filter((s) => s.trim()).length > 1;
+        if (isMulti && params.length === 0) {
+          db.exec(query);
+          return { toArray: () => [], rowsWritten: 0 };
+        }
+        const stmt = db.prepare(query);
+        if (/^(SELECT|PRAGMA)\b/i.test(trimmed)) {
+          const rows = stmt.all(...params);
+          return { toArray: () => rows, rowsWritten: 0 };
+        }
+        const info = stmt.run(...params);
+        return { toArray: () => [], rowsWritten: Number(info.changes ?? 0) };
       },
-    );
-    assert.equal(sub1.status, 200);
-
-    // While prepareDispatch fetches /repositories/<id>, remove the repo,
-    // re-add it, and resubscribe (rotating subscription_token mid-prepare).
-    let raced = false;
-    upstream.state.onRepositoryGet = async () => {
-      raced = true;
-      await dispatchFetch(
-        `${origin}/webhooks/github`,
-        signedWebhook(
-          "installation_repositories",
-          {
-            action: "removed",
-            installation: installed.installation,
-            repositories_removed: installed.repositories,
+    };
+    return {
+      db,
+      ctx: {
+        storage: {
+          sql,
+          transactionSync(fn) {
+            db.exec("BEGIN");
+            try {
+              const out = fn();
+              db.exec("COMMIT");
+              return out;
+            } catch (err) {
+              db.exec("ROLLBACK");
+              throw err;
+            }
           },
-          webhookSecret,
-        ),
-      );
-      await dispatchFetch(
-        `${origin}/webhooks/github`,
-        signedWebhook(
-          "installation_repositories",
-          {
-            action: "added",
-            installation: installed.installation,
-            repositories_added: installed.repositories,
+          async setAlarm(at) {
+            alarmAt = at;
           },
-          webhookSecret,
-        ),
-      );
-      await dispatchFetch(`${origin}/v1/template-updates/subscriptions`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${await signOidc()}`,
-          "content-type": "application/json",
+          async getAlarm() {
+            return alarmAt;
+          },
         },
-        body: "{}",
-      });
+        waitUntil() {},
+      },
+    };
+  }
+
+  for (const scenario of ["initial-attempt", "retry-after-prepare-failure"]) {
+    const upstream = await startMockUpstream();
+    const regStore = createSqliteCtx();
+    const updStore = createSqliteCtx();
+
+    let failCancelRpc = false;
+    let regs;
+    let updates;
+
+    const env = {
+      GITHUB_APP_ID: "6078318",
+      GITHUB_APP_PRIVATE_KEY: appKey,
+      ALLOWED_GITHUB_ACCOUNT_IDS: String(ownerId),
+      REPOSITORY_REGISTRATIONS: {
+        getByName: () => regs,
+      },
+      REPOSITORY_TEMPLATE_UPDATES: {
+        getByName: () => ({
+          enqueueFanout: (arg) => updates.enqueueFanout(arg),
+          markFanoutsUnsubscribed: () => {
+            if (failCancelRpc) {
+              throw new Error("simulated transient cancellation RPC failure");
+            }
+            return updates.markFanoutsUnsubscribed();
+          },
+        }),
+      },
     };
 
-    const releaseRes = await dispatchFetch(
-      `${origin}/webhooks/template-releases`,
-      signedWebhook(
-        "release",
-        {
-          action: "published",
-          repository: { id: sourceRepositoryId },
-          release: {
-            tag_name: "release-chain@0.14.0",
-            draft: false,
-            prerelease: false,
-            published_at: new Date(Date.now() - 10_000).toISOString(),
-          },
-        },
-        templateReleaseSecret,
-      ),
-    );
-    assert.equal(releaseRes.status, 202);
-    await until(() => raced, "prepareDispatch race hook");
-    await setTimeout(400);
-    assert.equal(
-      upstream.state.dispatches.some(
-        (d) => d.inputs?.target_version === "0.14.0",
-      ),
-      false,
-    );
-  } finally {
-    await harness.close();
-    await upstream.close();
+    regs = new RepositoryRegistrations(regStore.ctx, env);
+    updates = new RepositoryTemplateUpdates(updStore.ctx, env);
+
+    try {
+      // 1. Register and subscribe repository, capturing original subscriptionToken
+      await regs.apply(`install-${scenario}`, {
+        action: "register",
+        installationId: installed.installation.id,
+        repositoryOwnerId: ownerId,
+        repositoryIds: [repositoryId],
+      });
+      const sub1 = regs.setTemplateUpdatesSubscribed(repositoryId, true);
+      assert.equal(sub1.updated, true);
+      const tokenBefore = regs.getRegistration(repositoryId)?.subscriptionToken;
+      assert.ok(tokenBefore, "initial subscription must mint a token");
+
+      // 2. Enqueue pending fan-out bound to tokenBefore
+      const version = scenario === "initial-attempt" ? "0.14.0" : "0.15.0";
+      await updates.enqueueFanout({
+        repositoryId,
+        version,
+        tagName: `release-chain@${version}`,
+        subscriptionToken: tokenBefore,
+      });
+
+      const originalFetch = globalThis.fetch;
+      let repoGetCalls = 0;
+      let racedCompleted = false;
+      let tokenAfter = null;
+
+      globalThis.fetch = async (input, init) => {
+        const rawUrl = typeof input === "string" ? input : input.url;
+        const rewrittenUrl = rawUrl.replace(
+          "https://api.github.com",
+          upstream.origin,
+        );
+        if (rewrittenUrl.endsWith(`/repositories/${repositoryId}`)) {
+          repoGetCalls += 1;
+          if (
+            scenario === "retry-after-prepare-failure" &&
+            repoGetCalls === 1
+          ) {
+            return new Response("upstream error", { status: 500 });
+          }
+          // Race during prepareDispatch: force markFanoutsUnsubscribed to throw
+          // so the pending row is NOT cancelled by the RPC, then replay removal,
+          // re-add the repo, and resubscribe (rotating subscriptionToken).
+          failCancelRpc = true;
+          await regs.apply(`remove-${scenario}`, {
+            action: "remove-repositories",
+            installationId: installed.installation.id,
+            repositoryIds: [repositoryId],
+          });
+          // Replaying the same delivery ID is a no-op (already recorded)
+          await regs.apply(`remove-${scenario}`, {
+            action: "remove-repositories",
+            installationId: installed.installation.id,
+            repositoryIds: [repositoryId],
+          });
+          failCancelRpc = false;
+
+          await regs.apply(`readd-${scenario}`, {
+            action: "register",
+            installationId: installed.installation.id,
+            repositoryOwnerId: ownerId,
+            repositoryIds: [repositoryId],
+          });
+          const sub2 = regs.setTemplateUpdatesSubscribed(repositoryId, true);
+          assert.equal(sub2.updated, true);
+          tokenAfter = regs.getRegistration(repositoryId)?.subscriptionToken;
+          assert.ok(tokenAfter);
+          assert.notEqual(
+            tokenAfter,
+            tokenBefore,
+            "resubscription after removal must rotate subscriptionToken",
+          );
+          // Confirm the fan-out row is STILL pending because cancellation RPC threw
+          const midRow = updStore.db
+            .prepare(
+              "SELECT dispatch_state FROM fanout_dispatches WHERE version = ?",
+            )
+            .get(version);
+          assert.equal(
+            midRow.dispatch_state,
+            "pending",
+            "failed cancellation RPC must leave row pending to exercise post-prepare check",
+          );
+          racedCompleted = true;
+        }
+        return originalFetch(rewrittenUrl, init);
+      };
+
+      try {
+        if (scenario === "retry-after-prepare-failure") {
+          // First alarm fails during prepareDispatch (HTTP 500) and reschedules pending retry
+          await updates.alarm();
+          const retryRow = updStore.db
+            .prepare(
+              "SELECT dispatch_state, dispatch_attempts FROM fanout_dispatches WHERE version = ?",
+            )
+            .get(version);
+          assert.equal(retryRow.dispatch_state, "pending");
+          assert.equal(retryRow.dispatch_attempts, 1);
+          // Make retry immediately due
+          updStore.db
+            .prepare(
+              "UPDATE fanout_dispatches SET next_attempt_at = ? WHERE version = ?",
+            )
+            .run(Date.now() - 1000, version);
+        }
+
+        // Run alarm where prepareDispatch hits the race with failed cancellation RPC
+        await updates.alarm();
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+
+      assert.equal(racedCompleted, true, `${scenario}: race hook must finish`);
+      const finalRow = updStore.db
+        .prepare(
+          "SELECT dispatch_state FROM fanout_dispatches WHERE version = ?",
+        )
+        .get(version);
+      assert.equal(
+        finalRow.dispatch_state,
+        "unsubscribed",
+        `${scenario}: persisted row must reach terminal unsubscribed`,
+      );
+      assert.equal(
+        upstream.state.dispatches.length,
+        0,
+        `${scenario}: obsolete fan-out must send zero workflow_dispatch requests`,
+      );
+    } finally {
+      regStore.db.close();
+      updStore.db.close();
+      await upstream.close();
+    }
   }
 });
