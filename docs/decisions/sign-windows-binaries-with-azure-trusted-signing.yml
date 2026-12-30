@@ -32,6 +32,6 @@ expected-outcomes:
     - >-
       Extracting, signing inner binaries, and deterministically repacking archives adds one Windows runner job (`sign-windows`) to `build.yml` and one verification job (`verify-windows-signatures`) to `smoke.yml` when enabled.
     - >-
-      Adopters must provision an Azure Trusted Signing account, a validated Certificate Profile, a tag-restricted non-reviewer GitHub environment (`windows-signing`), and an Entra ID Flexible Federated Identity Credential matching the environment-qualified `sub`, `repository_id`, and tagged `job_workflow_ref` before enabling `windows_signing: azure-trusted-signing`.
+      Adopters must provision an Azure Trusted Signing account, a validated certificate profile of type Public Trust, a tag-restricted non-reviewer GitHub environment (`windows-signing`), and an Entra ID Flexible Federated Identity Credential matching the environment-qualified `sub`, `repository_id`, and tagged `job_workflow_ref` before enabling `windows_signing: azure-trusted-signing`.
     - >-
       Live Azure Trusted Signing OIDC federation, archive repack signature preservation, and `smoke.yml` verification require pilot confirmation (`azure-trusted-signing-signs-archives-via-oidc`).
