@@ -455,16 +455,36 @@ test("end-to-end Path B Interview UI, OAuth PKCE, CSRF, run_id binding, and subs
       .split(";")[0];
     assert.ok(sessionCookie);
 
-    // 7. Unauthorized read-only collaborator receives generic 403 revealing zero repo metadata
+    // 7. Unauthorized read-only collaborator (distinct user) receives generic 403 revealing zero repo metadata
+    upstream.state.oauthUser = { id: 502, login: "readonly-bob" };
     upstream.state.permission = "read";
+    const bobLogin = await dispatchFetch(
+      `${origin}/auth/github/login?return_to=${encodeURIComponent(`/updates/${sessionId}`)}`,
+      { redirect: "manual" },
+    );
+    const bobOauthCookie = (bobLogin.headers.get("set-cookie") ?? "").split(
+      ";",
+    )[0];
+    const bobState = new URL(
+      bobLogin.headers.get("location") ?? "",
+    ).searchParams.get("state");
+    const bobCb = await dispatchFetch(
+      `${origin}/auth/github/callback?code=bob-code&state=${encodeURIComponent(bobState ?? "")}`,
+      { headers: { cookie: bobOauthCookie }, redirect: "manual" },
+    );
+    const bobCookie = bobCb.headers
+      .getSetCookie()
+      .find((c) => c.startsWith("__Host-ir_session="))
+      .split(";")[0];
     const forbiddenRes = await dispatchFetch(`${origin}/updates/${sessionId}`, {
-      headers: { cookie: sessionCookie },
+      headers: { cookie: bobCookie },
     });
     assert.equal(forbiddenRes.status, 403);
     const forbiddenHtml = await forbiddenRes.text();
     assert.doesNotMatch(forbiddenHtml, new RegExp(fullName));
 
-    // 8. Authorized write collaborator views form with strict CSP
+    // 8. Authorized write collaborator (alice) views form with strict CSP
+    upstream.state.oauthUser = { id: 501, login: "alice" };
     upstream.state.permission = "write";
     const pageRes = await dispatchFetch(`${origin}/updates/${sessionId}`, {
       headers: { cookie: sessionCookie },
@@ -1202,6 +1222,102 @@ test("GET /updates/subscriptions/<id> caches unauthorized refusals to bound inst
       assert.equal(cached.status, 403);
     }
     assert.equal(upstream.state.permissionChecks, 1);
+
+    // Create an interview session and verify the same refusal cache guards /updates/<session_id> and /status
+    const createRes = await dispatchFetch(
+      `${origin}/v1/template-updates/sessions`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await signOidc()}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          target_version: "0.16.0",
+          target_commit: "a".repeat(40),
+          installed_version: "0.9.0",
+          formal_template: `gh:wyrd-company/intentional-release@${"a".repeat(40)}#templates/release-chain`,
+          base_sha: "b".repeat(40),
+          toha_record_sha256: "c".repeat(64),
+          seed_answers: {},
+          batch: {
+            context: {},
+            messages: [],
+            schema: {
+              type: "object",
+              properties: { q: { type: "boolean", title: "Q?" } },
+              required: ["q"],
+              additionalProperties: false,
+            },
+          },
+        }),
+      },
+    );
+    assert.equal(createRes.status, 201);
+    const { session_id: sessionId } = await createRes.json();
+
+    // Outsider already has a cached refusal for this repo -> 0 additional GitHub API calls
+    for (let i = 0; i < 5; i++) {
+      const uiDenied = await dispatchFetch(`${origin}/updates/${sessionId}`, {
+        headers: { cookie: sessionCookie },
+      });
+      assert.equal(uiDenied.status, 403);
+      const statusDenied = await dispatchFetch(
+        `${origin}/updates/${sessionId}/status`,
+        { headers: { cookie: sessionCookie } },
+      );
+      assert.equal(statusDenied.status, 403);
+    }
+    assert.equal(upstream.state.permissionChecks, 1);
+
+    // Sign in as a permitted maintainer and verify 429 rate limits on both subscription (15/min) and interview (45/min)
+    upstream.state.oauthUser = { id: 910, login: "maintainer" };
+    upstream.state.permission = "write";
+    const mLogin = await dispatchFetch(
+      `${origin}/auth/github/login?return_to=${encodeURIComponent(`/updates/subscriptions/${repositoryId}`)}`,
+      { redirect: "manual" },
+    );
+    const mOauthCookie = (mLogin.headers.get("set-cookie") ?? "").split(";")[0];
+    const mAuthUrl = new URL(mLogin.headers.get("location") ?? "");
+    const mCb = await dispatchFetch(
+      `${origin}/auth/github/callback?code=m-code&state=${encodeURIComponent(mAuthUrl.searchParams.get("state") ?? "")}`,
+      { headers: { cookie: mOauthCookie }, redirect: "manual" },
+    );
+    const mCookie = mCb.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .find((c) => c.startsWith("__Host-ir_session="));
+    assert.ok(mCookie);
+
+    const checksBeforeSub = upstream.state.permissionChecks;
+    for (let i = 0; i < 15; i++) {
+      const ok = await dispatchFetch(
+        `${origin}/updates/subscriptions/${repositoryId}`,
+        { headers: { cookie: mCookie } },
+      );
+      assert.equal(ok.status, 200);
+    }
+    const sub429 = await dispatchFetch(
+      `${origin}/updates/subscriptions/${repositoryId}`,
+      { headers: { cookie: mCookie } },
+    );
+    assert.equal(sub429.status, 429);
+    assert.equal(sub429.headers.get("retry-after"), "60");
+    assert.equal(upstream.state.permissionChecks, checksBeforeSub + 15);
+
+    const checksBeforeUi = upstream.state.permissionChecks;
+    for (let i = 0; i < 45; i++) {
+      const ok = await dispatchFetch(`${origin}/updates/${sessionId}/status`, {
+        headers: { cookie: mCookie },
+      });
+      assert.equal(ok.status, 200);
+    }
+    const ui429 = await dispatchFetch(`${origin}/updates/${sessionId}/status`, {
+      headers: { cookie: mCookie },
+    });
+    assert.equal(ui429.status, 429);
+    assert.equal(ui429.headers.get("retry-after"), "60");
+    assert.equal(upstream.state.permissionChecks, checksBeforeUi + 45);
   } finally {
     await harness.close();
     await upstream.close();

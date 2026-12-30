@@ -244,21 +244,62 @@ export function reconcileRollingPr({
     return { action: "refuse", reason: "non-updater-branch" };
   }
 
-  const cmp = compareSemver(marker.version, targetVersion);
+  // Check whether the branch tip itself is a corroborated updater commit
+  // (for example, when a prior push succeeded and PATCH /pulls/<number> failed
+  // before updating the PR title/body/marker).
+  const tipTrailer = branchTipCommit
+    ? parseCommitTrailer(branchTipCommit.message)
+    : null;
+  const tipIsCorroboratedUpdaterCommit = Boolean(
+    tipTrailer &&
+      parseSemver(tipTrailer.version) &&
+      (branchTipCommit?.author?.email ?? "") === UPDATER_AUTHOR_EMAIL &&
+      prBranchTohaRecord &&
+      prBranchTohaRecord.installedVersion === tipTrailer.version &&
+      prBranchTohaRecord.commit === tipTrailer.commit,
+  );
+
+  const effectiveVersion = tipIsCorroboratedUpdaterCommit
+    ? tipTrailer.version
+    : marker.version;
+  const cmp = compareSemver(effectiveVersion, targetVersion);
   if (cmp > 0) {
     // Strictly newer open updater PR is protected unconditionally,
     // regardless of base_record_sha256 or branch record readability.
     return { action: "skip", reason: "newer-pr", existingPr: openPr };
   }
 
+  const markerMatchesBranch = Boolean(
+    prBranchTohaRecord &&
+      prBranchTohaRecord.installedVersion === marker.version &&
+      prBranchTohaRecord.commit === marker.commit,
+  );
+  const headMatchesMarker =
+    !branchTipSha || !marker.headSha || branchTipSha === marker.headSha;
+
+  // Recover cleanly when a prior updater push succeeded and PATCH /pulls/<n>
+  // failed before updating the PR marker/title: the branch tip carries the
+  // updater's corroborated trailer + bot author even though marker disagrees.
+  if (
+    tipIsCorroboratedUpdaterCommit &&
+    (!markerMatchesBranch || !headMatchesMarker)
+  ) {
+    const candidateSeeds = extractAbsentKeySeeds(
+      defaultAnswers,
+      prBranchTohaRecord.answers,
+    );
+    return {
+      action: "proceed",
+      candidateSeeds,
+      existingPr: openPr,
+      recoveredFrom: "failed-pr-patch",
+    };
+  }
+
   // Positive corroboration is required before replacing or reading seeds from
   // an existing marked branch: `.toha.json` must be readable and match both
   // version and commit in the PR marker.
-  if (
-    !prBranchTohaRecord ||
-    prBranchTohaRecord.installedVersion !== marker.version ||
-    prBranchTohaRecord.commit !== marker.commit
-  ) {
+  if (!markerMatchesBranch) {
     return { action: "refuse", reason: "uncorroborated-branch" };
   }
 
@@ -276,16 +317,12 @@ export function reconcileRollingPr({
         existingPr: openPr,
       };
     }
-    if (!marker.headSha && branchTipCommit) {
-      const trailer = parseCommitTrailer(branchTipCommit.message);
-      const authorEmail = branchTipCommit.author?.email ?? "";
-      if (!trailer || authorEmail !== UPDATER_AUTHOR_EMAIL) {
-        return {
-          action: "refuse",
-          reason: "human-commits-on-pr",
-          existingPr: openPr,
-        };
-      }
+    if (!marker.headSha && branchTipCommit && !tipIsCorroboratedUpdaterCommit) {
+      return {
+        action: "refuse",
+        reason: "human-commits-on-pr",
+        existingPr: openPr,
+      };
     }
   }
 

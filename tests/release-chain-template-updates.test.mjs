@@ -37,6 +37,7 @@ const {
   parsePrMarker,
   peelReleaseTag,
   prepareUpdater,
+  publishUpdater,
   readTohaRecord,
   reconcileRollingPr,
   runUpdater,
@@ -1122,6 +1123,345 @@ describe("runUpdater orchestration with stubbed toha", () => {
       assert.match(createdIssues[0].body, /cannot be safely replaced/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reconcileRollingPr recovers from failed PATCH /pulls after push while preserving newer-version protection", () => {
+    const oldCommit = "a".repeat(40);
+    const newCommit = "b".repeat(40);
+    const oldHead = "1".repeat(40);
+    const newHead = "2".repeat(40);
+    const baseHash1 = "c".repeat(64);
+    const baseHash2 = "d".repeat(64);
+
+    // 1. Newer version pushed to branch (0.8.0), PR PATCH failed so PR still says 0.7.0
+    const trailer08 = buildCommitTrailer({
+      version: "0.8.0",
+      commit: newCommit,
+      baseRecordSha256: baseHash1,
+    });
+    const recNewer = reconcileRollingPr({
+      branchExists: true,
+      branchTipSha: newHead,
+      branchTipCommit: {
+        message: `chore(release-chain): update template to 0.8.0\n\n${trailer08}`,
+        author: { email: "intentional-release[bot]@users.noreply.github.com" },
+      },
+      openPr: {
+        number: 20,
+        body: buildPrMarker({
+          version: "0.7.0",
+          commit: oldCommit,
+          baseRecordSha256: baseHash1,
+          headSha: oldHead,
+        }),
+      },
+      prBranchTohaRecord: {
+        installedVersion: "0.8.0",
+        commit: newCommit,
+        answers: {},
+        recordSha256: "e".repeat(64),
+      },
+      targetVersion: "0.8.0",
+      defaultRecordSha256: baseHash1,
+      defaultAnswers: {},
+    });
+    assert.equal(recNewer.action, "proceed");
+    assert.equal(recNewer.recoveredFrom, "failed-pr-patch");
+
+    // 2. Same version pushed with updated base_record_sha256, PR PATCH failed (head_sha lags)
+    const trailerSame = buildCommitTrailer({
+      version: "0.8.0",
+      commit: newCommit,
+      baseRecordSha256: baseHash2,
+    });
+    const recSame = reconcileRollingPr({
+      branchExists: true,
+      branchTipSha: newHead,
+      branchTipCommit: {
+        message: `chore(release-chain): update template to 0.8.0\n\n${trailerSame}`,
+        author: { email: "intentional-release[bot]@users.noreply.github.com" },
+      },
+      openPr: {
+        number: 20,
+        body: buildPrMarker({
+          version: "0.8.0",
+          commit: newCommit,
+          baseRecordSha256: baseHash1,
+          headSha: oldHead,
+        }),
+      },
+      prBranchTohaRecord: {
+        installedVersion: "0.8.0",
+        commit: newCommit,
+        answers: {},
+        recordSha256: "e".repeat(64),
+      },
+      targetVersion: "0.8.0",
+      defaultRecordSha256: baseHash2,
+      defaultAnswers: {},
+    });
+    assert.equal(recSame.action, "proceed");
+    assert.equal(recSame.recoveredFrom, "failed-pr-patch");
+
+    // 3. Strictly newer trailer version (0.9.0) on branch is protected against older target (0.8.0)
+    const trailer09 = buildCommitTrailer({
+      version: "0.9.0",
+      commit: newCommit,
+      baseRecordSha256: baseHash1,
+    });
+    const protectNewer = reconcileRollingPr({
+      branchExists: true,
+      branchTipSha: newHead,
+      branchTipCommit: {
+        message: `chore(release-chain): update template to 0.9.0\n\n${trailer09}`,
+        author: { email: "intentional-release[bot]@users.noreply.github.com" },
+      },
+      openPr: {
+        number: 20,
+        body: buildPrMarker({
+          version: "0.7.0",
+          commit: oldCommit,
+          baseRecordSha256: baseHash1,
+          headSha: oldHead,
+        }),
+      },
+      prBranchTohaRecord: {
+        installedVersion: "0.9.0",
+        commit: newCommit,
+        answers: {},
+        recordSha256: "e".repeat(64),
+      },
+      targetVersion: "0.8.0",
+      defaultRecordSha256: baseHash1,
+      defaultAnswers: {},
+    });
+    assert.equal(protectNewer.action, "skip");
+    assert.equal(protectNewer.reason, "newer-pr");
+  });
+
+  test("publishUpdater against local bare repo recovers failed POST /pulls, writes head_sha, and refuses maintainer commits", async () => {
+    const bareDir = mkdtempSync(join(tmpdir(), "template-update-bare-"));
+    const workDir = mkdtempSync(join(tmpdir(), "template-update-work-"));
+    const targetCommit = "f".repeat(40);
+    const baseRecordSha256 = "a".repeat(64);
+
+    try {
+      spawnSync("git", ["init", "--bare", "-q", bareDir], { encoding: "utf8" });
+      spawnSync("git", ["init", "-q", workDir], { encoding: "utf8" });
+      spawnSync("git", ["remote", "add", "origin", bareDir], { cwd: workDir });
+
+      // Create an updater commit with structured trailer + bot author using commit-tree
+      const updatedToha = JSON.stringify({
+        applications: [
+          {
+            source: TEMPLATE_SOURCE,
+            target: ".",
+            template_version: "0.10.0",
+            resolved_revision: targetCommit,
+            answers: {},
+          },
+        ],
+      });
+      writeFileSync(join(workDir, ".toha.json"), updatedToha, "utf8");
+      spawnSync("git", ["add", ".toha.json"], { cwd: workDir });
+      const treeSha = spawnSync("git", ["write-tree"], {
+        cwd: workDir,
+        encoding: "utf8",
+      }).stdout.trim();
+      const trailer = buildCommitTrailer({
+        version: "0.10.0",
+        commit: targetCommit,
+        baseRecordSha256,
+      });
+      const commitSha = spawnSync(
+        "git",
+        [
+          "commit-tree",
+          treeSha,
+          "-m",
+          `chore(release-chain): update template to 0.10.0\n\n${trailer}`,
+        ],
+        {
+          cwd: workDir,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "intentional-release[bot]",
+            GIT_AUTHOR_EMAIL:
+              "intentional-release[bot]@users.noreply.github.com",
+            GIT_COMMITTER_NAME: "intentional-release[bot]",
+            GIT_COMMITTER_EMAIL:
+              "intentional-release[bot]@users.noreply.github.com",
+          },
+        },
+      ).stdout.trim();
+      spawnSync("git", ["update-ref", "HEAD", commitSha], { cwd: workDir });
+
+      let pullPostStatus = 403;
+      let createdPrBody = null;
+      let openPr = null;
+      const createdIssues = [];
+
+      const readBareTip = () => {
+        const res = spawnSync(
+          "git",
+          ["rev-parse", "refs/heads/intentional-release/template-update"],
+          { cwd: bareDir, encoding: "utf8" },
+        );
+        return res.status === 0 ? res.stdout.trim() : null;
+      };
+
+      const fetchMock = async (url, init = {}) => {
+        const u = String(url);
+        const tip = readBareTip();
+        if (u.includes("/git/ref/heads/")) {
+          if (!tip) return new Response(null, { status: 404 });
+          return Response.json({ object: { sha: tip } });
+        }
+        if (u.includes("/pulls?state=open")) {
+          return Response.json(openPr ? [openPr] : []);
+        }
+        if (u.includes("/pulls?state=closed")) {
+          return Response.json([]);
+        }
+        if (u.includes("/git/commits/") && tip) {
+          const msg = spawnSync("git", ["show", "-s", "--format=%B", tip], {
+            cwd: bareDir,
+            encoding: "utf8",
+          }).stdout.trim();
+          const email =
+            tip === commitSha
+              ? "intentional-release[bot]@users.noreply.github.com"
+              : "maintainer@example.com";
+          return Response.json({ message: msg, author: { email } });
+        }
+        if (u.includes("/contents/.toha.json") && tip) {
+          const raw = spawnSync("git", ["show", `${tip}:.toha.json`], {
+            cwd: bareDir,
+            encoding: "utf8",
+          }).stdout;
+          return Response.json({
+            content: Buffer.from(raw, "utf8").toString("base64"),
+          });
+        }
+        if (u.endsWith("/pulls") && init.method === "POST") {
+          const body = JSON.parse(init.body);
+          if (pullPostStatus !== 201) {
+            return new Response("forbidden", { status: pullPostStatus });
+          }
+          createdPrBody = body.body;
+          openPr = {
+            number: 77,
+            html_url: "https://github.com/acme/app/pull/77",
+            body: body.body,
+          };
+          return Response.json(openPr, { status: 201 });
+        }
+        if (u.includes("/issues?state=open")) return Response.json([]);
+        if (u.endsWith("/labels")) return Response.json({}, { status: 201 });
+        if (u.endsWith("/issues") && init.method === "POST") {
+          createdIssues.push(JSON.parse(init.body));
+          return Response.json(
+            { html_url: "https://github.com/acme/app/issues/88" },
+            { status: 201 },
+          );
+        }
+        return new Response(null, { status: 404 });
+      };
+
+      const plan = {
+        repo: "acme/app",
+        defaultBranch: "main",
+        installedVersion: "0.9.0",
+        targetVersion: "0.10.0",
+        targetCommit,
+        baseRecordSha256,
+        pushedSha: commitSha,
+        defaultAnswers: {},
+        mergeChanges: [{ path: ".toha.json", action: "updated" }],
+        messages: [],
+        serviceOrigin: "https://release.intentional.foo",
+        sessionContext: null,
+      };
+
+      // 1. Push succeeds to bare repo, then POST /pulls fails with 403 -> throws
+      await assert.rejects(
+        () =>
+          publishUpdater({
+            plan,
+            cwd: workDir,
+            fetchImpl: fetchMock,
+            env: { GH_TOKEN: "ghs_ro", WORKFLOW_WRITE_TOKEN: "ghs_rw" },
+          }),
+        /Failed to create pull request: HTTP 403/,
+      );
+      assert.equal(readBareTip(), commitSha);
+
+      // 2. Retry after permission fix recovers orphaned push, pushes with lease, and writes head_sha
+      pullPostStatus = 201;
+      const retryRes = await publishUpdater({
+        plan,
+        cwd: workDir,
+        fetchImpl: fetchMock,
+        env: { GH_TOKEN: "ghs_ro", WORKFLOW_WRITE_TOKEN: "ghs_rw" },
+      });
+      assert.equal(retryRes.outcome, "pr_opened");
+      assert.equal(retryRes.prNumber, 77);
+      assert.equal(parsePrMarker(createdPrBody)?.headSha, commitSha);
+
+      // 3. Maintainer pushes an extra human commit onto intentional-release/template-update
+      writeFileSync(join(workDir, "HUMAN.md"), "maintainer fix\n", "utf8");
+      spawnSync("git", ["add", "HUMAN.md"], { cwd: workDir });
+      const humanTree = spawnSync("git", ["write-tree"], {
+        cwd: workDir,
+        encoding: "utf8",
+      }).stdout.trim();
+      const humanCommit = spawnSync(
+        "git",
+        ["commit-tree", humanTree, "-p", commitSha, "-m", "fix: human tweak"],
+        {
+          cwd: workDir,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Maintainer",
+            GIT_AUTHOR_EMAIL: "maintainer@example.com",
+            GIT_COMMITTER_NAME: "Maintainer",
+            GIT_COMMITTER_EMAIL: "maintainer@example.com",
+          },
+        },
+      ).stdout.trim();
+      const pushHuman = spawnSync(
+        "git",
+        [
+          "push",
+          "origin",
+          `${humanCommit}:refs/heads/intentional-release/template-update`,
+        ],
+        { cwd: workDir, encoding: "utf8" },
+      );
+      assert.equal(pushHuman.status, 0, pushHuman.stderr);
+
+      // Next publishUpdater attempt for 0.11.0 must refuse without overwriting HUMAN.md
+      const refused = await publishUpdater({
+        plan: { ...plan, targetVersion: "0.11.0" },
+        cwd: workDir,
+        fetchImpl: fetchMock,
+        env: { GH_TOKEN: "ghs_ro", WORKFLOW_WRITE_TOKEN: "ghs_rw" },
+      });
+      assert.equal(refused.outcome, "refused");
+      assert.equal(refused.reason, "human-commits-on-pr");
+      assert.equal(
+        readBareTip(),
+        humanCommit,
+        "maintainer commit must remain intact in remote",
+      );
+      assert.equal(createdIssues.length, 1);
+      assert.match(createdIssues[0].body, /maintainer commits/i);
+    } finally {
+      rmSync(bareDir, { recursive: true, force: true });
+      rmSync(workDir, { recursive: true, force: true });
     }
   });
 });

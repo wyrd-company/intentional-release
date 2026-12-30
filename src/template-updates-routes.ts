@@ -53,81 +53,91 @@ const RELEASE_TAG_RE =
   /^release-chain@((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/;
 const SESSION_ID_RE = /^tu_[A-Za-z0-9_-]{8,64}$/;
 
-// Bounded per-isolate guards on /updates/subscriptions/<repository_id> so an
-// arbitrary signed-in GitHub user cannot exhaust an installation's API quota
-// by repeatedly probing public numeric repository IDs.
-const SUBSCRIPTION_REFUSAL_TTL_MS = 60_000;
-const SUBSCRIPTION_RATE_WINDOW_MS = 60_000;
+// Bounded per-isolate guards on /updates/subscriptions/<repository_id> and
+// /updates/<session_id>* so an arbitrary signed-in GitHub user cannot exhaust
+// an installation's API quota by repeatedly probing public repository IDs or
+// tracking-issue interview links.
+const PERMISSION_REFUSAL_TTL_MS = 60_000;
+const PERMISSION_RATE_WINDOW_MS = 60_000;
 const SUBSCRIPTION_RATE_MAX_CHECKS = 15;
-const SUBSCRIPTION_GUARD_MAX_ENTRIES = 1_000;
+// Interview routes include the 4-second status poller (15 polls/minute), so
+// allow 45 checks/minute per signed-in user while still bounding quota spend.
+const INTERVIEW_RATE_MAX_CHECKS = 45;
+const GUARD_MAX_ENTRIES = 1_000;
 
-const subscriptionRefusalCache = new Map<string, number>();
-const subscriptionUserRate = new Map<
-  number,
+const permissionRefusalCache = new Map<string, number>();
+const permissionUserRate = new Map<
+  string,
   { count: number; resetAt: number }
 >();
 
 export function resetSubscriptionAuthGuards(): void {
-  subscriptionRefusalCache.clear();
-  subscriptionUserRate.clear();
+  permissionRefusalCache.clear();
+  permissionUserRate.clear();
 }
 
-function isSubscriptionRefusalCached(
+function isPermissionRefusalCached(
   userId: number,
   repositoryId: number,
   now: number,
 ): boolean {
   const key = `${userId}:${repositoryId}`;
-  const expiresAt = subscriptionRefusalCache.get(key);
+  const expiresAt = permissionRefusalCache.get(key);
   if (expiresAt === undefined) return false;
   if (expiresAt <= now) {
-    subscriptionRefusalCache.delete(key);
+    permissionRefusalCache.delete(key);
     return false;
   }
   return true;
 }
 
-function cacheSubscriptionRefusal(
+function cachePermissionRefusal(
   userId: number,
   repositoryId: number,
   now: number,
 ): void {
-  if (subscriptionRefusalCache.size >= SUBSCRIPTION_GUARD_MAX_ENTRIES) {
-    for (const [k, exp] of subscriptionRefusalCache) {
-      if (exp <= now) subscriptionRefusalCache.delete(k);
+  if (permissionRefusalCache.size >= GUARD_MAX_ENTRIES) {
+    for (const [k, exp] of permissionRefusalCache) {
+      if (exp <= now) permissionRefusalCache.delete(k);
     }
-    if (subscriptionRefusalCache.size >= SUBSCRIPTION_GUARD_MAX_ENTRIES) {
-      const oldest = subscriptionRefusalCache.keys().next().value;
-      if (oldest !== undefined) subscriptionRefusalCache.delete(oldest);
+    if (permissionRefusalCache.size >= GUARD_MAX_ENTRIES) {
+      const oldest = permissionRefusalCache.keys().next().value;
+      if (oldest !== undefined) permissionRefusalCache.delete(oldest);
     }
   }
-  subscriptionRefusalCache.set(
+  permissionRefusalCache.set(
     `${userId}:${repositoryId}`,
-    now + SUBSCRIPTION_REFUSAL_TTL_MS,
+    now + PERMISSION_REFUSAL_TTL_MS,
   );
 }
 
-function consumeSubscriptionRateLimit(userId: number, now: number): boolean {
-  const existing = subscriptionUserRate.get(userId);
+function consumePermissionRateLimit(
+  bucket: "subscription" | "interview",
+  userId: number,
+  maxChecks: number,
+  now: number,
+): boolean {
+  const key = `${bucket}:${userId}`;
+  const existing = permissionUserRate.get(key);
   if (existing && existing.resetAt > now) {
-    if (existing.count >= SUBSCRIPTION_RATE_MAX_CHECKS) {
+    if (existing.count >= maxChecks) {
       return false;
     }
     existing.count += 1;
     return true;
   }
-  if (subscriptionUserRate.size >= SUBSCRIPTION_GUARD_MAX_ENTRIES) {
-    for (const [k, entry] of subscriptionUserRate) {
-      if (entry.resetAt <= now) subscriptionUserRate.delete(k);
+  if (permissionUserRate.size >= GUARD_MAX_ENTRIES) {
+    for (const [k, entry] of permissionUserRate) {
+      if (entry.resetAt <= now) permissionUserRate.delete(k);
     }
-    if (subscriptionUserRate.size >= SUBSCRIPTION_GUARD_MAX_ENTRIES) {
-      const oldest = subscriptionUserRate.keys().next().value;
-      if (oldest !== undefined) subscriptionUserRate.delete(oldest);
+    if (permissionUserRate.size >= GUARD_MAX_ENTRIES) {
+      const oldest = permissionUserRate.keys().next().value;
+      if (oldest !== undefined) permissionUserRate.delete(oldest);
     }
   }
-  subscriptionUserRate.set(userId, {
+  permissionUserRate.set(key, {
     count: 1,
-    resetAt: now + SUBSCRIPTION_RATE_WINDOW_MS,
+    resetAt: now + PERMISSION_RATE_WINDOW_MS,
   });
   return true;
 }
@@ -800,13 +810,20 @@ export async function handleTemplateUpdateBrowser(
 
     const now = Date.now();
     const userId = browserAuth.session.userId;
-    if (isSubscriptionRefusalCached(userId, repositoryId, now)) {
+    if (isPermissionRefusalCached(userId, repositoryId, now)) {
       return renderGenericErrorPage({
         status: 403,
         signedInLogin: browserAuth.session.login,
       });
     }
-    if (!consumeSubscriptionRateLimit(userId, now)) {
+    if (
+      !consumePermissionRateLimit(
+        "subscription",
+        userId,
+        SUBSCRIPTION_RATE_MAX_CHECKS,
+        now,
+      )
+    ) {
       const res = renderGenericErrorPage({
         status: 429,
         signedInLogin: browserAuth.session.login,
@@ -821,7 +838,7 @@ export async function handleTemplateUpdateBrowser(
       login: browserAuth.session.login,
     });
     if (!permitted) {
-      cacheSubscriptionRefusal(userId, repositoryId, now);
+      cachePermissionRefusal(userId, repositoryId, now);
       return renderGenericErrorPage({
         status: 403,
         signedInLogin: browserAuth.session.login,
@@ -830,7 +847,7 @@ export async function handleTemplateUpdateBrowser(
 
     const repoMeta = await github.getRepository(registration);
     if (!repoMeta) {
-      cacheSubscriptionRefusal(userId, repositoryId, now);
+      cachePermissionRefusal(userId, repositoryId, now);
       return renderGenericErrorPage({
         status: 403,
         signedInLogin: browserAuth.session.login,
@@ -937,6 +954,42 @@ export async function handleTemplateUpdateBrowser(
     });
   }
 
+  const now = Date.now();
+  const userId = browserAuth.session.userId;
+  if (isPermissionRefusalCached(userId, lookup.repositoryId, now)) {
+    if (subRoute === "status") {
+      return jsonError(403, "forbidden", "Forbidden.");
+    }
+    return renderGenericErrorPage({
+      status: 403,
+      signedInLogin: browserAuth.session.login,
+    });
+  }
+  if (
+    !consumePermissionRateLimit(
+      "interview",
+      userId,
+      INTERVIEW_RATE_MAX_CHECKS,
+      now,
+    )
+  ) {
+    if (subRoute === "status") {
+      const res = jsonError(
+        429,
+        "rate-limited",
+        "Too many requests. Please wait before retrying.",
+      );
+      res.headers.set("retry-after", "60");
+      return res;
+    }
+    const res = renderGenericErrorPage({
+      status: 429,
+      signedInLogin: browserAuth.session.login,
+    });
+    res.headers.set("retry-after", "60");
+    return res;
+  }
+
   const github = createGitHubApp(env, fetchGitHub);
   const permitted = await github.hasWriteAccess(
     {
@@ -944,9 +997,10 @@ export async function handleTemplateUpdateBrowser(
       installationId: lookup.installationId,
       repositoryOwnerId: lookup.repositoryOwnerId,
     },
-    { id: browserAuth.session.userId, login: browserAuth.session.login },
+    { id: userId, login: browserAuth.session.login },
   );
   if (!permitted) {
+    cachePermissionRefusal(userId, lookup.repositoryId, now);
     if (subRoute === "status") {
       return jsonError(403, "forbidden", "Forbidden.");
     }
