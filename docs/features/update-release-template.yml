@@ -19,51 +19,58 @@ world-schema:
   tracking-issue: object
 background:
   description: >-
-    `repository`: A GitHub repository that adopted `release-chain` with `.toha.json` committed at its root. `applied-record`: The repository's `.toha.json` entry recording its installed `release-chain` version, answers, and file ownership. `template-release`: A published `release-chain@<semver>` release in `wyrd-company/intentional-release`. `interview-session`: A Durable Object session on `release.intentional.foo` holding a pending JSON Schema 2020-12 question batch and accumulated delta answers. `pull-request`: The rolling pull request on branch `intentional-release/template-update`. `tracking-issue`: The single repository issue used when human action is required for new interview questions or merge conflicts.
+    `repository`: A GitHub repository that adopted `release-chain` with `.toha.json` committed at its root. `applied-record`: The repository's `.toha.json` entry recording its installed `release-chain` version, answers, and file ownership. `template-release`: A published `release-chain@<semver>` release in `wyrd-company/intentional-release`, resolved to its 40-hex commit SHA. `interview-session`: A Durable Object session on `release.intentional.foo` holding a pending JSON Schema 2020-12 question batch and accumulated delta answers. `pull-request`: The rolling pull request on branch `intentional-release/template-update` carrying the updater metadata marker. `tracking-issue`: The single repository issue (created via `GITHUB_TOKEN` `issues: write`, or `$GITHUB_STEP_SUMMARY` when Issues are disabled) used when human action is required for new interview questions or merge conflicts.
   steps:
     - given: The repository has adopted `release-chain` and committed `.toha.json`.
-    - and: The repository has enabled `update-template.yml` with a credential permitted to push `.github/workflows/` changes and open pull requests.
+    - and: The repository has enabled `update-template.yml` with a workflow-write credential permitted to push `.github/workflows/` changes and open pull requests.
 rules:
   - rule: Path A opens automated update pull requests when no new questions are required
     description: >-
-      When a newer stable `release-chain` version satisfies every interview question from `.toha.json` and merges cleanly, `update-template.yml` opens or updates a single rolling pull request without any human interview or external service dependency.
+      When a newer stable `release-chain` version satisfies every interview question from `.toha.json` and merges cleanly, `update-template.yml` resolves the release tag to its commit SHA, stages all added, modified, and deleted paths plus `.toha.json`, and opens or updates a single rolling pull request without any human interview or dependency on `release.intentional.foo`.
     scenarios:
       automated-pr-without-service:
         steps:
-          - given: A public repository is on `release-chain` `0.10.0` with no Intentional Release GitHub App installed.
+          - given: A public repository is on `release-chain` `0.10.0` with no Intentional Release service GitHub App installed.
           - when: >-
-              `release-chain@0.11.0` ships with bug fixes and zero new required interview questions, and `update-template.yml` runs after the cooldown window.
+              `release-chain@0.11.0` ships with bug fixes, new workflow files, and zero new required interview questions, and `update-template.yml` runs after the cooldown window.
           - then: >-
-              `toha` probes the update non-interactively and reports `planned` with zero conflicts.
+              `update-template.yml` resolves `release-chain@0.11.0` to its 40-hex commit SHA and `toha` probes the update non-interactively, reporting `planned` with zero conflicts.
           - and: >-
-              `update-template.yml` applies the update on `intentional-release/template-update` and opens a pull request titled `chore(release-chain): update template to 0.11.0` listing the changed files and migration messages.
+              `update-template.yml` applies the update on `intentional-release/template-update`, stages all additions, modifications, and deletions from `merge.changes` plus `.toha.json`, and opens a pull request titled `chore(release-chain): update template to 0.11.0` carrying the updater metadata marker, changed files, and migration messages.
+      reconcile-existing-rolling-pr:
+        steps:
+          - given: An open updater-owned pull request on `intentional-release/template-update` already targets `release-chain@0.11.0` against the current default branch `.toha.json`.
+          - when: >-
+              The next weekly `update-template.yml` run fires before the pull request is merged.
+          - then: >-
+              `update-template.yml` detects the matching updater-owned pull request and exits cleanly without re-opening an interview session or overwriting the branch.
       refuse-to-commit-merge-conflicts:
         steps:
           - given: A maintainer hand-edited a template-owned workflow line that `release-chain@0.11.0` also modifies.
           - when: >-
               `update-template.yml` runs against `release-chain@0.11.0`.
           - then: >-
-              `toha` exits non-zero with `merge.conflicted` listing the conflicted workflow file.
+              `toha` exits non-zero (`6`) with `merge.conflicted` listing the conflicted workflow file.
           - and: >-
-              `update-template.yml` discards the working tree without committing conflict markers and opens or updates a tracking issue naming the conflicted files and the local `toha apply --update` command.
+              `update-template.yml` discards the working tree without committing conflict markers and opens or updates a tracking issue via `GITHUB_TOKEN` `issues: write` (or writes `$GITHUB_STEP_SUMMARY` if Issues are disabled) naming the conflicted files and the commit-resolved local `toha apply --update` command.
   - rule: Path B collects answers to new questions in the Interview UI on `release.intentional.foo`
     description: >-
-      When a newer `release-chain` version introduces new or changed interview questions and the repository has opted into the Interview UI, `release.intentional.foo` authenticates an authorized maintainer via GitHub OAuth, renders only the pending questions, and dispatches `update-template.yml` to advance conditional batches or open the pull request.
+      When a newer `release-chain` version introduces new or changed interview questions and the repository has opted into the Interview UI, `release.intentional.foo` routes the opaque session ID via its expiring reverse lookup, authenticates an authorized maintainer via GitHub OAuth, renders only the pending unanswered questions, enforces single-submission per round, and dispatches `update-template.yml` with `{ session_id }` to advance conditional batches or open the pull request.
     scenarios:
       answer-single-batch-and-open-pr:
         steps:
           - given: A repository opted into the Interview UI is on `release-chain` `0.10.0` and `release-chain@0.11.0` adds one new required confirm question.
           - when: >-
-              `update-template.yml` probes `0.11.0`, receives `questions` (exit 4), creates a session on `release.intentional.foo`, and opens a tracking issue linking to `/updates/<session_id>`.
+              `update-template.yml` probes `0.11.0` at its resolved commit SHA, receives `questions` (exit 4) containing only the new question, creates a session on `release.intentional.foo`, and opens a tracking issue linking to `/updates/<session_id>`.
           - and: A maintainer with write access opens the link, signs in with GitHub, answers the new question, and submits the form.
           - then: >-
-              `release.intentional.foo` validates the answer against the batch schema, dispatches `update-template.yml` with `session_id`, and `update-template.yml` fetches the delta answers over OIDC, applies the update, opens the pull request crediting the maintainer, and reports `pr_opened` so the browser shows the pull request link.
+              `release.intentional.foo` validates the answer against the batch schema, atomically transitions the round, dispatches `update-template.yml` with `{ session_id }`, and `update-template.yml` fetches the delta answers over OIDC, applies the update, stages all `merge.changes` plus `.toha.json`, opens the pull request crediting the maintainer, and reports `pr_opened` so the browser shows the pull request link.
       answer-multi-round-conditional-questions:
         steps:
           - given: Answering a new select question in round 1 unlocks a conditional follow-up text question in round 2.
           - when: The maintainer submits round 1 in the Interview UI and `update-template.yml` re-probes `toha` with the accumulated delta answers.
           - then: >-
-              `update-template.yml` posts round 2's JSON Schema batch to `release.intentional.foo`, the browser displays round 2, and submitting round 2 triggers the final apply and opens the pull request.
+              `update-template.yml` posts round 2's JSON Schema batch with `{ round, dispatch_nonce }` to `release.intentional.foo`, the browser displays round 2 (via poller or meta-refresh/manual refresh), and submitting round 2 triggers the final apply and opens the pull request.
       reject-unauthorized-browser-visitor:
         steps:
           - given: An active interview session exists for a private repository on `release.intentional.foo`.
@@ -77,4 +84,4 @@ rules:
           - when: >-
               `release-chain@0.11.0` introduces a new required question and `update-template.yml` runs.
           - then: >-
-              `update-template.yml` makes no call to `release.intentional.foo` and opens or updates a tracking issue listing the new question prompts and the exact local `toha apply --update` command.
+              `update-template.yml` makes no call to `release.intentional.foo` and opens or updates a tracking issue (or `$GITHUB_STEP_SUMMARY` when Issues are disabled) listing the new question prompts and the exact commit-resolved local `toha apply --update` command.
