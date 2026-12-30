@@ -38,7 +38,7 @@ jobs:
   # digests, and only those verified bytes cross into the publisher.
   download:
     name: Download the staged files
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write
     outputs:{% raw %}
@@ -92,7 +92,7 @@ jobs:
 {%- else %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
       # NuGet/login exchanges a single-use OIDC token (audience:
@@ -172,7 +172,7 @@ jobs:
   served:
     name: Wait for NuGet.org to serve the packages
     needs: {{ 'publish' if github_env_approval else '[download, publish]' }}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:

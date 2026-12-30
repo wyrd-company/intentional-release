@@ -24,7 +24,7 @@ permissions: {}
 
 jobs:
   download:
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write # draft release access
     steps:
@@ -54,7 +54,7 @@ jobs:
 
   deploy:
     needs: download
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     environment: {% raw %}${{ inputs.environment }}{% endraw %}
     permissions:
       contents: read
@@ -110,7 +110,7 @@ jobs:
 
   verify:
     needs: deploy
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:

@@ -20,7 +20,7 @@ permissions:
 jobs:
   release-contents:
     name: Release contents
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     steps:
       - name: Pass a pull request that is not the release pull request
         if: github.head_ref != 'intentional-release/next' || github.event.pull_request.head.repo.full_name != github.repository

@@ -20,7 +20,7 @@ permissions: {}
 
 jobs:
   abandon:
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write # deletes the in-flight mark and the release's claim
       actions: write # starts version.yml for the next release

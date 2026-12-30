@@ -55,7 +55,7 @@ jobs:
   # cross into the publisher.
   download:
     name: Download the staged files
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write
     outputs:{% raw %}
@@ -106,7 +106,7 @@ jobs:
 {%- else %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:

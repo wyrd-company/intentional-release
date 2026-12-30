@@ -259,6 +259,50 @@ describe("runner selection", () => {
     );
   });
 
+  test("writes every label it takes as the same string", () => {
+    // To YAML these are a number, a null, a boolean, a number and a date.
+    for (const label of ["0012", "null", "true", "1e3", "2026-12-30"]) {
+      const rendered = renderedWorkflows({
+        ...everyTargetAnswers,
+        ...variants["the approval service and a Worker"],
+        npm_from_release: false,
+        requires_pull_requests: true,
+        release_contents_check: true,
+        otel_tracing: true,
+        linux_runner: label,
+        control_plane_runner: label,
+      });
+      const placed = jobsWithSteps(rendered).flatMap(([file, id, job]) => [
+        [`${file} ${id}`, job["runs-on"]],
+        ...[job.strategy?.matrix.runner ?? []]
+          .flat()
+          .map((runner) => [`${file} ${id} matrix`, runner]),
+      ]);
+      for (const [where, value] of placed)
+        assert.ok(
+          value === label ||
+            /^(ubuntu|windows|macos)-|^\$\{\{ matrix\.runner \}\}$/.test(value),
+          `${where} runs on ${typeof value} ${value}`,
+        );
+      const at = Object.fromEntries(placed);
+      for (const where of [
+        "build.yml prepare",
+        "build.yml describe",
+        "otel-trace.yml export",
+        "rehearse.yml collect",
+        "smoke.yml npm matrix",
+      ])
+        assert.equal(at[where], label, where);
+      // The setup gives the label as actionlint's configuration must hold it.
+      const setup = setupList(rendered.result).find((line) =>
+        line.includes("actionlint"),
+      );
+      // actionlint is not run on these: it reads a quoted "0012" in a matrix as
+      // a number, which YAML and GitHub do not.
+      assert.ok(setup.includes(`list "${label}" under`), setup);
+    }
+  });
+
   test("refuses labels a workflow cannot hold", () => {
     for (const question of ["linux_runner", "control_plane_runner"]) {
       for (const label of [
@@ -282,13 +326,21 @@ describe("runner selection", () => {
     assert.deepEqual(setup({}), []);
     assert.deepEqual(setup({ linux_runner: "ubuntu-24.04-arm" }), []);
     const [compute] = setup({ linux_runner: blacksmith });
-    assert.match(compute, new RegExp(`runner ${blacksmith},`));
+    assert.match(
+      compute,
+      new RegExp(`runner ${blacksmith}\\. .*list "${blacksmith}" under`),
+    );
     assert.doesNotMatch(compute, /OIDC/);
     const [both] = setup({
       linux_runner: blacksmith,
       control_plane_runner: control,
     });
-    assert.match(both, new RegExp(`runners ${blacksmith}, ${control},`));
+    assert.match(
+      both,
+      new RegExp(
+        `runners ${blacksmith}, ${control}\\. .*"${blacksmith}" and "${control}" under`,
+      ),
+    );
     assert.match(both, /npm does not/);
 
     const rendered = variant("every target");

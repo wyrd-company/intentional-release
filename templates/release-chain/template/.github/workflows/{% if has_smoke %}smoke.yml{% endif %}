@@ -69,7 +69,7 @@ permissions: {}
 jobs:
   download:
     name: Download the staged files
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
 {%- if (targets | reject('eq', 'github-action-major-tag') | list) or (is_github_pages_deploy and github_pages_smoke) %}
       contents: write # GitHub lists draft releases only to callers with push access.
@@ -339,7 +339,7 @@ jobs:
     name: Smoke test the staged GitHub Pages archive
     needs: download
     if: needs.download.outputs.target == 'github-pages'
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -379,7 +379,7 @@ jobs:
     if: needs.download.outputs.kind == 'linux-packages'
     permissions:
       contents: read
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     steps:{{ smoke_files("linux-packages") }}
       - name: Dry-run the submit action
         uses: {{ linux_packages_submit_recipe | tojson }}
@@ -475,7 +475,7 @@ jobs:
     name: Test the staged crates
     needs: download
     if: needs.download.outputs.target == 'crates-io'
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -510,7 +510,7 @@ jobs:
           - {{ runner | tojson }}
 {%- endfor %}
 {%- else %}
-        runner: [{{ linux_runner }}]
+        runner: [{{ linux_runner_yaml }}]
 {%- endif %}{% raw %}
     runs-on: ${{ matrix.runner }}{% endraw %}
     steps:
@@ -562,7 +562,7 @@ jobs:
     if: "!cancelled() && needs.download.outputs.kind == 'npm'"
     permissions:
       contents: read
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     steps:
 {{ smoke_files("${{ needs.download.outputs.target }}") }}
       - name: Gather the tested platform packages
@@ -586,7 +586,7 @@ jobs:
     name: Test staged PyPI source distributions
     needs: download
     if: needs.download.outputs.target == 'pypi' && needs.download.outputs.has-sdists == 'true'
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -692,7 +692,7 @@ jobs:
     if: "!cancelled() && needs.download.outputs.target == 'pypi' && needs.download.outputs.has-wheels == 'true' && needs.pypi-wheel.result == 'success'"
     permissions:
       contents: read
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
 {%- if pypi_smoke_recipe %}
     outputs:{% raw %}
       has-extra-variants: ${{ steps.coverage.outputs.has-extra-variants }}
@@ -776,7 +776,7 @@ jobs:
     name: Test staged NuGet packages
     needs: download
     if: needs.download.outputs.target == 'nuget'
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -1015,7 +1015,7 @@ jobs:
     name: Test the candidate container image
     needs: download
     if: needs.download.outputs.target == 'ghcr'
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
       packages: read
@@ -1054,7 +1054,7 @@ jobs:
     name: Test the candidate Dev Container Feature
     needs: download
     if: needs.download.outputs.target == 'devcontainer-feature'
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     permissions:
       contents: read
       packages: read

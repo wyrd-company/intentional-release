@@ -1627,13 +1627,19 @@ interview:
     required: true
     validate:
       regex: *runner-label
+  # As a workflow's YAML holds each label. Without quotes, 0012 is a number and
+  # null is nothing. GitHub's own label stays as it was before this question.
+  - id: linux_runner_yaml
+    computed: linux_runner if linux_runner == 'ubuntu-latest' else (linux_runner | tojson)
+  - id: control_plane_runner_yaml
+    computed: control_plane_runner if control_plane_runner == 'ubuntu-latest' else (control_plane_runner | tojson)
   # The Homebrew test needs an x86-64 runner that has Homebrew, which
   # ubuntu-slim does not.
   - id: linux_runner_label
     computed: linux_runner | lower
   - id: homebrew_linux_smoke_runner
     computed: >-
-      linux_runner if linux_runner_label != 'ubuntu-slim' and (linux_runner_label in linux_x64_smoke_runners or (linux_runner_label is startingwith('blacksmith-') and 'vcpu-ubuntu-' in linux_runner_label and '-arm' not in linux_runner_label)) else 'ubuntu-latest'
+      linux_runner_yaml if linux_runner_label != 'ubuntu-slim' and (linux_runner_label in linux_x64_smoke_runners or (linux_runner_label is startingwith('blacksmith-') and 'vcpu-ubuntu-' in linux_runner_label and '-arm' not in linux_runner_label)) else 'ubuntu-latest'
   - id: custom_runners
     computed: >-
       [linux_runner, control_plane_runner] | unique | reject('in', github_hosted_linux_runners) | list
@@ -1820,7 +1826,7 @@ messages:
     - You can delete intentional-release/candidate once no release pull request is open and the latest release on the default branch is tagged.
     {%- endif %}
     {%- if custom_runners %}
-    - Give this repository access to the runner{{ 's' if custom_runners | length > 1 else '' }} {{ custom_runners | join(', ') }}, and if you lint workflows with actionlint, list {{ 'them' if custom_runners | length > 1 else 'it' }} under self-hosted-runner.labels in .github/actionlint.yml so it does not report an unknown label.{% if control_plane_runner in custom_runners %} {{ control_plane_runner }} receives this chain's write tokens, OIDC tokens and secrets. Check that each registry you publish to accepts OIDC tokens from self-hosted runners; npm does not, so its publish job stays on ubuntu-latest.{% endif %}
+    - Give this repository access to the runner{{ 's' if custom_runners | length > 1 else '' }} {{ custom_runners | join(', ') }}. If you lint workflows with actionlint, list {{ custom_runners | map('tojson') | join(' and ') }} under self-hosted-runner.labels in .github/actionlint.yml, so it does not report an unknown label.{% if control_plane_runner in custom_runners %} {{ control_plane_runner }} receives this chain's write tokens, OIDC tokens and secrets. Check that each registry you publish to accepts OIDC tokens from self-hosted runners; npm does not, so its publish job stays on ubuntu-latest.{% endif %}
     {%- endif %}
     - Set the repository's artifact and log retention to at least 30 days so you can re-run failed release jobs.
     {%- if 'crates-io' in targets %}

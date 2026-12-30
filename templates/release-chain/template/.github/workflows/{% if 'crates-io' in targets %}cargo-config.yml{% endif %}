@@ -14,7 +14,7 @@ permissions:
 jobs:
   cargo-config:
     name: Cargo config
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:

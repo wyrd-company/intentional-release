@@ -29,7 +29,7 @@ jobs:
 {%- if github_action_direct_env %}
     environment: {{ effective_approval_environment | tojson }}
 {%- endif %}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write
     steps:

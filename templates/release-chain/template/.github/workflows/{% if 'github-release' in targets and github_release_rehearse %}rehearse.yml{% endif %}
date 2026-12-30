@@ -64,7 +64,7 @@ jobs:
     # code would run on the build runners, which may be the same hosts that
     # build releases. The jobs that need this one are skipped with it.{% raw %}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository{% endraw %}
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     outputs:{% raw %}
       version: ${{ steps.version.outputs.version }}{% endraw %}
 {%- if 'linux-packages' in targets %}{% raw %}
@@ -182,7 +182,7 @@ jobs:
   collect:
     name: Collect the files and write SHA256SUMS
     needs: build
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -290,7 +290,7 @@ jobs:
   formula:
     name: Write the Homebrew formula
     needs: [version, collect]
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -363,7 +363,7 @@ jobs:
     name: Write and validate the Scoop manifest
     needs: [version, collect]
     if: needs.version.outputs.is-prerelease != 'true'
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:
@@ -437,7 +437,7 @@ jobs:
     name: Write and validate the WinGet manifests
     needs: [version, collect]
     if: needs.version.outputs.is-prerelease != 'true'
-    runs-on: {{ linux_runner }}
+    runs-on: {{ linux_runner_yaml }}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
         with:

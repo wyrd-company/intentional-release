@@ -22,7 +22,7 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.name != 'Release telemetry' &&
       vars.OTEL_EXPORTER_OTLP_ENDPOINT != ''{% endraw %}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     timeout-minutes: 5
     continue-on-error: true
     permissions:

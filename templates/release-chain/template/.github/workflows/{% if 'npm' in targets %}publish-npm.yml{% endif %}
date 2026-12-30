@@ -42,7 +42,7 @@ jobs:
   # bytes cross into the publisher.
   download:
     name: Download the staged files
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write
     outputs:{% raw %}
@@ -140,7 +140,7 @@ jobs:
   served:
     name: Wait for npm to serve the packages
     needs: {{ 'publish' if github_env_approval else '[download, publish]' }}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:

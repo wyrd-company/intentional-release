@@ -35,7 +35,7 @@ permissions: {}
 jobs:
   claim:
     name: Claim the release
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write # creates and deletes the release's claim, a custom ref
 {%- if approval and approval_path == 'github-environment' %}
@@ -162,7 +162,7 @@ jobs:
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       fromJSON(inputs.plan).deploy.kind == 'cloudflare-worker'{% if previous.job %} && needs.{{ previous.job }}.result == 'success'{% endif %}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -202,7 +202,7 @@ jobs:
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       fromJSON(inputs.plan).deploy.kind == 'github-pages'{% endraw %}{% if github_pages_smoke %} && needs.smoke-github-pages.result == 'success'{% endif %}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: read
     steps:
@@ -243,7 +243,7 @@ jobs:
 {%- elif is_github_pages_deploy and github_pages_smoke %} &&
       (!fromJSON(inputs.plan).deploy || needs.smoke-github-pages.result == 'success')
 {%- endif %}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       id-token: write # authenticates this workflow run to the Intentional Release approval service
     steps:
@@ -581,7 +581,7 @@ jobs:
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       ({% endraw %}{% for t in pre_download_targets %}{% if not loop.first %} || {% endif %}fromJSON(inputs.plan).targets[{{ t | tojson | replace('"', "'") }}]{% endfor %})
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
 {%- if 'npm' in targets or 'pypi' in targets or 'nuget' in targets or homebrew_direct_env %}
       contents: write
@@ -785,7 +785,7 @@ jobs:
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{% if has_deploy %} && !fromJSON(inputs.plan).deploy{% elif not gate_info.approve_always %} && ({{ gate_info.approve_clauses | join(" || ") }}){% endif %}
     environment: {{ effective_approval_environment | tojson }}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions: {}
     steps:
       - name: Record approval
@@ -932,7 +932,7 @@ jobs:
 {%- if 'github-release' in targets %} &&
       !fromJSON(inputs.plan).targets['github-release']
 {%- endif %}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write # publishes the GitHub Release and removes staged files by default
     steps:
@@ -969,7 +969,7 @@ jobs:
     needs: [{{ (["claim", "build"] + jobs.smoke + pre_publish + gate + jobs.publish + jobs.hook + ["publish-notes"] + (["announce"] if announce else [])) | join(", ") }}]
     if: >-{% raw %}
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'{% endraw %}{{ ready }}
-    runs-on: {{ control_plane_runner }}
+    runs-on: {{ control_plane_runner_yaml }}
     permissions:
       contents: write # deletes the in-flight mark and the release's claim
       actions: write # starts version.yml for the next release
