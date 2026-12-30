@@ -1489,7 +1489,7 @@ interview:
     type: confirm
     prompt: Send a trace of each release to an OpenTelemetry collector?
     description: >-
-      otel-trace.yml then runs after each release, promotion or abandonment completes and sends its jobs and steps to your collector as one trace, joined with the approval service's when you use it. Your build, smoke and hook code can add spans of its own. It runs apart from the release, so a collector that is slow or down never holds or fails one, and no release job receives the collector's credential.
+      otel-trace.yml then runs after each release, promotion or abandonment completes and sends its jobs and steps to your collector as one trace. Your build, smoke and hook code can add spans of its own. It runs apart from the release, so a collector that is slow or down never holds or fails one, and no release job receives the collector's credential.
     default: false
 
   - id: hooks
