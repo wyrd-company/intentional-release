@@ -1,6 +1,10 @@
 import { DependencyFailure } from "../failures.ts";
 import type { Registration } from "../registrations.ts";
-import type { AbandonDispatchInputs, PromoteDispatchInputs } from "../types.ts";
+import type {
+  AbandonDispatchInputs,
+  PromoteDispatchInputs,
+  TemplateUpdateDispatchInputs,
+} from "../types.ts";
 import type { CheckRunPayload } from "./release-check.ts";
 import { positiveInteger } from "./responses.ts";
 import { readSecret, type Secret } from "./secrets.ts";
@@ -27,8 +31,14 @@ export interface PreparedDispatch {
 
 export type DispatchOutcome =
   | { outcome: "dispatched"; runId: number; runUrl: string }
-  | { outcome: "failed"; error: string }
+  | { outcome: "failed"; error: string; status?: number }
   | { outcome: "unconfirmed"; error: string };
+
+export interface WorkflowRunStatus {
+  status: string;
+  conclusion: string | null;
+  htmlUrl: string | null;
+}
 
 export type CheckRunOutcome =
   | { outcome: "created"; checkRunId: number; fullName: string }
@@ -342,9 +352,12 @@ export function createGitHubApp(
     }: {
       token: string;
       fullName: string;
-      workflow: "promote.yml" | "abandon.yml";
+      workflow: "promote.yml" | "abandon.yml" | "update-template.yml";
       ref: string;
-      inputs: PromoteDispatchInputs | AbandonDispatchInputs;
+      inputs:
+        | PromoteDispatchInputs
+        | AbandonDispatchInputs
+        | TemplateUpdateDispatchInputs;
       signal: AbortSignal;
     }): Promise<DispatchOutcome> {
       let response: Response;
@@ -401,12 +414,57 @@ export function createGitHubApp(
         return {
           outcome: "failed",
           error: await refusalMessage(response),
+          status: response.status,
         };
       }
 
       return {
         outcome: "unconfirmed",
         error: `GitHub returned HTTP ${response.status}`,
+      };
+    },
+
+    async getWorkflowRun(
+      registration: Registration,
+      runId: number,
+      signal: AbortSignal,
+    ): Promise<WorkflowRunStatus | undefined> {
+      const options = { signal, checkRateLimits: true } as const;
+      const token = await getInstallationToken(
+        registration,
+        { metadata: "read", actions: "write" },
+        options,
+      );
+      const repository = await getRepositoryMetadata(
+        registration,
+        token,
+        options,
+      );
+      if (!repository) return undefined;
+      const response = await call(
+        `${repositoryPath(repository.fullName)}/actions/runs/${runId}`,
+        token,
+        options,
+      );
+      if (response.status === 404) return undefined;
+      if (!response.ok) {
+        throw new DependencyFailure(
+          `GitHub workflow run lookup returned HTTP ${response.status}`,
+        );
+      }
+      const data = await response.json<{
+        status?: unknown;
+        conclusion?: unknown;
+        html_url?: unknown;
+      }>();
+      if (typeof data?.status !== "string") {
+        throw new DependencyFailure("GitHub workflow run status is missing");
+      }
+      return {
+        status: data.status,
+        conclusion:
+          typeof data.conclusion === "string" ? data.conclusion : null,
+        htmlUrl: typeof data.html_url === "string" ? data.html_url : null,
       };
     },
 

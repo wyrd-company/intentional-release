@@ -1626,6 +1626,7 @@ const pinsIn = (data) =>
     [["intentional", "action_sha"], "commit"],
     [["intentional", "version"], "version"],
     [["yq", "version"], "version"],
+    [["toha", "version"], "version"],
     [["cargo_version"], "version"],
     [["node_version"], "version"],
     [["npm_version"], "version"],
@@ -1636,6 +1637,10 @@ const pinsIn = (data) =>
     [["scoop", "commit"], "commit"],
     ...Object.keys(data.yq.sha256).map((platform) => [
       ["yq", "sha256", platform],
+      "digest",
+    ]),
+    ...Object.keys(data.toha.sha256).map((platform) => [
+      ["toha", "sha256", platform],
       "digest",
     ]),
     ...Object.keys(data.actions).map((action) => [
@@ -1658,6 +1663,7 @@ const notPins = new Set([
   "intentional.repository",
   "linux_arm64_smoke_runners[]",
   "linux_x64_smoke_runners[]",
+  "toha.repository",
 ]);
 
 // The values template.yml declares that are neither pins nor named as not
@@ -1885,7 +1891,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "da5194c309ff6e5df721c821ea8882fa8358582c176521389246a625c7f6d971",
+    "6b859dfe170170c67b0fd1be7b4be4d7a79ba4ec3c8b300225441ed4a4347919",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -2132,6 +2138,10 @@ const reviewedTemplate = {
     "4cb512c5c0fb6985eba9db84eb646e73b85e4263ab24f7c76aa5ec8728b66698",
   "template/.github/workflows/{% if otel_tracing %}otel-trace.yml{% endif %}":
     "16613b2266c9fdc9709ed749a0209c815d0df552485149cceabd4afcc3d8a983",
+  "template/.github/actions/intentional-release/{% if template_updates %}template-update{% endif %}/update.mjs":
+    "fd36137b1265c4b6757891e231f7337bcc9103ffa36a9c7430ac4725281bb44f",
+  "template/.github/workflows/{% if template_updates %}update-template.yml{% endif %}":
+    "1302b4cbe74b5240d8a1e0c8d3b65c1d2aad6c76e179523e9eeb599ec03a4fef",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -2425,6 +2435,9 @@ describe("the OIDC tokens the rendered workflows can mint", () => {
         `.data.yq.sha256["linux-x86_64"] = "${"4".repeat(64)}"`,
         `.data.yq.sha256["linux-arm64"] = "${"5".repeat(64)}"`,
         `.data.yq.sha256["windows-x86_64"] = "${"8".repeat(64)}"`,
+        '.data.toha.version = "0.7.0"',
+        `.data.toha.sha256["linux-x86_64"] = "${"9".repeat(64)}"`,
+        `.data.toha.sha256["linux-arm64"] = "${"a".repeat(64)}"`,
         '.data.npm_version = "12.0.1"',
         '.data.pnpm_version = "12.30.2"',
         '.data.node_version = "26"',
