@@ -57,6 +57,15 @@ rules:
     description: >-
       When a newer `release-chain` version introduces new or changed interview questions and the repository has opted into the Interview UI (with the Intentional Release service GitHub App installed), `release.intentional.foo` routes the opaque session ID via its expiring reverse lookup, authenticates an authorized maintainer via GitHub OAuth, renders only the pending unanswered questions, accepts only keys declared in the current batch, enforces single-submission per round, and dispatches `update-template.yml` with `{ session_id, dispatch_nonce }` to advance conditional batches or open the pull request.
     scenarios:
+      service-fanout-for-interview-ui-adopters:
+        steps:
+          - given: A repository opted into `template_update_ui: true` has installed the Intentional Release service GitHub App and self-registered its subscription via `update-template.yml` (with no `on: schedule`).
+          - when: >-
+              `wyrd-company/intentional-release` publishes `release-chain@0.11.0`, delivering the source-repository `release` (`published`) webhook to `release.intentional.foo`, and the 24-hour cooldown alarm fires.
+          - then: >-
+              `release.intentional.foo` fans out `workflow_dispatch` (`{ target_version: "0.11.0" }`) in bounded batches to every subscribed, allowlisted repository without dispatching to approval-only repositories.
+          - and: >-
+              `update-template.yml` peels `release-chain@0.11.0` to its commit SHA and opens either the automated update PR (Path A) or an Interview UI session (Path B).
       answer-single-batch-and-open-pr:
         steps:
           - given: A repository opted into the Interview UI is on `release-chain` `0.10.0` and `release-chain@0.11.0` adds one new required confirm question.
