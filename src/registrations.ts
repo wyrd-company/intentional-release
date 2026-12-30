@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { isAccountAllowed } from "./allowlist.ts";
+import { readSecret } from "./github/secrets.ts";
+import { exportSpan, SPAN_INTERNAL, startSpan } from "./telemetry.ts";
 import type { ApprovalServiceEnv } from "./types.ts";
 
 export type Registration = {
@@ -174,11 +176,11 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
     return row?.subscribed === 1;
   }
 
-  upsertSessionLookup(
+  async upsertSessionLookup(
     sessionId: string,
     repositoryId: number,
     lookupExpiresAt: number,
-  ): void {
+  ): Promise<void> {
     this.sql.exec(
       `INSERT INTO template_update_sessions (session_id, repository_id, lookup_expires_at)
        VALUES (?, ?, ?)
@@ -189,6 +191,7 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
       repositoryId,
       lookupExpiresAt,
     );
+    await this.scheduleNextAlarm(lookupExpiresAt);
   }
 
   lookupSession(
@@ -366,7 +369,19 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
             `INSERT INTO registrations (repository_id, installation_id, repository_owner_id, template_updates_subscribed, template_updates_subscribed_at)
              VALUES (?, ?, ?, 0, NULL)
              ON CONFLICT (repository_id) DO UPDATE
-               SET installation_id = excluded.installation_id,
+               SET template_updates_subscribed = CASE
+                     WHEN registrations.installation_id != excluded.installation_id
+                       OR registrations.repository_owner_id != excluded.repository_owner_id
+                     THEN 0
+                     ELSE registrations.template_updates_subscribed
+                   END,
+                   template_updates_subscribed_at = CASE
+                     WHEN registrations.installation_id != excluded.installation_id
+                       OR registrations.repository_owner_id != excluded.repository_owner_id
+                     THEN NULL
+                     ELSE registrations.template_updates_subscribed_at
+                   END,
+                   installation_id = excluded.installation_id,
                    repository_owner_id = excluded.repository_owner_id`,
             repositoryId,
             change.installationId,
@@ -381,6 +396,47 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
         }
       }
     });
+  }
+
+  private async sendOptionalWebhookAlert(
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.env.APPROVAL_NOTIFICATION_WEBHOOK_URL) return;
+    try {
+      const url = await readSecret(this.env.APPROVAL_NOTIFICATION_WEBHOOK_URL);
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:") return;
+      await fetch(parsed.toString(), {
+        method: "POST",
+        signal: AbortSignal.timeout(5000),
+        redirect: "manual",
+        headers: {
+          "content-type": "application/json",
+          "user-agent": "intentional-release",
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // Optional alert failures never block fan-out progress.
+    }
+  }
+
+  private emitFailureSpan(
+    name: string,
+    repositoryId: number,
+    version: string,
+    detail: string,
+  ): void {
+    const span = startSpan(this.env, name, SPAN_INTERNAL);
+    if (!span) return;
+    span.set({
+      "repository.id": repositoryId,
+      "template.target_version": version,
+      "dispatch.state": "failed",
+      "error.type": name,
+    });
+    span.fail(detail);
+    exportSpan(this.env, this.ctx, span);
   }
 
   private async scheduleNextAlarm(targetAt?: number): Promise<void> {
@@ -520,6 +576,20 @@ export class RepositoryRegistrations extends DurableObject<ApprovalServiceEnv> {
                 error: message.slice(0, 300),
               }),
             );
+            this.emitFailureSpan(
+              "template-update.fanout-enqueue-exhausted",
+              recipient.repositoryId,
+              fanout.version,
+              message.slice(0, 300),
+            );
+            await this.sendOptionalWebhookAlert({
+              event: "template-update.fanout-enqueue-exhausted",
+              repository_id: recipient.repositoryId,
+              version: fanout.version,
+              error: message.slice(0, 300),
+              content: `Template update fan-out enqueue exhausted 5 attempts for repository ${recipient.repositoryId} (${fanout.version}): ${message.slice(0, 300)}`,
+              text: `Template update fan-out enqueue exhausted 5 attempts for repository ${recipient.repositoryId} (${fanout.version}): ${message.slice(0, 300)}`,
+            });
             cursor = recipient.repositoryId;
             failedAttempts = 0;
             this.sql.exec(

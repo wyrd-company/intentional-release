@@ -29,13 +29,18 @@ const {
   collectChangedPaths,
   compareSemver,
   extractAbsentKeySeeds,
+  extractConflictedDetails,
+  fetchRollingPrState,
   parsePrMarker,
   peelReleaseTag,
+  prepareUpdater,
+  publishUpdater,
   readTohaRecord,
   reconcileRollingPr,
   runUpdater,
   selectLatestRelease,
   sha256Hex,
+  stageAndVerifyChanges,
   TEMPLATE_SOURCE,
   upsertTrackingIssue,
 } = await import(updaterModuleUrl);
@@ -128,6 +133,23 @@ describe("release-chain template_updates rendering", () => {
     assert.equal(wf.jobs.update.permissions["id-token"], undefined);
     assert.equal(wf.jobs.update.permissions.issues, "write");
     assert.equal(wf.jobs.update.permissions.contents, "read");
+    assert.equal(wf.jobs.update.permissions["pull-requests"], "read");
+
+    // Checkout pins default branch and write token is delayed until ready-to-publish
+    const checkoutStep = wf.jobs.update.steps.find((s) =>
+      String(s.uses ?? "").includes("actions/checkout"),
+    );
+    assert.equal(
+      checkoutStep.with.ref,
+      "${{ github.event.repository.default_branch }}",
+    );
+    const prepareStep = wf.jobs.update.steps.find((s) => s.id === "prepare");
+    assert.equal(prepareStep.env.WORKFLOW_WRITE_TOKEN, undefined);
+    const appTokenStep = wf.jobs.update.steps.find((s) => s.id === "app-token");
+    assert.match(
+      appTokenStep.if,
+      /steps\.prepare\.outputs\.ready-to-publish == 'true'/,
+    );
 
     const raw = readFileSync(
       join(run.target, ".github/workflows/update-template.yml"),
@@ -317,7 +339,11 @@ describe("template-update/update.mjs helper logic", () => {
           baseRecordSha256: defaultDigest,
         }),
       },
-      prBranchTohaRecord: { installedVersion: "0.11.0", answers: {} },
+      prBranchTohaRecord: {
+        installedVersion: "0.11.0",
+        commit,
+        answers: {},
+      },
       targetVersion: "0.11.0",
       defaultRecordSha256: defaultDigest,
       defaultAnswers: { ci_workflow: "CI" },
@@ -338,6 +364,7 @@ describe("template-update/update.mjs helper logic", () => {
       },
       prBranchTohaRecord: {
         installedVersion: "0.10.0",
+        commit,
         answers: {
           ci_workflow: "OldCI",
           new_question: "answered-in-pr",
@@ -349,6 +376,47 @@ describe("template-update/update.mjs helper logic", () => {
     });
     assert.equal(older.action, "proceed");
     assert.deepEqual(older.candidateSeeds, { new_question: "answered-in-pr" });
+
+    // Uncorroborated marked branch (null record or mismatched commit) is refused
+    const uncorroboratedNull = reconcileRollingPr({
+      branchExists: true,
+      openPr: {
+        number: 13,
+        body: buildPrMarker({
+          version: "0.10.0",
+          commit,
+          baseRecordSha256: otherDigest,
+        }),
+      },
+      prBranchTohaRecord: null,
+      targetVersion: "0.11.0",
+      defaultRecordSha256: defaultDigest,
+      defaultAnswers: {},
+    });
+    assert.equal(uncorroboratedNull.action, "refuse");
+    assert.equal(uncorroboratedNull.reason, "uncorroborated-branch");
+
+    const uncorroboratedCommit = reconcileRollingPr({
+      branchExists: true,
+      openPr: {
+        number: 14,
+        body: buildPrMarker({
+          version: "0.10.0",
+          commit,
+          baseRecordSha256: otherDigest,
+        }),
+      },
+      prBranchTohaRecord: {
+        installedVersion: "0.10.0",
+        commit: "d".repeat(40),
+        answers: {},
+      },
+      targetVersion: "0.11.0",
+      defaultRecordSha256: defaultDigest,
+      defaultAnswers: {},
+    });
+    assert.equal(uncorroboratedCommit.action, "refuse");
+    assert.equal(uncorroboratedCommit.reason, "uncorroborated-branch");
 
     // Non-updater branch refused
     const nonUpdater = reconcileRollingPr({
@@ -424,11 +492,57 @@ describe("template-update/update.mjs helper logic", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("fetchRollingPrState throws on 403 PR list error instead of mistaking it for missing PR", async () => {
+    await assert.rejects(
+      () =>
+        fetchRollingPrState({
+          repo: "acme/app",
+          ghClient: {
+            async request(path) {
+              if (path.includes("/git/ref/heads/")) {
+                return { status: 200, ok: true, json: { ref: "refs/heads/x" } };
+              }
+              return { status: 403, ok: false, json: { message: "Forbidden" } };
+            },
+          },
+        }),
+      /Failed to list open pull requests.*HTTP 403/,
+    );
+  });
+
+  test("extractConflictedDetails joins protocol string paths with merge.changes conflict kinds", () => {
+    const details = extractConflictedDetails({
+      conflicted: ["a.yml"],
+      changes: [
+        { path: "a.yml", action: "conflicted", conflict: "modify-delete" },
+        { path: "b.yml", action: "updated" },
+      ],
+    });
+    assert.deepEqual(details, [{ path: "a.yml", conflict: "modify-delete" }]);
+  });
+
+  test("stageAndVerifyChanges rejects pre-staged unreported files in git index", () => {
+    const dir = mkdtempSync(join(tmpdir(), "updater-index-"));
+    try {
+      spawnSync("git", ["init", "-q"], { cwd: dir });
+      writeFileSync(join(dir, ".toha.json"), "{}\n", "utf8");
+      writeFileSync(join(dir, "unreported"), "oops\n", "utf8");
+      spawnSync("git", ["add", "unreported"], { cwd: dir });
+      assert.throws(
+        () => stageAndVerifyChanges([".toha.json"], { cwd: dir }),
+        /Unexpected staged files outside merge\.changes \+ \.toha\.json: unreported/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("runUpdater orchestration with stubbed toha", () => {
   function makeFixtureRepo(tohaScript) {
     const dir = mkdtempSync(join(tmpdir(), "updater-e2e-"));
+    spawnSync("git", ["init", "-q"], { cwd: dir });
     const tohaBin = join(dir, "fake-toha");
     writeFileSync(tohaBin, `#!/usr/bin/env node\n${tohaScript}\n`, "utf8");
     chmodSync(tohaBin, 0o755);
@@ -445,6 +559,24 @@ describe("runUpdater orchestration with stubbed toha", () => {
       ],
     });
     writeFileSync(join(dir, ".toha.json"), tohaJson, "utf8");
+    // Use git commit-tree to create an initial commit without invoking commit hooks/signing
+    spawnSync("git", ["add", ".toha.json"], { cwd: dir });
+    const tree = spawnSync("git", ["write-tree"], {
+      cwd: dir,
+      encoding: "utf8",
+    }).stdout.trim();
+    const commitSha = spawnSync("git", ["commit-tree", tree, "-m", "init"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    }).stdout.trim();
+    spawnSync("git", ["update-ref", "HEAD", commitSha], { cwd: dir });
     return { dir, tohaBin, tohaJson, record: readTohaRecord(tohaJson) };
   }
 
@@ -519,13 +651,16 @@ describe("runUpdater orchestration with stubbed toha", () => {
     }
   });
 
-  test("Path A merge conflict (exit 6) opens conflict tracking issue without committing", async () => {
+  test("Path A merge conflict (exit 0 protocol shape with merge.conflicted strings + merge.changes) preserves conflict kind", async () => {
     const { dir, tohaBin } = makeFixtureRepo(`
       process.stdout.write(JSON.stringify({
-        status: "conflicted",
-        merge: { conflicted: [{ path: ".github/workflows/release.yml", conflict: "content" }] }
+        status: "planned",
+        merge: {
+          conflicted: [".github/workflows/release.yml"],
+          changes: [{ path: ".github/workflows/release.yml", action: "conflicted", conflict: "modify-delete" }]
+        }
       }));
-      process.exit(6);
+      process.exit(0);
     `);
     const createdIssues = [];
     const targetCommit = "e".repeat(40);
@@ -560,16 +695,67 @@ describe("runUpdater orchestration with stubbed toha", () => {
         fetchImpl: fetchMock,
         env: {
           GITHUB_REPOSITORY: "acme/app",
-          GITHUB_SHA: "2".repeat(40),
           GH_TOKEN: "ghs_test",
           TARGET_VERSION: "0.11.0",
           TEMPLATE_UPDATE_UI: "false",
         },
       });
       assert.equal(result.outcome, "conflicted");
+      assert.deepEqual(result.conflictedFiles, [
+        { path: ".github/workflows/release.yml", conflict: "modify-delete" },
+      ]);
       assert.equal(createdIssues.length, 1);
-      assert.match(createdIssues[0].body, /\.github\/workflows\/release\.yml/);
-      assert.match(createdIssues[0].body, /content/);
+      assert.match(
+        createdIssues[0].body,
+        /\.github\/workflows\/release\.yml.*modify-delete/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("fanout dispatch does not re-subscribe via POST /v1/template-updates/subscriptions", async () => {
+    const { dir, tohaBin } = makeFixtureRepo(`
+      process.stdout.write(JSON.stringify({ status: "already-current" }));
+      process.exit(0);
+    `);
+    let subscriptionPosts = 0;
+    const targetCommit = "e".repeat(40);
+    const fetchMock = async (url) => {
+      const u = String(url);
+      if (u.includes("/v1/template-updates/subscriptions")) {
+        subscriptionPosts += 1;
+        return Response.json({ subscribed: true });
+      }
+      if (u.endsWith("/repos/acme/app")) {
+        return Response.json({ default_branch: "main" });
+      }
+      if (u.includes("/git/ref/tags/release-chain%400.11.0")) {
+        return Response.json({ object: { type: "commit", sha: targetCommit } });
+      }
+      if (u.includes("/git/ref/heads/")) {
+        return new Response(null, { status: 404 });
+      }
+      if (u.includes("/pulls?state=open")) return Response.json([]);
+      if (u.includes("/issues?state=open")) return Response.json([]);
+      return new Response(null, { status: 404 });
+    };
+
+    try {
+      const result = await prepareUpdater({
+        cwd: dir,
+        tohaBin,
+        fetchImpl: fetchMock,
+        env: {
+          GITHUB_REPOSITORY: "acme/app",
+          GH_TOKEN: "ghs_test",
+          TARGET_VERSION: "0.11.0",
+          TEMPLATE_UPDATE_UI: "true",
+          DISPATCH_SOURCE: "fanout",
+        },
+      });
+      assert.equal(result.outcome, "already-current");
+      assert.equal(subscriptionPosts, 0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -93,7 +93,8 @@ export interface AbandonDispatchInputs {
 }
 
 export type TemplateUpdateDispatchInputs =
-  { target_version: string } | { session_id: string; dispatch_nonce: string };
+  | { target_version: string; source?: "fanout" }
+  | { session_id: string; dispatch_nonce: string };
 
 export type TemplateUpdateSessionState =
   | "waiting_for_answers"

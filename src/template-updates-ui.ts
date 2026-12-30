@@ -245,12 +245,18 @@ export const UI_JS = `(() => {
     window.setInterval(poll, 4000);
   }
 
-  // Progressive enhancement: add/remove rows for looped text inputs.
+  // Progressive enhancement: replace multiline no-JS textarea with add/remove rows for looped text inputs.
   for (const container of document.querySelectorAll("[data-loop-field]")) {
     const fieldName = container.getAttribute("data-loop-field");
-    const list = container.querySelector("[data-loop-list]");
-    const addBtn = container.querySelector("[data-loop-add]");
-    if (!list || !addBtn || !fieldName) continue;
+    const textarea = container.querySelector("textarea[data-loop-fallback]");
+    if (!textarea || !fieldName) continue;
+
+    const existing = textarea.value
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const list = document.createElement("div");
+    list.setAttribute("data-loop-list", "");
 
     const addRow = (val) => {
       const row = document.createElement("div");
@@ -259,6 +265,9 @@ export const UI_JS = `(() => {
       input.type = "text";
       input.name = fieldName + "[]";
       input.value = val || "";
+      if (textarea.getAttribute("aria-invalid") === "true") {
+        input.setAttribute("aria-invalid", "true");
+      }
       const rm = document.createElement("button");
       rm.type = "button";
       rm.className = "secondary";
@@ -268,13 +277,19 @@ export const UI_JS = `(() => {
       list.append(row);
     };
 
-    for (const existingBtn of list.querySelectorAll("[data-loop-remove]")) {
-      existingBtn.addEventListener("click", () => {
-        existingBtn.closest(".list-row")?.remove();
-      });
+    for (const item of existing.length > 0 ? existing : [""]) {
+      addRow(item);
     }
 
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "secondary";
+    addBtn.textContent = "Add item";
     addBtn.addEventListener("click", () => addRow(""));
+
+    textarea.disabled = true;
+    textarea.hidden = true;
+    textarea.after(list, addBtn);
   }
 })();
 `;
@@ -426,19 +441,12 @@ function renderControl(
       </fieldset>`;
     }
 
-    const rows = (items.length > 0 ? items : [""])
-      .map(
-        (item) => `<div class="list-row">
-          <input type="text" name="${escapeHtml(key)}[]" value="${escapeHtml(item)}"${invalidAttr}>
-          <button type="button" class="secondary" data-loop-remove>Remove</button>
-        </div>`,
-      )
-      .join("");
-    return `<fieldset data-loop-field="${escapeHtml(key)}"${descAttr}>
+    const multilineValue = items.join("\n");
+    return `<fieldset data-loop-field="${escapeHtml(key)}">
       <legend>${escapeHtml(title)}${reqMark}</legend>
       ${helpHtml}
-      <div data-loop-list>${rows}</div>
-      <button type="button" class="secondary" data-loop-add>Add item</button>
+      <label for="${escapeHtml(id)}" class="hint">Enter one item per line.</label>
+      <textarea id="${escapeHtml(id)}" name="${escapeHtml(key)}" rows="4" data-loop-fallback${reqAttr}${invalidAttr}${descAttr}>${escapeHtml(multilineValue)}</textarea>
       ${errHtml}
     </fieldset>`;
   }
@@ -618,38 +626,14 @@ export function renderSessionPage({
     );
   }
 
-  if (session.state === "dispatching" || session.state === "dispatched") {
-    const runLink = session.dispatchRunUrl
-      ? `<p><a class="btn secondary" href="${escapeHtml(session.dispatchRunUrl)}" target="_blank" rel="noopener">View workflow run on GitHub</a></p>`
-      : "";
-    const body = `
-      ${header}
-      <div class="banner" data-poll-url="/updates/${encodeURIComponent(session.sessionId)}/status" data-session-state="${escapeHtml(session.state)}" data-session-round="${session.round}">
-        <p><strong>Applying answers from @${escapeHtml(session.answeredByLogin || "maintainer")} (round ${session.round})...</strong></p>
-        <p>GitHub Actions is running <code>update-template.yml</code> to check for follow-up questions or open the update pull request. This page refreshes automatically.</p>
-      </div>
-      ${runLink}
-      <div class="actions">
-        <a class="btn secondary" href="/updates/${encodeURIComponent(session.sessionId)}">Refresh status</a>
-      </div>
-    `;
-    return htmlResponse(
-      layout({
-        title: `Applying round ${session.round}`,
-        body,
-        metaRefreshSeconds: 10,
-        signedInLogin,
-      }),
-      status,
-    );
-  }
-
-  if (
+  const isActiveDispatchFailure =
     session.state === "dispatch_failed" ||
     session.state === "failed" ||
-    session.dispatchState === "failed" ||
-    session.dispatchState === "unconfirmed"
-  ) {
+    ((session.state === "dispatching" || session.state === "dispatched") &&
+      (session.dispatchState === "failed" ||
+        session.dispatchState === "unconfirmed"));
+
+  if (isActiveDispatchFailure) {
     const isUnconfirmed = session.dispatchState === "unconfirmed";
     const notice = isUnconfirmed
       ? "Dispatch confirmation was not received from GitHub. Check your repository's Actions tab first to confirm whether a run already started before retrying."
@@ -685,18 +669,48 @@ export function renderSessionPage({
     );
   }
 
+  if (session.state === "dispatching" || session.state === "dispatched") {
+    const runLink = session.dispatchRunUrl
+      ? `<p><a class="btn secondary" href="${escapeHtml(session.dispatchRunUrl)}" target="_blank" rel="noopener">View workflow run on GitHub</a></p>`
+      : "";
+    const body = `
+      ${header}
+      <div class="banner" data-poll-url="/updates/${encodeURIComponent(session.sessionId)}/status" data-session-state="${escapeHtml(session.state)}" data-session-round="${session.round}">
+        <p><strong>Applying answers from @${escapeHtml(session.answeredByLogin || "maintainer")} (round ${session.round})...</strong></p>
+        <p>GitHub Actions is running <code>update-template.yml</code> to check for follow-up questions or open the update pull request. This page refreshes automatically.</p>
+      </div>
+      ${runLink}
+      <div class="actions">
+        <a class="btn secondary" href="/updates/${encodeURIComponent(session.sessionId)}">Refresh status</a>
+      </div>
+    `;
+    return htmlResponse(
+      layout({
+        title: `Applying round ${session.round}`,
+        body,
+        metaRefreshSeconds: 10,
+        signedInLogin,
+      }),
+      status,
+    );
+  }
+
   if (session.state === "pr_opened") {
     const changesRows = Array.isArray(session.changes)
       ? session.changes
           .map((c) => {
             const p =
               typeof c === "string" ? c : (c as { path?: string })?.path;
-            const kind =
-              typeof c === "object" && c && "kind" in c
-                ? String((c as { kind?: unknown }).kind ?? "changed")
+            const action =
+              typeof c === "object" && c
+                ? String(
+                    (c as { action?: unknown; kind?: unknown }).action ??
+                      (c as { kind?: unknown }).kind ??
+                      "changed",
+                  )
                 : "changed";
             return p
-              ? `<tr><td><code>${escapeHtml(p)}</code></td><td>${escapeHtml(kind)}</td></tr>`
+              ? `<tr><td><code>${escapeHtml(p)}</code></td><td>${escapeHtml(action)}</td></tr>`
               : "";
           })
           .join("")

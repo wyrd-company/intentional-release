@@ -17,8 +17,10 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createTestHarness } from "wrangler";
 import {
   normalizeRustRegex,
+  parseBatchFormData,
   validateBatchSubmission,
 } from "../src/template-updates-schema.ts";
+import { renderSessionPage } from "../src/template-updates-ui.ts";
 import { installed } from "./fixtures/github-webhooks.mjs";
 
 const wranglerConfig = JSON.parse(
@@ -341,7 +343,10 @@ test("end-to-end Path B Interview UI, OAuth PKCE, CSRF, run_id binding, and subs
       "fan-out workflow_dispatch",
     );
     assert.equal(fanoutDispatch.ref, "main");
-    assert.deepEqual(fanoutDispatch.inputs, { target_version: "0.11.0" });
+    assert.deepEqual(fanoutDispatch.inputs, {
+      target_version: "0.11.0",
+      source: "fanout",
+    });
 
     // 4. Create Interview UI session via OIDC POST /v1/template-updates/sessions
     const targetCommit = "b".repeat(40);
@@ -553,7 +558,7 @@ test("end-to-end Path B Interview UI, OAuth PKCE, CSRF, run_id binding, and subs
       status: "pr_opened",
       pr_url: `https://github.com/${fullName}/pull/99`,
       pr_number: 99,
-      changes: [{ path: ".github/workflows/release.yml", kind: "updated" }],
+      changes: [{ path: ".github/workflows/release.yml", action: "updated" }],
     });
     const completeRes = await dispatchFetch(
       `${origin}/v1/template-updates/sessions/${sessionId}/complete`,
@@ -601,6 +606,7 @@ test("end-to-end Path B Interview UI, OAuth PKCE, CSRF, run_id binding, and subs
     assert.equal(donePage.status, 200);
     const doneHtml = await donePage.text();
     assert.match(doneHtml, /Pull Request #99/);
+    assert.match(doneHtml, /<td>updated<\/td>/);
 
     // 13. Direct /updates/subscriptions/<repository_id> management and CSRF-protected unsubscribe
     const subPage = await dispatchFetch(
@@ -625,6 +631,221 @@ test("end-to-end Path B Interview UI, OAuth PKCE, CSRF, run_id binding, and subs
     );
     assert.equal(unsubRes.status, 200);
     assert.match(await unsubRes.text(), /Unsubscribed/);
+  } finally {
+    await harness.close();
+    await upstream.close();
+  }
+});
+
+test("UI renders unconfirmed dispatch recovery over progress, hides retry on superseded sessions, and supports no-JS looped text", async () => {
+  const baseSession = {
+    sessionId: "tu_testsession12345",
+    repositoryId: 123,
+    repositoryFullName: "acme/app",
+    repositoryOwnerId: 456,
+    targetVersion: "0.11.0",
+    targetCommit: "a".repeat(40),
+    installedVersion: "0.9.0",
+    formalTemplate: `gh:wyrd-company/intentional-release@${"a".repeat(40)}#templates/release-chain`,
+    baseSha: "b".repeat(40),
+    tohaRecordSha256: "c".repeat(64),
+    round: 1,
+    state: "dispatching",
+    dispatchState: "unconfirmed",
+    dispatchRunId: null,
+    dispatchRunUrl: null,
+    dispatchError:
+      "Timed out waiting for GitHub to confirm the workflow dispatch",
+    currentBatch: {
+      schema: {
+        type: "object",
+        properties: {
+          hooks: {
+            type: "array",
+            title: "Release hooks",
+            items: { type: "string" },
+            minItems: 2,
+          },
+        },
+        required: ["hooks"],
+      },
+    },
+    accumulatedAnswers: {},
+    lastSubmittedAnswers: {},
+    answeredByLogin: "alice",
+    answeredById: 501,
+    prUrl: null,
+    prNumber: null,
+    issueUrl: null,
+    changes: [],
+    conflictedFiles: [],
+    detail: null,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    expiresAt: Date.now() + 86_400_000,
+  };
+
+  // Unconfirmed dispatch while state=dispatching shows Retry + local command (not refreshing progress page)
+  const unconfirmedRes = renderSessionPage({
+    session: baseSession,
+    csrfToken: "csrf1",
+    retryCsrfToken: "retry1",
+    signedInLogin: "alice",
+  });
+  const unconfirmedHtml = await unconfirmedRes.text();
+  assert.match(unconfirmedHtml, /Unconfirmed dispatch/);
+  assert.match(unconfirmedHtml, /Retry dispatch/);
+  assert.match(unconfirmedHtml, /toha apply/);
+  assert.doesNotMatch(unconfirmedHtml, /Applying answers/);
+
+  // Superseded session never renders Retry even if dispatchState were unconfirmed
+  const supersededRes = renderSessionPage({
+    session: { ...baseSession, state: "superseded" },
+    csrfToken: "csrf1",
+    retryCsrfToken: "retry1",
+    signedInLogin: "alice",
+  });
+  const supersededHtml = await supersededRes.text();
+  assert.match(supersededHtml, /Session superseded/);
+  assert.doesNotMatch(supersededHtml, /Retry dispatch/);
+
+  // No-JS looped text renders textarea fallback and parses multiline submission
+  const formRes = renderSessionPage({
+    session: {
+      ...baseSession,
+      state: "waiting_for_answers",
+      dispatchState: "none",
+    },
+    csrfToken: "csrf1",
+    retryCsrfToken: "retry1",
+    signedInLogin: "alice",
+  });
+  const formHtml = await formRes.text();
+  assert.match(formHtml, /<textarea[^>]*name="hooks"[^>]*data-loop-fallback/);
+  const fd = new FormData();
+  fd.set("hooks", "first-hook\nsecond-hook\n");
+  const parsed = parseBatchFormData(baseSession.currentBatch.schema, fd);
+  assert.deepEqual(parsed.hooks, ["first-hook", "second-hook"]);
+});
+
+test("newer active interview is not superseded by older target, and installation replacement resets subscription", async () => {
+  const upstream = await startMockUpstream();
+  const harness = await startWorker(upstream.origin);
+  const worker = harness.getWorker("intentional-release");
+  const dispatchFetch = (url, init = {}) =>
+    worker.fetch(url, { ...init, redirect: "manual" });
+
+  try {
+    // Register under installation 1 and subscribe
+    const install1 = await dispatchFetch(
+      `${origin}/webhooks/github`,
+      signedWebhook("installation", installed, webhookSecret),
+    );
+    assert.equal(install1.status, 204);
+
+    const subRes = await dispatchFetch(
+      `${origin}/v1/template-updates/subscriptions`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await signOidc()}`,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      },
+    );
+    assert.equal(subRes.status, 200);
+
+    // Duplicate registration for same installation preserves subscription
+    const dupInstall = await dispatchFetch(
+      `${origin}/webhooks/github`,
+      signedWebhook("installation", installed, webhookSecret),
+    );
+    assert.equal(dupInstall.status, 204);
+
+    // Create 0.12.0 session, then request 0.11.0 -> must NOT supersede 0.12.0
+    const makeCreate = (ver, commitHex) => ({
+      target_version: ver,
+      target_commit: commitHex.repeat(40),
+      installed_version: "0.9.0",
+      formal_template: `gh:wyrd-company/intentional-release@${commitHex.repeat(40)}#templates/release-chain`,
+      base_sha: "d".repeat(40),
+      toha_record_sha256: "c".repeat(64),
+      seed_answers: {},
+      batch: {
+        context: {},
+        messages: [],
+        schema: {
+          type: "object",
+          properties: { q: { type: "boolean", title: "Q?" } },
+          required: ["q"],
+          additionalProperties: false,
+        },
+      },
+    });
+    const res12 = await dispatchFetch(
+      `${origin}/v1/template-updates/sessions`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await signOidc()}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(makeCreate("0.12.0", "a")),
+      },
+    );
+    assert.equal(res12.status, 201);
+    const id12 = (await res12.json()).session_id;
+
+    const res11 = await dispatchFetch(
+      `${origin}/v1/template-updates/sessions`,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await signOidc()}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(makeCreate("0.11.0", "b")),
+      },
+    );
+    assert.equal(res11.status, 200);
+    assert.equal((await res11.json()).session_id, id12);
+
+    // Replace installation with a new installation ID -> resets template_updates_subscribed = 0
+    const replacedPayload = structuredClone(installed);
+    replacedPayload.installation.id = installed.installation.id + 99;
+    const replaceRes = await dispatchFetch(
+      `${origin}/webhooks/github`,
+      signedWebhook("installation", replacedPayload, webhookSecret),
+    );
+    assert.equal(replaceRes.status, 204);
+
+    // Release fan-out after replacement must NOT dispatch because subscription was reset
+    const releaseRes = await dispatchFetch(
+      `${origin}/webhooks/template-releases`,
+      signedWebhook(
+        "release",
+        {
+          action: "published",
+          repository: { id: sourceRepositoryId },
+          release: {
+            tag_name: "release-chain@0.13.0",
+            draft: false,
+            prerelease: false,
+            published_at: new Date(Date.now() - 10_000).toISOString(),
+          },
+        },
+        templateReleaseSecret,
+      ),
+    );
+    assert.equal(releaseRes.status, 202);
+    await setTimeout(400);
+    assert.equal(
+      upstream.state.dispatches.some(
+        (d) => d.inputs?.target_version === "0.13.0",
+      ),
+      false,
+    );
   } finally {
     await harness.close();
     await upstream.close();

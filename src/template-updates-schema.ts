@@ -309,13 +309,11 @@ export function parseBatchFormData(
         result[key] = [];
       } else if (
         eff["x-toha-type"] !== "multiselect" &&
-        entries.length === 1 &&
-        entries[0].includes("\n") &&
         !formData.has(`${key}[]`)
       ) {
         // Textarea fallback when JS is disabled for looped text inputs
-        result[key] = entries[0]
-          .split(/\r?\n/)
+        result[key] = entries
+          .flatMap((entry) => entry.split(/\r?\n/))
           .map((line) => line.trim())
           .filter((line) => line.length > 0);
       } else {

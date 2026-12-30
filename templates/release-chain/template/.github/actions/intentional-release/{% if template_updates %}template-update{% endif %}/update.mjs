@@ -2,8 +2,10 @@
 //
 // Runs inside the adopter repository's GitHub Actions workflow with zero
 // release, publish, or deploy secrets and zero repository build code.
-// Handles both Path A (standalone non-interactive PRs) and Path B
-// (service-driven Interview UI sessions on release.intentional.foo).
+// Splits preparation (probe/apply with read-only + issues:write GITHUB_TOKEN)
+// from publication (push/PR with workflow-write credential) so the write
+// credential is never minted or exposed unless a clean update is staged and
+// verified.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -31,6 +33,12 @@ const STABLE_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const PR_MARKER_RE =
   /<!--\s*intentional-release:template-update\s+version=([^\s]+)\s+commit=([0-9a-f]{40})\s+base_record_sha256=([0-9a-f]{64})\s*-->/;
 const ISSUE_MARKER = "<!-- intentional-release:template-update-tracking -->";
+const ALLOWED_MERGE_ACTIONS = new Set([
+  "added",
+  "updated",
+  "merged",
+  "deleted",
+]);
 
 export function parseSemver(version) {
   const match = STABLE_SEMVER_RE.exec(String(version ?? "").trim());
@@ -143,7 +151,7 @@ export function extractAbsentKeySeeds(defaultAnswers, prAnswers) {
  * Returns one of:
  * - { action: "proceed", candidateSeeds: Record<string, unknown>, existingPr }
  * - { action: "skip", reason: "newer-pr" | "equal-pr-current", existingPr }
- * - { action: "refuse", reason: "non-updater-branch" }
+ * - { action: "refuse", reason: "non-updater-branch" | "uncorroborated-branch" }
  */
 export function reconcileRollingPr({
   branchExists,
@@ -163,26 +171,33 @@ export function reconcileRollingPr({
   if (!marker || !parseSemver(marker.version)) {
     return { action: "refuse", reason: "non-updater-branch" };
   }
-  if (
-    prBranchTohaRecord &&
-    prBranchTohaRecord.installedVersion !== marker.version
-  ) {
-    return { action: "refuse", reason: "non-updater-branch" };
-  }
 
   const cmp = compareSemver(marker.version, targetVersion);
   if (cmp > 0) {
     // Strictly newer open updater PR is protected unconditionally,
-    // regardless of base_record_sha256.
+    // regardless of base_record_sha256 or branch record readability.
     return { action: "skip", reason: "newer-pr", existingPr: openPr };
   }
+
+  // Positive corroboration is required before replacing or reading seeds from
+  // an existing marked branch: `.toha.json` must be readable and match both
+  // version and commit in the PR marker.
+  if (
+    !prBranchTohaRecord ||
+    prBranchTohaRecord.installedVersion !== marker.version ||
+    prBranchTohaRecord.commit !== marker.commit
+  ) {
+    return { action: "refuse", reason: "uncorroborated-branch" };
+  }
+
   if (cmp === 0 && marker.baseRecordSha256 === defaultRecordSha256) {
     return { action: "skip", reason: "equal-pr-current", existingPr: openPr };
   }
 
-  const candidateSeeds = prBranchTohaRecord
-    ? extractAbsentKeySeeds(defaultAnswers, prBranchTohaRecord.answers)
-    : {};
+  const candidateSeeds = extractAbsentKeySeeds(
+    defaultAnswers,
+    prBranchTohaRecord.answers,
+  );
   return { action: "proceed", candidateSeeds, existingPr: openPr };
 }
 
@@ -293,7 +308,54 @@ export function runToha({
 }
 
 /**
- * Collects every file path reported in Toha's `merge.changes` plus `.toha.json`.
+ * Joins `merge.conflicted` path strings (or objects) against `merge.changes`
+ * so each conflicted entry preserves its `{ path, conflict }` kind from the
+ * Toha interview protocol.
+ */
+export function extractConflictedDetails(merge) {
+  const rawConflicted = Array.isArray(merge?.conflicted)
+    ? merge.conflicted
+    : [];
+  const changesByPath = new Map();
+  if (Array.isArray(merge?.changes)) {
+    for (const item of merge.changes) {
+      if (item && typeof item.path === "string" && item.path) {
+        changesByPath.set(item.path, item);
+      }
+    }
+  }
+  const seen = new Set();
+  const details = [];
+  for (const entry of rawConflicted) {
+    const path = typeof entry === "string" ? entry : entry?.path;
+    if (typeof path !== "string" || !path || seen.has(path)) continue;
+    seen.add(path);
+    const matched = changesByPath.get(path);
+    const conflict =
+      (typeof entry === "object" && entry?.conflict) ||
+      matched?.conflict ||
+      "content";
+    details.push({ path, conflict });
+  }
+  if (Array.isArray(merge?.changes)) {
+    for (const item of merge.changes) {
+      if (
+        item &&
+        typeof item.path === "string" &&
+        (item.action === "conflicted" || item.conflict) &&
+        !seen.has(item.path)
+      ) {
+        seen.add(item.path);
+        details.push({ path: item.path, conflict: item.conflict ?? "content" });
+      }
+    }
+  }
+  return details;
+}
+
+/**
+ * Collects every allowed file path reported in Toha's `merge.changes`
+ * (`added`, `updated`, `merged`, `deleted`) plus `.toha.json`.
  */
 export function collectChangedPaths(mergeChanges) {
   const paths = new Set([".toha.json"]);
@@ -302,11 +364,14 @@ export function collectChangedPaths(mergeChanges) {
       if (typeof item === "string" && item) {
         paths.add(item);
       } else if (item && typeof item.path === "string" && item.path) {
-        paths.add(item.path);
+        const action = item.action ?? item.kind;
+        if (!action || ALLOWED_MERGE_ACTIONS.has(action)) {
+          paths.add(item.path);
+        }
       }
     }
   } else if (mergeChanges && typeof mergeChanges === "object") {
-    for (const key of ["added", "updated", "merged", "deleted"]) {
+    for (const key of ALLOWED_MERGE_ACTIONS) {
       const list = mergeChanges[key];
       if (!Array.isArray(list)) continue;
       for (const entry of list) {
@@ -322,12 +387,12 @@ export function formatChangesSummary(mergeChanges) {
   const lines = [];
   if (Array.isArray(mergeChanges)) {
     for (const item of mergeChanges) {
-      const kind = item?.kind ?? item?.action ?? "changed";
+      const action = item?.action ?? item?.kind ?? "changed";
       const path = typeof item === "string" ? item : item?.path;
-      if (path) lines.push(`- \`${path}\` (${kind})`);
+      if (path) lines.push(`- \`${path}\` (${action})`);
     }
   } else if (mergeChanges && typeof mergeChanges === "object") {
-    for (const key of ["added", "updated", "merged", "deleted"]) {
+    for (const key of ALLOWED_MERGE_ACTIONS) {
       const list = mergeChanges[key];
       if (!Array.isArray(list)) continue;
       for (const entry of list) {
@@ -386,6 +451,11 @@ export function writeStepSummary(
 ) {
   if (!summaryPath) return;
   appendFileSync(summaryPath, `${markdown}\n\n`, "utf8");
+}
+
+function writeStepOutput(name, value, outputPath = process.env.GITHUB_OUTPUT) {
+  if (!outputPath) return;
+  appendFileSync(outputPath, `${name}=${value}\n`, "utf8");
 }
 
 async function requestOidcToken(audience = SERVICE_ORIGIN, fetchImpl = fetch) {
@@ -498,7 +568,6 @@ export async function upsertTrackingIssue({
     return { issueUrl: null, fallback: "step-summary" };
   }
 
-  // Best-effort ensure label exists
   await ghClient.request(`/repos/${repo}/labels`, {
     method: "POST",
     body: {
@@ -538,7 +607,7 @@ export async function closeTrackingIssue({ repo, ghClient }) {
   }
 }
 
-async function postServiceWithRetry(
+export async function postServiceWithRetry(
   url,
   body,
   {
@@ -573,6 +642,38 @@ async function postServiceWithRetry(
     await sleep(baseDelayMs * attempt);
   }
   return lastRes;
+}
+
+async function reportCompletionOrThrow({
+  serviceOrigin,
+  sessionId,
+  payload,
+  getOidcToken,
+  fetchImpl,
+  summaryPath,
+  summaryContext,
+}) {
+  const res = await postServiceWithRetry(
+    `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
+    payload,
+    { getOidcToken, fetchImpl },
+  );
+  if (!res?.ok) {
+    const detail = `HTTP ${res?.status ?? 0}${res?.json?.error ? ` ${res.json.error}` : res?.error ? ` ${res.error}` : ""}`;
+    writeStepSummary(
+      [
+        "## Failed to acknowledge template update completion with release.intentional.foo",
+        "",
+        `Status: \`${payload.status}\` (${detail}).`,
+        ...(summaryContext ? ["", summaryContext] : []),
+      ].join("\n"),
+      summaryPath,
+    );
+    throw new Error(
+      `Failed to report session ${sessionId} completion (${payload.status}): ${detail}`,
+    );
+  }
+  return res;
 }
 
 export function formatQuestionsIssueBody({
@@ -653,45 +754,94 @@ function git(args, { cwd = process.cwd(), env = process.env } = {}) {
   }).trim();
 }
 
-function stageAndVerifyChanges(changedPaths, { cwd = process.cwd() } = {}) {
-  git(["add", "-A", "--", ...changedPaths], { cwd });
-  const status = git(["status", "--porcelain", "--untracked-files=all"], {
+function gitRaw(args, { cwd = process.cwd(), env = process.env } = {}) {
+  return execFileSync("git", args, {
     cwd,
+    env,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
   });
-  const unexpected = [];
-  for (const line of status.split("\n")) {
-    if (!line) continue;
-    const worktreeStatus = line[1];
-    if (worktreeStatus !== " ") {
-      unexpected.push(line);
+}
+
+/**
+ * Stages `changedPaths` literally and verifies BOTH:
+ * 1. The Git index (`git diff --cached --name-only -z --no-renames`) contains
+ *    no path outside `changedPaths` (catching pre-staged or unexpected paths).
+ * 2. The worktree has zero unstaged or untracked files.
+ */
+export function stageAndVerifyChanges(
+  changedPaths,
+  { cwd = process.cwd() } = {},
+) {
+  const allowed = new Set(changedPaths);
+  git(["add", "-A", "--", ...changedPaths], { cwd });
+
+  const cachedRaw = gitRaw(
+    ["diff", "--cached", "--name-only", "-z", "--no-renames"],
+    { cwd },
+  );
+  const stagedPaths = cachedRaw.split("\0").filter(Boolean);
+  const unexpectedStaged = stagedPaths.filter((p) => !allowed.has(p));
+  if (unexpectedStaged.length > 0) {
+    throw new Error(
+      `Unexpected staged files outside merge.changes + .toha.json: ${unexpectedStaged.join(", ")}`,
+    );
+  }
+
+  const statusRaw = gitRaw(
+    ["status", "--porcelain", "-z", "--untracked-files=all"],
+    { cwd },
+  );
+  const entries = statusRaw.split("\0").filter(Boolean);
+  const unexpectedWorktree = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const indexStatus = entry[0];
+    const worktreeStatus = entry[1];
+    if (indexStatus === "R" || indexStatus === "C") i++; // skip rename source
+    if (worktreeStatus !== " " || indexStatus === "?") {
+      unexpectedWorktree.push(entry);
     }
   }
-  if (unexpected.length > 0) {
+  if (unexpectedWorktree.length > 0) {
     throw new Error(
-      `Unexpected unstaged or untracked files after staging merge.changes + .toha.json:\n${unexpected.join("\n")}`,
+      `Unexpected unstaged or untracked files after staging merge.changes + .toha.json:\n${unexpectedWorktree.join("\n")}`,
     );
   }
 }
 
-async function fetchRollingPrState({ repo, ghClient }) {
+export async function fetchRollingPrState({ repo, ghClient }) {
   const [owner] = repo.split("/");
   const branchRes = await ghClient.request(
     `/repos/${repo}/git/ref/heads/${encodeURIComponent(UPDATE_BRANCH)}`,
   );
+  if (!branchRes.ok && branchRes.status !== 404) {
+    throw new Error(
+      `Failed to inspect ${UPDATE_BRANCH} ref: HTTP ${branchRes.status}`,
+    );
+  }
   const branchExists = branchRes.ok;
+
   const prsRes = await ghClient.request(
     `/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${UPDATE_BRANCH}`)}`,
   );
-  const openPr =
-    prsRes.ok && Array.isArray(prsRes.json) && prsRes.json.length > 0
-      ? prsRes.json[0]
-      : null;
+  if (!prsRes.ok || !Array.isArray(prsRes.json)) {
+    throw new Error(
+      `Failed to list open pull requests for ${UPDATE_BRANCH}: HTTP ${prsRes.status}`,
+    );
+  }
+  const openPr = prsRes.json.length > 0 ? prsRes.json[0] : null;
 
   let prBranchTohaRecord = null;
   if (branchExists) {
     const fileRes = await ghClient.request(
       `/repos/${repo}/contents/.toha.json?ref=${encodeURIComponent(UPDATE_BRANCH)}`,
     );
+    if (!fileRes.ok && fileRes.status !== 404) {
+      throw new Error(
+        `Failed to read .toha.json on ${UPDATE_BRANCH}: HTTP ${fileRes.status}`,
+      );
+    }
     if (fileRes.ok && typeof fileRes.json?.content === "string") {
       try {
         const decoded = Buffer.from(fileRes.json.content, "base64").toString(
@@ -707,18 +857,24 @@ async function fetchRollingPrState({ repo, ghClient }) {
   return { branchExists, openPr, prBranchTohaRecord };
 }
 
-export async function runUpdater({
+/**
+ * Phase 1 (`prepare`): runs without any workflow-write credential.
+ * Probes, handles questions/conflicts, and on a clean update applies,
+ * verifies the Git index, commits locally, and writes the publish plan JSON.
+ */
+export async function prepareUpdater({
   cwd = process.cwd(),
   env = process.env,
   fetchImpl = fetch,
   tohaBin = "toha",
+  publishPlanPath = env.PUBLISH_PLAN_PATH,
 } = {}) {
   const repo = env.GITHUB_REPOSITORY;
   if (!repo) throw new Error("GITHUB_REPOSITORY is required");
-  const baseSha = env.GITHUB_SHA || git(["rev-parse", "HEAD"], { cwd });
+  const baseSha = git(["rev-parse", "HEAD"], { cwd });
   const ghToken = env.GH_TOKEN || "";
-  const writeToken = env.WORKFLOW_WRITE_TOKEN || "";
   const templateUpdateUi = env.TEMPLATE_UPDATE_UI === "true";
+  const dispatchSource = (env.DISPATCH_SOURCE || "").trim();
   const sessionId = (env.SESSION_ID || "").trim();
   const dispatchNonce = (env.DISPATCH_NONCE || "").trim();
   const explicitTargetVersion = (env.TARGET_VERSION || "").trim();
@@ -727,9 +883,6 @@ export async function runUpdater({
   ).replace(/\/$/, "");
 
   const ghClient = createGitHubClient(ghToken, fetchImpl);
-  const writeClient = writeToken
-    ? createGitHubClient(writeToken, fetchImpl)
-    : null;
   const getOidcToken = () => requestOidcToken(serviceOrigin, fetchImpl);
 
   const rawToha = readFileSync(join(cwd, ".toha.json"), "utf8");
@@ -738,8 +891,10 @@ export async function runUpdater({
   const repoMeta = await ghClient.getJson(`/repos/${repo}`);
   const defaultBranch = repoMeta.default_branch;
 
-  // Idempotent subscription registration on manual workflow_dispatch runs in Path B mode.
-  if (templateUpdateUi && !sessionId) {
+  // Idempotent subscription registration ONLY on manual workflow_dispatch runs
+  // (never on automated fan-out dispatches, so a queued fan-out cannot reverse
+  // an unsubscribe).
+  if (templateUpdateUi && !sessionId && dispatchSource !== "fanout") {
     const subRes = await postServiceWithRetry(
       `${serviceOrigin}/v1/template-updates/subscriptions`,
       {},
@@ -751,7 +906,7 @@ export async function runUpdater({
         subRes.json?.error === "account-not-allowed")
     ) {
       writeStepSummary(
-        `## Template update subscription not active\n\n\`release.intentional.foo\` returned \`403 ${subRes.json.error}\`. Install or restore the Intentional Release GitHub App and re-run this workflow to activate push-based fan-out.`,
+        `## Template update subscription not active\n\n\`release.intentional.foo\` returned \`403 ${subRes.json.error}\`. Install or restore the Intentional Release GitHub App and re-run this workflow on the default branch to activate push-based fan-out.`,
         env.GITHUB_STEP_SUMMARY,
       );
     }
@@ -783,18 +938,21 @@ export async function runUpdater({
     formalTemplate = sessionContext.formal_template;
 
     if (sessionContext.toha_record_sha256 !== record.recordSha256) {
-      await postServiceWithRetry(
-        `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
-        {
+      await reportCompletionOrThrow({
+        serviceOrigin,
+        sessionId,
+        payload: {
           round: sessionContext.round,
           dispatch_nonce: dispatchNonce,
           status: "stale",
         },
-        { getOidcToken, fetchImpl },
-      );
-      console.log(
-        "Default branch .toha.json changed since session creation; marked session stale.",
-      );
+        getOidcToken,
+        fetchImpl,
+        summaryPath: env.GITHUB_STEP_SUMMARY,
+        summaryContext:
+          "Default branch `.toha.json` changed since session creation.",
+      });
+      writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
       return { outcome: "stale" };
     }
   } else {
@@ -810,6 +968,7 @@ export async function runUpdater({
       const selected = selectLatestRelease(releases);
       if (!selected) {
         console.log("No eligible release-chain release past cooldown.");
+        writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
         return { outcome: "already-current" };
       }
       targetVersion = selected.version;
@@ -820,6 +979,7 @@ export async function runUpdater({
         `Installed release-chain ${record.installedVersion} is already up to date with ${targetVersion}.`,
       );
       await closeTrackingIssue({ repo, ghClient });
+      writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
       return { outcome: "already-current" };
     }
 
@@ -839,22 +999,27 @@ export async function runUpdater({
   });
 
   if (recon.action === "refuse") {
-    const notice = `Branch \`${UPDATE_BRANCH}\` already exists without the Intentional Release updater marker. Remove or rename that branch before automated template updates can proceed.`;
+    const notice = `Branch \`${UPDATE_BRANCH}\` cannot be safely replaced (${recon.reason}). Inspect or remove that branch before automated template updates can proceed.`;
     writeStepSummary(
       `## Manual intervention required\n\n${notice}`,
       env.GITHUB_STEP_SUMMARY,
     );
     if (sessionContext) {
-      await postServiceWithRetry(
-        `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
-        {
+      await reportCompletionOrThrow({
+        serviceOrigin,
+        sessionId,
+        payload: {
           round: sessionContext.round,
           dispatch_nonce: dispatchNonce,
           status: "superseded",
         },
-        { getOidcToken, fetchImpl },
-      );
+        getOidcToken,
+        fetchImpl,
+        summaryPath: env.GITHUB_STEP_SUMMARY,
+        summaryContext: notice,
+      });
     }
+    writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
     return { outcome: "refused", reason: recon.reason };
   }
 
@@ -863,20 +1028,25 @@ export async function runUpdater({
       `Skipping update due to rolling PR reconciliation: ${recon.reason}`,
     );
     if (sessionContext) {
-      await postServiceWithRetry(
-        `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
-        {
+      await reportCompletionOrThrow({
+        serviceOrigin,
+        sessionId,
+        payload: {
           round: sessionContext.round,
           dispatch_nonce: dispatchNonce,
           status: "superseded",
         },
-        { getOidcToken, fetchImpl },
-      );
+        getOidcToken,
+        fetchImpl,
+        summaryPath: env.GITHUB_STEP_SUMMARY,
+        summaryContext: `Skipped due to existing rolling PR (${recon.reason}).`,
+      });
     }
+    writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
     return { outcome: "skipped", reason: recon.reason };
   }
 
-  // Probe with Toha
+  // Probe with Toha (zero write credential in environment)
   let appliedAnswers = sessionContext ? (sessionContext.answers ?? {}) : {};
   let probe;
 
@@ -891,12 +1061,11 @@ export async function runUpdater({
     if (
       seededProbe.status === 0 &&
       seededProbe.json?.status === "planned" &&
-      (seededProbe.json?.merge?.conflicted?.length ?? 0) === 0
+      extractConflictedDetails(seededProbe.json?.merge).length === 0
     ) {
       probe = seededProbe;
       appliedAnswers = recon.candidateSeeds;
     } else {
-      // Discard all candidate PR seeds and run one fresh unseeded probe.
       probe = runToha({
         formalTemplate,
         answers: {},
@@ -919,11 +1088,12 @@ export async function runUpdater({
   // Already current
   if (probe.status === 0 && probe.json?.status === "already-current") {
     await closeTrackingIssue({ repo, ghClient });
+    writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
     return { outcome: "already-current" };
   }
 
-  // Merge conflict
-  const probeConflicted = probe.json?.merge?.conflicted ?? [];
+  // Merge conflict (exit 6 OR populated merge.conflicted even on exit 0)
+  const probeConflicted = extractConflictedDetails(probe.json?.merge);
   if (probe.status === 6 || probeConflicted.length > 0) {
     const issueRes = await upsertTrackingIssue({
       repo,
@@ -938,18 +1108,25 @@ export async function runUpdater({
       summaryPath: env.GITHUB_STEP_SUMMARY,
     });
     if (sessionContext) {
-      await postServiceWithRetry(
-        `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
-        {
+      await reportCompletionOrThrow({
+        serviceOrigin,
+        sessionId,
+        payload: {
           round: sessionContext.round,
           dispatch_nonce: dispatchNonce,
           status: "conflicted",
           conflicted_files: probeConflicted,
           issue_url: issueRes.issueUrl,
         },
-        { getOidcToken, fetchImpl },
-      );
+        getOidcToken,
+        fetchImpl,
+        summaryPath: env.GITHUB_STEP_SUMMARY,
+        summaryContext: issueRes.issueUrl
+          ? `Tracking issue: ${issueRes.issueUrl}`
+          : "Conflicted files written to step summary.",
+      });
     }
+    writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
     return { outcome: "conflicted", conflictedFiles: probeConflicted };
   }
 
@@ -972,11 +1149,12 @@ export async function runUpdater({
         },
         { getOidcToken, fetchImpl },
       );
-      if (!nextRes.ok) {
+      if (!nextRes?.ok) {
         throw new Error(
-          `Failed to submit next question batch: HTTP ${nextRes.status}`,
+          `Failed to submit next question batch: HTTP ${nextRes?.status ?? 0}`,
         );
       }
+      writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
       return { outcome: "next-batch" };
     }
 
@@ -997,10 +1175,10 @@ export async function runUpdater({
         },
         { getOidcToken, fetchImpl },
       );
-      if (createRes.ok && createRes.json?.interview_url) {
+      if (createRes?.ok && createRes.json?.interview_url) {
         interviewUrl = createRes.json.interview_url;
       } else {
-        fallbackReason = `Could not create Interview UI session on release.intentional.foo (HTTP ${createRes.status}${createRes.json?.error ? ` ${createRes.json.error}` : ""}). Answer locally using the command below.`;
+        fallbackReason = `Could not create Interview UI session on release.intentional.foo (HTTP ${createRes?.status ?? 0}${createRes?.json?.error ? ` ${createRes.json.error}` : ""}). Answer locally using the command below.`;
       }
     }
 
@@ -1018,50 +1196,36 @@ export async function runUpdater({
       ghClient,
       summaryPath: env.GITHUB_STEP_SUMMARY,
     });
+    writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
     return { outcome: "questions", interviewUrl };
   }
 
-  // Unexpected probe failure
+  // Unexpected probe failure (including template-stopped interview exit 1)
   if (probe.status !== 0 || probe.json?.status !== "planned") {
     const detail =
       probe.json?.message ||
       probe.stderr ||
       `toha exited with status ${probe.status}`;
     if (sessionContext) {
-      await postServiceWithRetry(
-        `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
-        {
+      await reportCompletionOrThrow({
+        serviceOrigin,
+        sessionId,
+        payload: {
           round: sessionContext.round,
           dispatch_nonce: dispatchNonce,
           status: "failed",
           detail,
         },
-        { getOidcToken, fetchImpl },
-      );
+        getOidcToken,
+        fetchImpl,
+        summaryPath: env.GITHUB_STEP_SUMMARY,
+        summaryContext: detail,
+      });
     }
     throw new Error(`Toha update probe failed: ${detail}`);
   }
 
-  // Clean planned update — require workflow-write credential before mutating
-  if (!writeToken || !writeClient) {
-    const detail =
-      "No workflow-write credential configured. Set TEMPLATE_UPDATE_APP_ID + TEMPLATE_UPDATE_APP_PRIVATE_KEY or TEMPLATE_UPDATE_TOKEN.";
-    if (sessionContext) {
-      await postServiceWithRetry(
-        `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
-        {
-          round: sessionContext.round,
-          dispatch_nonce: dispatchNonce,
-          status: "failed",
-          detail,
-        },
-        { getOidcToken, fetchImpl },
-      );
-    }
-    throw new Error(detail);
-  }
-
-  // Apply on clean branch from baseSha
+  // Apply on clean branch from exact checked-out default branch baseSha
   git(["checkout", "-B", UPDATE_BRANCH, baseSha], { cwd });
   const applied = runToha({
     formalTemplate,
@@ -1070,7 +1234,7 @@ export async function runUpdater({
     cwd,
     tohaBin,
   });
-  const appliedConflicted = applied.json?.merge?.conflicted ?? [];
+  const appliedConflicted = extractConflictedDetails(applied.json?.merge);
   if (applied.status === 6 || appliedConflicted.length > 0) {
     git(["reset", "--hard", baseSha], { cwd });
     git(["clean", "-fd"], { cwd });
@@ -1087,18 +1251,25 @@ export async function runUpdater({
       summaryPath: env.GITHUB_STEP_SUMMARY,
     });
     if (sessionContext) {
-      await postServiceWithRetry(
-        `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
-        {
+      await reportCompletionOrThrow({
+        serviceOrigin,
+        sessionId,
+        payload: {
           round: sessionContext.round,
           dispatch_nonce: dispatchNonce,
           status: "conflicted",
           conflicted_files: appliedConflicted,
           issue_url: issueRes.issueUrl,
         },
-        { getOidcToken, fetchImpl },
-      );
+        getOidcToken,
+        fetchImpl,
+        summaryPath: env.GITHUB_STEP_SUMMARY,
+        summaryContext: issueRes.issueUrl
+          ? `Tracking issue: ${issueRes.issueUrl}`
+          : "Conflicted files written to step summary.",
+      });
     }
+    writeStepOutput("ready-to-publish", "false", env.GITHUB_OUTPUT);
     return { outcome: "conflicted", conflictedFiles: appliedConflicted };
   }
 
@@ -1110,16 +1281,20 @@ export async function runUpdater({
       applied.stderr ||
       `toha apply exited ${applied.status}`;
     if (sessionContext) {
-      await postServiceWithRetry(
-        `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
-        {
+      await reportCompletionOrThrow({
+        serviceOrigin,
+        sessionId,
+        payload: {
           round: sessionContext.round,
           dispatch_nonce: dispatchNonce,
           status: "failed",
           detail,
         },
-        { getOidcToken, fetchImpl },
-      );
+        getOidcToken,
+        fetchImpl,
+        summaryPath: env.GITHUB_STEP_SUMMARY,
+        summaryContext: detail,
+      });
     }
     throw new Error(`Toha apply failed: ${detail}`);
   }
@@ -1140,25 +1315,120 @@ export async function runUpdater({
     { cwd },
   );
 
+  const plan = {
+    repo,
+    defaultBranch,
+    installedVersion: record.installedVersion,
+    targetVersion,
+    targetCommit,
+    baseRecordSha256: record.recordSha256,
+    defaultAnswers: record.answers,
+    mergeChanges: applied.json?.merge?.changes ?? [],
+    messages: applied.json?.messages ?? [],
+    serviceOrigin,
+    sessionContext: sessionContext
+      ? {
+          sessionId,
+          dispatchNonce,
+          round: sessionContext.round,
+          answeredByLogin: sessionContext.answered_by_login ?? null,
+        }
+      : null,
+  };
+  if (publishPlanPath) {
+    writeFileSync(publishPlanPath, JSON.stringify(plan), "utf8");
+  }
+  writeStepOutput("ready-to-publish", "true", env.GITHUB_OUTPUT);
+  return { outcome: "prepared", plan };
+}
+
+/**
+ * Phase 2 (`publish`): runs ONLY after `prepare` commits a clean verified
+ * update, receiving `WORKFLOW_WRITE_TOKEN` exclusively for push + PR update.
+ */
+export async function publishUpdater({
+  plan,
+  cwd = process.cwd(),
+  env = process.env,
+  fetchImpl = fetch,
+} = {}) {
+  const publishPlan =
+    plan ??
+    JSON.parse(
+      readFileSync(
+        env.PUBLISH_PLAN_PATH ||
+          (() => {
+            throw new Error("PUBLISH_PLAN_PATH is required");
+          })(),
+        "utf8",
+      ),
+    );
+  const {
+    repo,
+    defaultBranch,
+    installedVersion,
+    targetVersion,
+    targetCommit,
+    baseRecordSha256,
+    defaultAnswers,
+    mergeChanges,
+    messages,
+    serviceOrigin,
+    sessionContext,
+  } = publishPlan;
+
+  const ghToken = env.GH_TOKEN || "";
+  const writeToken = env.WORKFLOW_WRITE_TOKEN || "";
+  const ghClient = createGitHubClient(ghToken, fetchImpl);
+  const getOidcToken = () => requestOidcToken(serviceOrigin, fetchImpl);
+
+  if (!writeToken) {
+    const detail =
+      "No workflow-write credential configured. Set TEMPLATE_UPDATE_APP_ID + TEMPLATE_UPDATE_APP_PRIVATE_KEY or TEMPLATE_UPDATE_TOKEN.";
+    if (sessionContext) {
+      await reportCompletionOrThrow({
+        serviceOrigin,
+        sessionId: sessionContext.sessionId,
+        payload: {
+          round: sessionContext.round,
+          dispatch_nonce: sessionContext.dispatchNonce,
+          status: "failed",
+          detail,
+        },
+        getOidcToken,
+        fetchImpl,
+        summaryPath: env.GITHUB_STEP_SUMMARY,
+        summaryContext: detail,
+      });
+    }
+    throw new Error(detail);
+  }
+
+  const writeClient = createGitHubClient(writeToken, fetchImpl);
+
   // Re-verify rolling PR reconciliation immediately before pushing
   const prePushPrState = await fetchRollingPrState({ repo, ghClient });
   const prePushRecon = reconcileRollingPr({
     ...prePushPrState,
     targetVersion,
-    defaultRecordSha256: record.recordSha256,
-    defaultAnswers: record.answers,
+    defaultRecordSha256: baseRecordSha256,
+    defaultAnswers,
   });
   if (prePushRecon.action !== "proceed") {
     if (sessionContext) {
-      await postServiceWithRetry(
-        `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
-        {
+      await reportCompletionOrThrow({
+        serviceOrigin,
+        sessionId: sessionContext.sessionId,
+        payload: {
           round: sessionContext.round,
-          dispatch_nonce: dispatchNonce,
+          dispatch_nonce: sessionContext.dispatchNonce,
           status: "superseded",
         },
-        { getOidcToken, fetchImpl },
-      );
+        getOidcToken,
+        fetchImpl,
+        summaryPath: env.GITHUB_STEP_SUMMARY,
+        summaryContext: `Rolling PR reconciliation stopped push (${prePushRecon.reason}).`,
+      });
     }
     return { outcome: "skipped", reason: prePushRecon.reason };
   }
@@ -1181,13 +1451,13 @@ export async function runUpdater({
 
   const prTitle = `chore(release-chain): update template to ${targetVersion}`;
   const prBody = formatPrBody({
-    installedVersion: record.installedVersion,
+    installedVersion,
     targetVersion,
     targetCommit,
-    baseRecordSha256: record.recordSha256,
-    mergeChanges: applied.json?.merge?.changes,
-    messages: applied.json?.messages ?? [],
-    answeredByLogin: sessionContext?.answered_by_login ?? null,
+    baseRecordSha256,
+    mergeChanges,
+    messages,
+    answeredByLogin: sessionContext?.answeredByLogin ?? null,
   });
 
   let prUrl;
@@ -1225,29 +1495,50 @@ export async function runUpdater({
   await closeTrackingIssue({ repo, ghClient });
 
   if (sessionContext) {
-    await postServiceWithRetry(
-      `${serviceOrigin}/v1/template-updates/sessions/${encodeURIComponent(sessionId)}/complete`,
-      {
+    await reportCompletionOrThrow({
+      serviceOrigin,
+      sessionId: sessionContext.sessionId,
+      payload: {
         round: sessionContext.round,
-        dispatch_nonce: dispatchNonce,
+        dispatch_nonce: sessionContext.dispatchNonce,
         status: "pr_opened",
         pr_url: prUrl,
         pr_number: prNumber,
-        changes: applied.json?.merge?.changes ?? [],
+        changes: mergeChanges,
       },
-      { getOidcToken, fetchImpl },
-    );
+      getOidcToken,
+      fetchImpl,
+      summaryPath: env.GITHUB_STEP_SUMMARY,
+      summaryContext: `Pull request was opened at ${prUrl}, but release.intentional.foo did not acknowledge completion.`,
+    });
   }
 
   console.log(`Opened/updated template update PR: ${prUrl}`);
   return { outcome: "pr_opened", prUrl, prNumber };
 }
 
+/**
+ * Convenience wrapper used by unit tests to run prepare (and publish when
+ * prepared).
+ */
+export async function runUpdater(options = {}) {
+  const prep = await prepareUpdater(options);
+  if (prep.outcome !== "prepared") return prep;
+  return publishUpdater({ ...options, plan: prep.plan });
+}
+
 if (
   process.argv[1] &&
   fileURLToPath(import.meta.url) === resolve(process.argv[1])
 ) {
-  runUpdater().catch((error) => {
+  const command = process.argv[2] || "prepare";
+  const action =
+    command === "publish"
+      ? publishUpdater()
+      : command === "prepare"
+        ? prepareUpdater()
+        : runUpdater();
+  action.catch((error) => {
     console.error(`::error::${error.message}`);
     process.exit(1);
   });

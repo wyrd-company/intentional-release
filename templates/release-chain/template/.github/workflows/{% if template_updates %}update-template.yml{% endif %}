@@ -25,6 +25,10 @@ on:
         description: Optional action (set to unsubscribe to opt out of service fan-out)
         required: false
         type: string
+      source:
+        description: Optional trigger source (set to fanout by release.intentional.foo)
+        required: false
+        type: string
       session_id:
         description: Optional Interview UI session ID (dispatched by release.intentional.foo)
         required: false
@@ -100,7 +104,7 @@ jobs:
                 "",
                 `\`release.intentional.foo\` returned \`403 ${body.error}\`: ${body.detail || "repository is not registered with the Intentional Release GitHub App."}`,
                 "",
-                "Install or restore the **Intentional Release** GitHub App on this repository (with an allowlisted owner account), then run **Update release-chain template** once via `workflow_dispatch` to activate push-based release fan-out.",
+                "Install or restore the **Intentional Release** GitHub App on this repository (with an allowlisted owner account), then run **Update release-chain template** once via `workflow_dispatch` on the default branch to activate push-based release fan-out.",
               ].join("\n"));
               console.log(`Notice: subscription registration returned 403 ${body.error}; wrote instructions to step summary.`);
               return;
@@ -114,7 +118,10 @@ jobs:
 
   unsubscribe:
     name: Unsubscribe from template update fan-out
-    if: github.event_name == 'workflow_dispatch' && inputs.action == 'unsubscribe'
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.action == 'unsubscribe' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: {{ control_plane_runner_yaml }}
     timeout-minutes: 5
     permissions:
@@ -158,33 +165,30 @@ jobs:
   update:
     name: Check and apply release-chain update
 {%- if template_update_ui %}
-    if: github.event_name == 'workflow_dispatch' && inputs.action != 'unsubscribe'
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.action != 'unsubscribe' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+{%- else %}
+    if: >-
+      github.event_name == 'schedule' ||
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
 {%- endif %}
     runs-on: {{ control_plane_runner_yaml }}
     timeout-minutes: 15
     permissions:
       contents: read
       issues: write
+      pull-requests: read
 {%- if template_update_ui %}
       id-token: write
 {%- endif %}
     steps:
       - uses: actions/checkout@{{ actions.checkout }}
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - id: app-token
-        name: Mint Template Updater GitHub App token
-        if: vars.TEMPLATE_UPDATE_APP_ID != ''
-        uses: actions/create-github-app-token@{{ actions["create-github-app-token"] }}
         with:{% raw %}
-          app-id: ${{ vars.TEMPLATE_UPDATE_APP_ID }}
-          private-key: ${{ secrets.TEMPLATE_UPDATE_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-          permission-workflows: write
-          permission-pull-requests: write{% endraw %}
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0{% endraw %}
       - name: Install verified Toha CLI
         env:
           TOHA_REPOSITORY: {{ toha.repository }}
@@ -218,17 +222,38 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP/toha-bin"
           chmod +x "$RUNNER_TEMP/toha-bin/toha"
           echo "$RUNNER_TEMP/toha-bin" >>"$GITHUB_PATH"
-      - name: Run template update
+      - id: prepare
+        name: Probe and apply template update
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          PUBLISH_PLAN_PATH: ${{ runner.temp }}/template-update-publish.json{% endraw %}
+          TEMPLATE_UPDATE_UI: {{ 'true' if template_update_ui else 'false' | tojson }}
+{%- if template_update_ui %}{% raw %}
+          DISPATCH_SOURCE: ${{ inputs.source }}
+          SESSION_ID: ${{ inputs.session_id }}
+          DISPATCH_NONCE: ${{ inputs.dispatch_nonce }}{% endraw %}
+{%- endif %}
+        run: node .github/actions/intentional-release/template-update/update.mjs prepare
+      - id: app-token
+        name: Mint Template Updater GitHub App token
+        if: steps.prepare.outputs.ready-to-publish == 'true' && vars.TEMPLATE_UPDATE_APP_ID != ''
+        uses: actions/create-github-app-token@{{ actions["create-github-app-token"] }}
+        with:{% raw %}
+          app-id: ${{ vars.TEMPLATE_UPDATE_APP_ID }}
+          private-key: ${{ secrets.TEMPLATE_UPDATE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-workflows: write
+          permission-pull-requests: write{% endraw %}
+      - name: Push branch and open pull request
+        if: steps.prepare.outputs.ready-to-publish == 'true'
         env:{% raw %}
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_WRITE_TOKEN: ${{ steps.app-token.outputs.token || secrets.TEMPLATE_UPDATE_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_SHA: ${{ github.sha }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          TARGET_VERSION: ${{ inputs.target_version }}{% endraw %}
-          TEMPLATE_UPDATE_UI: {{ 'true' if template_update_ui else 'false' | tojson }}
-{%- if template_update_ui %}{% raw %}
-          SESSION_ID: ${{ inputs.session_id }}
-          DISPATCH_NONCE: ${{ inputs.dispatch_nonce }}{% endraw %}
-{%- endif %}
-        run: node .github/actions/intentional-release/template-update/update.mjs
+          PUBLISH_PLAN_PATH: ${{ runner.temp }}/template-update-publish.json{% endraw %}
+        run: node .github/actions/intentional-release/template-update/update.mjs publish

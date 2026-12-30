@@ -2139,9 +2139,9 @@ const reviewedTemplate = {
   "template/.github/workflows/{% if otel_tracing %}otel-trace.yml{% endif %}":
     "16613b2266c9fdc9709ed749a0209c815d0df552485149cceabd4afcc3d8a983",
   "template/.github/actions/intentional-release/{% if template_updates %}template-update{% endif %}/update.mjs":
-    "8fb459663662230ee4f26bb2c8bdb86445966c08519dc4efb2b730aeb8405161",
+    "595caf89295ee9daa2e6222749e68d40b63c2fd2526235b0b42929be10eaef9f",
   "template/.github/workflows/{% if template_updates %}update-template.yml{% endif %}":
-    "c74b2291e6528843c018a146ed6a48efb4b908a30466521a3e27f335be05792a",
+    "1302b4cbe74b5240d8a1e0c8d3b65c1d2aad6c76e179523e9eeb599ec03a4fef",
 };
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");

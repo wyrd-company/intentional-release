@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { isAccountAllowed } from "./allowlist.ts";
 import { createGitHubApp, GitHubRateLimit } from "./github/app.ts";
 import { readSecret } from "./github/secrets.ts";
+import { exportSpan, SPAN_INTERNAL, startSpan } from "./telemetry.ts";
 import { randomToken } from "./template-updates-auth.ts";
 import {
   type Actor,
@@ -72,6 +73,22 @@ type FanoutRow = {
   dispatch_error: string | null;
   updated_at: number;
 };
+
+function parseSemver(version: string): [number, number, number] | null {
+  const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return a.localeCompare(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
 
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
@@ -191,7 +208,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     `);
   }
 
-  createOrReuseSession(input: {
+  async createOrReuseSession(input: {
     repositoryId: number;
     repositoryFullName: string;
     repositoryOwnerId: number;
@@ -203,12 +220,12 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     tohaRecordSha256: string;
     seedAnswersJson: string;
     batchJson: string;
-  }): {
+  }): Promise<{
     sessionId: string;
     state: TemplateUpdateSessionState;
     expiresAt: number;
     reused: boolean;
-  } {
+  }> {
     const now = Date.now();
     let result!: {
       sessionId: string;
@@ -218,10 +235,17 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     };
 
     this.ctx.storage.transactionSync(() => {
-      // Mark any already-expired active sessions as expired first.
+      // Mark any already-expired active sessions as expired first and clear
+      // obsolete dispatch state/deadlines.
       this.sql.exec(
         `UPDATE sessions
-         SET state = 'expired', updated_at = ?
+         SET state = 'expired',
+             dispatch_state = 'none',
+             dispatch_nonce = NULL,
+             dispatch_run_id = NULL,
+             next_attempt_at = NULL,
+             dispatch_completed_observed_at = NULL,
+             updated_at = ?
          WHERE expires_at <= ?
            AND state IN ('waiting_for_answers', 'dispatching', 'dispatched', 'dispatch_failed', 'failed')`,
         now,
@@ -261,13 +285,46 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
         return;
       }
 
-      // Supersede any older active sessions for this repository.
-      this.sql.exec(
-        `UPDATE sessions
-         SET state = 'superseded', updated_at = ?
-         WHERE state IN ('waiting_for_answers', 'dispatching', 'dispatched', 'dispatch_failed', 'failed')`,
-        now,
+      // Inspect active sessions: never supersede a strictly newer target version.
+      const activeRows = this.sql
+        .exec<SessionRow>(
+          `SELECT * FROM sessions
+           WHERE state IN ('waiting_for_answers', 'dispatching', 'dispatched', 'dispatch_failed', 'failed')`,
+        )
+        .toArray();
+
+      const strictlyNewer = activeRows.find(
+        (row) => compareSemver(row.target_version, input.targetVersion) > 0,
       );
+      if (strictlyNewer) {
+        result = {
+          sessionId: strictlyNewer.session_id,
+          state: strictlyNewer.state,
+          expiresAt: strictlyNewer.expires_at,
+          reused: true,
+        };
+        return;
+      }
+
+      // Supersede older (or same-version with changed record/commit) active sessions
+      // and clear their obsolete dispatch state and deadlines.
+      for (const row of activeRows) {
+        if (compareSemver(row.target_version, input.targetVersion) <= 0) {
+          this.sql.exec(
+            `UPDATE sessions
+             SET state = 'superseded',
+                 dispatch_state = 'none',
+                 dispatch_nonce = NULL,
+                 dispatch_run_id = NULL,
+                 next_attempt_at = NULL,
+                 dispatch_completed_observed_at = NULL,
+                 updated_at = ?
+             WHERE session_id = ?`,
+            now,
+            row.session_id,
+          );
+        }
+      }
 
       const sessionId = `tu_${randomToken(16)}`;
       const expiresAt = now + SESSION_TTL_MS;
@@ -303,6 +360,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       };
     });
 
+    await this.armNextAlarm();
     return result;
   }
 
@@ -346,11 +404,20 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
         row.state === "failed")
     ) {
       this.sql.exec(
-        "UPDATE sessions SET state = 'expired', updated_at = ? WHERE session_id = ?",
+        `UPDATE sessions
+         SET state = 'expired',
+             dispatch_state = 'none',
+             dispatch_nonce = NULL,
+             dispatch_run_id = NULL,
+             next_attempt_at = NULL,
+             dispatch_completed_observed_at = NULL,
+             updated_at = ?
+         WHERE session_id = ?`,
         now,
         sessionId,
       );
       row.state = "expired";
+      row.dispatch_state = "none";
     }
     return toSessionRpcRecord(row);
   }
@@ -397,7 +464,9 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       }
       if (row.expires_at <= now) {
         this.sql.exec(
-          "UPDATE sessions SET state = 'expired', updated_at = ? WHERE session_id = ?",
+          `UPDATE sessions
+           SET state = 'expired', dispatch_state = 'none', next_attempt_at = NULL, updated_at = ?
+           WHERE session_id = ?`,
           now,
           sessionId,
         );
@@ -498,18 +567,23 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       }
       if (row.expires_at <= now) {
         this.sql.exec(
-          "UPDATE sessions SET state = 'expired', updated_at = ? WHERE session_id = ?",
+          `UPDATE sessions
+           SET state = 'expired', dispatch_state = 'none', next_attempt_at = NULL, updated_at = ?
+           WHERE session_id = ?`,
           now,
           sessionId,
         );
         result = { outcome: "not-eligible", state: "expired" };
         return;
       }
+      // Restrict retry strictly to active failure states; closed states
+      // (superseded, stale, expired, pr_opened, conflicted) can never retry.
       const eligible =
         row.state === "dispatch_failed" ||
         row.state === "failed" ||
-        row.dispatch_state === "failed" ||
-        row.dispatch_state === "unconfirmed";
+        ((row.state === "dispatching" || row.state === "dispatched") &&
+          (row.dispatch_state === "failed" ||
+            row.dispatch_state === "unconfirmed"));
       if (!eligible) {
         result = { outcome: "not-eligible", state: row.state };
         return;
@@ -554,7 +628,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     return result;
   }
 
-  fetchSessionForWorkflow({
+  async fetchSessionForWorkflow({
     sessionId,
     dispatchNonce,
     runId,
@@ -562,10 +636,12 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     sessionId: string;
     dispatchNonce: string;
     runId: number;
-  }):
+  }): Promise<
     | { ok: true; payloadJson: string }
-    | { ok: false; error: "not-found" | "stale-dispatch" | "wrong-run" } {
+    | { ok: false; error: "not-found" | "stale-dispatch" | "wrong-run" }
+  > {
     const now = Date.now();
+    let boundPollAt: number | undefined;
     let result!:
       | { ok: true; payloadJson: string }
       | { ok: false; error: "not-found" | "stale-dispatch" | "wrong-run" };
@@ -595,16 +671,19 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
         return;
       }
       if (row.dispatch_run_id === null) {
+        boundPollAt = now + RUN_POLL_INITIAL_DELAY_MS;
         this.sql.exec(
           `UPDATE sessions
            SET dispatch_run_id = ?,
                dispatch_state = 'dispatched',
                state = 'dispatched',
                dispatched_at = COALESCE(dispatched_at, ?),
+               next_attempt_at = COALESCE(next_attempt_at, ?),
                updated_at = ?
            WHERE session_id = ?`,
           runId,
           now,
+          boundPollAt,
           now,
           sessionId,
         );
@@ -629,6 +708,9 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       };
     });
 
+    if (boundPollAt !== undefined) {
+      await this.armNextAlarm(boundPollAt);
+    }
     return result;
   }
 
@@ -729,6 +811,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
              dispatch_run_url = NULL,
              dispatch_error = NULL,
              dispatched_at = NULL,
+             next_attempt_at = NULL,
              dispatch_completed_observed_at = NULL,
              current_batch_json = ?,
              last_submitted_answers_json = CASE WHEN ? = 1 THEN last_submitted_answers_json ELSE '{}' END,
@@ -842,6 +925,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
         `UPDATE sessions
          SET state = ?,
              dispatch_state = 'none',
+             next_attempt_at = NULL,
              dispatch_completed_observed_at = NULL,
              pr_url = COALESCE(?, pr_url),
              pr_number = COALESCE(?, pr_number),
@@ -863,14 +947,32 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       );
 
       if (status === "pr_opened") {
-        this.sql.exec(
-          `UPDATE sessions
-           SET state = 'superseded', updated_at = ?
-           WHERE session_id != ?
-             AND state IN ('waiting_for_answers', 'dispatching', 'dispatched', 'dispatch_failed', 'failed')`,
-          now,
-          sessionId,
-        );
+        // Supersede only older or same-version active sessions.
+        const others = this.sql
+          .exec<{ session_id: string; target_version: string }>(
+            `SELECT session_id, target_version FROM sessions
+             WHERE session_id != ?
+               AND state IN ('waiting_for_answers', 'dispatching', 'dispatched', 'dispatch_failed', 'failed')`,
+            sessionId,
+          )
+          .toArray();
+        for (const other of others) {
+          if (compareSemver(other.target_version, row.target_version) <= 0) {
+            this.sql.exec(
+              `UPDATE sessions
+               SET state = 'superseded',
+                   dispatch_state = 'none',
+                   dispatch_nonce = NULL,
+                   dispatch_run_id = NULL,
+                   next_attempt_at = NULL,
+                   dispatch_completed_observed_at = NULL,
+                   updated_at = ?
+               WHERE session_id = ?`,
+              now,
+              other.session_id,
+            );
+          }
+        }
       }
 
       result = { ok: true, outcomeJson };
@@ -892,7 +994,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
         `UPDATE fanout_dispatches
-         SET dispatch_state = 'superseded', updated_at = ?
+         SET dispatch_state = 'superseded', next_attempt_at = NULL, updated_at = ?
          WHERE version != ? AND dispatch_state = 'pending'`,
         now,
         version,
@@ -915,7 +1017,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     const now = Date.now();
     this.sql.exec(
       `UPDATE fanout_dispatches
-       SET dispatch_state = 'unsubscribed', updated_at = ?
+       SET dispatch_state = 'unsubscribed', next_attempt_at = NULL, updated_at = ?
        WHERE dispatch_state IN ('pending', 'sending')`,
       now,
     );
@@ -945,10 +1047,12 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     const candidates: number[] = [];
     if (typeof targetAt === "number") candidates.push(targetAt);
 
+    // Match the exact due predicates processed by alarm().
     const sessionNext = this.sql
       .exec<{ nextAt: number }>(
         `SELECT MIN(next_attempt_at) AS nextAt FROM sessions
-         WHERE (dispatch_state = 'pending' OR state = 'dispatched')
+         WHERE ((state = 'dispatching' AND dispatch_state = 'pending')
+                OR (state = 'dispatched' AND dispatch_run_id IS NOT NULL))
            AND next_attempt_at IS NOT NULL`,
       )
       .toArray()[0]?.nextAt;
@@ -969,6 +1073,23 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       )
       .toArray()[0]?.count;
     if (pendingNotify && pendingNotify > 0) candidates.push(Date.now());
+
+    // Schedule 30-day session expiration and 37-day pruning even when idle.
+    const nextExpire = this.sql
+      .exec<{ expiresAt: number }>(
+        `SELECT MIN(expires_at) AS expiresAt FROM sessions
+         WHERE state IN ('waiting_for_answers', 'dispatching', 'dispatched', 'dispatch_failed', 'failed')`,
+      )
+      .toArray()[0]?.expiresAt;
+    if (typeof nextExpire === "number") candidates.push(nextExpire);
+
+    const nextPrune = this.sql
+      .exec<{ pruneAt: number }>(
+        "SELECT MIN(expires_at) + ? AS pruneAt FROM sessions",
+        LOOKUP_GRACE_MS,
+      )
+      .toArray()[0]?.pruneAt;
+    if (typeof nextPrune === "number") candidates.push(nextPrune);
 
     if (candidates.length > 0) {
       await this.ctx.storage.setAlarm(Math.min(...candidates));
@@ -998,6 +1119,65 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
     }
   }
 
+  private emitFailureSpan(
+    event: string,
+    repositoryId: number,
+    version: string,
+    state: string,
+    error: string,
+  ): void {
+    const span = startSpan(this.env, event, SPAN_INTERNAL);
+    if (!span) return;
+    span.set({
+      "repository.id": repositoryId,
+      "template.target_version": version,
+      "dispatch.state": state,
+      "error.type": event,
+    });
+    span.fail(error);
+    exportSpan(this.env, this.ctx, span);
+  }
+
+  private async recordFanoutFailureSignals({
+    event,
+    repositoryId,
+    fullName,
+    version,
+    state,
+    error,
+  }: {
+    event:
+      | "template-update.fanout-failed"
+      | "template-update.fanout-unconfirmed";
+    repositoryId: number;
+    fullName?: string;
+    version: string;
+    state: "failed" | "unconfirmed";
+    error: string;
+  }): Promise<void> {
+    console.error(
+      JSON.stringify({
+        event,
+        repository_id: repositoryId,
+        version,
+        state,
+        error,
+      }),
+    );
+    this.emitFailureSpan(event, repositoryId, version, state, error);
+    const label = fullName ?? `repository ${repositoryId}`;
+    const msg = `Template update fan-out for ${label} (${version}) ${state}: ${error}`;
+    await this.sendOptionalWebhookAlert({
+      event,
+      repository_id: repositoryId,
+      version,
+      state,
+      error,
+      content: msg,
+      text: msg,
+    });
+  }
+
   async alarm(): Promise<void> {
     const now = Date.now();
 
@@ -1006,6 +1186,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       `UPDATE sessions
        SET dispatch_state = 'unconfirmed',
            dispatch_error = 'Worker isolate was interrupted during workflow dispatch; check Actions before retrying.',
+           next_attempt_at = NULL,
            updated_at = ?
        WHERE dispatch_state = 'sending'`,
       now,
@@ -1020,27 +1201,31 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
         "Worker isolate was interrupted during fan-out dispatch; check Actions before triggering manually.";
       this.sql.exec(
         `UPDATE fanout_dispatches
-         SET dispatch_state = 'unconfirmed', dispatch_error = ?, updated_at = ?
+         SET dispatch_state = 'unconfirmed', dispatch_error = ?, next_attempt_at = NULL, updated_at = ?
          WHERE version = ?`,
         error,
         now,
         row.version,
       );
-      console.error(
-        JSON.stringify({
-          event: "template-update.fanout-unconfirmed",
-          repository_id: row.repository_id,
-          version: row.version,
-          state: "unconfirmed",
-          error,
-        }),
-      );
+      await this.recordFanoutFailureSignals({
+        event: "template-update.fanout-unconfirmed",
+        repositoryId: row.repository_id,
+        version: row.version,
+        state: "unconfirmed",
+        error,
+      });
     }
 
     // 2. Expire and prune old sessions.
     this.sql.exec(
       `UPDATE sessions
-       SET state = 'expired', updated_at = ?
+       SET state = 'expired',
+           dispatch_state = 'none',
+           dispatch_nonce = NULL,
+           dispatch_run_id = NULL,
+           next_attempt_at = NULL,
+           dispatch_completed_observed_at = NULL,
+           updated_at = ?
        WHERE expires_at <= ?
          AND state IN ('waiting_for_answers', 'dispatching', 'dispatched', 'dispatch_failed', 'failed')`,
       now,
@@ -1093,10 +1278,13 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
           `UPDATE sessions
            SET state = 'dispatch_failed', dispatch_state = 'failed',
                dispatch_error = 'Repository registration or allowlist is no longer active.',
+               next_attempt_at = NULL,
                updated_at = ?
-           WHERE session_id = ?`,
+           WHERE session_id = ? AND round = ? AND dispatch_nonce = ?`,
           Date.now(),
           session.session_id,
+          session.round,
+          session.dispatch_nonce,
         );
         continue;
       }
@@ -1111,20 +1299,29 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
             `UPDATE sessions
              SET state = 'dispatch_failed', dispatch_state = 'failed',
                  dispatch_error = 'Repository metadata no longer matches registration.',
+                 next_attempt_at = NULL,
                  updated_at = ?
-             WHERE session_id = ?`,
+             WHERE session_id = ? AND round = ? AND dispatch_nonce = ?`,
             Date.now(),
             session.session_id,
+            session.round,
+            session.dispatch_nonce,
           );
           continue;
         }
 
-        // Persist `sending` immediately before issuing the POST.
-        this.sql.exec(
-          "UPDATE sessions SET dispatch_state = 'sending', updated_at = ? WHERE session_id = ?",
+        // Claim `sending` atomically for this exact (round, dispatch_nonce).
+        const claimed = this.sql.exec(
+          `UPDATE sessions
+           SET dispatch_state = 'sending', updated_at = ?
+           WHERE session_id = ? AND state = 'dispatching' AND dispatch_state = 'pending'
+             AND round = ? AND dispatch_nonce = ?`,
           Date.now(),
           session.session_id,
+          session.round,
+          session.dispatch_nonce,
         );
+        if (claimed.rowsWritten === 0) continue;
 
         const outcome = await github.sendWorkflowDispatch({
           token: prepared.token,
@@ -1139,23 +1336,27 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
         });
 
         const doneAt = Date.now();
+        // Guard every post-send write by (round, dispatch_nonce, dispatch_state='sending')
+        // so a workflow GET or callback that won the race is never overwritten.
         if (outcome.outcome === "dispatched") {
           this.sql.exec(
             `UPDATE sessions
              SET state = 'dispatched',
                  dispatch_state = 'dispatched',
-                 dispatch_run_id = ?,
-                 dispatch_run_url = ?,
-                 dispatched_at = ?,
-                 next_attempt_at = ?,
+                 dispatch_run_id = COALESCE(dispatch_run_id, ?),
+                 dispatch_run_url = COALESCE(dispatch_run_url, ?),
+                 dispatched_at = COALESCE(dispatched_at, ?),
+                 next_attempt_at = COALESCE(next_attempt_at, ?),
                  updated_at = ?
-             WHERE session_id = ?`,
+             WHERE session_id = ? AND round = ? AND dispatch_nonce = ? AND dispatch_state = 'sending'`,
             outcome.runId,
             outcome.runUrl,
             doneAt,
             doneAt + RUN_POLL_INITIAL_DELAY_MS,
             doneAt,
             session.session_id,
+            session.round,
+            session.dispatch_nonce,
           );
         } else if (outcome.outcome === "failed") {
           this.sql.exec(
@@ -1165,10 +1366,12 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
                  dispatch_error = ?,
                  next_attempt_at = NULL,
                  updated_at = ?
-             WHERE session_id = ?`,
+             WHERE session_id = ? AND round = ? AND dispatch_nonce = ? AND dispatch_state = 'sending'`,
             outcome.error,
             doneAt,
             session.session_id,
+            session.round,
+            session.dispatch_nonce,
           );
         } else {
           this.sql.exec(
@@ -1177,10 +1380,12 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
                  dispatch_error = ?,
                  next_attempt_at = NULL,
                  updated_at = ?
-             WHERE session_id = ?`,
+             WHERE session_id = ? AND round = ? AND dispatch_nonce = ? AND dispatch_state = 'sending'`,
             outcome.error,
             doneAt,
             session.session_id,
+            session.round,
+            session.dispatch_nonce,
           );
         }
       } catch (error) {
@@ -1195,11 +1400,13 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
                  dispatch_error = ?,
                  next_attempt_at = NULL,
                  updated_at = ?
-             WHERE session_id = ?`,
+             WHERE session_id = ? AND round = ? AND dispatch_nonce = ? AND dispatch_state IN ('pending', 'sending')`,
             attempts,
             error instanceof Error ? error.message : String(error),
             doneAt,
             session.session_id,
+            session.round,
+            session.dispatch_nonce,
           );
         } else {
           const delayMs =
@@ -1213,12 +1420,14 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
                  dispatch_error = ?,
                  next_attempt_at = ?,
                  updated_at = ?
-             WHERE session_id = ?`,
+             WHERE session_id = ? AND round = ? AND dispatch_nonce = ? AND dispatch_state IN ('pending', 'sending')`,
             attempts,
             error instanceof Error ? error.message : String(error),
             doneAt + delayMs,
             doneAt,
             session.session_id,
+            session.round,
+            session.dispatch_nonce,
           );
         }
       }
@@ -1236,7 +1445,29 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
 
     for (const session of pollSessions) {
       const registration = await regs.getRegistration(session.repository_id);
-      if (!registration || !session.dispatch_run_id) continue;
+      if (
+        !registration ||
+        !isAccountAllowed(
+          this.env.ALLOWED_GITHUB_ACCOUNT_IDS,
+          registration.repositoryOwnerId,
+        )
+      ) {
+        this.sql.exec(
+          `UPDATE sessions
+           SET state = 'dispatch_failed',
+               dispatch_state = 'failed',
+               dispatch_error = 'Repository registration or allowlist is no longer active while polling workflow run.',
+               next_attempt_at = NULL,
+               updated_at = ?
+           WHERE session_id = ? AND state = 'dispatched' AND round = ? AND dispatch_nonce = ?`,
+          Date.now(),
+          session.session_id,
+          session.round,
+          session.dispatch_nonce,
+        );
+        continue;
+      }
+      if (!session.dispatch_run_id) continue;
 
       if (session.dispatch_completed_observed_at !== null) {
         if (
@@ -1314,8 +1545,7 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
       // Re-verify subscription and allowlist before every send or retry.
       const registration = await regs.getRegistration(fanout.repository_id);
       if (
-        !registration ||
-        !registration.templateUpdatesSubscribed ||
+        !registration?.templateUpdatesSubscribed ||
         !isAccountAllowed(
           this.env.ALLOWED_GITHUB_ACCOUNT_IDS,
           registration.repositoryOwnerId,
@@ -1347,18 +1577,23 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
           continue;
         }
 
-        this.sql.exec(
-          "UPDATE fanout_dispatches SET dispatch_state = 'sending', updated_at = ? WHERE version = ?",
+        // Atomically claim ONLY a still-pending row after async prepareDispatch
+        // so a concurrent unsubscribe cannot be reversed.
+        const claimed = this.sql.exec(
+          `UPDATE fanout_dispatches
+           SET dispatch_state = 'sending', updated_at = ?
+           WHERE version = ? AND dispatch_state = 'pending'`,
           Date.now(),
           fanout.version,
         );
+        if (claimed.rowsWritten === 0) continue;
 
         const outcome = await github.sendWorkflowDispatch({
           token: prepared.token,
           fullName: prepared.fullName,
           workflow: "update-template.yml",
           ref: prepared.defaultBranch,
-          inputs: { target_version: fanout.version },
+          inputs: { target_version: fanout.version, source: "fanout" },
           signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
         });
 
@@ -1390,23 +1625,13 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
             doneAt,
             fanout.version,
           );
-          console.error(
-            JSON.stringify({
-              event: "template-update.fanout-failed",
-              repository_id: fanout.repository_id,
-              version: fanout.version,
-              state: "failed",
-              error: outcome.error,
-            }),
-          );
-          await this.sendOptionalWebhookAlert({
+          await this.recordFanoutFailureSignals({
             event: "template-update.fanout-failed",
-            repository_id: fanout.repository_id,
+            repositoryId: fanout.repository_id,
+            fullName: prepared.fullName,
             version: fanout.version,
             state: "failed",
             error: outcome.error,
-            content: `Template update fan-out for ${prepared.fullName} (${fanout.version}) failed: ${outcome.error}`,
-            text: `Template update fan-out for ${prepared.fullName} (${fanout.version}) failed: ${outcome.error}`,
           });
         } else {
           this.sql.exec(
@@ -1417,23 +1642,13 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
             doneAt,
             fanout.version,
           );
-          console.error(
-            JSON.stringify({
-              event: "template-update.fanout-unconfirmed",
-              repository_id: fanout.repository_id,
-              version: fanout.version,
-              state: "unconfirmed",
-              error: outcome.error,
-            }),
-          );
-          await this.sendOptionalWebhookAlert({
+          await this.recordFanoutFailureSignals({
             event: "template-update.fanout-unconfirmed",
-            repository_id: fanout.repository_id,
+            repositoryId: fanout.repository_id,
+            fullName: prepared.fullName,
             version: fanout.version,
             state: "unconfirmed",
             error: outcome.error,
-            content: `Template update fan-out for ${prepared.fullName} (${fanout.version}) was unconfirmed: ${outcome.error}`,
-            text: `Template update fan-out for ${prepared.fullName} (${fanout.version}) was unconfirmed: ${outcome.error}`,
           });
         }
       } catch (error) {
@@ -1450,15 +1665,13 @@ export class RepositoryTemplateUpdates extends DurableObject<ApprovalServiceEnv>
             doneAt,
             fanout.version,
           );
-          console.error(
-            JSON.stringify({
-              event: "template-update.fanout-failed",
-              repository_id: fanout.repository_id,
-              version: fanout.version,
-              state: "failed",
-              error: message,
-            }),
-          );
+          await this.recordFanoutFailureSignals({
+            event: "template-update.fanout-failed",
+            repositoryId: fanout.repository_id,
+            version: fanout.version,
+            state: "failed",
+            error: message,
+          });
         } else {
           const delayMs =
             error instanceof GitHubRateLimit

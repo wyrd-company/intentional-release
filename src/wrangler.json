@@ -21,6 +21,9 @@
           "custom_domain": true
         }
       ],
+      "vars": {
+        "TEMPLATE_SOURCE_REPOSITORY_ID": "1469812157"
+      },
       "version_metadata": {
         "binding": "VERSION"
       },
@@ -34,6 +37,21 @@
           "binding": "GITHUB_WEBHOOK_SECRET",
           "store_id": "1002d15e68ed44b3aecd652c42d99752",
           "secret_name": "INTENTIONAL_RELEASE_STAGING_GITHUB_WEBHOOK_SECRET"
+        },
+        {
+          "binding": "GITHUB_APP_CLIENT_SECRET",
+          "store_id": "1002d15e68ed44b3aecd652c42d99752",
+          "secret_name": "INTENTIONAL_RELEASE_STAGING_GITHUB_APP_CLIENT_SECRET"
+        },
+        {
+          "binding": "SESSION_SIGNING_KEY",
+          "store_id": "1002d15e68ed44b3aecd652c42d99752",
+          "secret_name": "INTENTIONAL_RELEASE_STAGING_SESSION_SIGNING_KEY"
+        },
+        {
+          "binding": "TEMPLATE_RELEASE_WEBHOOK_SECRET",
+          "store_id": "1002d15e68ed44b3aecd652c42d99752",
+          "secret_name": "INTENTIONAL_RELEASE_STAGING_TEMPLATE_RELEASE_WEBHOOK_SECRET"
         }
       ],
       "durable_objects": {
@@ -75,7 +93,8 @@
         }
       ],
       "vars": {
-        "GITHUB_APP_ID": "6078318"
+        "GITHUB_APP_ID": "6078318",
+        "TEMPLATE_SOURCE_REPOSITORY_ID": "1469812157"
       },
       "version_metadata": {
         "binding": "VERSION"
@@ -90,6 +109,21 @@
           "binding": "GITHUB_WEBHOOK_SECRET",
           "store_id": "1002d15e68ed44b3aecd652c42d99752",
           "secret_name": "INTENTIONAL_RELEASE_GITHUB_WEBHOOK_SECRET"
+        },
+        {
+          "binding": "GITHUB_APP_CLIENT_SECRET",
+          "store_id": "1002d15e68ed44b3aecd652c42d99752",
+          "secret_name": "INTENTIONAL_RELEASE_GITHUB_APP_CLIENT_SECRET"
+        },
+        {
+          "binding": "SESSION_SIGNING_KEY",
+          "store_id": "1002d15e68ed44b3aecd652c42d99752",
+          "secret_name": "INTENTIONAL_RELEASE_SESSION_SIGNING_KEY"
+        },
+        {
+          "binding": "TEMPLATE_RELEASE_WEBHOOK_SECRET",
+          "store_id": "1002d15e68ed44b3aecd652c42d99752",
+          "secret_name": "INTENTIONAL_RELEASE_TEMPLATE_RELEASE_WEBHOOK_SECRET"
         }
       ],
       "durable_objects": {
