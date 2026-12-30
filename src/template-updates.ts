@@ -3,19 +3,19 @@ import { isAccountAllowed } from "./allowlist.ts";
 import { createGitHubApp, GitHubRateLimit } from "./github/app.ts";
 import { readSecret } from "./github/secrets.ts";
 import { randomToken } from "./template-updates-auth.ts";
-import type {
-  Actor,
-  ApprovalServiceEnv,
-  DispatchState,
-  FanoutDispatchState,
-  FanoutDispatchView,
-  TemplateUpdateBatch,
-  TemplateUpdateSessionState,
-  TemplateUpdateSessionView,
+import {
+  type Actor,
+  type ApprovalServiceEnv,
+  type DispatchState,
+  type FanoutDispatchState,
+  type FanoutDispatchView,
+  LOOKUP_GRACE_MS,
+  SESSION_TTL_MS,
+  type TemplateUpdateBatch,
+  type TemplateUpdateSessionRpcRecord,
+  type TemplateUpdateSessionState,
 } from "./types.ts";
 
-export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const LOOKUP_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 const DISPATCH_TIMEOUT_MS = 10_000;
 const MAX_DISPATCH_ATTEMPTS = 5;
 const RUN_POLL_INITIAL_DELAY_MS = 5 * 60 * 1000;
@@ -73,39 +73,6 @@ type FanoutRow = {
   updated_at: number;
 };
 
-export interface TemplateUpdateSessionRpcRecord {
-  sessionId: string;
-  repositoryId: number;
-  repositoryFullName: string;
-  repositoryOwnerId: number;
-  targetVersion: string;
-  targetCommit: string;
-  installedVersion: string;
-  formalTemplate: string;
-  baseSha: string;
-  tohaRecordSha256: string;
-  round: number;
-  state: TemplateUpdateSessionState;
-  dispatchState: DispatchState;
-  dispatchRunId: number | null;
-  dispatchRunUrl: string | null;
-  dispatchError: string | null;
-  currentBatchJson: string;
-  accumulatedAnswersJson: string;
-  lastSubmittedAnswersJson: string;
-  answeredByLogin: string | null;
-  answeredById: number | null;
-  prUrl: string | null;
-  prNumber: number | null;
-  issueUrl: string | null;
-  changesJson: string | null;
-  conflictedFilesJson: string | null;
-  detail: string | null;
-  createdAt: number;
-  updatedAt: number;
-  expiresAt: number;
-}
-
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
   try {
@@ -147,51 +114,6 @@ function toSessionRpcRecord(row: SessionRow): TemplateUpdateSessionRpcRecord {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     expiresAt: row.expires_at,
-  };
-}
-
-export function hydrateSessionView(
-  rec: TemplateUpdateSessionRpcRecord,
-): TemplateUpdateSessionView {
-  return {
-    sessionId: rec.sessionId,
-    repositoryId: rec.repositoryId,
-    repositoryFullName: rec.repositoryFullName,
-    repositoryOwnerId: rec.repositoryOwnerId,
-    targetVersion: rec.targetVersion,
-    targetCommit: rec.targetCommit,
-    installedVersion: rec.installedVersion,
-    formalTemplate: rec.formalTemplate,
-    baseSha: rec.baseSha,
-    tohaRecordSha256: rec.tohaRecordSha256,
-    round: rec.round,
-    state: rec.state,
-    dispatchState: rec.dispatchState,
-    dispatchRunId: rec.dispatchRunId,
-    dispatchRunUrl: rec.dispatchRunUrl,
-    dispatchError: rec.dispatchError,
-    currentBatch: parseJson<TemplateUpdateBatch>(rec.currentBatchJson, {
-      schema: { type: "object", properties: {} },
-    }),
-    accumulatedAnswers: parseJson<Record<string, unknown>>(
-      rec.accumulatedAnswersJson,
-      {},
-    ),
-    lastSubmittedAnswers: parseJson<Record<string, unknown>>(
-      rec.lastSubmittedAnswersJson,
-      {},
-    ),
-    answeredByLogin: rec.answeredByLogin,
-    answeredById: rec.answeredById,
-    prUrl: rec.prUrl,
-    prNumber: rec.prNumber,
-    issueUrl: rec.issueUrl,
-    changes: parseJson<unknown>(rec.changesJson, []),
-    conflictedFiles: parseJson<unknown[]>(rec.conflictedFilesJson, []),
-    detail: rec.detail,
-    createdAt: rec.createdAt,
-    updatedAt: rec.updatedAt,
-    expiresAt: rec.expiresAt,
   };
 }
 

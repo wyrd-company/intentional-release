@@ -18,7 +18,6 @@ import type { WorkflowIdentity } from "./oidc.ts";
 import type { Registration } from "./registrations.ts";
 import { readLimitedBody } from "./request-body.ts";
 import { SPAN_CLIENT, type Span, traced } from "./telemetry.ts";
-import { hydrateSessionView, LOOKUP_GRACE_MS } from "./template-updates.ts";
 import {
   createCsrfToken,
   handleOAuthCallback,
@@ -39,7 +38,11 @@ import {
   UI_CSS,
   UI_JS,
 } from "./template-updates-ui.ts";
-import type { ApprovalServiceEnv } from "./types.ts";
+import {
+  type ApprovalServiceEnv,
+  hydrateSessionView,
+  LOOKUP_GRACE_MS,
+} from "./types.ts";
 import { MAX_WEBHOOK_BYTES } from "./webhook.ts";
 
 const MAX_SESSION_BODY_BYTES = 64 * 1024;

@@ -156,6 +156,95 @@ export interface TemplateUpdateSessionView {
   expiresAt: number;
 }
 
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const LOOKUP_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface TemplateUpdateSessionRpcRecord {
+  sessionId: string;
+  repositoryId: number;
+  repositoryFullName: string;
+  repositoryOwnerId: number;
+  targetVersion: string;
+  targetCommit: string;
+  installedVersion: string;
+  formalTemplate: string;
+  baseSha: string;
+  tohaRecordSha256: string;
+  round: number;
+  state: TemplateUpdateSessionState;
+  dispatchState: DispatchState;
+  dispatchRunId: number | null;
+  dispatchRunUrl: string | null;
+  dispatchError: string | null;
+  currentBatchJson: string;
+  accumulatedAnswersJson: string;
+  lastSubmittedAnswersJson: string;
+  answeredByLogin: string | null;
+  answeredById: number | null;
+  prUrl: string | null;
+  prNumber: number | null;
+  issueUrl: string | null;
+  changesJson: string | null;
+  conflictedFilesJson: string | null;
+  detail: string | null;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number;
+}
+
+export function hydrateSessionView(
+  rec: TemplateUpdateSessionRpcRecord,
+): TemplateUpdateSessionView {
+  const parse = <T>(raw: string | null | undefined, fallback: T): T => {
+    if (!raw) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  };
+  return {
+    sessionId: rec.sessionId,
+    repositoryId: rec.repositoryId,
+    repositoryFullName: rec.repositoryFullName,
+    repositoryOwnerId: rec.repositoryOwnerId,
+    targetVersion: rec.targetVersion,
+    targetCommit: rec.targetCommit,
+    installedVersion: rec.installedVersion,
+    formalTemplate: rec.formalTemplate,
+    baseSha: rec.baseSha,
+    tohaRecordSha256: rec.tohaRecordSha256,
+    round: rec.round,
+    state: rec.state,
+    dispatchState: rec.dispatchState,
+    dispatchRunId: rec.dispatchRunId,
+    dispatchRunUrl: rec.dispatchRunUrl,
+    dispatchError: rec.dispatchError,
+    currentBatch: parse<TemplateUpdateBatch>(rec.currentBatchJson, {
+      schema: { type: "object", properties: {} },
+    }),
+    accumulatedAnswers: parse<Record<string, unknown>>(
+      rec.accumulatedAnswersJson,
+      {},
+    ),
+    lastSubmittedAnswers: parse<Record<string, unknown>>(
+      rec.lastSubmittedAnswersJson,
+      {},
+    ),
+    answeredByLogin: rec.answeredByLogin,
+    answeredById: rec.answeredById,
+    prUrl: rec.prUrl,
+    prNumber: rec.prNumber,
+    issueUrl: rec.issueUrl,
+    changes: parse<unknown>(rec.changesJson, []),
+    conflictedFiles: parse<unknown[]>(rec.conflictedFilesJson, []),
+    detail: rec.detail,
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+    expiresAt: rec.expiresAt,
+  };
+}
+
 export interface FanoutDispatchView {
   version: string;
   tagName: string;
