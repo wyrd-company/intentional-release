@@ -83,6 +83,8 @@ export class Span {
   // Set when the span belongs to another trace, or hangs from another span,
   // than the one that started it.
   context?: TraceContext;
+  // Set on a webhook's span once the delivery is one for an approval.
+  concernsApproval = false;
   readonly #children: Span[] = [];
   readonly #links: Required<TraceContext>[] = [];
   readonly #attributes: SpanAttributes = {};
@@ -107,10 +109,6 @@ export class Span {
 
   link(context: Required<TraceContext>): void {
     this.#links.push(context);
-  }
-
-  get hasLinks(): boolean {
-    return this.#links.length > 0;
   }
 
   fail(type: string): void {

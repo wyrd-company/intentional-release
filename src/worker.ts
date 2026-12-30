@@ -48,7 +48,7 @@ function refuse(error: RefusalError, detail: string): Response {
 function isWorthTracing(path: string, status: number, span: Span): boolean {
   if (status >= 500) return true;
   if (status === 401 || status === 413) return false;
-  return path !== WEBHOOK_PATH || span.hasLinks;
+  return path !== WEBHOOK_PATH || span.concernsApproval;
 }
 
 interface AuthenticatedWorkflowCall {
@@ -245,22 +245,16 @@ export function createWorker(
       span,
       "do.abandon_from_workflow",
       async (abandonment) => {
-        const { traceparent } = await approvals.abandonFromWorkflow({
+        const { trace } = await approvals.abandonFromWorkflow({
           release,
           commit,
           actor: provenance.actor,
         });
         // Another tag of the release gives another trace. The abandonment
         // belongs to the trace of the approval it ends, with a link to this one.
-        const approval = parseTraceparent(traceparent);
         const own = span?.context;
-        if (
-          abandonment &&
-          approval &&
-          own &&
-          approval.traceId !== own.traceId
-        ) {
-          abandonment.context = approval;
+        if (abandonment && trace && own && trace.traceId !== own.traceId) {
+          abandonment.context = trace;
           abandonment.link({
             traceId: own.traceId,
             spanId: own.spanId ?? span.spanId,

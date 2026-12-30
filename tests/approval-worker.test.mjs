@@ -1842,6 +1842,12 @@ async function startTraced(t, extraSecrets = collector) {
           ),
         })),
       ),
+    // Makes a row what the service stored before it traced.
+    forgetTrace: (release = approvalBase.release) =>
+      storage.exec(
+        "UPDATE approvals SET traceparent = NULL WHERE release = ?",
+        release,
+      ),
     row: async (release = approvalBase.release) =>
       (
         await storage.exec("SELECT * FROM approvals WHERE release = ?", release)
@@ -2060,6 +2066,108 @@ test("works out the release's trace when a request sends none, and links an aban
   const [wait] = named(all, "approval.wait");
   assert.equal(wait.traceId, trace);
   assert.equal(wait.attributes["approval.state"], "abandoned");
+});
+
+// Asks for an approval, waits for its check run, and leaves its row as the
+// service stored it before it traced.
+async function storedBeforeTracing({ post, row, forgetTrace }, body, claims) {
+  assert.equal((await post("/v1/approvals", body, { claims })).status, 202);
+  const waiting = await until(async () => {
+    const found = await row(body.release);
+    return found?.check_run_id && found.check_run_dirty === 0 && found;
+  }, "waiting check run");
+  await forgetTrace(body.release);
+  return waiting;
+}
+
+test("traces the webhook that decides an approval stored before tracing", {
+  timeout: 60_000,
+}, async (t) => {
+  const service = await startTraced(t);
+  const { worker, spans, row } = service;
+  const trace = canonicalTrace(approvalBase.release);
+  const waiting = await storedBeforeTracing(service, approvalBase);
+  const approved = await worker.fetch(
+    "/webhooks/github",
+    webhookInit("check_run", {
+      ...approvePressed,
+      check_run: { ...approvePressed.check_run, id: waiting.check_run_id },
+    }),
+  );
+  assert.equal(approved.status, 202);
+  assert.equal((await row()).state, "approved");
+  const [webhook] = await until(
+    () => {
+      const found = named(spans(), "http.server POST /webhooks/github");
+      return found.length > 0 && found;
+    },
+    "the webhook's span",
+    5_000,
+  );
+  // There is no span to link to, so the delivery joins the release's trace.
+  assert.equal(webhook.traceId, trace);
+  assert.equal(webhook.parentSpanId, undefined);
+  assert.equal(webhook.links, undefined);
+  assert.equal(webhook.attributes["release.tag"], approvalBase.release);
+  assert.deepEqual(
+    spans()
+      .filter(({ parentSpanId }) => parentSpanId === webhook.spanId)
+      .map(({ traceId, name }) => [traceId, name]),
+    ["webhook.verify_hmac", "webhook.check_permission", "do.handle_action"].map(
+      (name) => [trace, name],
+    ),
+  );
+  const [wait] = await until(() => {
+    const found = named(spans(), "approval.wait");
+    return found.length > 0 && found;
+  }, "the wait's span");
+  assert.equal(wait.traceId, trace);
+});
+
+test("keeps the abandonment of an approval stored before tracing in the release's trace", {
+  timeout: 60_000,
+}, async (t) => {
+  const service = await startTraced(t);
+  const { post, spans } = service;
+  const multiUnit = structuredClone(approvalBase);
+  multiUnit.release = "app@0.6.0";
+  multiUnit.plan.units = [
+    { id: "truename", version: "0.6.0", tag: "app@0.6.0" },
+    { id: "docs", version: "0.2.0", tag: "docs@0.2.0" },
+  ];
+  await storedBeforeTracing(service, multiUnit, {
+    workflow_ref: `${fullName}/.github/workflows/release.yml@refs/tags/app@0.6.0`,
+    ref: "refs/tags/app@0.6.0",
+  });
+  const primary = canonicalTrace("app@0.6.0");
+  const secondary = canonicalTrace("docs@0.2.0");
+  const job = "c".repeat(16);
+  const abandoned = await post(
+    "/v1/approvals/abandon",
+    { release: "docs@0.2.0", commit: multiUnit.commit },
+    {
+      claims: {
+        workflow_ref: `${fullName}/.github/workflows/abandon.yml@refs/heads/main`,
+        ref: "refs/heads/main",
+        sha: "9".repeat(40),
+      },
+      traceparent: `00-${secondary}-${job}-01`,
+    },
+  );
+  assert.equal(abandoned.status, 202);
+  const all = await until(() => {
+    const found = spans();
+    return (
+      named(found, "do.abandon_from_workflow").length > 0 &&
+      named(found, "approval.wait").length > 0 &&
+      found
+    );
+  }, "the abandonment's spans");
+  const [abandonment] = named(all, "do.abandon_from_workflow");
+  assert.equal(abandonment.traceId, primary);
+  assert.equal(abandonment.parentSpanId, undefined);
+  assert.deepEqual(abandonment.links, [{ traceId: secondary, spanId: job }]);
+  assert.equal(named(all, "approval.wait")[0].traceId, primary);
 });
 
 test("an unreachable or slow collector changes no answer and no approval", {

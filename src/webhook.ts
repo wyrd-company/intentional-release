@@ -4,12 +4,7 @@ import { createGitHubApp } from "./github/app.ts";
 import { readSecret } from "./github/secrets.ts";
 import type { RegistrationChange } from "./registrations.ts";
 import { readLimitedBody } from "./request-body.ts";
-import {
-  parseTraceparent,
-  SPAN_CLIENT,
-  type Span,
-  traced,
-} from "./telemetry.ts";
+import { SPAN_CLIENT, type Span, traced } from "./telemetry.ts";
 import type { ApprovalServiceEnv, ButtonAction } from "./types.ts";
 
 // GitHub caps its webhook deliveries at 25 MiB.
@@ -173,13 +168,17 @@ async function acceptButton(
     if (inspection.status === "duplicate") return reply(202);
     if (inspection.status === "unknown") return reply(204);
     if (span) {
+      span.concernsApproval = true;
       // GitHub sends no trace, so the delivery has one of its own, with a link
-      // to the release's.
-      const approval = parseTraceparent(inspection.traceparent);
-      if (approval) span.link(approval);
+      // to the release's. A link must name a span, so a delivery for an
+      // approval stored before the service traced joins the release's trace.
+      const { traceId, spanId } = inspection.trace ?? {};
+      if (traceId && spanId) span.link({ traceId, spanId });
+      else if (traceId) span.context = { traceId };
       span.set({
         "repository.id": repositoryId,
         "release.tag": inspection.release,
+        "release.commit": inspection.commit,
         "approval.state": inspection.state,
         "dispatch.state": inspection.dispatchState,
       });

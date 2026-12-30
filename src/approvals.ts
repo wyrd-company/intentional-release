@@ -108,9 +108,11 @@ export type CheckRunInspection =
   | {
       status: "current";
       release: string;
+      commit: string;
       state: ApprovalState;
       dispatchState: DispatchState;
-      traceparent?: string;
+      // The release's trace, when the service traces.
+      trace?: TraceContext;
     };
 
 function toRecord(row: ApprovalRow): ApprovalRecord {
@@ -276,8 +278,9 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
   }
 
   // The trace of the request that asked for the approval or, for one recorded
-  // before the service traced, the release's own.
-  async #traceOf(row: ApprovalRow): Promise<TraceContext> {
+  // before the service traced, the release's own, which has no span to name.
+  async #traceOf(row: ApprovalRow): Promise<TraceContext | undefined> {
+    if (!this.env.OTEL_EXPORTER_OTLP_ENDPOINT) return;
     return (
       parseTraceparent(row.traceparent) ?? {
         traceId: await releaseTraceId(
@@ -450,7 +453,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
 
   abandonFromWorkflow(
     input: AbandonWorkflowInput,
-  ): Promise<{ matched: boolean; traceparent?: string }> {
+  ): Promise<{ matched: boolean; trace?: TraceContext }> {
     return this.#serially(async () => {
       const now = Date.now();
       const nowIso = new Date(now).toISOString();
@@ -507,7 +510,7 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
       }
       return {
         matched: row !== undefined,
-        ...(row?.traceparent ? { traceparent: row.traceparent } : {}),
+        trace: row && (await this.#traceOf(row)),
       };
     });
   }
@@ -525,13 +528,8 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
       }
 
       const [match] = this.sql
-        .exec<{
-          release: string;
-          state: ApprovalState;
-          dispatch_state: DispatchState;
-          traceparent: string | null;
-        }>(
-          `SELECT a.release, a.state, a.dispatch_state, a.traceparent
+        .exec<ApprovalRow>(
+          `SELECT a.*
            FROM check_runs c
            JOIN approvals a ON a.release = c.release AND a.check_run_id = c.check_run_id
            WHERE c.check_run_id = ?`,
@@ -544,7 +542,8 @@ export class RepositoryApprovals extends DurableObject<ApprovalServiceEnv> {
         release: match.release,
         state: match.state,
         dispatchState: match.dispatch_state,
-        ...(match.traceparent ? { traceparent: match.traceparent } : {}),
+        commit: match.commit_sha,
+        trace: await this.#traceOf(match),
       };
     });
   }
