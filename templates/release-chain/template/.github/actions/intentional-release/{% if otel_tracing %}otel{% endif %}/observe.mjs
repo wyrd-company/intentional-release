@@ -389,8 +389,15 @@ const uploadedDocuments = (folder, attempt) => {
       `Only the first ${LIMITS.files} of ${files.length} uploaded span files are read.`,
     );
   return files.slice(0, LIMITS.files).flatMap((file) => {
-    const [source] = relative(folder, file).split(sep);
-    if (!source.startsWith(`otel-spans-${attempt}-`)) return [];
+    // The downloader gives each artifact a folder of its name, or puts the
+    // files of a lone one straight here. It is asked for this attempt's only.
+    const [top] = relative(folder, file).split(sep);
+    const named = top.startsWith("otel-spans-");
+    if (named && !top.startsWith(`otel-spans-${attempt}-`)) {
+      warn(`Left out a span file of ${top}, which is from another attempt.`);
+      return [];
+    }
+    const source = named ? top : "otel-spans";
     try {
       if (statSync(file).size > LIMITS.fileBytes) throw new Error("too large");
       return [

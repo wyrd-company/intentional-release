@@ -638,10 +638,36 @@ describe("observe.mjs", () => {
         });
       child.on("close", (status) => resolve({ status, output }));
     });
+  // Where otel-trace.yml's download step puts a run's artifacts, given as
+  // "<artifact>/<path>": those its pattern matches, each in a folder of its
+  // name, or straight in the destination when only one matches, as the pinned
+  // actions/download-artifact does.
+  const downloaded = (artifacts) => {
+    const { pattern } = step(
+      rendered().workflows["otel-trace.yml"].jobs.export,
+      "Download the spans its recipes uploaded in this attempt",
+    ).with;
+    const prefix = pattern
+      .replace(
+        "${{ github.event.workflow_run.run_attempt }}",
+        String(run.run_attempt),
+      )
+      .replace(/\*$/, "");
+    const matching = Object.entries(artifacts).filter(([path]) =>
+      path.startsWith(prefix),
+    );
+    const lone =
+      new Set(matching.map(([path]) => path.split("/")[0])).size === 1;
+    return matching.map(([path, content]) => [
+      lone ? path.slice(path.indexOf("/") + 1) : path,
+      content,
+    ]);
+  };
   const collect = async ({
     saved = context,
     changes = {},
     spans = {},
+    files = downloaded(spans),
     token = "gh-token",
   } = {}) => {
     const folder = mkdtempSync(join(scratch, "observe-"));
@@ -652,7 +678,7 @@ describe("observe.mjs", () => {
         at("context/otel-trace-context.json"),
         typeof saved === "string" ? saved : JSON.stringify(saved),
       );
-    for (const [path, content] of Object.entries(spans)) {
+    for (const [path, content] of files) {
       mkdirSync(dirname(at("spans", path)), { recursive: true });
       writeFileSync(
         at("spans", path),
@@ -832,6 +858,52 @@ describe("observe.mjs", () => {
     ...values_,
   });
 
+  test("keeps the spans of a lone artifact and of several", async () => {
+    const hook = {
+      "otel-spans-2-hook/spans.json": [mine("a")],
+      "otel-spans-2-hook/more/spans.json": [
+        mine("b", { parentSpanId: "a".repeat(16) }),
+      ],
+    };
+    const earlier = { "otel-spans-1-hook/spans.json": [mine("1")] };
+    const lone = downloaded({ ...hook, ...earlier });
+    assert.deepEqual(
+      lone.map(([path]) => path),
+      ["spans.json", "more/spans.json"],
+    );
+    for (const spans of [
+      { ...hook, ...earlier },
+      { ...hook, ...earlier, "otel-spans-2-build/spans.json": [mine("c")] },
+    ]) {
+      const { uploaded, output } = await collect({ spans });
+      const parents = Object.fromEntries(
+        uploaded.map((span) => [span.name.at(-1), span.parentSpanId]),
+      );
+      assert.equal(parents.a, root);
+      assert.equal(parents.b, "a".repeat(16));
+      assert.equal(parents[1], undefined);
+      assert.equal(
+        uploaded.length,
+        "otel-spans-2-build/spans.json" in spans ? 3 : 2,
+      );
+      assert.doesNotMatch(output, /::warning::/);
+    }
+  });
+
+  test("leaves out another attempt's artifact, should one be downloaded", async () => {
+    const { uploaded, output } = await collect({
+      files: [
+        ["otel-spans-1-hook/spans.json", [mine("1")]],
+        ["otel-spans-2-hook/spans.json", [mine("a")]],
+      ],
+    });
+    assert.deepEqual(
+      uploaded.map(({ name }) => name),
+      ["span a"],
+    );
+    assert.match(output, /::warning::Left out .*otel-spans-1-hook.*attempt/);
+  });
+
   test("places uploaded spans in this attempt's tree", async () => {
     const { uploaded, scopes, output } = await collect({
       spans: {
@@ -990,8 +1062,8 @@ describe("observe.mjs", () => {
       { key: "i", value: { intValue: "5" } },
       { key: "d", value: { doubleValue: 0.5 } },
     ]);
-    assert.match(output, /Left out a span file of otel-spans-2-a: not JSON/);
-    assert.match(output, /Left out a span file of otel-spans-2-a: too large/);
+    assert.match(output, /Left out a span file of otel-spans: not JSON/);
+    assert.match(output, /Left out a span file of otel-spans: too large/);
     assert.match(output, /Left out 8 uploaded spans/);
   });
 
