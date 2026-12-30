@@ -59,7 +59,8 @@ rules:
     scenarios:
       service-fanout-for-interview-ui-adopters:
         steps:
-          - given: A repository opted into `template_update_ui: true` has installed the Intentional Release service GitHub App and self-registered its subscription via `update-template.yml` (with no `on: schedule`).
+          - given: >-
+              A repository opted into `template_update_ui: true` has installed the Intentional Release service GitHub App and self-registered its subscription via `update-template.yml` (with no `on: schedule`).
           - when: >-
               `wyrd-company/intentional-release` publishes `release-chain@0.11.0`, delivering the source-repository `release` (`published`) webhook to `release.intentional.foo`, and the 24-hour cooldown alarm fires.
           - then: >-
