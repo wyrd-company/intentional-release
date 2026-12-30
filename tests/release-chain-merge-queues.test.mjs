@@ -330,13 +330,35 @@ describe("the merge queue setup", () => {
     );
   });
 
+  test("excludes the release pull request by its branch, whatever labels it gets", () => {
+    // version.yml opens the pull request before it can label it, so a rule that
+    // reads only the label can queue it in between.
+    const answers = { release_pr_labels: "release" };
+    assert.match(
+      setup(answers),
+      /label release in this repository\. .*in addition to its branch, never in place of it/,
+    );
+    const { run: script } = renderedWorkflows({
+      ...pullRequests,
+      ...answers,
+    }).workflows["version.yml"].jobs.cut.steps.find(
+      ({ name }) => name === "Open or update the release pull request",
+    );
+    assert.ok(script.indexOf("gh pr create") < script.indexOf("/labels"));
+    assert.match(script, /by its branch, intentional-release\/next/);
+  });
+
   test("asks for auto-merge only where the release uses it", () => {
     const text = setup({
       homebrew_pull_request_merge_mode: "none",
       homebrew_pull_request_labels: "queue",
     });
     assert.doesNotMatch(text, /Allow auto-merge in the settings of/);
-    assert.match(text, /a rule can match the label queue/);
+    // Mergify merges nothing that no protection rule of the tap covers.
+    assert.match(
+      text,
+      /turn on Merge Protections there, add a protection rule that covers the pull request, and match the label queue in auto_merge_conditions/,
+    );
     assert.match(text, /Turn on Allow auto-merge on wyrd-company\/scoop-tools/);
   });
 

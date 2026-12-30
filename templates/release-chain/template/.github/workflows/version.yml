@@ -111,7 +111,7 @@ jobs:
 {%- if release_pr_label_names %}
           # Adding a label the pull request has changes nothing.
           if ! jq '{labels: .}' <<<"$LABELS" | gh api --silent --method POST "repos/$GITHUB_REPOSITORY/issues/$number/labels" --input -; then
-            echo "::error::Could not add the labels $(jq -r 'join(", ")' <<<"$LABELS") to the release pull request #$number. Create each label in this repository, then re-run the failed jobs of this run. Until then, a merge queue rule that excludes the release pull request by label does not see it."
+            echo "::error::Could not add the labels $(jq -r 'join(", ")' <<<"$LABELS") to the release pull request #$number. Create each label in this repository, then re-run the failed jobs of this run. Whatever its labels, a merge queue must leave the release pull request out by its branch, intentional-release/next."
             exit 1
           fi
 {%- endif %}

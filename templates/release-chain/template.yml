@@ -1279,6 +1279,8 @@ interview:
         type: text
         when: windows_signing == 'azure-trusted-signing'
         prompt: Which certificate profile signs?
+        description: >-
+          Its type must be Public Trust. Windows trusts no other type by default, so the release's signature checks refuse a Public Trust Test or Private Trust profile.
         required: true
         validate:
           regex: '^[A-Za-z][A-Za-z0-9-]{3,98}[A-Za-z0-9]$'
@@ -1655,7 +1657,7 @@ interview:
     type: text
     prompt: Which labels does the release pull request get? (empty for none)
     description: >-
-      Label names separated by commas, such as release. version.yml adds them each time it updates the release pull request. Create each label in this repository first. A merge queue's rules can then leave the release pull request out by label as well as by its branch, intentional-release/next.
+      Label names separated by commas, such as release. version.yml adds them each time it updates the release pull request. Create each label in this repository first. They sort the release pull request for people and other rules. A merge queue must leave it out by its branch, intentional-release/next, because version.yml can add a label only once the pull request is open.
     default: ""
     when: requires_pull_requests
     validate:
@@ -1766,10 +1768,10 @@ messages:
     {%- endif %}
     {%- endif %}
     {%- if signs_windows %}
-    - In Azure, create an Artifact Signing account (called Trusted Signing before) at {{ windows_signing_endpoint }} named {{ windows_signing_account }}, with the certificate profile {{ windows_signing_certificate_profile }}. Give one Entra app registration or managed identity the role Artifact Signing Certificate Profile Signer, which some tenants still list as Trusted Signing Certificate Profile Signer, on that certificate profile only.
+    - In Azure, create an Artifact Signing account (called Trusted Signing before) at {{ windows_signing_endpoint }} named {{ windows_signing_account }}, with the certificate profile {{ windows_signing_certificate_profile }}. The profile's type must be Public Trust, because Windows does not trust a Public Trust Test or Private Trust profile by default, and the release's signature checks then stop it. Give one Entra app registration or managed identity the role Artifact Signing Certificate Profile Signer, which some tenants still list as Trusted Signing Certificate Profile Signer, on that certificate profile only.
     - In this repository, create the GitHub environment {{ windows_signing_environment }} for the signing job alone. Give it no required reviewers. Under Deployment branches and tags, choose Selected branches and tags and add a tag rule that matches your release tags, and no branch rule. Set its variables AZURE_SIGNING_CLIENT_ID, AZURE_SIGNING_TENANT_ID and AZURE_SIGNING_SUBSCRIPTION_ID. They are not secrets.
     - On the Azure identity, add a flexible federated credential for GitHub Actions that compares three claims: sub, this repository's subject for the environment, such as repo:OWNER/REPO:environment:{{ windows_signing_environment }}; repository_id, this repository's numeric ID; and job_workflow_ref, matching OWNER/REPO/.github/workflows/build.yml@refs/tags/*. No other job of this chain can then sign. https://intentional.foo/docs/release/sign-windows/ gives the expression. If your organization allows only selected actions, allow azure/login@* and azure/artifact-signing-action@*.
-    - Have {{ github_release_recipe }} write no checksum of its own for {{ signed_builds | join(', ') }}: signing changes the files, and the release refuses a checksum from before.
+    - Have {{ github_release_recipe }} write no checksum of its own for {{ signed_builds | join(', ') }}: signing changes the files, so a checksum from before would be wrong. The release refuses the SHA-256 and SHA-512 checksums it finds in the build's other files, and can miss one in another form.
     {%- endif %}
     {%- if 'github-action-major-tag' in targets and github_action_from_release %}
     - Have {{ github_release_smoke_recipe }} add the installed files to PATH through GITHUB_PATH. The root Action must default to the files of its own commit's version and use the installed files when their version matches.
@@ -1807,7 +1809,7 @@ messages:
     - In the repository's settings, under Actions, General, turn on Allow GitHub Actions to create and approve pull requests, so version.yml can open the release pull request. In an organization, the organization's setting of the same name, under its settings, Actions, General, must allow it first: while the organization turns it off, the repository cannot turn it on, and version.yml cannot open the release pull request.
     {%- endif %}
     {%- if release_pr_label_names %}
-    - Create the label{{ 's' if release_pr_label_names | length > 1 else '' }} {{ release_pr_label_names | join(', ') }} in this repository. version.yml adds {{ 'them' if release_pr_label_names | length > 1 else 'it' }} to the release pull request.
+    - Create the label{{ 's' if release_pr_label_names | length > 1 else '' }} {{ release_pr_label_names | join(', ') }} in this repository. version.yml adds {{ 'them' if release_pr_label_names | length > 1 else 'it' }} once the release pull request is open, so a merge queue rule can match {{ 'them' if release_pr_label_names | length > 1 else 'it' }} in addition to its branch, never in place of it.
     {%- endif %}
     {%- if release_contents_check %}
     - In the default branch's rules, require branches to be up to date before they merge, and make the check Release contents required.
@@ -1882,7 +1884,7 @@ messages:
     {%- if homebrew_pull_request %}
     - Let publish-homebrew.yml open pull requests on {{ homebrew_tap }}: the step needs a token with write access to that repository's contents and pull requests, such as a fine-grained personal access token limited to it, saved as the Actions secret FORMULAE_PUBLISH_TOKEN. This repository's GITHUB_TOKEN cannot take its place: GitHub holds the workflows of a pull request it opens until someone approves them, so required checks would not run.
     {%- if homebrew_pull_request_merge_mode == "none" %}
-    - Have {{ homebrew_tap }} merge each formula's pull request, which comes from a branch under intentional-release/. The release does not ask GitHub to merge it. With Mergify, a rule can match {{ 'the label ' ~ homebrew_pull_request_label_names[0] if homebrew_pull_request_label_names else 'head ~= ^intentional-release/' }}.
+    - Have {{ homebrew_tap }} merge each formula's pull request, which comes from a branch under intentional-release/. The release does not ask GitHub to merge it. With Mergify, turn on Merge Protections there, add a protection rule that covers the pull request, and match {{ 'the label ' ~ homebrew_pull_request_label_names[0] if homebrew_pull_request_label_names else 'head ~= ^intentional-release/' }} in auto_merge_conditions, as https://intentional.foo/docs/release/merge-queues/ describes.
     {%- else %}
     - Turn on Allow auto-merge in the settings of {{ homebrew_tap }} to have each formula's pull request merge itself once the tap's requirements are met. Without it, someone merges each one.
     {%- endif %}
@@ -1897,7 +1899,7 @@ messages:
     {%- if 'scoop' in targets %}
     - Add the action {{ scoop_manifest_recipe }}, which writes the Scoop JSON manifest: given release, version, files-directory, and output, it writes a valid UTF-8 JSON manifest whose version equals version and whose download URLs and SHA-256 hashes match the collected GitHub Release archives in files-directory (SHA256SUMS).
     {%- if scoop_pull_request %}
-    - Let publish-scoop.yml open pull requests on {{ scoop_bucket }}: save a bucket-scoped token with write access to contents and pull requests as the Actions secret SCOOP_PUBLISH_TOKEN. {% if scoop_pull_request_merge_mode == "none" %}The release does not ask GitHub to merge them, so have {{ scoop_bucket }} merge them itself. With Mergify, a rule can match {{ 'the label ' ~ scoop_pull_request_label_names[0] if scoop_pull_request_label_names else 'head ~= ^intentional-release/' }}. Allow{% else %}Turn on Allow auto-merge on {{ scoop_bucket }} if you want pull requests to merge automatically, and allow{% endif %} the token's owner to create and force-push branches under intentional-release/.{% if scoop_pull_request_label_names %} Create the label{{ 's' if scoop_pull_request_label_names | length > 1 else '' }} {{ scoop_pull_request_label_names | join(', ') }} in {{ scoop_bucket }}.{% endif %} Keep '*.json -text' in the bucket's .gitattributes if its rules normalize line endings.
+    - Let publish-scoop.yml open pull requests on {{ scoop_bucket }}: save a bucket-scoped token with write access to contents and pull requests as the Actions secret SCOOP_PUBLISH_TOKEN. {% if scoop_pull_request_merge_mode == "none" %}The release does not ask GitHub to merge them, so have {{ scoop_bucket }} merge them itself. With Mergify, turn on Merge Protections there, add a protection rule that covers the pull request, and match {{ 'the label ' ~ scoop_pull_request_label_names[0] if scoop_pull_request_label_names else 'head ~= ^intentional-release/' }} in auto_merge_conditions, as https://intentional.foo/docs/release/merge-queues/ describes. Allow{% else %}Turn on Allow auto-merge on {{ scoop_bucket }} if you want pull requests to merge automatically, and allow{% endif %} the token's owner to create and force-push branches under intentional-release/.{% if scoop_pull_request_label_names %} Create the label{{ 's' if scoop_pull_request_label_names | length > 1 else '' }} {{ scoop_pull_request_label_names | join(', ') }} in {{ scoop_bucket }}.{% endif %} Keep '*.json -text' in the bucket's .gitattributes if its rules normalize line endings.
     {%- else %}
     - Let publish-scoop.yml push to {{ scoop_bucket }}: save an SSH key with write access to that repository as the Actions secret SCOOP_PUBLISH_KEY. Keep '*.json -text' in the bucket's .gitattributes if its rules normalize line endings.
     {%- endif %}

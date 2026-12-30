@@ -1885,7 +1885,7 @@ const reviewedTemplate = {
   "schemas/release-model.schema.yml":
     "5ef49342928b00d330300aa556e4eb23203df1b4c431dbfa8e1844ddcee057a0",
   "template.yml":
-    "e4b645b49a8572b1471505cf85df18964c48f20a18f3c4e2541a53f206f830d3",
+    "d3de64b3131426d61dd2e3b3054abc02a0410770b682e1d88bd137c043034414",
   "template/.github/actions/intentional-release/branch-refs.sh":
     "e70099ef6aa845719cf3107ec1011179c41e1241ea0a46afa46072bfad53070b",
   "template/.github/actions/intentional-release/builds/collect.sh":
@@ -2077,7 +2077,7 @@ const reviewedTemplate = {
   "template/.github/workflows/release.yml":
     "b1ca50869d493815ef06d1331857552c992a5f0a061606170e968f0e384b3b1c",
   "template/.github/workflows/version.yml":
-    "a3ab846389f5daad7e2d440aff3c5ec1e2ff94cc99065940f30f7a3e61498db9",
+    "00b14e0357de95356655bca9d9ca810e30ab539cbeeef31ac67313dd5fd64d24",
   "template/.github/workflows/{% if 'chocolatey' in targets %}publish-chocolatey.yml{% endif %}":
     "a756616ee65fe524a836c7bba36449401ac16f210056a8a0a0e771d6c908bf80",
   "template/.github/workflows/{% if 'crates-io' in targets %}cargo-config.yml{% endif %}":
