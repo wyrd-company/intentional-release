@@ -1,6 +1,7 @@
 import worker, {
   RepositoryApprovals,
   RepositoryRegistrations,
+  RepositoryTemplateUpdates,
 } from "../../src/index.ts";
 
 const nativeFetch = globalThis.fetch.bind(globalThis);
@@ -12,6 +13,7 @@ function installTestFetch(baseUrl) {
     const url = new URL(request.url);
     if (
       url.origin === "https://api.github.com" ||
+      url.origin === "https://github.com" ||
       url.origin === "https://token.actions.githubusercontent.com" ||
       url.origin === "https://notify.example.test" ||
       url.origin === "https://otel.example.test"
@@ -45,6 +47,17 @@ function installTestFetch(baseUrl) {
 }
 
 export class TestRepositoryApprovals extends RepositoryApprovals {
+  constructor(ctx, env) {
+    installTestFetch(env.TEST_UPSTREAM_BASE);
+    super(ctx, env);
+  }
+
+  async triggerAlarmNow() {
+    await this.alarm();
+  }
+}
+
+export class TestRepositoryTemplateUpdates extends RepositoryTemplateUpdates {
   constructor(ctx, env) {
     installTestFetch(env.TEST_UPSTREAM_BASE);
     super(ctx, env);

@@ -76,13 +76,15 @@ The [release hooks guide](https://intentional.foo/docs/release/hooks/) shows how
 
 To take a newer version of the template, or to change your answers, see [Update the template](https://intentional.foo/docs/release/adopt/#update-the-template).
 
-## Approval service
+## Approval and template-update service
 
-A single Cloudflare Worker at `release.intentional.foo` handles approval requests from Actions and webhooks from GitHub. It records decisions in the **Intentional Release** check run and asks GitHub Actions to start `promote.yml` or `abandon.yml`. The repository's workflows build, test and publish the release.
+A single Cloudflare Worker at `release.intentional.foo` handles approval requests from Actions, webhooks from GitHub, and service-driven template-update interviews. For approvals, it records decisions in the **Intentional Release** check run and asks GitHub Actions to start `promote.yml` or `abandon.yml`. For template updates, it receives `release-chain@<semver>` release webhooks, fans out `update-template.yml` dispatches after a 24-hour cooldown, and hosts the browser Interview UI at `/updates/<session_id>`.
 
-The [Worker configuration](src/wrangler.json) binds two SQLite-backed Durable Objects. `RepositoryRegistrations` records which repositories have installed the App. `RepositoryApprovals` stores approval and dispatch state and schedules dispatch and check-run updates with Durable Object alarms. The Worker needs no Cloudflare Queue.
+The [Worker configuration](src/wrangler.json) binds three SQLite-backed Durable Objects. `RepositoryRegistrations` records which repositories have installed the App, their template-update subscriptions, release fan-outs, and expiring session reverse-lookups. `RepositoryApprovals` stores approval and dispatch state, and `RepositoryTemplateUpdates` stores multi-round interview sessions and per-repository fan-out dispatches, both driven by Durable Object alarms. The Worker needs no Cloudflare Queue.
 
-The deployment sets `ALLOWED_GITHUB_ACCOUNT_IDS` to a comma-separated list of numeric GitHub account IDs. An empty, missing or malformed list permits no accounts. The Intentional Release GitHub App uses repository permissions **Actions: write**, **Checks: write** and **Metadata: read**.
+Both `staging` and `production` environments bind `TEMPLATE_SOURCE_REPOSITORY_ID` (`1469812157`) and the Secrets Store secrets `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_CLIENT_SECRET`, `SESSION_SIGNING_KEY`, and `TEMPLATE_RELEASE_WEBHOOK_SECRET`. `production` sets `GITHUB_APP_ID` (`6078318`) and `GITHUB_APP_CLIENT_ID` (`Iv23liiOpsq1rleeVbsY`) directly in `src/wrangler.json`; `staging` receives its staging App's `GITHUB_APP_ID` and `GITHUB_APP_CLIENT_ID` as Cloudflare Worker variables preserved by `keep_vars: true`. Each deployment also sets `ALLOWED_GITHUB_ACCOUNT_IDS` to a comma-separated list of numeric GitHub account IDs (an empty, missing or malformed list permits no accounts). The Intentional Release GitHub App uses repository permissions **Actions: write**, **Checks: write** and **Metadata: read**.
+
+In each GitHub App's **General → Identifying and authorizing users** settings, register the environment's exact OAuth callback URL (`https://staging.release.intentional.foo/auth/github/callback` on the staging App, `https://release.intentional.foo/auth/github/callback` on the production App) with no user OAuth scopes required. After deploying either environment, verify OAuth wiring without exposing secrets by checking that `curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' 'https://<host>/auth/github/login?return_to=%2Fupdates%2Fsubscriptions%2F1'` returns `302` redirecting to `https://github.com/login/oauth/authorize` with `client_id=<GITHUB_APP_CLIENT_ID>` and `redirect_uri=https%3A%2F%2F<host>%2Fauth%2Fgithub%2Fcallback`.
 
 ## Local development
 

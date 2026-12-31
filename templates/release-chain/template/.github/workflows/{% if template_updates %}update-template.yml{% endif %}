@@ -1,0 +1,259 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+#
+# Checks for newer stable release-chain template releases, runs Toha
+# non-interactively, and opens a single rolling pull request on
+# intentional-release/template-update when zero new interview questions and
+# zero merge conflicts exist. Runs in its own concurrency group with zero
+# release, publish, or deploy secrets and zero repository build code.
+name: Update release-chain template
+
+on:
+{%- if template_update_ui %}
+  push:
+    branches:
+      - "**"
+    paths:
+      - .github/workflows/update-template.yml
+      - .toha.json
+  workflow_dispatch:
+    inputs:
+      target_version:
+        description: Optional release-chain version (e.g. 0.11.0); bypasses cooldown
+        required: false
+        type: string
+      action:
+        description: Optional action (set to unsubscribe to opt out of service fan-out)
+        required: false
+        type: string
+      source:
+        description: Optional trigger source (set to fanout by release.intentional.foo)
+        required: false
+        type: string
+      session_id:
+        description: Optional Interview UI session ID (dispatched by release.intentional.foo)
+        required: false
+        type: string
+      dispatch_nonce:
+        description: Optional Interview UI dispatch nonce (required when session_id is set)
+        required: false
+        type: string
+{%- else %}
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+    inputs:
+      target_version:
+        description: Optional release-chain version (e.g. 0.11.0); bypasses cooldown
+        required: false
+        type: string
+{%- endif %}
+
+concurrency:
+  group: intentional-release-template-update
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+{%- if template_update_ui %}
+  register-subscription:
+    name: Register template update subscription
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: {{ control_plane_runner_yaml }}
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Register subscription with release.intentional.foo
+        run: |
+          node <<'EOF'
+          const fs = require("node:fs");
+          const audience = "https://release.intentional.foo";
+          const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+          const writeSummary = (text) => {
+            if (summaryPath) fs.appendFileSync(summaryPath, `${text}\n`);
+          };
+          (async () => {
+            const tokenUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            tokenUrl.searchParams.set("audience", audience);
+            const tokenRes = await fetch(tokenUrl, {
+              headers: { authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+            });
+            if (!tokenRes.ok) {
+              throw new Error(`Failed to request OIDC token: HTTP ${tokenRes.status}`);
+            }
+            const { value: oidcToken } = await tokenRes.json();
+            const res = await fetch(`${audience}/v1/template-updates/subscriptions`, {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${oidcToken}`,
+                "content-type": "application/json",
+              },
+              body: "{}",
+            });
+            if (res.ok) {
+              console.log("Registered repository for release-chain template update fan-out.");
+              return;
+            }
+            const body = await res.json().catch(() => ({}));
+            if (res.status === 403 && (body.error === "unregistered-repository" || body.error === "account-not-allowed")) {
+              writeSummary([
+                "## Template update subscription not yet active",
+                "",
+                `\`release.intentional.foo\` returned \`403 ${body.error}\`: ${body.detail || "repository is not registered with the Intentional Release GitHub App."}`,
+                "",
+                "Install or restore the **Intentional Release** GitHub App on this repository (with an allowlisted owner account), then run **Update release-chain template** once via `workflow_dispatch` on the default branch to activate push-based release fan-out.",
+              ].join("\n"));
+              console.log(`Notice: subscription registration returned 403 ${body.error}; wrote instructions to step summary.`);
+              return;
+            }
+            throw new Error(`Subscription registration failed: HTTP ${res.status} ${JSON.stringify(body)}`);
+          })().catch((err) => {
+            console.error(err.message);
+            process.exit(1);
+          });
+          EOF
+
+  unsubscribe:
+    name: Unsubscribe from template update fan-out
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.action == 'unsubscribe' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: {{ control_plane_runner_yaml }}
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Unsubscribe from release.intentional.foo
+        run: |
+          node <<'EOF'
+          const audience = "https://release.intentional.foo";
+          (async () => {
+            const tokenUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+            tokenUrl.searchParams.set("audience", audience);
+            const tokenRes = await fetch(tokenUrl, {
+              headers: { authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
+            });
+            if (!tokenRes.ok) {
+              throw new Error(`Failed to request OIDC token: HTTP ${tokenRes.status}`);
+            }
+            const { value: oidcToken } = await tokenRes.json();
+            const res = await fetch(`${audience}/v1/template-updates/subscriptions`, {
+              method: "DELETE",
+              headers: {
+                authorization: `Bearer ${oidcToken}`,
+                "content-type": "application/json",
+              },
+              body: "{}",
+            });
+            if (res.ok || res.status === 404) {
+              console.log("Unsubscribed repository from release-chain template update fan-out.");
+              return;
+            }
+            const body = await res.text().catch(() => "");
+            throw new Error(`Unsubscribe failed: HTTP ${res.status} ${body}`);
+          })().catch((err) => {
+            console.error(err.message);
+            process.exit(1);
+          });
+          EOF
+
+{%- endif %}
+  update:
+    name: Check and apply release-chain update
+{%- if template_update_ui %}
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.action != 'unsubscribe' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+{%- else %}
+    if: >-
+      github.event_name == 'schedule' ||
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+{%- endif %}
+    runs-on: {{ control_plane_runner_yaml }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+{%- if template_update_ui %}
+      id-token: write
+{%- endif %}
+    steps:
+      - uses: actions/checkout@{{ actions.checkout }}
+        with:{% raw %}
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0{% endraw %}
+      - name: Install verified Toha CLI
+        env:
+          TOHA_REPOSITORY: {{ toha.repository }}
+          TOHA_VERSION: {{ toha.version | tojson }}
+          TOHA_SHA256_X64: {{ toha.sha256["linux-x86_64"] }}
+          TOHA_SHA256_ARM64: {{ toha.sha256["linux-arm64"] }}
+        run: |
+          set -euo pipefail
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64)
+              asset="toha_${TOHA_VERSION}_linux_x86_64.tar.gz"
+              expected="${TOHA_SHA256_X64}"
+              ;;
+            Linux-aarch64 | Linux-arm64)
+              asset="toha_${TOHA_VERSION}_linux_aarch64.tar.gz"
+              expected="${TOHA_SHA256_ARM64}"
+              ;;
+            *)
+              echo "::error::Unsupported runner architecture for Toha: $(uname -s)-$(uname -m)"
+              exit 1
+              ;;
+          esac
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL "https://github.com/${TOHA_REPOSITORY}/releases/download/${TOHA_VERSION}/${asset}" -o "$archive"
+          actual="$(sha256sum "$archive" | awk '{print $1}')"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Toha archive SHA-256 mismatch: expected $expected, got $actual"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/toha-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/toha-bin"
+          chmod +x "$RUNNER_TEMP/toha-bin/toha"
+          echo "$RUNNER_TEMP/toha-bin" >>"$GITHUB_PATH"
+      - id: prepare
+        name: Probe and apply template update
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          PUBLISH_PLAN_PATH: ${{ runner.temp }}/template-update-publish.json{% endraw %}
+          TEMPLATE_UPDATE_UI: {{ 'true' if template_update_ui else 'false' | tojson }}
+{%- if template_update_ui %}{% raw %}
+          DISPATCH_SOURCE: ${{ inputs.source }}
+          SESSION_ID: ${{ inputs.session_id }}
+          DISPATCH_NONCE: ${{ inputs.dispatch_nonce }}{% endraw %}
+{%- endif %}
+        run: node .github/actions/intentional-release/template-update/update.mjs prepare
+      - id: app-token
+        name: Mint Template Updater GitHub App token
+        if: steps.prepare.outputs.ready-to-publish == 'true' && vars.TEMPLATE_UPDATE_APP_ID != ''
+        uses: actions/create-github-app-token@{{ actions["create-github-app-token"] }}
+        with:{% raw %}
+          app-id: ${{ vars.TEMPLATE_UPDATE_APP_ID }}
+          private-key: ${{ secrets.TEMPLATE_UPDATE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-workflows: write
+          permission-pull-requests: write{% endraw %}
+      - name: Push branch and open pull request
+        if: steps.prepare.outputs.ready-to-publish == 'true'
+        env:{% raw %}
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_WRITE_TOKEN: ${{ steps.app-token.outputs.token || secrets.TEMPLATE_UPDATE_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PUBLISH_PLAN_PATH: ${{ runner.temp }}/template-update-publish.json{% endraw %}
+        run: node .github/actions/intentional-release/template-update/update.mjs publish
