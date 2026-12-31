@@ -2,6 +2,12 @@
 
 This changelog covers the Intentional Release service, the Cloudflare Workers in `src/` that run at release.intentional.foo. The release chain template has its own, in [`templates/CHANGELOG.md`](templates/CHANGELOG.md).
 
+## 0.3.7
+
+### Features
+
+- Add release fan-out webhook, OIDC template-update endpoints, RepositoryTemplateUpdates Durable Object, and GitHub OAuth Interview UI
+
 ## 0.3.6
 
 ### Features

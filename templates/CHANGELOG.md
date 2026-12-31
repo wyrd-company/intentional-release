@@ -2,6 +2,12 @@
 
 This changelog covers the release chain template in [`release-chain/`](release-chain/), which adopters pin by commit in their `.toha.json`. The Intentional Release service has its own, in [`CHANGELOG.md`](../CHANGELOG.md) at the repository root.
 
+## 0.10.0
+
+### Breaking
+
+- Add opt-in automated template updates (update-template.yml) in standalone scheduled and service-driven Interview UI modes (non-breaking opt-in feature bumped to 0.10.0 on the 0.x release train; existing repositories need no change)
+
 ## 0.9.0
 
 ### Breaking
